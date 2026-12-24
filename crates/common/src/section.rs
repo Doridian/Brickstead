@@ -71,6 +71,11 @@ fn shape_bounds(reg: &ShapeRegistry, kind: BrickKind, orient: Orientation) -> Un
         .placed_bounds(orient)
 }
 
+/// 1 for a kind that holds on to walls.
+fn clips(reg: &ShapeRegistry, kind: BrickKind) -> u32 {
+    reg.get(kind.shape).is_some_and(|s| s.clips()) as u32
+}
+
 /// Brick kinds used in a section, reference counted so the encoder can
 /// write a compact palette.
 #[derive(Clone, Debug, Default)]
@@ -210,6 +215,8 @@ pub struct Section {
     flags: Vec<BrickFlags>,
     free: Vec<u32>,
     len: usize,
+    /// How many of its bricks hold on to walls (`BrickShape::clips`).
+    clips: u32,
     version: u64,
     grid: SpatialGrid,
     /// Cables whose first end is here (§5.4).
@@ -249,6 +256,7 @@ impl Section {
             };
             last = Some((brick.kind, k));
             bounds.push(brick.bounds(reg));
+            out.clips += clips(reg, brick.kind);
             out.kind.push(k);
             out.pos.push(brick.pos);
             out.orient.push(brick.orient);
@@ -272,6 +280,11 @@ impl Section {
     /// Number of bricks.
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    /// Whether any of its bricks holds on to a wall.
+    pub fn has_clips(&self) -> bool {
+        self.clips > 0
     }
 
     /// No bricks, cables or water.
@@ -368,6 +381,7 @@ impl Section {
         };
         self.grid.insert(slot, bounds);
         self.len += 1;
+        self.clips += clips(reg, brick.kind);
         self.version += 1;
         Slot(slot)
     }
@@ -381,6 +395,7 @@ impl Section {
         self.kind[i] = EMPTY;
         self.free.push(slot.0);
         self.len -= 1;
+        self.clips -= clips(reg, brick.kind);
         self.version += 1;
         Some(brick)
     }

@@ -1,5 +1,5 @@
 //! Settlements (§10): magical towns, science stations, holiday resorts,
-//! villages, castles and harbours. (Cities are a biome: see `city`, which
+//! villages, castles, airstrips and harbours. (Cities are a biome: see `city`, which
 //! builds some of its things with what's here.)
 //!
 //! At most one per town cell, picked by the cell's hash and the biome at
@@ -22,6 +22,7 @@ use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use superbrick_common::colour;
 use superbrick_common::shape::Colour;
 
+mod airstrip;
 mod castle;
 mod magic;
 mod parts;
@@ -30,6 +31,7 @@ mod quay;
 mod site;
 mod village;
 
+use airstrip::*;
 use castle::*;
 pub(crate) use magic::*;
 pub(crate) use parts::*;
@@ -59,6 +61,8 @@ pub enum Kind {
     Resort,
     Village,
     Castle,
+    /// A runway in the country, with a hangar.
+    Airstrip,
     /// Houses along a quay, and jetties out from it.
     Harbour,
 }
@@ -285,6 +289,7 @@ fn build(wg: &WorldGen, t: &Town) -> Vec<Piece> {
         Kind::Station => station(&mut b, t),
         Kind::Resort => resort(wg, &mut b, t),
         Kind::Village => village(&mut b, t),
+        Kind::Airstrip => airstrip(&mut b, t, super::roads::sides_reached(wg.seed, t)),
         Kind::Harbour => harbour(wg, &mut b, t),
         Kind::Castle => castle(&mut b, t, super::roads::sides_reached(wg.seed, t)),
     }

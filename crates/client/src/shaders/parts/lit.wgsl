@@ -37,17 +37,16 @@ fn snow_light(rel: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, sky: f32, sun: f3
 
 // What ore throws back: all its metal shines, brightest where its relief
 // (`n`) is tipped half way between the eye and a light.
-fn ore_shine(rel: vec3<f32>, n: vec3<f32>, glow: vec3<f32>, sun: f32) -> vec3<f32> {
+fn ore_shine(rel: vec3<f32>, n: vec3<f32>, glow: vec3<f32>, held: vec3<f32>, sky: f32, sun: f32) -> vec3<f32> {
     let dist = length(rel);
     let near = 1.0 - smoothstep(900.0, 2200.0, dist);
     if near <= 0.0 {
         return vec3(0.0);
     }
     let eye = -rel / max(dist, 1e-3);
-    // Whoever's looking has a bit of light by them, or there'd be no telling
-    // ore from rock in the dark.
+    // (What light there is about whoever's looking shows it too.)
     let facing = max(dot(n, eye), 0.0);
-    var c = vec3(0.03 * facing + 0.14 * pow(facing, 24.0));
+    var c = (0.03 * facing + 0.14 * pow(facing, 24.0)) * min(vec3(opened(sky)) + 2.0 * glow + 3.0 * held, vec3(1.0));
     let sure = length(round_lamps);
     if sure > 0.01 {
         let half_way = normalize(round_lamps / sure + eye);
@@ -108,12 +107,13 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
     // Lamps matter less out in the day, as they do to an eye used to it.
     let washed = 1.0 - 0.75 * g.sun.w * sky;
     let glow = glow_of(light) * washed * facing;
+    let held = hand_lights(rel, n) * washed;
     // (Snow has most of this in `snow_light`, near and far.)
     let bounced = BOUNCE * (1.0 - 0.8 * s.snow) * (round_glow * washed
         + round_day.rgb * day_round() * max(1.0 + 2.0 * round_day.w * n.y, 0.0));
     // (Relief faces the lamps, wherever they are, more or less.)
     let relief = 1.0 + 0.5 * (dot(n, flat_n) - 1.0);
-    var diffuse = base * s.tone * (sky_light + 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) * g.sunset.rgb + DARK + glow * relief + bounced);
+    var diffuse = base * s.tone * (sky_light + 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) * g.sunset.rgb + DARK * opened(sky) + glow * relief + held + bounced);
     if s.snow > 0.0 {
         diffuse += base * s.tone * snow_light(rel, n, flat_n, sky, sun, round) * s.snow;
     }
@@ -130,14 +130,14 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
     let tint = mix(vec3(1.0), base * 1.6, s.metal);
     let around = sky_along(refl) * (0.35 + 0.65 * smoothstep(-0.2, 0.3, refl.y));
     // Lamplight on it, from nowhere in particular.
-    var lamps = glow * (0.06 * s.gloss + 0.5 * s.mirror * s.metal + 0.12 * wet.x);
+    var lamps = (glow + held) * (0.06 * s.gloss + 0.5 * s.mirror * s.metal + 0.12 * wet.x);
     if sure > 0.01 {
         // And their glint, on metal.
         let to = max(dot(refl, round_lamps / sure), 0.0);
         lamps += glow * s.metal * s.gloss * sure * pow(to, 0.5 * s.tight);
     }
     if s.glitter > 0.0 {
-        lamps += ore_shine(rel, n, glow, sun * length(g.sun.xyz)) * s.glitter;
+        lamps += ore_shine(rel, n, glow, held, sky, sun * length(g.sun.xyz)) * s.glitter;
     }
     return diffuse * (1.0 - 0.45 * s.metal * sky) + tint * ((glint * g.sunset.rgb + around * seen) + lamps) * shine;
 }

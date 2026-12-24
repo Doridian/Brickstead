@@ -415,6 +415,8 @@ fn colour(in: VsOut) -> vec3<f32> {
     // their edges.
     if base_a.a > 1.5 {
         shaded = GLOW_SHADED;
+        // (For the air before it, and what sky a crystal mirrors.)
+        _ = light_at(in.rel, n, in.origin);
         if in.face_edges_colour.z == MAGMA_COLOUR && in.side != 0.0 {
             col *= smoulder(base, in.rel) / max(base, vec3(1e-3));
         } else if is_crystal(base_a) {
@@ -528,6 +530,7 @@ fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
     if !is_crystal(base) || blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
+    _ = light_at(in.rel, in.normal, in.origin);
     // (No lines where one brick ends and the next begins: it's one crystal.)
     return vec4(fogged_glow(crystal(base.rgb, in.rel, in.normal, 0.0, max(footprint, aa), in.clip.xy), in.rel), 1.0);
 }

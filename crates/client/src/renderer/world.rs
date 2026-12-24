@@ -2,6 +2,8 @@
 //! terrain, constructs and turning parts, figures, the placement preview and
 //! its gizmo, and bits of broken bricks.
 
+use std::sync::Arc;
+
 use glam::{DQuat, DVec3, I64Vec3};
 use superbrick_common::cable::Mooring;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
@@ -9,9 +11,12 @@ use superbrick_common::quick::{Map, Set};
 
 use super::Renderer;
 use super::constructs::{Loose, RopeKey};
+use super::globals::MAX_HAND_LIGHTS;
 use super::meshes::GpuSection;
+use crate::lit::Lights;
 use crate::lod::{LodKey, LodMesh};
 use crate::mesh::SectionMesh;
+use crate::tools::light::Shines;
 
 /// Part of a figure as it's drawn: which mesh (`set_figure_parts`), where
 /// its joint is, how big it is, and how it's turned.
@@ -60,8 +65,12 @@ pub(super) struct World {
     /// to draw where, sorted by mesh.
     pub(super) figure_parts: Vec<GpuSection>,
     pub(super) figures: Vec<Placed>,
+    /// And which light each is in.
+    pub(super) figures_lit: Vec<f32>,
     /// Parts of them that only cast shadows: what one can't see of oneself.
     pub(super) shades: Vec<Placed>,
+    /// The lights in people's hands.
+    pub(super) hand_lights: Vec<Shines>,
     /// Who's walking through the grass: feet, and how hard they push.
     pub(super) walkers: Vec<(DVec3, f32)>,
     /// Bits of broken bricks, at a place of their own.
@@ -120,6 +129,24 @@ impl Renderer {
         self.world.sections.insert(pos, section);
     }
 
+    /// The section at `pos` looks different, and is lit as it was.
+    pub fn recolour_section(&mut self, pos: SectionPos, mesh: &SectionMesh) {
+        if let Some(old) = self.world.sections.get_mut(&pos) {
+            *old = self.meshes.recoloured(old, mesh);
+        }
+    }
+
+    /// The section at `pos`, and its turning parts, are lit differently.
+    pub fn relight_section(&mut self, pos: SectionPos, lights: &Arc<Lights>) {
+        if let Some(section) = self.world.sections.get_mut(&pos) {
+            self.meshes.relight(section, lights, &lights.mesh);
+        }
+        let turners = self.world.turners.get_mut(&pos).into_iter().flatten();
+        for ((.., part), light) in turners.zip(&lights.turners) {
+            self.meshes.relight(part, lights, light);
+        }
+    }
+
     pub fn remove_section(&mut self, pos: SectionPos) {
         self.world.sections.remove(&pos);
         self.world.turners.remove(&pos);
@@ -157,7 +184,7 @@ impl Renderer {
         let gpu: Vec<_> = turners
             .into_iter()
             .filter(|t| !t.mesh.is_empty())
-            .map(|t| (t.at, t.pivot, t.axis, self.meshes.take(&t.mesh)))
+            .map(|t| (t.at, t.pivot, t.axis, self.meshes.take_moving(&t.mesh)))
             .collect();
         if gpu.is_empty() {
             self.world.turners.remove(&pos);
@@ -195,20 +222,34 @@ impl Renderer {
         self.world.figure_parts = parts.iter().map(|m| self.meshes.take(m)).collect();
     }
 
-    /// The parts to draw this frame: which, where, and turned how.
-    /// Of `shades` only the shadows are.
+    /// The parts to draw this frame: which, where, and turned how; and which
+    /// light each place is in (`LitAir::packed`). Of `shades` only the shadows
+    /// are drawn.
     pub fn set_figures(
         &mut self,
         parts: impl IntoIterator<Item = Placed>,
         shades: impl IntoIterator<Item = Placed>,
+        lit: impl Fn(DVec3) -> f32,
     ) {
         let world = &mut self.world;
         world.figures.clear();
         world.figures.extend(parts);
         world.figures.sort_by_key(|f| f.0);
+        world.figures_lit.clear();
+        world
+            .figures_lit
+            .extend(world.figures.iter().map(|f| lit(f.1)));
         world.shades.clear();
         world.shades.extend(shades);
         world.shades.sort_by_key(|f| f.0);
+    }
+
+    /// The lights in people's hands this frame, the ones that matter most
+    /// first: only [`MAX_HAND_LIGHTS`] are drawn.
+    pub fn set_hand_lights(&mut self, lights: impl IntoIterator<Item = Shines>) {
+        self.world.hand_lights.clear();
+        let lights = lights.into_iter().take(MAX_HAND_LIGHTS);
+        self.world.hand_lights.extend(lights);
     }
 
     /// Whose feet push plants aside this frame, and how hard (0 to 1). Those
@@ -247,9 +288,24 @@ impl Renderer {
         );
     }
 
-    /// Draw bits of broken bricks at `origin`, or none.
-    pub fn set_particles(&mut self, particles: Option<(DVec3, &SectionMesh)>) {
-        self.world.particles = particles.map(|(origin, mesh)| (origin, self.meshes.take(mesh)));
+    /// Draw bits of broken bricks at `origin`, or none, in the light `lit`.
+    pub fn set_particles(&mut self, particles: Option<(DVec3, &SectionMesh)>, lit: f32) {
+        self.world.particles = particles.map(|(origin, mesh)| {
+            let mut bits = self.meshes.take(mesh);
+            bits.light = lit;
+            (origin, bits)
+        });
+    }
+
+    /// Which light each construct is in, by where it is (`LitAir::packed`).
+    pub fn light_constructs(&mut self, lit: impl Fn(DVec3) -> f32) {
+        for c in self.world.constructs.values_mut() {
+            let light = lit(c.glide.middle());
+            let parts = c.parts.iter_mut().map(|p| &mut p.mesh);
+            for mesh in c.sections.iter_mut().map(|(_, m)| m).chain(parts) {
+                mesh.light = light;
+            }
+        }
     }
 
     pub fn remove_lod(&mut self, key: LodKey) {

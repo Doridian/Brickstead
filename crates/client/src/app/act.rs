@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use superbrick_common::protocol::{EditOp, WireBrick};
+use superbrick_common::shape::{BrickKind, Colour, TORCH};
 use web_time::Instant;
 use winit::event::MouseButton;
 
@@ -58,7 +59,9 @@ impl App {
         // Loose things aren't built on or broken, but set down first.
         if let Some((_, brick)) = self.aimed_construct() {
             if matches!(button, MouseButton::Middle) {
-                self.builder.pick_brick(&brick);
+                if let Some(t) = self.session.terrain() {
+                    self.builder.pick_brick(t.registry(), &brick);
+                }
             } else {
                 self.chat
                     .push("that's loose: press G to set it into the world first".into());
@@ -269,6 +272,7 @@ impl App {
     /// The tool in the player's hand, as the hotbar has it: and what to do
     /// with it, the first time.
     pub(super) fn take_tool(&mut self, riding: bool) {
+        self.light_up();
         let tool = (self.session.terrain()).and_then(|t| self.builder.tool(t.registry()));
         let Some(tool) = tool.filter(|_| !riding) else {
             self.fly.gear.hold(None);
@@ -287,6 +291,45 @@ impl App {
         }
         if let Some(why) = self.fly.gear.take_word() {
             self.chat.push(why);
+        }
+    }
+
+    /// Whether they have a flashlight to light the way with.
+    fn has_flashlight(&self) -> bool {
+        let name = crate::tools::Tool::Flashlight.name();
+        !self.session.survival() || self.session.bag().holds(name)
+    }
+
+    /// Light the way with what's in hand, if anything there does: a torch, if
+    /// there's one to build with, though not under water.
+    fn light_up(&mut self) {
+        let Some(terrain) = self.session.terrain().filter(|_| !self.is_dead()) else {
+            self.fly.gear.light_up(false, false);
+            return;
+        };
+        let reg = terrain.registry();
+        let shape = self.builder.shape();
+        let colour = Colour(self.builder.colour());
+        let torch = !self.builder.empty()
+            && reg.get(shape).is_some_and(|s| s.name == TORCH)
+            && (!self.session.survival()
+                || self
+                    .session
+                    .bag()
+                    .enough_for(reg, BrickKind { shape, colour })
+                    > 0)
+            && crate::water::under(terrain, self.camera.pos).is_none();
+        let flashlight = self.has_flashlight();
+        self.fly.gear.light_up(torch, flashlight);
+    }
+
+    /// L: the flashlight on or off, whatever's in hand.
+    pub(super) fn flick(&mut self) {
+        if self.has_flashlight() {
+            self.fly.gear.flick();
+        } else {
+            self.chat
+                .push("no flashlight: make one from the inventory".into());
         }
     }
 

@@ -129,5 +129,8 @@ pub fn all() -> Vec<BrickShape> {
         bed("bed_2x6"),
         cactus("cactus_2x2"),
         jet_engine("jet_engine"),
+        torch(),
+        torch_on_wall(),
+        flashlight(),
     ]
 }

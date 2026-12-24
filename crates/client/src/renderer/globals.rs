@@ -2,12 +2,14 @@
 //! the camera, the sky and fog, the sea, the weather and the interface.
 
 use glam::{DVec3, Mat4, Vec3};
+use superbrick_common::protocol::HandLight;
 use superbrick_common::water::Fluid;
 use superbrick_worldgen::realms;
 
 use super::Renderer;
 use super::hud::{TEXT_ROWS, TEXT_VECS};
 use crate::camera::Camera;
+use crate::tools::light::Shines;
 
 /// Studs shrink into the surface between these camera distances (units).
 const STUD_FADE: [f32; 2] = [1200.0, 1800.0];
@@ -88,9 +90,11 @@ pub(super) struct Globals {
     /// a grid.
     pub(super) currents: [f32; 4],
     /// x: the sea's level, camera-relative. y: the mist's density there
-    /// (per unit).
+    /// (per unit). z: the lava sea's level. w: how much daylight there is
+    /// about the eye.
     pub(super) shore: [f32; 4],
-    /// How far into the sky islands' realm and the depths the camera is.
+    /// How far into the sky islands' realm and the depths the camera is, and
+    /// how far under the ground.
     pub(super) realm: [f32; 4],
     /// Who's walking through the grass (see `set_walkers`): feet, camera-
     /// relative, and how hard they push it aside.
@@ -106,6 +110,30 @@ pub(super) struct Globals {
     /// The nearest volcano's crater, full of melt (its middle, camera-
     /// relative, and radius; 0 for none).
     pub(super) crater: [f32; 4],
+    /// Lights in people's hands (see `set_hand_lights`): where they are,
+    /// camera-relative, and how far they reach; their colours, and how far
+    /// off half of it is left; which way they shine, and 1 for a beam.
+    pub(super) hand_at: [[f32; 4]; MAX_HAND_LIGHTS],
+    pub(super) hand_colour: [[f32; 4]; MAX_HAND_LIGHTS],
+    pub(super) hand_dir: [[f32; 4]; MAX_HAND_LIGHTS],
+}
+
+/// How many lights in people's hands are drawn at once.
+pub const MAX_HAND_LIGHTS: usize = 8;
+
+/// What a light in the hand gives: its colour, how far off half of it is
+/// left, and how far it reaches (units).
+fn gives(what: HandLight, secs: f64) -> (Vec3, f32, f32) {
+    match what {
+        HandLight::None => (Vec3::ZERO, 1.0, 1.0),
+        HandLight::Torch => {
+            // It flickers a little.
+            let t = secs.rem_euclid(1000.0) as f32;
+            let flicker = 1.0 + 0.05 * (t * 11.0).sin() * (t * 7.3).sin() + 0.04 * (t * 3.1).sin();
+            (Vec3::new(1.0, 0.68, 0.36) * 1.5 * flicker, 170.0, 1000.0)
+        }
+        HandLight::Flashlight => (Vec3::new(1.0, 0.95, 0.84) * 1.9, 700.0, 4500.0),
+    }
 }
 
 /// How many things can push plants aside at once.
@@ -241,9 +269,18 @@ impl Renderer {
                 (superbrick_worldgen::SEA_LEVEL as f64 - camera.pos.y) as f32,
                 mist(sky.dir.y, camera.pos.y) * (1.0 - above - below) * rain_mist,
                 (realms::lava_level(camera.pos.y) as f64 - camera.pos.y) as f32,
-                0.0,
+                match inside {
+                    // (These glow.)
+                    Some(Fluid::Lava | Fluid::Aether) => 1.0,
+                    _ => self.sea.open.max(above + below).min(1.0),
+                },
             ],
-            realm: [above, below, 0.0, 0.0],
+            realm: [
+                above,
+                below,
+                self.sea.buried,
+                self.world.hand_lights.len() as f32,
+            ],
             walkers: std::array::from_fn(|i| match self.world.walkers.get(i) {
                 Some(&(at, hard)) => {
                     let p = (at - camera.pos).as_vec3();
@@ -260,6 +297,14 @@ impl Renderer {
             crater: self.crater.map_or([0.0; 4], |(at, radius)| {
                 let p = (at - camera.pos).as_vec3();
                 [p.x, p.y, p.z, radius]
+            }),
+            hand_at: self.hand_lights(|l, (_, _, reach)| {
+                (l.at - camera.pos).as_vec3().extend(reach).to_array()
+            }),
+            hand_colour: self.hand_lights(|_, (colour, half, _)| colour.extend(half).to_array()),
+            hand_dir: self.hand_lights(|l, _| {
+                let beam = l.what == HandLight::Flashlight;
+                l.dir.as_vec3().extend(beam as u8 as f32).to_array()
             }),
             currents: match self.sea.currents {
                 Some((x, z)) => [
@@ -292,6 +337,18 @@ impl Renderer {
             self.weather_globals(&mut globals, w, camera.pos);
         }
         globals
+    }
+
+    /// Something of each light in people's hands, and of what it gives.
+    fn hand_lights(
+        &self,
+        of: impl Fn(&Shines, (Vec3, f32, f32)) -> [f32; 4],
+    ) -> [[f32; 4]; MAX_HAND_LIGHTS] {
+        let secs = self.sea.secs;
+        std::array::from_fn(|i| {
+            let light = self.world.hand_lights.get(i);
+            light.map_or([0.0; 4], |l| of(l, gives(l.what, secs)))
+        })
     }
 
     /// Fill in the weather's globals for a camera at `cam`.

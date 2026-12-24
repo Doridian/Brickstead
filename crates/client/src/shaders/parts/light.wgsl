@@ -7,7 +7,8 @@ const CRYSTAL_LIGHT = vec3(0.75, 0.55, 1.0) * 1.2;
 // And from lava, which reaches twice as far: a lake of it lights the cave
 // it's in.
 const LAVA_LIGHT = vec3(1.0, 0.23, 0.03) * 8.0;
-// Faint light everywhere, so the darkest cave still shows its shapes.
+// Faint light everywhere in the open, so the darkest night still shows the
+// land's shapes. What's shut in has none (`opened`).
 const DARK = 0.025;
 
 // A section's light (light.rs): sky, lamp, crystal and lava light per
@@ -22,6 +23,9 @@ const LIGHT_CELL = 20.0;
 // slabs there are: 1 for daylight's and 2 for the glow's, two each.
 const DAYLIGHT = 4u;
 const GLOOM = 5u;
+// Or that it's all in the light there is at one point (`packed` in
+// lit_air.rs): sky and lamp light, 5 bits each, then crystals' and lava's, 4.
+const POINT = 6u;
 fn origin_of(d: Draw) -> vec4<f32> {
     return vec4(d.origin.xyz, d.light.x);
 }
@@ -37,6 +41,7 @@ fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec4<f32>) -> vec4<f32> {
         round_sky = OPEN_SKY;
         round_glow = vec3(0.0);
         round_lamps = vec3(0.0);
+        open_here = 1.0;
         return vec4(1.0, 0.0, 0.0, 0.0);
     }
     round_day = vec4(0.0);
@@ -44,16 +49,38 @@ fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec4<f32>) -> vec4<f32> {
     round_glow = vec3(0.0);
     round_lamps = vec3(0.0);
     if kind == GLOOM {
+        open_here = opened(0.0);
         return vec4(0.0);
+    }
+    if kind == POINT {
+        let light = vec4(
+            f32(which & 31u) / 31.0,
+            f32((which >> 5u) & 31u) / 31.0,
+            f32((which >> 10u) & 15u) / 15.0,
+            f32((which >> 14u) & 15u) / 15.0,
+        );
+        let much = light.x * light.x;
+        round_day = vec4(OPEN_DAY.rgb * much, OPEN_DAY.w);
+        round_sky = vec4(OPEN_SKY.xyz, OPEN_SKY.w * much);
+        round_glow = 0.1 * glow_of(light);
+        open_here = opened(light.x);
+        return light;
     }
     let first = vec3(f32(which & 63u), f32((which >> 6u) & 63u), f32((which >> 12u) & 63u));
     let size = vec3<f32>(textureDimensions(light_tex));
     let day = f32(kind & 1u);
     let glows = f32(kind >> 1u);
     let deep = size.z / (1.0 + 2.0 * day + 2.0 * glows);
-    let cell = (rel - origin.xyz + n * (LIGHT_CELL * 0.5)) / LIGHT_CELL + 1.0 - first;
+    let on = (rel - origin.xyz) / LIGHT_CELL + 1.0 - first;
     // (Not over the edge into the next slab.)
-    let at = vec3(cell.xy, clamp(cell.z, 0.5, deep - 0.5)) / size;
+    let most = vec3(size.xy, deep - 0.5);
+    var at = min(max(on + 0.5 * n, vec3(-1.0, -1.0, 0.5)), most) / size;
+    var light = light_texel(at, 0.0);
+    // Out in the open, or where it's all dark, there are no two sides to it.
+    if light.x < 0.94 && dot(light, vec4(1.0)) > 0.0 {
+        at = min(max(kept_out(on, n, vec3(size.xy, deep)), vec3(-1.0, -1.0, 0.5)), most) / size;
+        light = light_texel(at, 0.0);
+    }
     let slab = deep / size.z;
     if day > 0.0 {
         let off_bricks = light_texel(at, slab);
@@ -66,7 +93,69 @@ fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec4<f32>) -> vec4<f32> {
         round_glow = glow * glow * GLOW_MOST;
         round_lamps = light_texel(at, (2.0 * day + 2.0) * slab).xyz * 2.0 - 1.0;
     }
-    return light_texel(at, 0.0);
+    open_here = opened(light.x);
+    return light;
+}
+
+// The sky light of cell `at` of a light of `size` cells, in 255ths; light.rs
+// marks the cells something solid fills in its last bits (`walled`).
+fn sky_in(at: vec3<f32>, size: vec3<f32>) -> u32 {
+    let i = vec3<i32>(clamp(at, vec3(0.0), size - 1.0));
+    return u32(textureLoad(light_tex, i, 0).x * 255.0 + 0.5);
+}
+fn walled(sky: u32) -> bool {
+    return (sky & 3u) == 1u;
+}
+
+// `v` with axis `a` first, and back.
+fn turned_to(v: vec3<f32>, a: u32) -> vec3<f32> {
+    return select(select(v, v.yzx, a == 1u), v.zxy, a == 2u);
+}
+fn turned_back(v: vec3<f32>, a: u32) -> vec3<f32> {
+    return select(select(v, v.zxy, a == 1u), v.yzx, a == 2u);
+}
+
+// Where to look for the light of the surface at `on` (in cells) that faces
+// `n`: half a cell out from it, but not between a cell that's walled off and
+// one that isn't. A wall's own cells have the light of its brighter side, so
+// looked up right between the middles of cells a dark room would have
+// daylight along its outer walls.
+fn kept_out(on: vec3<f32>, n: vec3<f32>, size: vec3<f32>) -> vec3<f32> {
+    let much = abs(n);
+    let a = select(select(2u, 1u, much.y >= much.z), 0u, much.x >= max(much.y, much.z));
+    let p = turned_to(on, a);
+    var out = turned_to(on + 0.5 * n, a);
+    let way = select(-1.0, 1.0, turned_to(n, a).x > 0.0);
+    // Its own brick's cell, and the one before it.
+    let own = floor(p.x - 0.05 * way);
+    let across = floor(out.yz);
+    if walled(sky_in(turned_back(vec3(own, across), a), size)) {
+        out.x = own + way + 0.5;
+    }
+    let k = floor(out.x);
+    if !walled(sky_in(turned_back(vec3(k, across), a), size)) {
+        // Not towards the cells beside that are.
+        let to = select(vec2(-1.0), vec2(1.0), fract(out.yz) > vec2(0.5));
+        if walled(sky_in(turned_back(vec3(k, across + vec2(to.x, 0.0)), a), size)) {
+            out.y = across.x + 0.5;
+        }
+        if walled(sky_in(turned_back(vec3(k, across + vec2(0.0, to.y)), a), size)) {
+            out.z = across.y + 0.5;
+        }
+        return turned_back(out, a);
+    }
+    // Along the edge of a floor, a ceiling or another wall. No telling which
+    // side of that it's on, but by there being one: the darker.
+    var least = 256u;
+    for (var i = 0; i < 9; i++) {
+        let c = across + vec2(f32(i % 3), f32(i / 3)) - 1.0;
+        let sky = sky_in(turned_back(vec3(k, c), a), size);
+        if !walled(sky) && sky < least {
+            least = sky;
+            out = vec3(out.x, c + 0.5);
+        }
+    }
+    return turned_back(out, a);
 }
 
 fn light_texel(at: vec3<f32>, along: f32) -> vec4<f32> {

@@ -203,6 +203,12 @@ impl Glide {
         self.eased = eased;
     }
 
+    /// The middle of what it fills, as drawn now.
+    pub(super) fn middle(&self) -> DVec3 {
+        self.place(self.centre + (self.reach.0 + self.reach.1) / 2.0)
+            .0
+    }
+
     pub(super) fn advance(&mut self, dt: f64) {
         self.t += dt;
     }
@@ -245,7 +251,7 @@ impl Renderer {
         let sections = meshes
             .iter()
             .filter(|(_, m)| !m.is_empty())
-            .map(|(p, m)| (*p, self.meshes.take(m)))
+            .map(|(p, m)| (*p, self.meshes.take_moving(m)))
             .collect();
         // Meshed again (its pipes lit or dark): it carries on from where
         // it's drawn, its turning parts from how far they've turned.
@@ -262,7 +268,7 @@ impl Renderer {
                 still: f32::MAX,
                 follows: None,
                 angle: 0.0,
-                mesh: self.meshes.take(&t.mesh),
+                mesh: self.meshes.take_moving(&t.mesh),
             })
             .collect();
         let lines: Vec<_> = parts

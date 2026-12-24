@@ -12,7 +12,7 @@ use superbrick_common::protocol::{EditOp, WireBrick};
 use superbrick_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 use superbrick_common::survival::bag::{Bag, Cost, cost};
 use superbrick_common::survival::health::{self, Harm};
-use superbrick_common::survival::material;
+use superbrick_common::survival::material::{self, Material};
 use superbrick_common::water::Fluid;
 use superbrick_common::world::{Brick, BrickKey};
 use web_time::Instant;
@@ -101,10 +101,14 @@ impl Default for Survive {
 /// What a piece takes, in words, as "8 metal and 8 copper".
 fn takes(reg: &ShapeRegistry, kind: BrickKind) -> String {
     let named = |(c, n): (Colour, u32)| format!("{n} {}", display_name(COLOURS[c.0 as usize].name));
+    let part = |(c, n): (Colour, u32)| match Material::of(c) {
+        Material::Wood => format!("{n} wood"),
+        _ => named((c, n)),
+    };
     match reg.get(kind.shape).map(cost) {
         Some(Cost::Own(n)) => named((kind.colour, n)),
         Some(Cost::Recipe(all)) => {
-            let all: Vec<_> = all.into_iter().map(named).collect();
+            let all: Vec<_> = all.into_iter().map(part).collect();
             all.join(" and ")
         }
         _ => "finding: it can't be made".into(),

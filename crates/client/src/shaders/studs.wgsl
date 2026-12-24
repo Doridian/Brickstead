@@ -97,6 +97,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     // Lamps glow (see terrain.wgsl).
     if c.a > 1.5 {
         shaded = GLOW_SHADED;
+        _ = light_at(in.rel, normalize(in.normal), in.origin);
         var glow = c.rgb;
         if in.colour == MAGMA_COLOUR && in.side != 0.0 {
             glow = smoulder(glow, in.rel);
@@ -169,5 +170,6 @@ fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
     if !is_crystal(base) || blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
+    _ = light_at(in.rel, normalize(in.normal), in.origin);
     return vec4(fogged_glow(crystal(base.rgb, in.rel, normalize(in.normal), 0.0, footprint, in.clip.xy), in.rel), 1.0);
 }

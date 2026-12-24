@@ -329,6 +329,7 @@ impl App {
                 }
             }
             KeyCode::KeyG => self.settle(),
+            KeyCode::KeyL => self.flick(),
             KeyCode::KeyV => {
                 self.builder.tip(self.tip_axis());
                 self.tick();

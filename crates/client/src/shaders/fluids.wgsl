@@ -379,7 +379,7 @@ fn from_under(in: VsOut, n: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
     let cos_v = clamp(dot(to_eye, down), 0.0, 1.0);
     // Water's own colour lies that way, darker the steeper it's mirrored.
     let mirror = reflect(view, down);
-    var under = g.sky.rgb * mix(1.0, 0.45, clamp(-mirror.y, 0.0, 1.0));
+    var under = haze_colour(in.rel) * mix(1.0, 0.45, clamp(-mirror.y, 0.0, 1.0));
     if g.refract.x > 0.5 {
         let seen = reflected_scene(in.rel, mirror);
         under = mix(under, seen.rgb, 0.85 * seen.a);
@@ -392,10 +392,10 @@ fn from_under(in: VsOut, n: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
         let c = clamp(dot(out, -down), 0.0, 1.0);
         share = 1.0 - (0.02 + 0.98 * pow(1.0 - c, 5.0));
         let up = clamp(out.y, 0.0, 1.0);
-        over = dusky(g.over.rgb * mix(vec3(1.25), vec3(0.8, 0.9, 1.1), sqrt(up)), out);
+        over = open_here * dusky(g.over.rgb * mix(vec3(1.25), vec3(0.8, 0.9, 1.1), sqrt(up)), out);
         // The sun, dancing.
         let lit = max(dot(out, normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0))), 0.0);
-        over += vec3(1.0, 0.95, 0.85) * length(g.sun.xyz) * (6.0 * pow(lit, 900.0) + 0.5 * pow(lit, 30.0));
+        over += open_here * vec3(1.0, 0.95, 0.85) * length(g.sun.xyz) * (6.0 * pow(lit, 900.0) + 0.5 * pow(lit, 30.0));
         // What stands over the water there.
         if g.refract.x > 0.5 {
             let to = clamp(pixel_of(in.rel + out * 400.0), vec2(0), vec2<i32>(g.screen.xy) - 1);
@@ -552,9 +552,11 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // Seen from underneath (falling water looks the same from behind).
     if !front && !wall {
         if g.water.w > 0.5 {
+            _ = light_at(in.rel, vec3(0.0, 1.0, 0.0), in.origin);
             return vec4(from_under(in, n, to_eye), 1.0);
         }
-        let lit = base * (0.3 + 0.5 * g.sun.w);
+        let there = light_at(in.rel, vec3(0.0, -1.0, 0.0), in.origin);
+        let lit = base * ((0.3 + 0.5 * g.sun.w) * open_here + glow_of(there) + hand_lights(in.rel, vec3(0.0, -1.0, 0.0)));
         return vec4(lit * 0.5, 0.5);
     }
 
@@ -617,14 +619,14 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // Light scattered back out of the water, and foam where it meets the
     // shore.
     // In a cave, only what light reaches it.
-    let glow = glow_of(lit);
-    let light = (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength * sunlit) * lit.x * lit.x + DARK + dot(glow, vec3(0.33));
+    let glow = glow_of(lit) + hand_lights(in.rel, n);
+    let light = (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength * sunlit) * lit.x * lit.x + DARK * open_here + dot(glow, vec3(0.33));
     let deep = water_deep() * light;
     // A thin line of it where the water meets what's in it (the sea's
     // swash draws its own up the beach, `swash`).
     let foam = max((1.0 - smoothstep(0.0, 1.5, thick))
         * (0.35 + 0.25 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x)), churn);
-    let foam_colour = vec3(0.9) * (g.sun.w + 0.3);
+    let foam_colour = vec3(0.9) * ((g.sun.w + 0.3) * open_here + glow);
 
     if g.refract.x > 0.5 {
         // What's behind, bent, absorbed and filled in by the water's own

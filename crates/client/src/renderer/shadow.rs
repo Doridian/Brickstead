@@ -167,11 +167,12 @@ impl Renderer {
             frustum.sees(min, min + Vec3::splat(size))
         };
         let casting: Vec<_> = drawn.sections().filter(|&(i, _)| casts(i)).collect();
+        let moving = drawn.casting(&frustum);
         for &(i, g) in casting.iter().filter(|(_, g)| g.quads > 0) {
             pass.set_bind_group(1, &g.bind, &[]);
             draw_faces(&mut pass, 0..g.quads, i..i + 1);
         }
-        for (i, g) in drawn.casting().filter(|(_, g)| g.quads > 0) {
+        for &(i, g) in moving.iter().filter(|(_, g)| g.quads > 0) {
             pass.set_bind_group(1, &g.bind, &[]);
             draw_faces(&mut pass, 0..g.quads, i..i + 1);
         }
@@ -185,12 +186,12 @@ impl Renderer {
         }
         drawn.draw_figures(&mut pass);
         drawn.draw_shades(&mut pass);
-        for (i, g) in drawn.casting().filter(|(_, g)| g.free + g.grass_free > 0) {
+        for &(i, g) in moving.iter().filter(|(_, g)| g.free + g.grass_free > 0) {
             pass.set_bind_group(1, &g.bind, &[]);
             draw_faces(&mut pass, 0..g.free + g.grass_free, i..i + 1);
         }
         pass.set_pipeline(&self.pipelines.shadow.cables);
-        let cables = casting.iter().copied().chain(drawn.casting());
+        let cables = casting.iter().copied().chain(moving.iter().copied());
         for (i, g) in cables.filter(|(_, g)| g.cables > 0) {
             pass.set_bind_group(1, &g.bind, &[]);
             pass.draw(0..g.cables, i..i + 1);

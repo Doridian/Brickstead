@@ -10,8 +10,8 @@ use superbrick_common::auth::Player;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 use superbrick_common::layer::{Layer, Slab};
 use superbrick_common::protocol::{
-    self, ClientEnd, ClientMsg, EditOp, Holding, PlayerId, PlayerState, Posture, ServerEnd,
-    ServerMsg, WireBrick,
+    self, ClientEnd, ClientMsg, EditOp, HandLight, Holding, PlayerId, PlayerState, Posture,
+    ServerEnd, ServerMsg, WireBrick,
 };
 use superbrick_worldgen::GEN_VERSION;
 
@@ -48,6 +48,7 @@ pub(crate) struct Client {
     pub pitch: f32,
     /// The tool in their hand.
     pub holding: Holding,
+    pub light: HandLight,
     /// Standing, crouched or lying down.
     pub posture: Posture,
     /// The players list last sent.
@@ -176,6 +177,7 @@ impl Server {
             yaw: 0.0,
             pitch: 0.0,
             holding: Holding::Nothing,
+            light: HandLight::None,
             posture: Posture::default(),
             players: Vec::new(),
             centre: None,
@@ -359,8 +361,9 @@ impl Server {
                     }
                 }
             }
-            ClientMsg::Hold(holding) => {
+            ClientMsg::Hold(holding, light) => {
                 let c = &mut self.clients[i];
+                c.light = light;
                 if c.pos.is_some_and(|eye| holding.sane(eye)) {
                     c.holding = holding;
                 }
@@ -610,6 +613,7 @@ impl Server {
                     yaw: c.yaw,
                     pitch: c.pitch,
                     holding: c.holding,
+                    light: c.light,
                     posture: c.posture,
                     seated: seated.contains(&c.id),
                 })

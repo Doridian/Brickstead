@@ -192,27 +192,14 @@ impl Terrain {
     /// Relight the sections that light from or around the box `lo..hi`
     /// reaches: further than its bricks touch.
     pub(super) fn relight_near(&mut self, lo: I64Vec3, hi: I64Vec3) {
-        let reach = light::REACH as i64;
-        let s = I64Vec3::splat(SECTION_SIZE as i64);
-        let lo = (lo - reach).div_euclid(s);
-        let hi = (hi + reach).div_euclid(s);
-        for z in lo.z..=hi.z {
-            for y in lo.y..=hi.y {
-                for x in lo.x..=hi.x {
-                    self.relight(SectionPos(IVec3::new(x as i32, y as i32, z as i32)));
-                }
-            }
+        for p in super::again::lit_from(lo, hi) {
+            self.relight(p);
         }
     }
 
     /// Mesh (and so light) `p` again if it has been.
     pub(super) fn relight(&mut self, p: SectionPos) {
-        if self.meshing.contains(&p) {
-            self.remesh.insert(p);
-        } else if self.meshed.remove(&p) {
-            self.unmeshed.insert(p);
-            self.dirty = true;
-        }
+        self.again(p, None);
     }
 
     pub(super) fn edit(
@@ -369,6 +356,7 @@ impl Terrain {
             for y in lo.y..=hi.y {
                 for x in lo.x..=hi.x {
                     let p = SectionPos(IVec3::new(x as i32, y as i32, z as i32));
+                    self.wholly(p);
                     if self.meshing.contains(&p) {
                         self.remesh.insert(p);
                     } else if self.meshed.remove(&p) || self.known.contains(&p) {

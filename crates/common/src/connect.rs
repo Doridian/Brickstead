@@ -1,6 +1,7 @@
 //! The connection graph (§6): which bricks hold which. Two bricks are
 //! connected where a stud of one meets an anti-stud of the other at the
-//! same point, facing opposite ways. The graph isn't stored: edges are
+//! same point, facing opposite ways, or where one is clipped to the other's
+//! side. The graph isn't stored: edges are
 //! found from the spatial grid when needed.
 //!
 //! Natural (worldgen) bricks are anchors. Every other brick must reach one
@@ -13,6 +14,7 @@ use glam::I64Vec3;
 use crate::lattice::WorldBox;
 use crate::orientation::Dir;
 use crate::quick::{Map, Set};
+use crate::section::Section;
 
 use crate::shape::{ConnectorKind, ShapeRegistry};
 use crate::world::{Brick, BrickKey, World};
@@ -55,6 +57,25 @@ pub fn connectors(reg: &ShapeRegistry, brick: &Brick) -> Vec<WorldConnector> {
         .collect()
 }
 
+/// Whether `brick`, which has clips, holds on to `wall` with one: there's
+/// something solid right before it. Plants and other such pieces are no hold.
+fn clipped(reg: &ShapeRegistry, brick: &Brick, wall: &Brick) -> bool {
+    let Some(shape) = reg.get(wall.kind.shape) else {
+        return false;
+    };
+    if shape.is_soft() || shape.clips() {
+        return false;
+    }
+    connectors(reg, brick).iter().any(|c| {
+        // The unit cube past it.
+        let at = c.pos + c.dir.vec().as_i64vec3().min(I64Vec3::ZERO) - wall.pos;
+        let at = at.as_ivec3();
+        shape
+            .placed_solid(wall.orient)
+            .any(|b| at.cmpge(b.min).all() && at.cmplt(b.max).all())
+    })
+}
+
 /// The bricks in `world` that `brick` is connected to, by the first of its
 /// connectors each is on. `brick` itself needn't be in the world (as when
 /// checking a placement).
@@ -64,17 +85,27 @@ pub fn connected(reg: &ShapeRegistry, world: &World, brick: &Brick) -> Vec<Brick
         let (lo, hi) = ends.unwrap_or((c.pos, c.pos));
         Some((lo.min(c.pos), hi.max(c.pos)))
     });
-    let Some((lo, hi)) = ends else {
+    let (Some((lo, hi)), Some(own)) = (ends, reg.get(brick.kind.shape)) else {
         return Vec::new();
     };
+    let clips = own.clips();
     // (Asked for once, round all of them. A query for each made a support
     // search through 4000 bricks take 57 ms and not 8, which is ticks.)
     let round = WorldBox {
         min: lo - I64Vec3::ONE,
         max: hi + I64Vec3::ONE,
     };
+    // What's clipped to it is outside its sides. (Only looked for in sections
+    // with any such: so wide a look finds all that's beside it, and takes
+    // nearly twice as long.)
+    let sides = own.placed_bounds(brick.orient).to_world(brick.pos);
+    let wide = WorldBox {
+        min: round.min.min(sides.min - I64Vec3::ONE),
+        max: round.max.max(sides.max + I64Vec3::ONE),
+    };
+    let part = |s: &Section| if s.has_clips() { wide } else { round };
     let mut out: Vec<(usize, Brick)> = Vec::new();
-    world.query(reg, round, |_, other| {
+    world.query_by(reg, wide, part, |_, other| {
         if other == *brick {
             return;
         }
@@ -83,6 +114,12 @@ pub fn connected(reg: &ShapeRegistry, world: &World, brick: &Brick) -> Vec<Brick
         let Some(shape) = reg.get(other.kind.shape) else {
             return;
         };
+        if clips || shape.clips() {
+            if clips && clipped(reg, brick, &other) || !clips && clipped(reg, &other, brick) {
+                out.push((usize::MAX, other));
+            }
+            return;
+        }
         let reach = shape.placed_bounds(other.orient).to_world(other.pos);
         let near = |c: &WorldConnector| {
             c.pos.cmpge(reach.min - I64Vec3::ONE).all()
@@ -131,6 +168,19 @@ pub fn joints(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<(usize, usize, u32)>
             }
             all.push((i, c, before));
         }
+    }
+    // (Few have clips, so each looks at everything.)
+    for (i, b) in bricks.iter().enumerate() {
+        if !reg.get(b.kind.shape).is_some_and(|s| s.clips()) {
+            continue;
+        }
+        let near = |o: &Brick| {
+            let far = (o.pos - b.pos).abs();
+            far.max_element() <= 2 * crate::lattice::MAX_BRICK_EXTENT as i64
+        };
+        let walls = bricks.iter().enumerate();
+        let walls = walls.filter(|(k, o)| *k != i && near(o) && clipped(reg, b, o));
+        held.extend(walls.map(|(k, _)| (k.min(i), k.max(i), 1)));
     }
     held.sort_unstable();
     held.dedup_by(|b, a| {
@@ -418,5 +468,79 @@ mod tests {
         let r = world.find(&reg, left.key()).unwrap();
         world.remove(&reg, r);
         assert!(unsupported(&reg, &world, &neighbours).is_empty());
+    }
+
+    #[test]
+    fn a_torch_on_a_wall_holds_on_to_it_and_to_nothing_else() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let wall = brick(&reg, "brick_2x4", [0, 0, 0], false);
+        let over = brick(&reg, "brick_2x4", [0, 12, 0], false);
+        for b in [wall, over] {
+            world.place(&reg, b).unwrap();
+        }
+        // Its back's at its low z, and the wall ends at 40.
+        let torch = brick(&reg, "torch_on_wall", [0, 4, 40], false);
+        assert!(placeable(&reg, &world, &torch));
+        world.place(&reg, torch).unwrap();
+        assert_eq!(connected(&reg, &world, &torch), vec![wall]);
+        assert!(connected(&reg, &world, &wall).contains(&torch));
+        assert!(!connected(&reg, &world, &over).contains(&torch));
+        assert_eq!(joints(&reg, &[wall, torch]), vec![(0, 1, 1)]);
+        assert_eq!(joints(&reg, &[torch, wall]), vec![(0, 1, 1)]);
+        // A stud further off there's nothing to hold on to, nor on another
+        // torch, nor a flower.
+        assert!(!connects(
+            &reg,
+            &world,
+            &brick(&reg, "torch_on_wall", [0, 4, 50], false)
+        ));
+        let mut world = World::new();
+        world
+            .place(&reg, brick(&reg, "flower", [0, 0, 0], true))
+            .unwrap();
+        assert!(!connects(
+            &reg,
+            &world,
+            &brick(&reg, "torch_on_wall", [0, 0, 10], false)
+        ));
+        // One for the floor stands on a stud like anything else.
+        let floor = brick(&reg, "plate_2x2", [40, 0, 0], true);
+        world.place(&reg, floor).unwrap();
+        assert!(placeable(
+            &reg,
+            &world,
+            &brick(&reg, "torch", [40, 4, 0], false)
+        ));
+    }
+
+    /// What clips add to a look round (it has to look past its sides).
+    /// cargo test --release -p superbrick-common what_a_look_round_costs -- --ignored --nocapture
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_a_look_round_costs() {
+        let reg = ShapeRegistry::builtin();
+        let mut world = World::new();
+        let mut all = Vec::new();
+        for y in 0..20 {
+            for x in 0..16 {
+                for z in 0..8 {
+                    let shift = 10 * (y % 2);
+                    let b = brick(&reg, "brick_2x4", [20 * x + shift, 12 * y, 40 * z], false);
+                    world.place(&reg, b).unwrap();
+                    all.push(b);
+                }
+            }
+        }
+        let (mut each, mut n) = (f64::MAX, 0);
+        for _ in 0..200 {
+            let start = std::time::Instant::now();
+            n = all
+                .iter()
+                .map(|b| connected(&reg, &world, b).len())
+                .sum::<usize>();
+            each = each.min(start.elapsed().as_secs_f64() * 1e6 / all.len() as f64);
+        }
+        println!("{each:.2} us each, {n}");
     }
 }

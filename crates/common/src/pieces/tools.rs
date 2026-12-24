@@ -1,6 +1,7 @@
 //! What's held in the hand or worn.
 
 use super::*;
+use crate::shape::{TORCH, TORCH_ON_WALL};
 
 /// A spool of cable: not built, but held to string cables between
 /// connectors (§5.4).
@@ -139,4 +140,51 @@ pub(super) fn glider() -> BrickShape {
         parts.push((b, c::DARK_GREY));
     }
     tool("glider", (4 * S, B, 2 * S), parts)
+}
+
+/// A torch: a stick with a burning head, standing on a stud.
+pub(super) fn torch() -> BrickShape {
+    let parts = vec![
+        (bx(4, P, 4, 6, 17, 6), c::PLANKS_DARK),
+        (bx(2, 0, 2, 8, P, 8), c::DARK_GREY),
+        (bx(3, 15, 3, 7, 17, 7), c::DARK_GREY),
+        (bx(3, 17, 3, 7, 22, 7), c::FLAME),
+        (bx(4, 22, 4, 6, 24, 6), c::FLAME),
+    ];
+    let mut s = tool(TORCH, (S, 2 * B, S), parts);
+    s.connectors = connectors(1, 1, None, true);
+    s
+}
+
+/// The same leaning out from a wall behind it (z = 0), which it's clipped to.
+pub(super) fn torch_on_wall() -> BrickShape {
+    let parts = vec![
+        (bx(4, 2, 1, 6, 8, 3), c::PLANKS_DARK),
+        (bx(4, 7, 2, 6, 13, 4), c::PLANKS_DARK),
+        (bx(4, 12, 3, 6, 17, 5), c::PLANKS_DARK),
+        (bx(3, 3, 0, 7, 6, 4), c::DARK_GREY),
+        (bx(3, 15, 2, 7, 17, 6), c::DARK_GREY),
+        (bx(3, 17, 2, 7, 22, 6), c::FLAME),
+        (bx(4, 22, 3, 6, 24, 5), c::FLAME),
+    ];
+    let mut s = tool(TORCH_ON_WALL, (S, 2 * B, S), parts);
+    s.connectors = vec![Connector {
+        pos: IVec3::new(S / 2, 4, 0),
+        dir: Dir::NegZ,
+        kind: ConnectorKind::Clip,
+    }];
+    s
+}
+
+/// A flashlight lying on its side, its lens towards -z.
+pub(super) fn flashlight() -> BrickShape {
+    let parts = vec![
+        (bx(7, 2, 7, 13, 8, 20), c::DARK_GREY),
+        (bx(8, 1, 8, 12, 9, 19), c::DARK_GREY),
+        (bx(6, 1, 2, 14, 9, 7), c::BLACK),
+        (bx(5, 2, 2, 15, 8, 7), c::BLACK),
+        (bx(6, 2, 1, 14, 8, 2), c::LAMP),
+        (bx(9, 9, 10, 11, 10, 13), c::RED),
+    ];
+    tool("flashlight", (2 * S, B, 2 * S), parts)
 }

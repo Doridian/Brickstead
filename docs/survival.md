@@ -27,7 +27,8 @@ The server keeps it; a client only shows it.
 - **Material by colour.** Mining a brick gives its colour, as much as the brick is big (counted in 1 × 1 plates). Building an ordinary piece (bricks, plates, tiles, slopes, round ones) in a colour takes as much of that colour. So a hill of 4 × 8s can be built with as anything, without cutting pieces one by one, and a colour is worth finding: that's the ground for extracting, mixing and dyeing later.
 - **Parts by number.** Machinery (electrical, wheels, seats…) is made by hand from materials, by a short recipe each, and comes back whole when taken down. Treasure is found, and is what the better parts take.
 - **Room.** The bag holds so much in all, by size. A full one mines but doesn't gather: what doesn't fit is lost.
-- **What's held** (glider, hook, climbing tools, compass, cable spools) is a part that's made once, on taking it in hand (`ClientMsg::Make`), and kept.
+- **What's held** (glider, hook, climbing tools, compass, flashlight, cable spools) is a part that's made once, on taking it in hand (`ClientMsg::Make`), and kept.
+- **Light.** A torch is a part of one wood, and burns in the hand as long as there's one, though not under water; it's put on floors and walls, and comes back whole. A flashlight is made once (metal, copper and glass, its battery among that) and never runs down. Where a recipe wants wood, any will do.
 - **The hotbar** shows how many of each there's enough for. A colour that's new in the bag goes to the first slot that has nothing to build with.
 - **Tools** for mining aren't in the bag: everyone always has the basic set, it doesn't wear, and it can't be lost, dropped or given away. That's for now: better tools can come as parts.
 

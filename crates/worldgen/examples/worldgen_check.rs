@@ -120,6 +120,7 @@ fn places(seed: u64, wg: &WorldGen) -> Vec<Place> {
         towns::Kind::Resort,
         towns::Kind::Village,
         towns::Kind::Castle,
+        towns::Kind::Airstrip,
         towns::Kind::Harbour,
     ] {
         for at in out(40, 2, |i, j| {

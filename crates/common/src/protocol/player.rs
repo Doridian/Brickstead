@@ -66,6 +66,17 @@ pub enum Holding {
     Tool(Tool),
 }
 
+/// What lights the way for a player, in their left hand: the right one's
+/// free to build and to mine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
+pub enum HandLight {
+    #[default]
+    None,
+    Torch,
+    /// Shines the way they look.
+    Flashlight,
+}
+
 impl Holding {
     /// Where someone climbs with it, if they do.
     pub fn climbs(&self) -> Option<DVec3> {

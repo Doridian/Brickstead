@@ -10,8 +10,8 @@ use glam::DVec3;
 use superbrick_common::auth::{CertHash, Key};
 use superbrick_common::lattice::SectionPos;
 use superbrick_common::protocol::{
-    ClientEnd, ClientMsg, Crash, Disconnected, EditOp, Holding, Kept, PlayerState, Posture, Ride,
-    ServerMsg,
+    ClientEnd, ClientMsg, Crash, Disconnected, EditOp, HandLight, Holding, Kept, PlayerState,
+    Posture, Ride, ServerMsg,
 };
 use superbrick_common::rules::Rules;
 use superbrick_common::shape::{BrickKind, ShapeRegistry};
@@ -84,7 +84,7 @@ pub struct Session {
     /// The facing last reported, and when.
     looked: Option<(f32, f32, Instant)>,
     /// The tool last said to be in hand, and when.
-    held: Option<(Holding, Instant)>,
+    held: Option<(Holding, HandLight, Instant)>,
     /// How we said we hold ourselves.
     posed: Posture,
     /// Other players: where the server says they are, and where they are
@@ -105,6 +105,9 @@ pub struct Session {
     asked: Vec<Asked>,
     refused: Vec<EditOp>,
     idle_since: Option<Instant>,
+    /// The round of meshing since which all that changed must have been shown
+    /// for that (`Terrain::is_shown`).
+    shown_from: u32,
     /// When the session started, until the terrain first finishes loading.
     started: Option<Instant>,
     /// Spawn point (and facing, for a returning player) from the server,
@@ -216,6 +219,7 @@ impl Session {
             asked: Vec::new(),
             refused: Vec::new(),
             idle_since: None,
+            shown_from: 0,
             started: Some(Instant::now()),
             spawn: None,
             kept: None,
@@ -350,10 +354,10 @@ impl Session {
         &mut self,
         cam: DVec3,
         facing: (f32, f32),
-        (holding, posture): (Holding, Posture),
+        (holding, light, posture): (Holding, HandLight, Posture),
         emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
-        let result = self.go_on(cam, facing, (holding, posture), emit);
+        let result = self.go_on(cam, facing, (holding, light, posture), emit);
         if result.is_err() {
             // It may have said why just before.
             while let Ok(Some(msg)) = self.end().try_recv() {
@@ -374,7 +378,7 @@ impl Session {
         &mut self,
         cam: DVec3,
         (yaw, pitch): (f32, f32),
-        (holding, posture): (Holding, Posture),
+        (holding, light, posture): (Holding, HandLight, Posture),
         mut emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
         if self.end.is_none() {
@@ -386,7 +390,7 @@ impl Session {
             .map_or(0.0, |t| (now - t).as_secs_f64().min(0.25));
         self.last_update = Some(now);
 
-        self.tell(cam, (yaw, pitch), (holding, posture), now)?;
+        self.tell(cam, (yaw, pitch), (holding, light, posture), now)?;
         let ease = 1.0 - (-dt * PLAYER_EASE).exp();
         for (id, (target, shown)) in &mut self.players {
             if !self.seats.contains_key(id) {
@@ -408,7 +412,7 @@ impl Session {
                     .expect("connected until dropped")
                     .send(msg)?;
             }
-            if t.is_idle() {
+            if t.is_shown(self.shown_from) {
                 if self.idle_since.is_none()
                     && let Some(started) = self.started.take()
                 {
@@ -428,7 +432,7 @@ impl Session {
         &mut self,
         cam: DVec3,
         (yaw, pitch): (f32, f32),
-        (holding, posture): (Holding, Posture),
+        (holding, light, posture): (Holding, HandLight, Posture),
         now: Instant,
     ) -> Result<(), Disconnected> {
         // Report a new section at once (it decides what's streamed), other
@@ -469,16 +473,17 @@ impl Session {
         }
 
         let held = match self.held {
-            None => holding != Holding::Nothing,
-            Some((h, t)) => {
+            None => (holding, light) != Default::default(),
+            Some((_, l, _)) if l != light => true,
+            Some((h, _, t)) => {
                 h != holding
                     && (std::mem::discriminant(&h) != std::mem::discriminant(&holding)
                         || now - t >= REPORT_INTERVAL)
             }
         };
         if held {
-            self.end().send(ClientMsg::Hold(holding))?;
-            self.held = Some((holding, now));
+            self.end().send(ClientMsg::Hold(holding, light))?;
+            self.held = Some((holding, light, now));
         }
         Ok(())
     }
@@ -809,6 +814,7 @@ impl Session {
     /// Wait for terrain to settle again before `is_loaded` (after an edit).
     pub fn settle_again(&mut self) {
         self.idle_since = None;
+        self.shown_from = self.terrain.as_ref().map_or(0, |t| t.round());
     }
 
     /// Other players' ids, and where they're drawn.
@@ -820,6 +826,7 @@ impl Session {
                 pitch: pitch as f64,
                 seated: p.seated,
                 holding: p.holding,
+                light: p.light,
                 posture: p.posture,
             };
             (id, at)

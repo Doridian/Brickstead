@@ -102,13 +102,13 @@ fn every_kind_of_town_stands() {
                 {
                     found.push((t.kind, tx, tz));
                 }
-                if found.len() == 6 {
+                if found.len() == 7 {
                     break 'search;
                 }
             }
         }
     }
-    assert_eq!(found.len(), 6, "only {found:?}");
+    assert_eq!(found.len(), 7, "only {found:?}");
     let spawn_town = towns::town(SEED, 0, 0);
     let spawn_town = spawn_town.as_ref().as_ref().expect("a town by spawn");
     assert_eq!(spawn_town.kind, towns::Kind::Village);
@@ -533,4 +533,51 @@ fn bridge_ropes_are_tied_to_studs() {
         });
         assert!(clear, "{c:?} is in something's way");
     }
+}
+/// Nothing stands on an airstrip's runway, nor beside it where a jet's
+/// wings pass (they're 40 studs across), and the land's as level.
+#[test]
+fn runways_are_clear_from_end_to_end() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let mut strips = 0;
+    for (tx, tz) in (-12..12).flat_map(|z| (-12..12).map(move |x| (x, z))) {
+        let t = towns::town(SEED, tx, tz);
+        let Some(t) = t.as_ref().as_ref() else {
+            continue;
+        };
+        if t.kind != towns::Kind::Airstrip {
+            continue;
+        }
+        strips += 1;
+        let square = ((t.x0, t.x0 + t.size), (t.z0, t.z0 + t.size));
+        let mut dark = (I64Vec3::MAX, I64Vec3::MIN);
+        let mut tall = Vec::new();
+        towns::boxes_in(&wg, square.0, square.1, |lo, hi, c| {
+            if c == colour::DARK_GREY && hi.y <= t.ground + PLATE {
+                dark = (dark.0.min(lo), dark.1.max(hi));
+            }
+            if hi.y > t.ground + PLATE {
+                tall.push((lo, hi));
+            }
+        });
+        let (lo, hi) = dark;
+        let along_x = hi.x - lo.x > hi.z - lo.z;
+        assert_eq!((hi - lo).max_element(), t.size, "from end to end");
+        let side = if along_x { I64Vec3::Z } else { I64Vec3::X } * 40;
+        let (lo, hi) = (lo - side, hi + side);
+        for (a, b) in tall {
+            let on = a.x < hi.x && b.x > lo.x && a.z < hi.z && b.z > lo.z;
+            assert!(!on, "something at {a} to {b} by the runway {lo} to {hi}");
+        }
+        for (x, z) in [
+            (lo.x, lo.z),
+            (hi.x - 1, lo.z),
+            (lo.x, hi.z - 1),
+            (hi.x - 1, hi.z - 1),
+        ] {
+            assert_eq!(wg.surface_height(x, z), t.ground, "at {x}, {z}");
+        }
+    }
+    assert!(strips > 2, "only {strips} strips");
 }

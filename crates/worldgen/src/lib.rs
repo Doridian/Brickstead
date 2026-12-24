@@ -215,12 +215,15 @@ impl WorldGen {
                 colour: s.colour,
             };
         }
-        // Paved towns; villages and castles keep the land's own colour.
+        // Paved towns; the others keep the land's own colour.
         let paved = towns::at(self.seed, x, z, false).is_some_and(|t| {
             t.as_ref().as_ref().is_some_and(|t| {
                 !matches!(
                     t.kind,
-                    towns::Kind::Village | towns::Kind::Castle | towns::Kind::Harbour
+                    towns::Kind::Village
+                        | towns::Kind::Castle
+                        | towns::Kind::Harbour
+                        | towns::Kind::Airstrip
                 )
             })
         });

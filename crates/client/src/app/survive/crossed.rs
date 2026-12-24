@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use glam::I64Vec3;
-use superbrick_common::colour::{BLACK, COPPER, GLASS, GOLD, LEAF, METAL, PLANKS, RED, ROCK};
+use superbrick_common::colour::{BARK, BLACK, COPPER, GLASS, GOLD, LEAF, METAL, PLANKS, RED, ROCK};
 use superbrick_common::lattice::WorldBox;
 use superbrick_common::orientation::Orientation;
 use superbrick_common::protocol::{ClientEnd, ClientMsg, ServerEnd, ServerMsg, in_process};
@@ -21,8 +21,10 @@ use super::*;
 use crate::camera::Camera;
 use crate::session::Session;
 
-const COLOURS_HAD: [Colour; 9] = [RED, ROCK, PLANKS, METAL, COPPER, GOLD, GLASS, LEAF, BLACK];
-const PIECES: [&str; 11] = [
+const COLOURS_HAD: [Colour; 10] = [
+    RED, ROCK, PLANKS, BARK, METAL, COPPER, GOLD, GLASS, LEAF, BLACK,
+];
+const PIECES: [&str; 13] = [
     "brick_1x1",
     "brick_2x4",
     "plate_1x2",
@@ -34,6 +36,8 @@ const PIECES: [&str; 11] = [
     "gate_and",
     "bed_2x6",
     "seat_2x2",
+    "torch",
+    "torch_on_wall",
 ];
 /// (With no boats near where one starts, which come and go.)
 const WORLD: u64 = 1;
@@ -44,24 +48,32 @@ const TICK: f32 = 1.0 / superbrick_server::TICK_HZ as f32;
 /// How much there is of each colour, a part counting as what it's made of.
 type Worth = BTreeMap<u16, i64>;
 
+/// What colour `c` counts as: recipes take one wood for another.
+fn counted(c: Colour) -> u16 {
+    match Material::of(c) {
+        Material::Wood => PLANKS.0,
+        _ => c.0,
+    }
+}
+
 /// What `n` of a piece give when they're taken down.
 fn add_piece(to: &mut Worth, reg: &ShapeRegistry, kind: BrickKind, n: u32) {
     if let Cost::Recipe(all) = cost(reg.get(kind.shape).unwrap()) {
         for (c, amount) in all {
-            *to.entry(c.0).or_default() += (amount * n) as i64;
+            *to.entry(counted(c)).or_default() += (amount * n) as i64;
         }
         return;
     }
     let mut bag = Bag::default();
     bag.gather(reg, kind);
     for (c, amount) in bag.stuff {
-        *to.entry(c).or_default() += (amount * n) as i64;
+        *to.entry(counted(Colour(c))).or_default() += (amount * n) as i64;
     }
 }
 
 fn add_bag(to: &mut Worth, reg: &ShapeRegistry, bag: &Bag) {
     for (&c, &n) in &bag.stuff {
-        *to.entry(c).or_default() += n as i64;
+        *to.entry(counted(Colour(c))).or_default() += n as i64;
     }
     for (name, &n) in &bag.parts {
         let shape = reg.by_name(name).unwrap();
@@ -295,7 +307,9 @@ impl Player {
             }
             37 => {
                 let reg = self.app.session.terrain().unwrap().registry();
-                let tool = dice.of(&["glider", "compass", "ice_picks"]).unwrap();
+                let tool = dice
+                    .of(&["glider", "compass", "ice_picks", "flashlight"])
+                    .unwrap();
                 self.app.session.make(reg.by_name(tool).unwrap());
                 "make"
             }

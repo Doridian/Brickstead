@@ -7,7 +7,54 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use web_time::Instant;
 
 /// Kinds of jobs, as `Jobs` counts them.
-const KINDS: [&str; 4] = ["generate", "decode", "mesh", "lod"];
+const KINDS: [&str; 5] = ["generate", "decode", "mesh", "lod", "light"];
+
+/// Which of them is lighting a section, which is part of meshing it and
+/// counted by itself as well.
+pub const LIGHT: usize = 4;
+
+/// What frames ask of the GPU: draws of meshes, and meshes put on it.
+#[derive(Default)]
+pub struct Asked {
+    frames: AtomicU64,
+    draws: AtomicU64,
+    meshes: AtomicU64,
+    bytes: AtomicU64,
+}
+
+pub static ASKED: Asked = Asked {
+    frames: AtomicU64::new(0),
+    draws: AtomicU64::new(0),
+    meshes: AtomicU64::new(0),
+    bytes: AtomicU64::new(0),
+};
+
+impl Asked {
+    pub fn frame(&self) {
+        self.frames.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn drew(&self) {
+        self.draws.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A mesh of so many bytes, its light and all, went to the GPU.
+    pub fn uploaded(&self, bytes: usize) {
+        self.meshes.fetch_add(1, Ordering::Relaxed);
+        self.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    /// What a frame since last told asked for, about.
+    pub fn tell(&self) -> String {
+        let frames = self.frames.swap(0, Ordering::Relaxed).max(1) as f64;
+        let each = |n: &AtomicU64| n.swap(0, Ordering::Relaxed) as f64 / frames;
+        let (draws, meshes, bytes) = (each(&self.draws), each(&self.meshes), each(&self.bytes));
+        format!(
+            "{draws:.0} draws, {meshes:.2} meshes of {:.1} KB in all put on the GPU",
+            bytes / 1024.0
+        )
+    }
+}
 
 /// How many jobs of each kind the workers did, and in how many
 /// nanoseconds.

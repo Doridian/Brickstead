@@ -223,6 +223,7 @@ impl App {
             "COPY" => self.copy(false),
             "CUT" => self.copy(true),
             "PASTE" => self.paste(),
+            "L" => self.flick(),
             "C" => drop(self.builder.key(KeyCode::KeyC)),
             "X" => drop(self.builder.key(KeyCode::KeyX)),
             "TAB" => drop(self.builder.key(KeyCode::Tab)),

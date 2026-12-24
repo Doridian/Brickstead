@@ -12,11 +12,13 @@
 //! generated), and every section whose faces they can change is meshed
 //! again. If a version doesn't match, the client asks for the column anew.
 
+mod again;
 mod constructs;
 mod edits;
 mod far;
 mod holds;
 mod look;
+mod turns;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -41,13 +43,16 @@ use superbrick_worldgen::GEN_VERSION;
 
 use crate::jobs::{self, Context, Done, Job, Jobs};
 use crate::light::{self, Roof, Roofs};
+use crate::lit_air::Levels;
 use crate::lod::{self, LodKey, LodMesh};
 use crate::mesh::SectionMesh;
 use crate::power::Power;
 
+use again::{Blinking, Why};
 use constructs::Loose;
 use edits::{Change, Prediction};
 use holds::{HOLD_MAX, Hold};
+use turns::Turns;
 
 pub use holds::SETTLE_GLIDE;
 
@@ -57,6 +62,10 @@ pub enum TerrainEvent {
     /// upload or removal of it.
     Turners(SectionPos, Vec<crate::mesh::Turner>),
     Remove(SectionPos),
+    /// A section only looks different: its mesh, to be lit as it is.
+    Recolour(SectionPos, SectionMesh),
+    /// Or it's only lit differently.
+    Relight(SectionPos, Arc<crate::lit::Lights>),
     UploadLod(LodKey, LodMesh),
     RemoveLod(LodKey),
     /// A loose construct: the point it turns around and what it fills, its
@@ -97,6 +106,8 @@ impl TerrainEvent {
         match self {
             TerrainEvent::Upload(pos, _)
             | TerrainEvent::Turners(pos, _)
+            | TerrainEvent::Recolour(pos, _)
+            | TerrainEvent::Relight(pos, _)
             | TerrainEvent::Remove(pos) => Some(*pos),
             _ => None,
         }
@@ -108,9 +119,9 @@ pub struct Terrain {
     /// it's not known.
     pub surface: Option<crate::physics::Surface>,
     jobs: Jobs,
-    world: World,
+    pub(crate) world: World,
     /// Top section of each column the server has announced.
-    columns: Map<Slab, i32>,
+    pub(crate) columns: Map<Slab, i32>,
     /// Columns the server has let go of, to be forgotten.
     going: Set<Slab>,
     /// Sections received but not yet handed to a job.
@@ -118,20 +129,29 @@ pub struct Terrain {
     /// Generate or decode jobs in flight.
     loading: Set<SectionPos>,
     /// Sections whose bricks are in `world` (or which are empty).
-    known: Set<SectionPos>,
+    pub(crate) known: Set<SectionPos>,
     /// The cell columns each known section roofs over, for lighting the
     /// sections below.
-    roofs: Map<SectionPos, Roof>,
+    pub(crate) roofs: Map<SectionPos, Roof>,
+    /// How light it is in the sections meshed (`lit_air.rs`).
+    pub(crate) levels: Map<SectionPos, Arc<Levels>>,
     meshing: Set<SectionPos>,
     meshed: Set<SectionPos>,
     /// Known sections not meshed yet, and whether one may have become
     /// ready since the last check.
     unmeshed: Set<SectionPos>,
     dirty: bool,
+    turns: Turns,
     /// Whether all there was to load has been, once.
     loaded: bool,
     /// Sections edited while a mesh job for them was running.
     remesh: Set<SectionPos>,
+    /// Those of `unmeshed` and `remesh` of which only some is to be drawn
+    /// again, and why.
+    partly: Map<SectionPos, Why>,
+    blinking: Blinking,
+    /// Where the meshes of the sections shown are, of those that have any.
+    extents: Map<SectionPos, Arc<crate::lit::Extents>>,
     /// Edits for sections still loading, in order.
     pending_edits: Map<SectionPos, Vec<(u64, Change)>>,
     /// Our own edits, applied ahead of the server's answer, oldest first.
@@ -203,6 +223,9 @@ impl Terrain {
             spins: Map::default(),
             ctx,
             remesh: Set::default(),
+            partly: Map::default(),
+            blinking: Blinking::default(),
+            extents: Map::default(),
             pending_edits: Map::default(),
             predictions: Vec::new(),
             unwound: Vec::new(),
@@ -227,18 +250,21 @@ impl Terrain {
             loading: Set::default(),
             known: Set::default(),
             roofs: Map::default(),
+            levels: Map::default(),
             meshing: Set::default(),
             meshed: Set::default(),
             unmeshed: Set::default(),
             holds: Vec::new(),
             hold_max: Duration::from_secs_f64(HOLD_MAX),
             dirty: false,
+            turns: Turns::default(),
             loaded: false,
         }
     }
 
     /// Nothing received is waiting for work. (More may still be on its way
     /// from the server.)
+    #[cfg(test)]
     pub fn is_idle(&self) -> bool {
         !self.columns.is_empty()
             && self.incoming.is_empty()
@@ -247,6 +273,11 @@ impl Terrain {
             && !self.dirty
             && self.lod_queue.is_empty()
             && self.lod_meshing.is_empty()
+    }
+
+    /// Whether all there was to load has been, once.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
     }
 
     pub fn handle(&mut self, msg: ServerMsg, emit: &mut impl FnMut(TerrainEvent)) {
@@ -287,7 +318,7 @@ impl Terrain {
                 let toggled = self.power.lit(reset, (lamps_on, lamps_off), pipes);
                 // Lamps that went on or off light differently, and look it.
                 for lamp in toggled.lamps {
-                    self.relight_near(lamp, lamp + 1);
+                    self.lamp_changed(lamp);
                 }
                 // Light pipes only look different: their sections are
                 // meshed again.
@@ -302,8 +333,12 @@ impl Terrain {
                     .chain(&looked)
                     .map(|&p| SectionPos::containing(p))
                     .collect();
+                let looks = Why {
+                    looks: true,
+                    lamps: false,
+                };
                 for s in pipes {
-                    self.relight(s);
+                    self.again(s, Some(looks));
                 }
             }
             ServerMsg::Edit {
@@ -446,6 +481,10 @@ impl Terrain {
         self.meshing.retain(|p| !here(p));
         self.unmeshed.retain(|p| !here(p));
         self.remesh.retain(|p| !here(p));
+        self.partly.retain(|p, _| !here(p));
+        self.extents.retain(|p, _| !here(p));
+        self.blinking.forget(|p| here(&p));
+        self.turns.forget(here);
         self.pending_edits.retain(|p, _| !here(p));
         // (What's held back of it would be left standing there.)
         for h in &mut self.holds {
@@ -453,6 +492,7 @@ impl Terrain {
             h.stash.retain(|e| !e.section().is_some_and(|p| here(&p)));
         }
         self.roofs.retain(|p, _| !here(p));
+        self.levels.retain(|p, _| !here(p));
         self.power.forget(|p| here(&p));
         let mut waste = Vec::new();
         let world = &mut self.world;
@@ -532,6 +572,7 @@ impl Terrain {
                     }
                     self.unmeshed.insert(pos);
                     self.dirty = true;
+                    self.turns.arrived();
                     self.arrived(pos, roof);
                     for (from_version, op) in self.pending_edits.remove(&pos).unwrap_or_default() {
                         self.apply(pos, from_version, op, &mut emit);
@@ -545,20 +586,33 @@ impl Terrain {
                         self.lod_came.push(key);
                     }
                 }
-                Done::Meshed(pos, mesh, turners) => self.show(pos, mesh, turners, &mut emit),
+                Done::Meshed(pos, mesh, turners, extents, levels) => {
+                    if self.meshing.contains(&pos) {
+                        match levels {
+                            Some(l) => self.levels.insert(pos, l),
+                            None => self.levels.remove(&pos),
+                        };
+                        match mesh.is_empty() {
+                            false => self.extents.insert(pos, extents),
+                            true => self.extents.remove(&pos),
+                        };
+                    }
+                    self.show(pos, mesh, turners, &mut emit);
+                }
+                Done::Again(pos, mesh, light) => self.shown_again(pos, mesh, light, &mut emit),
             }
         }
 
         self.release(&mut emit);
 
-        let cap = self.jobs.capacity();
         // (No use looking for what's ready while there's no room for it.)
-        if self.dirty && self.jobs.in_flight() < cap {
+        let room = self.room_to_mesh();
+        if self.dirty && room > 0 {
             self.dirty = false;
-            self.queue_meshes(cam, cap - self.jobs.in_flight(), &mut emit);
+            self.queue_meshes(cam, room, &mut emit);
         }
 
-        while self.jobs.in_flight() < cap {
+        while self.jobs.in_flight() < self.jobs.capacity() {
             let Some((pos, data)) = self.incoming.pop_front() else {
                 break;
             };
@@ -583,11 +637,11 @@ impl Terrain {
             self.update_whole();
         }
         self.update_lod(cam, &mut emit);
-        self.loaded |= self.is_idle();
+        self.loaded |= self.is_shown(0);
     }
 
-    /// Hand the `room` sections nearest the camera that are ready to be meshed
-    /// to jobs, and show those with nothing in them.
+    /// Hand `room` of the sections that are ready to be meshed to jobs, those
+    /// whose turn it is (`turns.rs`), and show those with nothing in them.
     fn queue_meshes(&mut self, cam: DVec3, room: usize, emit: &mut impl FnMut(TerrainEvent)) {
         let cam_section = SectionPos::containing(cam.floor().as_i64vec3()).0;
         // Nothing in it to draw: what reaches in from its neighbours is drawn
@@ -596,31 +650,37 @@ impl Terrain {
         let (empty, mut ready): (Vec<_>, Vec<_>) = (self.unmeshed.iter().copied())
             .filter(|&p| self.ready(p))
             .partition(|&p| bare(self, p));
+        self.turns.next_round();
         // Those a change is held back for first, then the nearest.
         let turn = |p: &SectionPos| {
             let held = self.holds.iter().any(|h| h.waiting.contains(p));
-            (!held, (p.0 - cam_section).as_i64vec3().length_squared())
+            let far = (p.0 - cam_section).as_i64vec3().length_squared();
+            (!held, self.turns.rank(*p), far)
         };
+        let mut left = Vec::new();
         if ready.len() > room {
             ready.select_nth_unstable_by_key(room, turn);
-            ready.truncate(room);
+            left = ready.split_off(room);
             // The rest are looked at again next frame.
             self.dirty = true;
         }
         ready.sort_by_key(turn);
+        self.turns.left_waiting(&left);
         for pos in empty {
             self.unmeshed.remove(&pos);
+            self.levels.remove(&pos);
+            self.wholly(pos);
+            self.extents.remove(&pos);
             self.meshing.insert(pos);
             self.look_whole = true;
             self.show(pos, Default::default(), Vec::new(), emit);
         }
         for pos in ready {
-            let mut snapshot = World::new();
-            for n in neighbourhood(pos) {
-                if let Some(s) = self.world.section_arc(n) {
-                    snapshot.insert_section(n, self.power.as_drawn(n, s, &self.ctx.reg));
-                }
+            if let Some(why) = self.partly.remove(&pos) {
+                self.draw_again(pos, why, emit);
+                continue;
             }
+            let snapshot = self.snapshot(pos);
             self.unmeshed.remove(&pos);
             self.meshing.insert(pos);
             let roofs = Box::new(self.roofs_over(pos));
@@ -637,12 +697,7 @@ impl Terrain {
         emit: &mut impl FnMut(TerrainEvent),
     ) {
         if self.meshing.remove(&pos) {
-            if self.remesh.remove(&pos) {
-                self.unmeshed.insert(pos);
-                self.dirty = true;
-            } else {
-                self.meshed.insert(pos);
-            }
+            self.done_with(pos);
             // Even an outdated mesh beats the one shown.
             let events = [
                 if mesh.is_empty() {
@@ -652,18 +707,7 @@ impl Terrain {
                 },
                 TerrainEvent::Turners(pos, turners),
             ];
-            // Held back with a change to bricks it shows.
-            let again = self.remesh.contains(&pos) || self.unmeshed.contains(&pos);
-            self.join_holds(pos);
-            match self.holds.iter_mut().find(|h| h.waiting.contains(&pos)) {
-                Some(h) => {
-                    if !again {
-                        h.waiting.remove(&pos);
-                    }
-                    h.stash.extend(events);
-                }
-                None => events.into_iter().for_each(emit),
-            }
+            self.emit_or_hold(pos, events.into(), emit);
         }
     }
 

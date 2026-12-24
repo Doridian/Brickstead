@@ -19,6 +19,7 @@ macro_rules! surface {
                 "parts/noise",
                 "parts/air",
                 "parts/light",
+                "parts/hand_lights",
                 "parts/sea",
                 "parts/water",
                 "parts/skins",

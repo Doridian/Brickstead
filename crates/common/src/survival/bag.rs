@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use super::material::bulk;
+use super::material::{Material, bulk};
 use crate::colour::{self, *};
-use crate::shape::{BrickKind, BrickShape, Colour, ShapeRegistry};
+use crate::shape::{BrickKind, BrickShape, Colour, ShapeRegistry, TORCH, TORCH_ON_WALL};
 
 /// All a bag holds, in 1 × 1 plates: 2000 2 × 4 bricks.
 pub const ROOM: u32 = 48_000;
@@ -85,6 +85,9 @@ fn recipe(name: &str) -> Vec<(Colour, u32)> {
         (&["wheel", "small_wheels"], &[(METAL, 2), (BLACK, 8)]),
         (&["rope_spool", "belt"], &[(PLANKS, 2)]),
         (&["compass"], &[(METAL, 2), (GLASS, 1)]),
+        (&["torch"], &[(BARK, 1)]),
+        // (With the battery in it.)
+        (&["flashlight"], &[(METAL, 4), (COPPER, 4), (GLASS, 1)]),
         (&["glider"], &[(PLANKS, 8), (LEAF, 16)]),
         (
             &["ice_picks", "climbing_claws", "grappling_hook"],
@@ -106,10 +109,12 @@ pub fn cost(shape: &BrickShape) -> Cost {
     }
 }
 
-/// The name a part goes by in a bag: a switch is one, on or off.
+/// The name a part goes by in a bag: a switch is one, on or off, and a
+/// torch one, wherever it was.
 fn kept_as(name: &str) -> &str {
     match name {
         "switch_on" => "switch_off",
+        TORCH_ON_WALL => TORCH,
         _ => name,
     }
 }
@@ -129,6 +134,43 @@ fn mined(c: Colour, amount: u32) -> Vec<(Colour, u32)> {
 impl Bag {
     pub fn has(&self, c: Colour) -> u32 {
         self.stuff.get(&c.0).copied().unwrap_or(0)
+    }
+
+    /// How much there is of what a recipe wants as `c`: one wood is as good
+    /// as another.
+    fn has_like(&self, c: Colour) -> u32 {
+        if Material::of(c) != Material::Wood {
+            return self.has(c);
+        }
+        let wood = |&(k, _): &(&u16, &u32)| Material::of(Colour(*k)) == Material::Wood;
+        let all = self.stuff.iter().filter(wood).map(|(_, n)| *n);
+        all.fold(0, u32::saturating_add)
+    }
+
+    /// Take out `n` of `c`, which there is.
+    fn take(&mut self, c: Colour, n: u32) {
+        let left = self.has(c).saturating_sub(n);
+        if left == 0 {
+            self.stuff.remove(&c.0);
+        } else {
+            self.stuff.insert(c.0, left);
+        }
+    }
+
+    /// Take out `n` of what's as good as `c`, that itself first.
+    fn take_like(&mut self, c: Colour, mut n: u32) {
+        let others: Vec<u16> = self.stuff.keys().copied().collect();
+        let alike = |k: &Colour| Material::of(*k) == Material::of(c);
+        for k in [c]
+            .into_iter()
+            .chain(others.into_iter().map(Colour).filter(alike))
+        {
+            let some = n.min(self.has(k));
+            if some > 0 {
+                self.take(k, some);
+                n -= some;
+            }
+        }
     }
 
     /// How much of its room is taken.
@@ -191,23 +233,23 @@ impl Bag {
             }
             return true;
         }
-        let needs = match cost(shape) {
-            Cost::Own(amount) => vec![(kind.colour, amount)],
-            Cost::Recipe(needs) => needs,
-            Cost::Found => return false,
-        };
-        if needs.iter().any(|&(c, n)| self.has(c) < n) {
-            return false;
-        }
-        for (c, n) in needs {
-            let left = self.has(c) - n;
-            if left == 0 {
-                self.stuff.remove(&c.0);
-            } else {
-                self.stuff.insert(c.0, left);
+        match cost(shape) {
+            Cost::Own(amount) => {
+                let enough = self.has(kind.colour) >= amount;
+                if enough {
+                    self.take(kind.colour, amount);
+                }
+                enough
             }
+            Cost::Recipe(needs) => {
+                let enough = needs.iter().all(|&(c, n)| self.has_like(c) >= n);
+                if enough {
+                    needs.iter().for_each(|&(c, n)| self.take_like(c, n));
+                }
+                enough
+            }
+            Cost::Found => false,
         }
-        true
     }
 
     /// Make a part of what it takes, to have rather than to build with.
@@ -275,7 +317,7 @@ impl Bag {
         let made = match cost(shape) {
             Cost::Own(amount) => self.has(kind.colour) / amount,
             Cost::Recipe(needs) => (needs.iter())
-                .map(|&(c, n)| self.has(c) / n)
+                .map(|&(c, n)| self.has_like(c) / n)
                 .min()
                 .unwrap_or(0),
             Cost::Found => 0,
@@ -373,6 +415,26 @@ mod tests {
             .extend([("switch_on".into(), 2), ("switch_off".into(), 1)]);
         bag.sort();
         assert_eq!(bag.enough_for(&reg, off), 3);
+    }
+
+    #[test]
+    fn torches_come_of_any_wood_and_go_on_floors_and_walls_alike() {
+        let reg = ShapeRegistry::builtin();
+        let mut bag = Bag::default();
+        bag.gather(&reg, kind(&reg, "plate_1x2", BIRCH));
+        let torch = kind(&reg, TORCH, RED);
+        assert_eq!(bag.enough_for(&reg, torch), 2);
+        assert!(bag.spend(&reg, kind(&reg, TORCH_ON_WALL, RED)));
+        assert_eq!(bag.has(BIRCH), 1);
+        bag.gather(&reg, kind(&reg, TORCH_ON_WALL, RED));
+        assert_eq!(bag.parts[TORCH], 1);
+        assert_eq!(bag.enough_for(&reg, torch), 2);
+        // To build with, a colour is itself.
+        assert!(!bag.spend(&reg, kind(&reg, "plate_1x1", BARK)));
+        // The wood it asks for goes first.
+        let mut bag = Bag::default();
+        bag.stuff.extend([(BARK.0, 1), (PLANKS.0, 9)]);
+        assert!(bag.spend(&reg, torch) && bag.has(BARK) == 0 && bag.has(PLANKS) == 9);
     }
 
     #[test]

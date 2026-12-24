@@ -156,6 +156,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     // Lamps glow (see terrain.wgsl).
     if base_a.a > 1.5 {
         shaded = GLOW_SHADED;
+        _ = light_at(in.rel, normalize(in.normal), in.origin);
         return fogged_glow(col * (1.05 + 0.15 * in.normal.y) * g.refract.z, in.rel);
     }
     let grain = (in.colour_edges >> 20u) & 3u;
@@ -227,5 +228,6 @@ fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     let ridge = 1.0 - smoothstep(0.0, 0.35 + aa, e);
+    _ = light_at(in.rel, normalize(in.normal), in.origin);
     return vec4(fogged_glow(crystal(base.rgb, in.rel, normalize(in.normal), ridge, footprint, in.clip.xy), in.rel), 1.0);
 }

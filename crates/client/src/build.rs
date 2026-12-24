@@ -7,7 +7,9 @@ use superbrick_common::lattice::UNITS_PER_STUD;
 use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::protocol::{EditOp, Hotbar, WireBrick};
 use superbrick_common::section::BrickFlags;
-use superbrick_common::shape::{BrickKind, Colour, ConnectorKind, ShapeId, ShapeRegistry};
+use superbrick_common::shape::{
+    BrickKind, Colour, ConnectorKind, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL,
+};
 use superbrick_common::world::Brick;
 use winit::keyboard::KeyCode;
 
@@ -137,14 +139,14 @@ const PAGES: [[(&str, Colour); 8]; 10] = {
             ("grappling_hook", DARK_GREY),
             ("glider", DARK_GREY),
             ("compass", DARK_GREY),
-            ("lamp_post", DARK_GREY),
-            ("brick_1x2", ROCK),
+            ("torch", DARK_GREY),
+            ("flashlight", DARK_GREY),
         ],
     ]
 };
 /// The page of tools (the last) as it was handed out before: whoever still
 /// has it so gets it as it is now, with what's come since.
-const TOOLS_BEFORE: [[(&str, Colour); 8]; 2] = {
+const TOOLS_BEFORE: [[(&str, Colour); 8]; 3] = {
     use superbrick_common::colour::*;
     [
         [
@@ -164,6 +166,16 @@ const TOOLS_BEFORE: [[(&str, Colour); 8]; 2] = {
             ("grappling_hook", DARK_GREY),
             ("glider", DARK_GREY),
             ("rope_spool", TAN),
+            ("lamp_post", DARK_GREY),
+            ("brick_1x2", ROCK),
+        ],
+        [
+            ("ice_picks", DARK_GREY),
+            ("climbing_claws", DARK_GREY),
+            ("gecko_gloves", DARK_GREY),
+            ("grappling_hook", DARK_GREY),
+            ("glider", DARK_GREY),
+            ("compass", DARK_GREY),
             ("lamp_post", DARK_GREY),
             ("brick_1x2", ROCK),
         ],
@@ -413,30 +425,37 @@ impl Builder {
         let Some((brick, _, _)) = terrain.raycast(eye, dir, REACH) else {
             return false;
         };
-        self.pick_brick(&brick);
+        self.pick_brick(terrain.registry(), &brick);
         true
     }
 
     /// Take `brick`'s shape, colour and turn, as [`Self::pick`] does.
-    pub fn pick_brick(&mut self, brick: &Brick) {
+    pub fn pick_brick(&mut self, reg: &ShapeRegistry, brick: &Brick) {
         // An unlit lamp is still a lamp to build with.
         let colour = if superbrick_common::colour::is_buildable(brick.kind.colour) {
             brick.kind.colour.0
         } else {
             superbrick_common::colour::LAMP.0
         };
-        let slot = (brick.kind.shape, colour);
-        let at = self.hotbar.iter().position(|&s| s == slot).or_else(|| {
-            self.hotbar
-                .iter()
-                .position(|&(shape, _)| shape == brick.kind.shape)
-        });
+        // (And a torch on a wall a torch.)
+        let on_wall = reg.get(brick.kind.shape).filter(|s| s.clips());
+        let shape = on_wall
+            .and_then(|_| reg.by_name(TORCH))
+            .unwrap_or(brick.kind.shape);
+        let slot = (shape, colour);
+        let at = self
+            .hotbar
+            .iter()
+            .position(|&s| s == slot)
+            .or_else(|| self.hotbar.iter().position(|s| s.0 == shape));
         if let Some(at) = at {
             self.selected = at;
         }
         self.empty = false;
         self.hotbar[self.selected] = slot;
-        self.orient = brick.orient;
+        if on_wall.is_none() {
+            self.orient = brick.orient;
+        }
     }
 
     /// What R does: a quarter turn about the vertical.
@@ -523,9 +542,12 @@ impl Builder {
         } else {
             terrain.raycast_firm(eye, dir, REACH)?
         };
+        let hit = eye + dir * t;
+        if s.name == TORCH && face != Dir::PosY && face != Dir::NegY {
+            return torch_on(reg, face, hit, Colour(colour));
+        }
         let size = s.placed_bounds(orient).size().as_i64vec3();
         let phase = phase(s, orient, face);
-        let hit = eye + dir * t;
         let pos = placement(hit - phase.as_dvec3(), face, size, target.pos.y) + phase;
         let mut brick = Brick {
             kind: BrickKind {
@@ -557,6 +579,27 @@ impl Builder {
         }
         Some(brick)
     }
+}
+
+/// A torch on the wall facing `face`, about where it's `hit`: its clip a
+/// plate or so under that.
+fn torch_on(reg: &ShapeRegistry, face: Dir, hit: DVec3, colour: Colour) -> Option<Brick> {
+    let id = reg.by_name(TORCH_ON_WALL)?;
+    let shape = reg.get(id)?;
+    // Its back is its -z.
+    let orient = (0..4)
+        .map(Orientation::yaw)
+        .find(|o| o.apply_dir(Dir::PosZ) == face)?;
+    let size = shape.placed_bounds(orient).size().as_i64vec3();
+    let plate = superbrick_common::lattice::UNITS_PER_PLATE as i64;
+    let low = (hit.y.floor() as i64 - 2 * plate).div_euclid(plate) * plate;
+    Some(Brick {
+        kind: BrickKind { shape: id, colour },
+        pos: placement(hit, face, size, low),
+        orient,
+        flags: BrickFlags::default(),
+        state: 0,
+    })
 }
 
 /// The player's own edits, for undo and redo. Undoing sends the opposite
@@ -671,6 +714,35 @@ mod tests {
         assert_eq!(min, I64Vec3::new(20, 48, 50));
     }
 
+    /// Whichever wall it's put on, a torch holds there: at the height it's
+    /// aimed at, with its flame away from the wall.
+    #[test]
+    fn a_torch_goes_on_a_wall_as_well() {
+        let reg = ShapeRegistry::builtin();
+        let wall = brick_of(&reg, "brick_2x4", superbrick_common::colour::ROCK, 0);
+        let b = reg.get(wall.kind.shape).unwrap().placed_bounds(wall.orient);
+        let (lo, hi) = (
+            wall.pos.as_dvec3(),
+            (wall.pos + b.max.as_i64vec3()).as_dvec3(),
+        );
+        let mut world = superbrick_common::world::World::new();
+        world.place(&reg, wall).unwrap();
+        for face in [Dir::PosX, Dir::NegX, Dir::PosZ, Dir::NegZ] {
+            let n = face.vec().as_dvec3();
+            let middle = (lo + hi) / 2.0;
+            let hit = middle + n * (hi - lo) / 2.0;
+            let torch = torch_on(&reg, face, hit, Colour(0)).unwrap();
+            assert!(
+                connect::placeable(&reg, &world, &torch),
+                "{face:?}: {torch:?}"
+            );
+            let shape = reg.get(torch.kind.shape).unwrap();
+            let flame = shape.placed_solid(torch.orient).last().unwrap();
+            let flame = (torch.pos.as_ivec3() + (flame.min + flame.max) / 2).as_dvec3();
+            assert!((flame - hit).dot(n) > 2.0 && flame.y > hit.y, "{flame}");
+        }
+    }
+
     /// A light pipe goes half a stud over, across its length: between
     /// the studs. A brick doesn't.
     #[test]
@@ -716,7 +788,7 @@ mod tests {
         let mut b = Builder::new(&reg);
         let slots = b.hotbar.clone();
         // brick_1x1 is the fourth slot of the first page.
-        b.pick_brick(&brick_of(&reg, "brick_1x1", Colour(5), 1));
+        b.pick_brick(&reg, &brick_of(&reg, "brick_1x1", Colour(5), 1));
         assert_eq!(b.selected, 3);
         assert_eq!(b.hotbar[..3], slots[..3], "no other slot changed");
         assert_eq!((b.colour(), b.orient), (5, Orientation::yaw(1)));
@@ -727,12 +799,10 @@ mod tests {
         let reg = ShapeRegistry::builtin();
         let mut b = Builder::new(&reg);
         b.key(KeyCode::Digit3);
-        b.pick_brick(&brick_of(
+        b.pick_brick(
             &reg,
-            "flower",
-            superbrick_common::colour::LAMP_OFF,
-            0,
-        ));
+            &brick_of(&reg, "flower", superbrick_common::colour::LAMP_OFF, 0),
+        );
         assert_eq!(b.selected, 2);
         assert_eq!(b.shape(), reg.by_name("flower").unwrap());
         // Picking an unlit lamp builds lit ones.
@@ -774,9 +844,9 @@ mod tests {
         let mut b = Builder::new(&reg);
         let blue = superbrick_common::colour::BLUE;
         // brick_2x2 (slot 2) starts blue, brick_2x4 (slot 1) red.
-        b.pick_brick(&brick_of(&reg, "brick_2x2", blue, 0));
+        b.pick_brick(&reg, &brick_of(&reg, "brick_2x2", blue, 0));
         assert_eq!(b.selected, 1);
-        b.pick_brick(&brick_of(&reg, "brick_2x4", blue, 0));
+        b.pick_brick(&reg, &brick_of(&reg, "brick_2x4", blue, 0));
         assert_eq!((b.selected, b.colour()), (0, blue.0));
         assert_eq!(b.showing()[1].1, blue.0, "slot 2 kept its colour");
     }

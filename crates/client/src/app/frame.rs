@@ -14,11 +14,13 @@ use super::aim::View;
 use super::{App, OWN_FIGURE, TitleStats};
 use crate::avatar::{Figure, Stance};
 use crate::camera::Camera;
-use crate::renderer::Renderer;
+use crate::lit_air::LitAir;
+use crate::renderer::{DAYLIGHT, Renderer};
 use crate::session::SEATED_EYE;
 use crate::sky::Sky;
 use crate::sound::{Ambience, Sound};
 use crate::terrain::TerrainEvent;
+use crate::tools::light::Shines;
 
 /// Longest frame step fed to movement, so a stall doesn't teleport the camera.
 const MAX_DT: f32 = 0.1;
@@ -98,6 +100,7 @@ impl App {
         self.times.done("particles");
         let view = self.shaken(quake, t);
         self.show_water(&view, secs, t);
+        self.show_dark(&view, secs);
         self.times.done("water");
         if let Some(renderer) = &mut self.renderer {
             renderer.set_crosshair(self.view != View::Front);
@@ -115,6 +118,7 @@ impl App {
         self.show_title(now);
         if let Some(said) = self.times.end() {
             log::info!("frames: {said}");
+            log::info!("  each: {}", crate::times::ASKED.tell());
             let jobs = self.session.terrain().and_then(|t| t.job_times().tell());
             if let Some(jobs) = jobs {
                 log::info!("  jobs: {jobs}");
@@ -260,7 +264,11 @@ impl App {
         let update = self.session.update(
             self.camera.pos,
             (self.camera.yaw, self.camera.pitch),
-            (self.fly.gear.holding(), self.fly.posture()),
+            (
+                self.fly.gear.holding(),
+                self.fly.gear.light(),
+                self.fly.posture(),
+            ),
             |event| match renderer {
                 Some(r) => show_terrain(r, event),
                 None => early.push(event),
@@ -396,6 +404,7 @@ impl App {
             pitch: self.camera.pitch as f64,
             seated: riding,
             holding: self.fly.gear.holding(),
+            light: self.fly.gear.light(),
             posture: self.fly.posture(),
         };
         // The player's own is kept apart from the others' by its number,
@@ -453,6 +462,7 @@ impl App {
         let Some(renderer) = &mut self.renderer else {
             return;
         };
+        let air = self.session.terrain().map(LitAir::new);
         renderer.set_figures(
             self.figures
                 .iter()
@@ -467,7 +477,21 @@ impl App {
                 .chain(self.animals.placed(&view, renderer.aspect()))
                 .chain(self.flocks.placed()),
             own_shade,
+            |p| air.as_ref().map_or(DAYLIGHT, |a| a.packed(p)),
         );
+        // The player's own light, then the nearest of the others'.
+        let mut lights: Vec<_> = (self.figures.iter())
+            .filter(|&(&id, _)| id != OWN_FIGURE || outside)
+            .filter_map(|(_, f)| f.shines())
+            .collect();
+        if !outside {
+            lights.extend(self.fly.gear.own_light(&view));
+        }
+        lights.sort_by(|a, b| {
+            let far = |l: &Shines| l.at.distance_squared(view.pos);
+            far(a).total_cmp(&far(b))
+        });
+        renderer.set_hand_lights(lights);
         let mut treads: Vec<_> = self.figures.values().flat_map(|f| f.treads()).collect();
         let eye = self.camera.pos;
         treads.sort_by(|a, b| {
@@ -595,7 +619,9 @@ impl App {
             }
         }
         let bits = self.particles.mesh();
-        renderer.set_particles(bits.as_ref().map(|(o, m)| (*o, m)));
+        let air = self.session.terrain().map(LitAir::new);
+        let lit = air.map_or(DAYLIGHT, |a| a.packed(self.camera.pos));
+        renderer.set_particles(bits.as_ref().map(|(o, m)| (*o, m)), lit);
     }
 
     /// The view, with the ground shaking (only what's seen: aiming stays
@@ -751,6 +777,8 @@ fn show_terrain(renderer: &mut Renderer, event: TerrainEvent) {
     match event {
         TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
         TerrainEvent::Remove(pos) => renderer.remove_section(pos),
+        TerrainEvent::Recolour(pos, mesh) => renderer.recolour_section(pos, &mesh),
+        TerrainEvent::Relight(pos, lights) => renderer.relight_section(pos, &lights),
         TerrainEvent::Turners(pos, turners) => renderer.set_turners(pos, turners),
         TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
         TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),

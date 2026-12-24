@@ -17,7 +17,8 @@ use superbrick_common::{compress, encode};
 use superbrick_worldgen::WorldGen;
 
 use crate::light::{self, Roof, Roofs};
-use crate::lit::Light;
+use crate::lit::{Extents, Lights};
+use crate::lit_air::Levels;
 use crate::lod::{self, LodKey, LodMesh};
 use crate::mesh::{SectionMesh, Turner};
 
@@ -36,15 +37,42 @@ pub enum Job {
     /// Mesh and light a section; the world holds it and its 26
     /// neighbours, the roofs what's above them.
     Mesh(SectionPos, World, Box<Roofs>),
+    /// The same for one that's been meshed, of which only some is new.
+    /// Its colours (if so) without lighting it, and its light.
+    Again(SectionPos, World, bool, Relit),
     /// Build a far-terrain node.
     Lod(LodKey),
 }
 
+/// How a section that's been meshed is to be lit again: not at all, as it
+/// was once with the same lamps lit, or anew, its meshes being where they are.
+pub enum Relit {
+    Not,
+    Kept(Lamps, Arc<Lights>),
+    New(Lamps, Arc<Extents>, Box<Roofs>),
+}
+
+/// The lit lamps that can light a section, in order.
+pub type Lamps = Vec<glam::I64Vec3>;
+
 pub enum Done {
     /// A section, and the cell columns it roofs over.
     Generated(SectionPos, Box<Section>, Roof),
-    /// With its turning parts, which are drawn on their own.
-    Meshed(SectionPos, SectionMesh, Vec<Turner>),
+    /// With its turning parts, which are drawn on their own, and how light
+    /// it is in it, if there's a mesh.
+    Meshed(
+        SectionPos,
+        SectionMesh,
+        Vec<Turner>,
+        Arc<Extents>,
+        Option<Arc<Levels>>,
+    ),
+    /// What was asked for of `Job::Again`.
+    Again(
+        SectionPos,
+        Option<SectionMesh>,
+        Option<(Lamps, Arc<Lights>)>,
+    ),
     Lod(LodKey, LodMesh),
 }
 
@@ -61,7 +89,7 @@ impl Context {
         let kind = match &job {
             Job::Generate(..) => 0,
             Job::Decode(..) => 1,
-            Job::Mesh(..) => 2,
+            Job::Mesh(..) | Job::Again(..) => 2,
             Job::Lod(..) => 3,
         };
         let done = self.do_job(job);
@@ -86,8 +114,21 @@ impl Context {
                 }
             }
             Job::Mesh(pos, world, roofs) => {
-                let (mesh, turners) = self.mesh(&world, pos, &roofs);
-                Done::Meshed(pos, mesh, turners)
+                let (mesh, turners, extents, levels) = self.mesh(&world, pos, &roofs);
+                Done::Meshed(pos, mesh, turners, extents, levels)
+            }
+            Job::Again(pos, world, looks, light) => {
+                let mesh =
+                    looks.then(|| crate::mesh::mesh_section_with(&self.reg, &world, pos, true));
+                let light = match light {
+                    Relit::Not => None,
+                    Relit::Kept(lamps, lights) => Some((lamps, lights)),
+                    Relit::New(lamps, extents, roofs) => {
+                        let light = self.light(&world, pos, &roofs);
+                        Some((lamps, Arc::new(extents.lit(&light))))
+                    }
+                };
+                Done::Again(pos, mesh, light)
             }
             Job::Lod(key) => Done::Lod(key, lod::mesh(&self.wg, key)),
         }
@@ -98,19 +139,35 @@ impl Context {
         Done::Generated(pos, Box::new(section), roof)
     }
 
+    fn light(&self, world: &World, pos: SectionPos, roofs: &Roofs) -> Vec<u8> {
+        let start = web_time::Instant::now();
+        let light = light::light(&self.reg, world, pos, roofs);
+        self.times.did(crate::times::LIGHT, start);
+        light
+    }
+
     /// A section's mesh and its turning parts, lit unless there's nothing to
-    /// light.
-    fn mesh(&self, world: &World, pos: SectionPos, roofs: &Roofs) -> (SectionMesh, Vec<Turner>) {
+    /// light, and where they are.
+    fn mesh(
+        &self,
+        world: &World,
+        pos: SectionPos,
+        roofs: &Roofs,
+    ) -> (SectionMesh, Vec<Turner>, Arc<Extents>, Option<Arc<Levels>>) {
+        let mut levels = None;
         let mut turners = crate::mesh::turning(&self.reg, world, pos);
         let mut m = crate::mesh::mesh_section_with(&self.reg, world, pos, true);
+        let extents = Extents::of(&m, &turners, pos);
         if !m.is_empty() {
-            let light = light::light(&self.reg, world, pos, roofs);
-            for t in &mut turners {
-                t.mesh.light = Light::on_turner(t, pos, &light);
+            let lights = extents.lit(&self.light(world, pos, roofs));
+            m.light = lights.mesh;
+            let there = turners.iter_mut().filter(|t| !t.mesh.is_empty());
+            for (t, light) in there.zip(lights.turners) {
+                t.mesh.light = light;
             }
-            m.light = Light::on(&m, &light);
+            levels = lights.levels;
         }
-        (m, turners)
+        (m, turners, Arc::new(extents), levels)
     }
 }
 
@@ -137,6 +194,10 @@ impl Jobs {
     pub fn new(ctx: Arc<Context>) -> Self {
         // Leave a core for the main thread.
         let workers = threads::count().saturating_sub(1).clamp(1, MAX_WORKERS);
+        Self::with_workers(ctx, workers)
+    }
+
+    pub fn with_workers(ctx: Arc<Context>, workers: usize) -> Self {
         let queue = Shared::default();
         let (finished, done) = channel();
         for i in 0..workers {

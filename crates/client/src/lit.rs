@@ -3,10 +3,13 @@
 //! anything in them. A section's surface is mostly a thin part of it, and
 //! nothing in the depths sees the sky.
 
+use std::sync::Arc;
+
 use glam::Vec3;
 use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 
 use crate::light::{CELL, DIM};
+use crate::lit_air::Levels;
 use crate::mesh::{SectionMesh, Turner};
 
 /// Light for a mesh: as much of its section's (see [`crate::light`]) as it
@@ -20,18 +23,59 @@ pub struct Light {
     pub part: Part,
 }
 
+/// Where a section's mesh and its turning parts' (those there's anything of)
+/// are, which says what light they need: for lighting them again without
+/// meshing them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extents {
+    mesh: Bounds,
+    turners: Vec<Bounds>,
+}
+
+/// The light of a section's mesh, and of its turning parts, and how light it
+/// is in it for what goes about there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lights {
+    pub mesh: Light,
+    pub turners: Vec<Light>,
+    pub levels: Option<Arc<Levels>>,
+}
+
+impl Extents {
+    pub fn of(mesh: &SectionMesh, turners: &[Turner], pos: SectionPos) -> Self {
+        let turned = |t: &Turner| {
+            let pivot = (t.pivot - pos.origin().as_dvec3()).as_vec3();
+            round(pivot, bounds(&t.mesh))
+        };
+        Self {
+            mesh: bounds(mesh),
+            turners: (turners.iter().filter(|t| !t.mesh.is_empty()))
+                .map(turned)
+                .collect(),
+        }
+    }
+
+    /// What's needed of the section's light.
+    pub fn lit(&self, light: &[u8]) -> Lights {
+        let on = |b: &Bounds| Light::taken(Part::of(*b, light), light);
+        Lights {
+            mesh: on(&self.mesh),
+            turners: self.turners.iter().map(on).collect(),
+            levels: (!light.is_empty()).then(|| Arc::new(Levels::of(light))),
+        }
+    }
+}
+
+impl Lights {
+    /// Bytes it takes.
+    pub fn bytes(&self) -> usize {
+        let all = std::iter::once(&self.mesh).chain(&self.turners);
+        let levels = self.levels.as_ref().map_or(0, |l| l.bytes());
+        all.map(Light::bytes).sum::<usize>() + levels
+    }
+}
+
 impl Light {
-    /// What `mesh` needs of its section's light.
-    pub fn on(mesh: &SectionMesh, light: &[u8]) -> Self {
-        Self::taken(Part::of(mesh, light, None), light)
-    }
-
-    /// What `turner` does, in section `pos`.
-    pub fn on_turner(turner: &Turner, pos: SectionPos, light: &[u8]) -> Self {
-        let pivot = (turner.pivot - pos.origin().as_dvec3()).as_vec3();
-        Self::taken(Part::of(&turner.mesh, light, Some(pivot)), light)
-    }
-
     fn taken(part: Part, light: &[u8]) -> Self {
         let mut texels = Vec::new();
         if !light.is_empty() {
@@ -48,7 +92,6 @@ impl Light {
     }
 
     /// Bytes it takes on the GPU.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn bytes(&self) -> usize {
         self.texels.len()
     }
@@ -65,16 +108,11 @@ pub struct Part {
 }
 
 impl Part {
-    /// What `mesh` needs of `light`. If it turns, `pivot` is about where.
-    fn of(mesh: &SectionMesh, light: &[u8], pivot: Option<Vec3>) -> Self {
+    /// What a mesh that's within `lo` and `hi` needs of `light`.
+    fn of((lo, hi): Bounds, light: &[u8]) -> Self {
         let Some(first) = light.get(..SLAB) else {
             return Self::default();
         };
-        let (mut lo, mut hi) = bounds(mesh);
-        if let Some(pivot) = pivot {
-            let reach = (pivot - lo).abs().max((hi - pivot).abs()).length();
-            (lo, hi) = (pivot - reach, pivot + reach);
-        }
         // It's looked up half a cell out from a face, between the middles of
         // the two cells about there.
         let cell = |v: f32| (v / CELL as f32).clamp(-1.0, DIM as f32);
@@ -120,8 +158,17 @@ fn has_day(light: &[u8]) -> bool {
         .any(|(b, s)| b[..3] != [0; 3] || s[3] > 0)
 }
 
+/// A box, from its lowest corner to its highest.
+pub type Bounds = (Vec3, Vec3);
+
+/// All that what's within `lo` and `hi` may reach as it turns about `pivot`.
+fn round(pivot: Vec3, (lo, hi): Bounds) -> Bounds {
+    let reach = (pivot - lo).abs().max((hi - pivot).abs()).length();
+    (pivot - reach, pivot + reach)
+}
+
 /// The box round all of a mesh, in the section's units.
-fn bounds(mesh: &SectionMesh) -> (Vec3, Vec3) {
+pub fn bounds(mesh: &SectionMesh) -> Bounds {
     let at = |p: u32| Vec3::from([p, p >> 10, p >> 20].map(|v| (v & 1023) as f32));
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     let mut take = |a: Vec3, b: Vec3| (lo, hi) = (lo.min(a), hi.max(b));
@@ -182,15 +229,15 @@ mod tests {
 
     #[test]
     fn a_mesh_takes_the_light_of_the_cells_it_is_in_and_beside() {
-        let part = Part::of(&floor(100, 60, 0), &DARK, None);
+        let part = Part::of(bounds(&floor(100, 60, 0)), &DARK);
         assert_eq!(part.from, [5, 3, 0]);
         // Up to that whose middle is past half a cell out from it.
         assert_eq!(part.size, [4, 2, 4]);
         // At the section's very end there's the border, and no more.
-        let part = Part::of(&floor(600, 640, 600), &DARK, None);
+        let part = Part::of(bounds(&floor(600, 640, 600)), &DARK);
         assert_eq!(part.from.map(|v| v < DIM), [true; 3]);
         assert!((0..3).all(|a| part.from[a] + part.size[a] <= DIM));
-        assert_eq!(Part::of(&floor(0, 0, 0), &[], None), Part::default());
+        assert_eq!(Part::of(bounds(&floor(0, 0, 0)), &[]), Part::default());
     }
 
     #[test]
@@ -199,7 +246,9 @@ mod tests {
         let light: Vec<u8> = (0..5 * SLAB / 4)
             .flat_map(|i| (i as u32 | 1 << 31).to_le_bytes())
             .collect();
-        let kept = Light::on(&floor(100, 60, 0), &light);
+        let on =
+            |mesh, light: &[u8]| Extents::of(&mesh, &[], SectionPos(Default::default())).lit(light);
+        let kept = on(floor(100, 60, 0), &light).mesh;
         let Part { from, size, .. } = kept.part;
         let texels = kept.texels.as_chunks::<4>().0;
         assert_eq!(texels.len(), 5 * size.iter().product::<usize>());
@@ -214,22 +263,25 @@ mod tests {
                 }
             }
         }
-        assert_eq!(Light::on(&floor(0, 0, 0), &[]), Light::default());
+        assert_eq!(on(floor(0, 0, 0), &[]).mesh, Light::default());
     }
 
     #[test]
     fn where_no_sky_is_seen_only_the_glow_is_kept() {
         let (mesh, mut light) = (floor(0, 0, 0), DARK.to_vec());
-        let part = Part::of(&mesh, &light, None);
+        let part = Part::of(bounds(&mesh), &light);
         assert_eq!(part.slabs().collect::<Vec<_>>(), [0, 3, 4]);
         light[2 * SLAB + 3] = 9;
-        let part = Part::of(&mesh, &light, None);
+        let part = Part::of(bounds(&mesh), &light);
         assert_eq!(part.slabs().collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
     }
 
     #[test]
     fn what_turns_has_light_all_the_way_round() {
-        let part = Part::of(&floor(100, 100, 100), &DARK, Some(Vec3::splat(100.0)));
+        let part = Part::of(
+            round(Vec3::splat(100.0), bounds(&floor(100, 100, 100))),
+            &DARK,
+        );
         // (40 units off along two axes is under three cells.)
         assert!((0..3).all(|a| part.from[a] <= 2 && part.from[a] + part.size[a] >= 9));
     }

@@ -10,13 +10,14 @@
 mod compass;
 mod glider;
 mod hook;
+pub mod light;
 mod picks;
 pub mod show;
 
 use glam::DVec3;
 use superbrick_common::colour::{self, Finish};
 use superbrick_common::lattice::WorldBox;
-use superbrick_common::protocol::Holding;
+use superbrick_common::protocol::{HandLight, Holding};
 use superbrick_common::section::BrickFlags;
 use superbrick_common::shape::Colour;
 use superbrick_common::survival::material;
@@ -37,16 +38,19 @@ pub enum Tool {
     Glider,
     /// Which way they face, and how high up they are.
     Compass,
+    /// Right click switches it on and off ([`light`]).
+    Flashlight,
 }
 
 impl Tool {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Picks,
         Self::Claws,
         Self::Gloves,
         Self::Hook,
         Self::Glider,
         Self::Compass,
+        Self::Flashlight,
     ];
 
     /// Its piece.
@@ -58,6 +62,7 @@ impl Tool {
             Tool::Hook => "grappling_hook",
             Tool::Glider => "glider",
             Tool::Compass => "compass",
+            Tool::Flashlight => "flashlight",
         }
     }
 
@@ -94,6 +99,10 @@ impl Tool {
             Tool::Compass => {
                 "compass: the letter at the red mark on top is the way you face (N, E, S \
                  or W). The number is how high you are over the sea, in metres"
+            }
+            Tool::Flashlight => {
+                "flashlight: right click switches it on and off, and so does L whatever \
+                 you hold. It stays on while you build and mine"
             }
         }
     }
@@ -313,6 +322,9 @@ pub struct Gear {
     hands: show::Hands,
     /// What's mined with, while they do.
     pub mining: Option<material::Tool>,
+    /// What lights the way, and whether the flashlight's switched on.
+    light: HandLight,
+    flashlight: bool,
 }
 
 impl Gear {
@@ -340,13 +352,17 @@ impl Gear {
         } else {
             &mut self.right
         };
-        if down && !*b {
+        let pressed = down && !*b;
+        if pressed {
             self.pressed[second as usize] = true;
         }
         if *b != down {
             self.latched = false;
         }
         *b = down;
+        if pressed && !second && self.held == Some(Tool::Flashlight) {
+            self.flick();
+        }
     }
 
     /// Dev aid: press a button that's up, or let go of it.
@@ -391,7 +407,8 @@ impl Gear {
 
     /// Whether it's in use, or about to be: nobody crouches with it then.
     pub fn busy(&self) -> bool {
-        (self.right || self.left) && self.held.is_some_and(|t| t != Tool::Compass)
+        let idle = |t| matches!(t, Tool::Compass | Tool::Flashlight);
+        (self.right || self.left) && self.held.is_some_and(|t| !idle(t))
             || self.climb.is_some()
             || self.mantle.is_some()
             || self.hook.is_some()
@@ -510,7 +527,7 @@ impl Gear {
             }
             Some(Tool::Hook) => self.swing_step(t, body, wants, went, dt),
             Some(Tool::Glider) => self.glide_step(t, body, wants, went, dt),
-            Some(Tool::Compass) | None => false,
+            Some(Tool::Compass | Tool::Flashlight) | None => false,
         }
     }
 
@@ -604,7 +621,7 @@ impl Gear {
             return Holding::Tool(tool);
         }
         match self.held {
-            None => Holding::Nothing,
+            None | Some(Tool::Flashlight) => Holding::Nothing,
             Some(Tool::Picks) => Holding::Picks(self.climb.as_ref().map(|c| c.hold())),
             Some(Tool::Claws) => Holding::Claws(self.climb.as_ref().map(|c| c.hold())),
             Some(Tool::Gloves) => Holding::Gloves(self.climb.as_ref().map(|c| c.hold())),

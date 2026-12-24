@@ -22,21 +22,39 @@ fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
     }
     let kind = match biome {
         // (Always by spawn.)
-        Biome::Temperate | Biome::Forest if spawn || roll < 80 => Kind::Village,
+        Biome::Temperate | Biome::Forest if spawn || roll < 52 => Kind::Village,
+        Biome::Temperate | Biome::Forest if roll < 80 => Kind::Airstrip,
         Biome::Temperate | Biome::Forest => Kind::Castle,
         Biome::Rainforest if roll < 35 => Kind::Station,
         Biome::Jungle if roll < 30 => Kind::Resort,
         Biome::Jungle | Biome::Rainforest => Kind::Village,
         Biome::Magical => Kind::Magic,
         Biome::Desert if roll < 40 => Kind::Station,
+        Biome::Desert if roll < 70 => Kind::Airstrip,
         Biome::Snowy if roll < 40 => Kind::Station,
+        Biome::Snowy if roll < 55 => Kind::Airstrip,
         Biome::Snowy if roll >= 70 => Kind::Castle,
         Biome::Desert | Biome::Snowy => Kind::Village,
-        Biome::Tropical if roll < 70 => Kind::Resort,
+        Biome::Tropical if roll < 65 => Kind::Resort,
+        Biome::Tropical if roll < 80 => Kind::Airstrip,
         Biome::Tropical => Kind::Village,
         _ => unreachable!("built as another biome's"),
     };
+    let place = |kind| on_land(seed, (ox, oz), kind, biome, h);
+    match kind {
+        // They take a lot of level land: where there isn't, a village.
+        Kind::Airstrip => (0..6)
+            .find_map(|k| on_land(seed, (ox, oz), kind, biome, rnd(h, 800 + k)))
+            .or_else(|| place(Kind::Village)),
+        _ => place(kind),
+    }
+}
+
+/// A town of `kind` in the cell at (ox, oz), if the land's level enough
+/// where it would go.
+fn on_land(seed: u64, (ox, oz): (i64, i64), kind: Kind, biome: Biome, h: u64) -> Option<Town> {
     let studs = match kind {
+        Kind::Airstrip => airstrip::STUDS,
         Kind::Magic => 88,
         Kind::Station => 64,
         Kind::Resort | Kind::Castle => 80,
@@ -61,7 +79,9 @@ fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
             n += 1.0;
         }
     }
-    if lo < (SEA_LEVEL + COURSE) as f64 || hi - lo > 360.0 {
+    // How far the land may go up and down there: a strip's long, and cut in.
+    let rough = if kind == Kind::Airstrip { 640.0 } else { 360.0 };
+    if lo < (SEA_LEVEL + COURSE) as f64 || hi - lo > rough {
         return None;
     }
     let ground = ((sum / n) / COURSE as f64).round() as i64 * COURSE;

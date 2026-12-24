@@ -20,6 +20,8 @@ mod furnish;
 mod hollow;
 mod mine;
 #[cfg(test)]
+mod survey;
+#[cfg(test)]
 mod tests;
 
 pub use carver::{Carver, ore};

@@ -5,10 +5,11 @@ use std::f64::consts::PI;
 
 use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
+use superbrick_common::protocol::HandLight;
 use superbrick_common::survival::material;
 
 use super::hook::hand;
-use super::{Gear, Tool, compass, ease, smooth, turned_aside};
+use super::{Gear, Tool, compass, ease, light, smooth, turned_aside};
 use crate::avatar::{ARMS, MIDDLE_AT, Model, PALM};
 use crate::camera::Camera;
 use crate::mesh::SectionMesh;
@@ -26,8 +27,9 @@ const SHOVEL: usize = 7;
 const AXE: usize = 8;
 const HAMMER: usize = 9;
 const SACK: usize = 10;
-/// The compass has several.
-const COMPASS: usize = 11;
+/// The lights and the compass have several.
+const LIGHT: usize = 11;
+const COMPASS: usize = LIGHT + light::PARTS;
 
 /// A pick's tip, from where it's held; and what touches the wall of a claw
 /// and a glove, from the palm.
@@ -60,6 +62,7 @@ pub fn parts() -> Vec<SectionMesh> {
         .into_iter()
         .chain(mining.map(mining_tool))
         .chain([sack()])
+        .chain(light::parts())
         .chain(compass::parts())
         .map(|m| m.0)
         .collect()
@@ -361,7 +364,7 @@ pub(super) fn placed(part: usize, at: DVec3, turned: DQuat, scale: f64) -> Place
 }
 
 /// Turned so that -Z goes along `dir`.
-fn facing(dir: DVec3) -> DQuat {
+pub(super) fn facing(dir: DVec3) -> DQuat {
     let dir = dir.normalize_or(DVec3::NEG_Z);
     let level = DVec3::new(dir.x, 0.0, dir.z);
     let yaw = if level.length_squared() > 1e-9 {
@@ -460,6 +463,11 @@ pub fn in_hands(
     }
 }
 
+/// Another player's light in their left hand (`light::in_hand`).
+pub fn light_in_hand(first: usize, what: HandLight, hand: DVec3, look: DQuat) -> Option<Placed> {
+    light::in_hand(first + LIGHT, what, hand, look)
+}
+
 /// How the player's own hands are, as they see them: each going from
 /// where it was to where it's to be.
 #[derive(Default)]
@@ -487,7 +495,7 @@ const ASIDE: f64 = 1.4;
 const STRIKE: f64 = 0.2;
 /// The player's own hands are drawn this much nearer, and as much
 /// smaller: they look the same, and never go into a wall in front.
-const NEARER: f64 = 0.4;
+pub(super) const NEARER: f64 = 0.4;
 
 impl Hands {
     /// Hand `k` (right, left) strikes now.
@@ -500,9 +508,10 @@ impl Hands {
 impl Gear {
     /// The player's own hand while they mine, from the first stroke on.
     fn mining_hand(&mut self, view: &Camera, first: usize, dt: f64) -> Vec<Placed> {
+        let mut out = self.light_hand(view, first + LIGHT);
         let Some(tool) = self.mining else {
             self.hands.time = 0.0;
-            return Vec::new();
+            return out;
         };
         self.hands.time += dt;
         let look = DQuat::from_rotation_y(view.yaw as f64)
@@ -517,16 +526,17 @@ impl Gear {
             (part, middle, scale * NEARER as f32, turned)
         };
         let (part, at) = arm(0, view.pos, look, hand);
-        vec![
+        out.extend([
             near(placed(first + mines_with(tool), hand, turned, 0.8)),
             near(placed(part, at.0, at.1, 1.0)),
-        ]
+        ]);
+        out
     }
 
     /// The player's own hands and what's in them, seen from `view`, `dt`
     /// after they last were. `first` is where the tools' meshes start.
     pub fn first_person(&mut self, view: &Camera, first: usize, dt: f64) -> Vec<Placed> {
-        let Some(tool) = self.held else {
+        let Some(tool) = self.held.filter(|t| *t != Tool::Flashlight) else {
             return self.mining_hand(view, first, dt);
         };
         let h = &mut self.hands;
@@ -580,7 +590,7 @@ impl Gear {
                     let out = back * if k == 0 { 6.0 } else { 0.0 };
                     (at - DVec3::Z * out, facing(DVec3::new(0.0, -0.5, -1.0)))
                 }
-                Tool::Compass => {
+                Tool::Compass | Tool::Flashlight => {
                     let at = DVec3::new(side * 7.2, -10.0 + breath, -17.0);
                     (at, DQuat::IDENTITY)
                 }
@@ -656,6 +666,8 @@ impl Gear {
                     }
                 }
             }
+            // (That's in `light_hand`.)
+            Tool::Flashlight => {}
             Tool::Compass => {
                 let feet = eye.y - crate::camera::EYE;
                 h.dial.step(view.yaw as f64, feet, dt);
@@ -684,6 +696,7 @@ impl Gear {
                 // Only the hand that throws (or holds it).
                 let (part, at) = arm(0, eye, look, hold[0].0);
                 near(placed(part, at.0, at.1, 1.0));
+                world.extend(self.light_hand(view, first + LIGHT));
                 false
             }
             _ => true,
@@ -701,7 +714,7 @@ impl Gear {
 
 /// The player's own arm `k` (right, left), reaching to `hand` from their
 /// shoulder: which part, where its joint is and how it's turned.
-fn arm(k: usize, eye: DVec3, look: DQuat, hand: DVec3) -> (usize, (DVec3, DQuat)) {
+pub(super) fn arm(k: usize, eye: DVec3, look: DQuat, hand: DVec3) -> (usize, (DVec3, DQuat)) {
     let side = if k == 0 { 1.0 } else { -1.0 };
     let palm = PALM * DVec3::new(side, 1.0, 1.0);
     let shoulder = eye + look * DVec3::new(side * 9.0, -15.0, 4.0);

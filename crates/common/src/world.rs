@@ -243,7 +243,19 @@ impl World {
     }
 
     /// Bricks whose bounding box intersects `query`.
-    pub fn query(&self, reg: &ShapeRegistry, query: WorldBox, mut f: impl FnMut(BrickRef, Brick)) {
+    pub fn query(&self, reg: &ShapeRegistry, query: WorldBox, f: impl FnMut(BrickRef, Brick)) {
+        self.query_by(reg, query, |_| query, f);
+    }
+
+    /// The same, but of each section only those in the part of `query` that
+    /// `part` says.
+    pub fn query_by(
+        &self,
+        reg: &ShapeRegistry,
+        query: WorldBox,
+        part: impl Fn(&Section) -> WorldBox,
+        mut f: impl FnMut(BrickRef, Brick),
+    ) {
         // A brick's bounds lie within [origin, origin + SECTION_SIZE +
         // MAX_BRICK_EXTENT) of its owning section.
         let s = SECTION_SIZE as i64;
@@ -257,7 +269,7 @@ impl World {
                     let Some(section) = self.sections.get(&pos) else {
                         continue;
                     };
-                    let local = query.relative_to(pos.origin());
+                    let local = part(section).relative_to(pos.origin());
                     section.query(reg, local, |slot, b| {
                         f(BrickRef { section: pos, slot }, to_world(pos, b))
                     });

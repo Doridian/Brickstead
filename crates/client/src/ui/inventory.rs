@@ -9,7 +9,7 @@
 use glam::Vec2;
 use superbrick_common::colour::{self, COLOURS};
 use superbrick_common::craft::ready;
-use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry};
+use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL};
 
 use crate::ui::{self, UiRect};
 
@@ -138,7 +138,7 @@ fn category(name: &str) -> usize {
         "turntable",
     ]) {
         7
-    } else if crate::tools::Tool::of(name).is_some() {
+    } else if name == TORCH || crate::tools::Tool::of(name).is_some() {
         8
     } else {
         9
@@ -246,7 +246,8 @@ impl Layout {
         let mut groups: Vec<Vec<Target>> = vec![Vec::new(); CATEGORIES.len()];
         for i in 0..reg.len() {
             let id = ShapeId(i as u16);
-            if let Some(shape) = reg.get(id) {
+            // (A torch is one piece, wherever it goes.)
+            if let Some(shape) = reg.get(id).filter(|s| s.name != TORCH_ON_WALL) {
                 groups[category(&shape.name)].push(Target::Shape(id));
             }
         }
@@ -642,7 +643,8 @@ mod tests {
             let layout = Layout::new(&reg, screen);
             let mut shapes: Vec<u16> = layout.shape_cells().map(|(s, _)| s.0).collect();
             shapes.sort_unstable();
-            let offered: Vec<u16> = (0..reg.len() as u16).collect();
+            let on_wall = reg.by_name(TORCH_ON_WALL).unwrap().0;
+            let offered: Vec<u16> = (0..reg.len() as u16).filter(|&s| s != on_wall).collect();
             assert_eq!(shapes, offered);
             let colours: Vec<u16> = layout
                 .cells

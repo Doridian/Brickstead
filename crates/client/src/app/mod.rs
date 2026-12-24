@@ -18,6 +18,7 @@ mod act;
 mod aim;
 mod cabling;
 mod copy;
+mod dark;
 mod dev;
 mod fingers;
 mod frame;
@@ -137,6 +138,8 @@ struct App {
     tool_parts: usize,
     tools_known: Vec<Tool>,
     aimed_animal: Option<u16>,
+    /// How much daylight there is about the eye, easing.
+    eye_open: Option<f32>,
     icons_shown: Option<u16>,
     /// What the pilot holds, as the server was last told.
     driven: superbrick_common::power::Input,

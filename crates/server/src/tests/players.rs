@@ -60,14 +60,15 @@ fn players_see_each_other() {
         (Holding::Glider(true), Holding::Glider(true)),
     ];
     for (k, (said, seen)) in said_and_seen.into_iter().enumerate() {
-        b.send(ClientMsg::Hold(said)).unwrap();
+        b.send(ClientMsg::Hold(said, HandLight::Torch)).unwrap();
         // (Told again of everyone when anything about them changes.)
         b.send(ClientMsg::Position(DVec3::new(101.0 + k as f64, 0.0, 0.0)))
             .unwrap();
         for _ in 0..3 {
             server.tick();
         }
-        assert_eq!(players(&drain(&a)).unwrap()[0].holding, seen);
+        let b = players(&drain(&a)).unwrap()[0];
+        assert_eq!((b.holding, b.light), (seen, HandLight::Torch));
     }
 
     // And that they're crawling. Whoever leaves lying down comes back

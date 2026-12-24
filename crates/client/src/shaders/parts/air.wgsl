@@ -6,12 +6,31 @@ fn realm_tint() -> vec3<f32> {
     return mix(mix(vec3(1.0), vec3(0.92, 0.88, 1.12), g.realm.x), vec3(1.25, 0.62, 0.42), g.realm.y);
 }
 
+// How much of the open sky there is by what's being drawn, 0 to 1, as
+// `light_at` last found it. In a closed cave there's no daylight in the air to
+// see things through, and no sky to mirror. As in the open until then.
+var<private> open_here: f32 = 1.0;
+
+// That, where sky light is `sky`: all of it from half way up, so only what's
+// shut in is any darker for it. (In the realms there's light all round.)
+fn opened(sky: f32) -> f32 {
+    return max(smoothstep(0.0, 0.5, sky), min(g.realm.x + g.realm.y, 1.0));
+}
+
+// How much daylight there is in the air between the eye and camera-relative
+// `rel`: all, if either's in the open. (Looking into a cave, the last of the
+// way there is dark: `CAVE_AIR` is about how much.)
+const CAVE_AIR = vec2(300.0, 2500.0);
+fn lit_air(rel: vec3<f32>) -> f32 {
+    return mix(g.shore.w * smoothstep(CAVE_AIR.x, CAVE_AIR.y, length(rel)), 1.0, open_here);
+}
+
 // The sky seen along `dir`: paler and brighter at the horizon.
 fn sky_along(dir: vec3<f32>) -> vec3<f32> {
     let up = clamp(dir.y, 0.0, 1.0);
     let horizon = mix(g.sky.rgb, vec3(1.0), 0.3 * (1.0 - g.sunset.w));
     let zenith = g.sky.rgb * vec3(0.55, 0.7, 1.0);
-    return dusky(mix(horizon, zenith, sqrt(up)), dir);
+    return dusky(mix(horizon, zenith, sqrt(up)), dir) * open_here;
 }
 
 // The sky's colour `base` along `dir` with what a low sun does to it: red
@@ -41,7 +60,10 @@ fn dusky(base: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 // What far off things fade into, looking along `rel`.
 fn haze_colour(rel: vec3<f32>) -> vec3<f32> {
     // (Under water it's the water, whatever the sky's like.)
-    if g.sunset.w <= 0.0 || g.water.w > 0.5 {
+    if g.water.w > 0.5 {
+        return g.sky.rgb * max(g.shore.w, open_here);
+    }
+    if g.sunset.w <= 0.0 {
         return g.sky.rgb;
     }
     return dusky(g.sky.rgb, vec3(rel.x, 0.0, rel.z) / max(length(rel.xz), 1e-4));
@@ -79,8 +101,11 @@ fn mist(rel: vec3<f32>) -> f32 {
 }
 
 // What share of what's at camera-relative `rel` is lost in fog and mist.
+// (It's the light in them that hides it: there's none in the dark. Water
+// is murky all the same, and `haze_colour` dark.)
 fn haze(rel: vec3<f32>) -> f32 {
-    return 1.0 - exp(-length(rel) * g.sky.w - mist(rel) - snowed_under(length(rel)));
+    let lost = 1.0 - exp(-length(rel) * g.sky.w - mist(rel) - snowed_under(length(rel)));
+    return lost * select(lit_air(rel), 1.0, g.water.w > 0.5);
 }
 
 // How much blowing snow there is over the first `far` units. (Not in one's

@@ -9,6 +9,7 @@ fn standing(eye: DVec3, yaw: f64) -> Stance {
         pitch: 0.0,
         seated: false,
         holding: Holding::Nothing,
+        light: HandLight::None,
         posture: Posture::Standing,
     }
 }

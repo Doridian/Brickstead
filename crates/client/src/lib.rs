@@ -20,6 +20,7 @@ mod jobs;
 mod keep;
 mod light;
 mod lit;
+mod lit_air;
 mod lod;
 mod mesh;
 mod net;

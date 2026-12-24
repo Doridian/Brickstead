@@ -23,6 +23,11 @@ pub struct ShapeId(pub u16);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Colour(pub u16);
 
+/// The shapes a torch has: standing, and on a wall. In a hand or a bag it's
+/// always the first.
+pub const TORCH: &str = "torch";
+pub const TORCH_ON_WALL: &str = "torch_on_wall";
+
 /// What a brick is: its shape plus its colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BrickKind {
@@ -36,6 +41,8 @@ pub enum ConnectorKind {
     AntiStud,
     /// Where an axle ends or passes (§5.5): two meet end to end.
     Axle,
+    /// Holds on to anything solid it's against: a torch on a wall.
+    Clip,
 }
 
 /// A point where this brick can connect to another.
@@ -473,6 +480,12 @@ impl BrickShape {
     /// and driven through, let water by, and are built over.
     pub fn is_soft(&self) -> bool {
         self.sway.is_some()
+    }
+
+    /// Whether it holds on to walls ([`ConnectorKind::Clip`]).
+    pub fn clips(&self) -> bool {
+        // (There's nothing else to such a piece.)
+        (self.connectors.first()).is_some_and(|c| c.kind == ConnectorKind::Clip)
     }
 
     /// Whether this is something to sit in and drive from.

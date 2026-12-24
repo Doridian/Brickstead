@@ -48,7 +48,7 @@ fn time(
 }
 
 /// A floor of natural plates, `span` units each way from `at`.
-fn flat(server: &mut Server, at: I64Vec3, span: i64) {
+pub fn flat(server: &mut Server, at: I64Vec3, span: i64) {
     server.load_around(WorldBox {
         min: at - 50,
         max: at + I64Vec3::new(span, 1500, span),
@@ -258,17 +258,39 @@ fn crowd(n: usize) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// `n` blinkers: a NOT gate each, fed by itself through a ring of light
-/// pipes, a lamp on that, and a deck of copper under them all, lit by the
-/// sun.
-fn blinkers(n: i64) {
+/// A blinker, its corner at `at`: a NOT gate fed by itself through a ring of
+/// light pipes, a lamp on that, and a deck of copper under them all, lit by
+/// the sun.
+pub fn blinker(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Brick> {
     use superbrick_common::colour as c;
+    let (flat, east) = (Default::default(), facing(Dir::PosX));
+    let put = |name, colour, orient, (x, y, z)| {
+        let mut b = piece(reg, name, colour, orient, at + I64Vec3::new(x, y, z));
+        b.flags = BrickFlags::NATURAL;
+        b
+    };
+    let mut all: Vec<_> = (0..6)
+        .map(|i| put("plate_4x4", c::COPPER, flat, (i % 3 * 40, 0, i / 3 * 40)))
+        .collect();
+    let across = (0..5).map(|i| (i * 20, 4, 10));
+    let back = [(10, 4, 30), (30, 4, 30), (70, 4, 30)];
+    all.extend((across.chain(back)).map(|p| put("pipe_1x2", c::WHITE, east, p)));
+    all.extend([0, 90].map(|x| put("pipe_1x2", c::WHITE, flat, (x, 4, 20))));
+    all.extend([
+        put("gate_not", c::DARK_GREY, east, (50, 4, 30)),
+        put("round_brick_1x1", c::LAMP, flat, (100, 4, 10)),
+        put("solar_panel_2x2", c::DARK_BLUE, flat, (20, 4, 50)),
+    ]);
+    all
+}
+
+/// `n` blinkers.
+fn blinkers(n: i64) {
     let mut server = Server::new(1, None);
     server.work_ahead();
     let spawn = server.spawn();
     let a = join(&mut server, spawn);
     server.tick();
-    let east = facing(superbrick_common::orientation::Dir::PosX);
     let reg = ShapeRegistry::builtin();
     let side = (n as f64).sqrt().ceil() as i64;
     let corner = I64Vec3::new(0, 6000, 0);
@@ -277,49 +299,12 @@ fn blinkers(n: i64) {
         min: corner - 100,
         max: corner + span,
     });
-    let mut put = |name: &str, colour, p: I64Vec3, orient| {
-        let mut b = piece(&reg, name, colour, orient, corner + p);
-        b.flags = BrickFlags::NATURAL;
-        let r = server.world.place(&reg, b).expect("room");
-        r.section
-    };
     let mut changed = HashSet::new();
     for k in 0..n {
-        let o = I64Vec3::new(k % side * 120, 0, k / side * 80);
-        let flat = Default::default();
-        for i in 0..6 {
-            changed.insert(put(
-                "plate_4x4",
-                c::COPPER,
-                o + I64Vec3::new(i % 3 * 40, 0, i / 3 * 40),
-                flat,
-            ));
+        let at = corner + I64Vec3::new(k % side * 120, 0, k / side * 80);
+        for b in blinker(&reg, at) {
+            changed.insert(server.world.place(&reg, b).expect("room").section);
         }
-        let across = (0..5).map(|i| (i * 20, 10));
-        for (x, z) in across.chain([(10, 30), (30, 30), (70, 30)]) {
-            changed.insert(put("pipe_1x2", c::WHITE, o + I64Vec3::new(x, 4, z), east));
-        }
-        for x in [0, 90] {
-            changed.insert(put("pipe_1x2", c::WHITE, o + I64Vec3::new(x, 4, 20), flat));
-        }
-        changed.insert(put(
-            "gate_not",
-            c::DARK_GREY,
-            o + I64Vec3::new(50, 4, 30),
-            east,
-        ));
-        changed.insert(put(
-            "round_brick_1x1",
-            c::LAMP,
-            o + I64Vec3::new(100, 4, 10),
-            flat,
-        ));
-        changed.insert(put(
-            "solar_panel_2x2",
-            c::DARK_BLUE,
-            o + I64Vec3::new(20, 4, 50),
-            flat,
-        ));
     }
     for s in changed {
         server.touched(s);

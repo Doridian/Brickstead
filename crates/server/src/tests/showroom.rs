@@ -2,6 +2,7 @@
 //! tests drive too.
 
 use super::*;
+use superbrick_common::colour as c;
 
 pub use superbrick_common::craft::ready::vehicles;
 
@@ -110,71 +111,63 @@ fn place_showroom(server: &mut Server, top: Option<i64>) -> Vec<(&'static str, u
     out
 }
 
-/// The showroom's machines, built on the ground behind spawn: a crane
-/// (a turntable on a motor stood on end, a jib on that) and a windmill (a
-/// copper tower, a motor on top driving a turntable that faces out, two
-/// sails across it), each on a natural plate with a solar panel. Returns
-/// each one's bricks, as placed.
-fn machines(server: &mut Server) -> Vec<(&'static str, Vec<Brick>)> {
+/// A crane on a corner at `at`: a turntable on a motor stood on end, a jib
+/// on that; on a natural plate, with a solar panel.
+pub fn crane(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Brick> {
     use std::f64::consts::FRAC_PI_2;
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::{Dir, Orientation};
-    let reg = ShapeRegistry::builtin();
-    let spawn = server.spawn().as_i64vec3();
     let up = Orientation::nearest(glam::DQuat::from_rotation_x(FRAC_PI_2));
     let face_up = Orientation::nearest(glam::DQuat::from_rotation_x(-FRAC_PI_2));
+    let id = Orientation::IDENTITY;
+    let v = |x, y, z| at + I64Vec3::new(x, y, z);
+    let mut b = vec![
+        piece(reg, "plate_4x4", c::COPPER, id, v(0, 0, 0)),
+        piece(reg, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0)),
+        piece(reg, "wire_connector", c::DARK_GREY, id, v(0, 4, 20)),
+        piece(reg, "motor", c::DARK_GREY, up, v(20, 4, 20)),
+        piece(reg, "turntable", c::YELLOW, face_up, v(20, 44, 20)),
+        piece(reg, "brick_2x4", c::YELLOW, id, v(20, 64, 10)),
+        piece(reg, "plate_2x8", c::YELLOW, id, v(20, 76, -30)),
+        piece(reg, "brick_1x1", c::DARK_GREY, id, v(20, 64, -30)),
+    ];
+    b[0].flags = BrickFlags::NATURAL;
+    b
+}
+
+/// A windmill, likewise: a copper tower, a motor on top driving a turntable
+/// that faces out, two sails across it.
+pub fn windmill(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Brick> {
+    use std::f64::consts::FRAC_PI_2;
+    let up = Orientation::nearest(glam::DQuat::from_rotation_x(FRAC_PI_2));
     let across = Orientation::nearest(
         glam::DQuat::from_rotation_z(FRAC_PI_2) * glam::DQuat::from_rotation_x(FRAC_PI_2),
     );
     let id = Orientation::IDENTITY;
-    let crane = |at: I64Vec3| {
-        let v = |x, y, z| at + I64Vec3::new(x, y, z);
-        let mut b = vec![
-            piece(&reg, "plate_4x4", c::COPPER, id, v(0, 0, 0)),
-            piece(&reg, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0)),
-            piece(&reg, "wire_connector", c::DARK_GREY, id, v(0, 4, 20)),
-            piece(&reg, "motor", c::DARK_GREY, up, v(20, 4, 20)),
-            piece(&reg, "turntable", c::YELLOW, face_up, v(20, 44, 20)),
-            piece(&reg, "brick_2x4", c::YELLOW, id, v(20, 64, 10)),
-            piece(&reg, "plate_2x8", c::YELLOW, id, v(20, 76, -30)),
-            piece(&reg, "brick_1x1", c::DARK_GREY, id, v(20, 64, -30)),
-        ];
-        b[0].flags = BrickFlags::NATURAL;
-        b
-    };
-    let windmill = |at: I64Vec3| {
-        let v = |x, y, z| at + I64Vec3::new(x, y, z);
-        let mut b = vec![
-            piece(&reg, "plate_4x4", c::COPPER, id, v(0, 0, 0)),
-            piece(&reg, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0)),
-        ];
-        // A copper pillar, a connector on top for the motor.
-        for k in 0..5 {
-            b.push(piece(
-                &reg,
-                "brick_2x2",
-                c::COPPER,
-                id,
-                v(20, 4 + 12 * k, 0),
-            ));
-        }
-        b.push(piece(&reg, "plate_2x2", c::COPPER, id, v(20, 64, 0)));
-        b.push(piece(
-            &reg,
-            "wire_connector",
-            c::DARK_GREY,
-            id,
-            v(20, 68, 0),
-        ));
-        b.extend([
-            piece(&reg, "motor", c::DARK_GREY, facing(Dir::PosZ), v(20, 76, 0)),
-            piece(&reg, "turntable", c::YELLOW, id, v(20, 76, 40)),
-            piece(&reg, "plate_2x8", c::WHITE, up, v(20, 46, 60)),
-            piece(&reg, "plate_2x8", c::WHITE, across, v(-10, 76, 64)),
-        ]);
-        b[0].flags = BrickFlags::NATURAL;
-        b
-    };
+    let v = |x, y, z| at + I64Vec3::new(x, y, z);
+    let mut b = vec![
+        piece(reg, "plate_4x4", c::COPPER, id, v(0, 0, 0)),
+        piece(reg, "solar_panel_2x2", c::DARK_BLUE, id, v(0, 4, 0)),
+    ];
+    // A copper pillar, a connector on top for the motor.
+    for k in 0..5 {
+        b.push(piece(reg, "brick_2x2", c::COPPER, id, v(20, 4 + 12 * k, 0)));
+    }
+    b.push(piece(reg, "plate_2x2", c::COPPER, id, v(20, 64, 0)));
+    b.push(piece(reg, "wire_connector", c::DARK_GREY, id, v(20, 68, 0)));
+    b.extend([
+        piece(reg, "motor", c::DARK_GREY, facing(Dir::PosZ), v(20, 76, 0)),
+        piece(reg, "turntable", c::YELLOW, id, v(20, 76, 40)),
+        piece(reg, "plate_2x8", c::WHITE, up, v(20, 46, 60)),
+        piece(reg, "plate_2x8", c::WHITE, across, v(-10, 76, 64)),
+    ]);
+    b[0].flags = BrickFlags::NATURAL;
+    b
+}
+
+/// The showroom's machines, built on the ground behind spawn: a crane and a
+/// windmill. Returns each one's bricks, as placed.
+fn machines(server: &mut Server) -> Vec<(&'static str, Vec<Brick>)> {
+    let reg = ShapeRegistry::builtin();
+    let spawn = server.spawn().as_i64vec3();
     let mut out = Vec::new();
     for (name, x) in [("crane", -150i64), ("windmill", 150)] {
         let corner = I64Vec3::new(spawn.x + x, 0, spawn.z + 250);
@@ -193,9 +186,9 @@ fn machines(server: &mut Server) -> Vec<(&'static str, Vec<Brick>)> {
         });
         let build = |at| {
             if name == "crane" {
-                crane(at)
+                crane(&reg, at)
             } else {
-                windmill(at)
+                windmill(&reg, at)
             }
         };
         let bricks = (0..40)

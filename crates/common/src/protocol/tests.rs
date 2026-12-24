@@ -63,11 +63,11 @@ fn messages_round_trip_on_the_wire() {
             z: 2,
             layer: Layer::Sky,
         },
-        ClientMsg::Hold(Holding::Picks(None)),
-        ClientMsg::Hold(Holding::Glider(true)),
-        ClientMsg::Hold(Holding::Gloves(Some(DVec3::X))),
+        ClientMsg::Hold(Holding::Picks(None), HandLight::None),
+        ClientMsg::Hold(Holding::Glider(true), HandLight::None),
+        ClientMsg::Hold(Holding::Gloves(Some(DVec3::X)), HandLight::None),
         ClientMsg::Pose(Posture::Prone),
-        ClientMsg::Hold(Holding::Compass),
+        ClientMsg::Hold(Holding::Compass, HandLight::Torch),
     ];
     for m in client {
         assert_eq!(from_wire::<ClientMsg>(&to_wire(&m)).unwrap(), m);
@@ -100,6 +100,7 @@ fn messages_round_trip_on_the_wire() {
             pitch: 0.5,
             seated: true,
             holding: Holding::Hook(Some(DVec3::new(1.0, 2.0, -3.0))),
+            light: HandLight::Flashlight,
             posture: Posture::Crouched,
         }]),
         ServerMsg::Column {

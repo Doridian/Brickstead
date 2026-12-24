@@ -48,6 +48,8 @@ pub(super) struct Drawn<'a> {
     pub(super) particles: Option<(u32, &'a GpuSection)>,
     moving_at: u32,
     moving: Vec<&'a GpuSection>,
+    /// Which of them are in view.
+    moving_seen: Vec<u32>,
     /// How many of those cast shadows: all but the gizmo, last.
     casting: usize,
     pub(super) hud_at: u32,
@@ -134,14 +136,15 @@ impl World {
 
         let figures_at = places.len() as u32;
         let scale = crate::avatar::SCALE;
-        places.extend(
-            self.figures
-                .iter()
-                .chain(&self.shades)
-                .map(|&(part, at, size, rot)| {
-                    place(&self.figure_parts[part], (at, rot), size * scale)
-                }),
-        );
+        let figures = self.figures.iter().zip(&self.figures_lit);
+        places.extend(figures.map(|(&(part, at, size, rot), &light)| Place {
+            light,
+            ..place(&self.figure_parts[part], (at, rot), size * scale)
+        }));
+        let shades = self.shades.iter();
+        places.extend(shades.map(|&(part, at, size, rot)| {
+            place(&self.figure_parts[part], (at, rot), size * scale)
+        }));
 
         let lods_at = places.len() as u32;
         let lods: Vec<(LodKey, &Far)> = (self.lods.iter())
@@ -186,6 +189,12 @@ impl World {
         let size = Vec3::splat((SECTION_SIZE + MAX_BRICK_EXTENT) as f32);
         let seen = (0..sections.len()).filter(|&i| sees(i, size));
         let seen = seen.map(|i| i as u32).collect();
+        let moving_seen = (moving_at..hud_at)
+            .filter(|&i| {
+                let g = moving[(i - moving_at) as usize].1;
+                in_ball(g, &places[i as usize]).is_none_or(|(lo, hi)| frustum.sees(lo, hi))
+            })
+            .collect();
         let mut far_seen: Vec<u32> = (0..lods.len() as u32)
             .filter(|&i| sees((lods_at + i) as usize, lods[i as usize].1.extent.as_vec3()))
             .collect();
@@ -208,11 +217,20 @@ impl World {
             particles,
             moving_at,
             moving: moving.into_iter().map(|(_, g)| g).collect(),
+            moving_seen,
             casting,
             hud_at,
             stud_end: view.stud_end,
         }
     }
+}
+
+/// The box round a moving mesh in its `place`, however it's turned, if it's
+/// known.
+fn in_ball(g: &GpuSection, place: &Place) -> Option<(Vec3, Vec3)> {
+    let (middle, r) = g.ball?;
+    let at = Vec3::from_array(place.origin) + glam::Quat::from_array(place.rot) * middle;
+    Some((at - r, at + r))
 }
 
 /// A draw: which place it goes to, and its mesh.
@@ -229,14 +247,20 @@ impl<'a> Drawn<'a> {
         (self.seen.iter()).map(|&i| (i, self.sections[i as usize]))
     }
 
-    /// What moves on its own, and the gizmo.
+    /// What moves on its own, and the gizmo, if it's in view.
     pub(super) fn moving(&self) -> impl Iterator<Item = Draw<'a>> {
-        (self.moving_at..).zip(self.moving.iter().copied())
+        (self.moving_seen.iter()).map(|&i| (i, self.moving[(i - self.moving_at) as usize]))
     }
 
-    /// That of it which casts shadows.
-    pub(super) fn casting(&self) -> impl Iterator<Item = Draw<'a>> {
-        self.moving().take(self.casting)
+    /// What moves and casts shadows, if `light` sees it.
+    pub(super) fn casting(&self, light: &Frustum) -> Vec<Draw<'a>> {
+        (self.moving_at..)
+            .zip(self.moving[..self.casting].iter().copied())
+            .filter(|&(i, g)| {
+                let there = in_ball(g, &self.places[i as usize]);
+                there.is_none_or(|(lo, hi)| light.sees(lo, hi))
+            })
+            .collect()
     }
 
     /// Far terrain in view, nearest first, and whether nothing of it is left

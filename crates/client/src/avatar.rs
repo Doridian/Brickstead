@@ -10,10 +10,11 @@ use std::f64::consts::{PI, TAU};
 
 use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
-use superbrick_common::protocol::{Holding, Posture};
+use superbrick_common::protocol::{HandLight, Holding, Posture};
 use superbrick_common::shape::Colour;
 
 use crate::mesh::{FreeQuad, SectionMesh};
+use crate::tools::light;
 
 /// How big parts are drawn, of the size they're meshed.
 pub const SCALE: f32 = 1.0 / FINE;
@@ -685,6 +686,8 @@ pub struct Stance {
     pub seated: bool,
     /// The tool in its hand.
     pub holding: Holding,
+    /// The light in its other hand.
+    pub light: HandLight,
     pub posture: Posture,
 }
 
@@ -935,6 +938,13 @@ impl Figure {
                     } else {
                         free
                     };
+                    // Its light held out before it, unless that hand's busy.
+                    let lit = self.at.light != HandLight::None && side < 0.0;
+                    let free = if lit && !self.at.seated {
+                        free.slerp(z(0.25) * x(1.25), (1.0 - flat) * (1.0 - self.climbing))
+                    } else {
+                        free
+                    };
                     let free = if matches!(self.at.holding, Holding::Tool(_)) && side > 0.0 {
                         let down = crate::tools::show::stroke(self.time);
                         free.slerp(z(-0.15) * x(2.3 - 1.5 * down), 1.0 - flat)
@@ -1005,23 +1015,49 @@ impl Figure {
     /// The tool in its hands, as part of it: the tools' meshes start at
     /// `first`.
     pub fn tool(&self, first: usize) -> Vec<crate::renderer::Placed> {
-        if self.at.holding == Holding::Nothing || self.at.seated {
+        let light = self.at.light != HandLight::None;
+        if self.at.holding == Holding::Nothing && !light || self.at.seated {
             return Vec::new();
         }
-        let pose = self.pose(0);
-        let hands = [0, 1].map(|k| {
-            let (_, at, _, turned) = pose[ARMS[k]];
-            let side = if k == 0 { 1.0 } else { -1.0 };
-            let palm = DVec3::splat(MIDDLE_AT) + PALM * DVec3::new(side, 1.0, 1.0);
-            (at + turned * palm, turned)
-        });
-        crate::tools::show::in_hands(
+        let hands = self.hands();
+        let mut out = crate::tools::show::in_hands(
             first,
             self.at.holding,
             hands,
             (self.body, self.bank),
             self.climbing,
-        )
+        );
+        if self.climbing < 0.5 && self.gliding < 0.5 {
+            let look = light::looks(self.at.yaw, self.at.pitch);
+            let hand = hands[1].0;
+            out.extend(crate::tools::show::light_in_hand(
+                first,
+                self.at.light,
+                hand,
+                look,
+            ));
+        }
+        out
+    }
+
+    /// Where its hands are, right and left, and how they're turned.
+    fn hands(&self) -> [(DVec3, DQuat); 2] {
+        let pose = self.pose(0);
+        [0, 1].map(|k| {
+            let (_, at, _, turned) = pose[ARMS[k]];
+            let side = if k == 0 { 1.0 } else { -1.0 };
+            let palm = DVec3::splat(MIDDLE_AT) + PALM * DVec3::new(side, 1.0, 1.0);
+            (at + turned * palm, turned)
+        })
+    }
+
+    /// The light it holds, as it shines.
+    pub fn shines(&self) -> Option<light::Shines> {
+        if self.at.light == HandLight::None {
+            return None;
+        }
+        let look = light::looks(self.at.yaw, self.at.pitch);
+        light::shines(self.at.light, self.hands()[1].0, look)
     }
 
     /// Where it pushes grass aside, and how hard: at its feet, and where

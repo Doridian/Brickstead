@@ -22,6 +22,7 @@ mod world;
 
 pub use capture::Picture;
 use capture::Taken;
+pub use meshes::DAYLIGHT;
 use std::sync::Arc;
 
 use glam::{DVec3, Vec2, Vec3};
@@ -86,6 +87,10 @@ struct Sea {
     ripples: Vec<(DVec3, f32, f32)>,
     /// What the camera's in.
     inside: Option<Fluid>,
+    /// How much daylight there is about it, and how far it's under the
+    /// ground (`set_dark`).
+    open: f32,
+    buried: f32,
     /// The swell, as drawn (see `Globals::swell`).
     swell: [[f32; 4]; superbrick_worldgen::swell::COUNT],
     /// How warm the sea here looks, -1 to 1.
@@ -279,6 +284,12 @@ impl Renderer {
         (self.sea.secs, self.sea.ripples, self.sea.inside) = (time, ripples, inside);
     }
 
+    /// How much daylight there is in the air about the eye, and how far it's
+    /// under the ground in the dark, 0 to 1 each.
+    pub fn set_dark(&mut self, open: f32, buried: f32) {
+        (self.sea.open, self.sea.buried) = (open, buried);
+    }
+
     /// The swell, its phases taken at the camera (x, z) at `secs` on the
     /// weather clock.
     /// (`warmth`: how warm the water looks, `biome::water_warmth`.)
@@ -352,6 +363,7 @@ impl Renderer {
 
     /// Draw a frame, telling `steps` how long its steps take.
     pub fn render(&mut self, camera: &Camera, sky: crate::sky::Sky, steps: &mut Steps) {
+        crate::times::ASKED.frame();
         self.hang_ropes(camera.pos);
         self.shadow.follow(sky.sun);
         let view_proj = camera.view_proj(self.size().x / self.size().y);

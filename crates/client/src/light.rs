@@ -21,7 +21,9 @@
 //! The result is a `DIM`³ RGBA texture: the section's cells and a one-cell
 //! border, so filtering is seamless across sections. Opaque cells take one
 //! less than their brightest neighbour, so filtering towards them darkens
-//! corners a little rather than to black.
+//! corners a little rather than to black. They're marked as opaque in the last
+//! bits of their sky light, for what has a dark room on its other side
+//! (`kept_out` in parts/light.wgsl).
 
 use glam::IVec3;
 use superbrick_common::colour;
@@ -41,6 +43,9 @@ pub const N: i32 = SECTION_SIZE / CELL;
 pub const DIM: usize = N as usize + 2;
 /// Brightest light level.
 pub const MAX: u8 = 15;
+/// What's left of daylight straight down under any depth of water: the sea's
+/// bed is dim, not dark as a cave.
+const DEEP_SEA: u8 = 3;
 /// Lava's brightest: as far as its neighbours can light a section from.
 pub const LAVA_MAX: u8 = N as u8 - 1;
 /// Cells around a section that can still light it, and with lava about.
@@ -89,6 +94,20 @@ fn sealed(m: u32, dir: usize) -> bool {
         4 => m & 0x33333 == 0x33333,
         _ => (m >> 2) & 0x33333 == 0x33333,
     }
+}
+
+/// The sky light of a texel, marked as an opaque cell's or not.
+fn marked(sky: u8, solid: bool) -> u8 {
+    match solid {
+        true => sky & !3 | 1,
+        // (No more than one off.)
+        false => sky + (sky & 3 == 1) as u8,
+    }
+}
+
+/// Whether a texel with sky light `sky` is an opaque cell's.
+pub fn marked_solid(sky: u8) -> bool {
+    sky & 3 == 1
 }
 
 /// What a brick of colour `c` is to light: a flag, or solid (0).
@@ -206,11 +225,16 @@ impl Grid {
                 return;
             };
             // (A logic part at work comes in a colour there's none of.)
-            let colour = (shape.paint.as_ref()).map_or(b.kind.colour, |p| p.base());
-            let flag = kind(colour);
+            let base = (shape.paint.as_ref()).map_or(b.kind.colour, |p| p.base());
+            let flag = kind(base);
             let at = b.pos.get() + offset;
-            for s in shape.placed_solid(b.orient) {
-                self.raster(s.translate(at), flag, colour);
+            let own = shape.paint.as_ref().map_or(&[][..], |p| &p.boxes);
+            for (i, s) in shape.placed_solid(b.orient).enumerate() {
+                // (Only a torch's flame lights of itself.)
+                match own.get(i) {
+                    Some(&c) if c == colour::FLAME => self.raster(s.translate(at), LAMP, c),
+                    _ => self.raster(s.translate(at), flag, base),
+                }
             }
         });
     }
@@ -334,7 +358,7 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
                 if opaque(m) {
                     level = 0;
                 } else if level > 0 {
-                    if m & WATER != 0 {
+                    if m & WATER != 0 && level > DEEP_SEA {
                         level -= 1;
                     }
                     sky[idx] = level;
@@ -400,6 +424,7 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
                     }
                     out[texel + ch] = (v as u32 * 255 / max as u32) as u8;
                 }
+                out[texel] = marked(out[texel], solid);
                 texel += 4;
             }
         }
@@ -563,6 +588,116 @@ mod tests {
         assert_eq!(at(&l, 14, 14, 14)[0], 0, "inside the room");
         // Lit beside the room, under its overhang a little less.
         assert_eq!(at(&l, 9, 12, 14)[0], 255);
+    }
+
+    /// The sky light a face sees at `p` (units), facing along `axis`: as
+    /// parts/light.wgsl looks it up, keeping out of walls (`kept_out`) or not.
+    fn seen(light: &[u8], p: [f32; 3], axis: usize, way: f32, keeps_out: bool) -> f32 {
+        let on = p.map(|v| v / CELL as f32 + 1.0);
+        let cell = |c: [f32; 3]| {
+            let [x, y, z] = c.map(|v| (v.floor() as i32).clamp(0, DIM as i32 - 1) as usize);
+            light[4 * (x + DIM * (y + DIM * z))]
+        };
+        let blocked = |c| marked_solid(cell(c));
+        let mut out = on;
+        out[axis] += 0.5 * way;
+        if keeps_out {
+            let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
+            let mut own = on;
+            own[axis] = (on[axis] - 0.05 * way).floor();
+            if blocked(own) {
+                out[axis] = own[axis] + way + 0.5;
+            }
+            let across = [out[b].floor(), out[c].floor()];
+            let at = |i: f32, j: f32| {
+                let mut p = out;
+                (p[b], p[c]) = (across[0] + i, across[1] + j);
+                p
+            };
+            let to = |v: f32| if v.fract() > 0.5 { 1.0 } else { -1.0 };
+            if !blocked(at(0.0, 0.0)) {
+                let beside = [at(to(out[b]), 0.0), at(0.0, to(out[c]))].map(blocked);
+                for (a, i) in [(b, 0), (c, 1)] {
+                    if beside[i] {
+                        out[a] = across[i] + 0.5;
+                    }
+                }
+            } else {
+                let round = (0..9).map(|i| at((i % 3) as f32 - 1.0, (i / 3) as f32 - 1.0));
+                let open = round.filter(|&c| !blocked(c));
+                if let Some(at) = open.min_by_key(|&c| cell(c)) {
+                    (out[b], out[c]) = (at[b] + 0.5, at[c] + 0.5);
+                }
+            }
+        }
+        let first = out.map(|v| (v - 0.5).floor());
+        let mut sum = 0.0;
+        for k in 0..8 {
+            let d = [k & 1, k >> 1 & 1, k >> 2].map(|v| v as f32);
+            let part = |a: usize| 1.0 - (out[a] - 0.5 - first[a] - d[a]).abs();
+            let at = std::array::from_fn(|a| first[a] + d[a]);
+            sum += cell(at) as f32 / 255.0 * part(0) * part(1) * part(2);
+        }
+        sum
+    }
+
+    #[test]
+    fn a_torch_lights_a_room_as_a_lamp_does() {
+        let reg = ShapeRegistry::builtin();
+        for name in ["torch", "torch_on_wall"] {
+            let mut world = World::new();
+            let kind = BrickKind {
+                shape: reg.by_name(name).unwrap(),
+                colour: colour::ROCK,
+            };
+            let torch = Brick {
+                kind,
+                pos: I64Vec3::new(300, 300, 300),
+                orient: Default::default(),
+                flags: Default::default(),
+                state: 0,
+            };
+            world.place(&reg, torch).unwrap();
+            let l = light(&reg, &world, SectionPos::default(), &[[0; 16]; 9]);
+            let lamp = |x: usize| l[4 * (x / 20 + 1 + DIM * (16 + DIM * 16)) + 1];
+            assert!(lamp(305) > 200 && lamp(365) < lamp(305), "{name}");
+        }
+    }
+
+    /// A wall's cells have the light of its bright side; the dark side must
+    /// not show it, where it's thinner than a cell, nor along the floor beside.
+    #[test]
+    fn no_daylight_comes_through_a_thin_wall() {
+        let reg = ShapeRegistry::builtin();
+        // How much there is on the inside of a room's walls, floor and
+        // ceiling, at most, and how little on the outside of a wall.
+        let (mut before, mut inside, mut outside) = (0.0f32, 0.0f32, 1.0f32);
+        for o in [200, 210] {
+            let mut world = World::new();
+            hollow_box(&mut world, &reg, [o, 200, o], 160);
+            let l = light(&reg, &world, SectionPos::default(), &[[0; 16]; 9]);
+            let (lo, hi) = (o as f32 + 10.0, o as f32 + 150.0);
+            for i in 0..=28 {
+                for j in 0..=28 {
+                    let on = |v: i32| lo + 0.1 + (hi - lo - 0.2) * v as f32 / 28.0;
+                    let y = 204.1 + 151.8 * j as f32 / 28.0;
+                    for (p, axis, way) in [
+                        ([lo, y, on(i)], 0, 1.0),
+                        ([hi, y, on(i)], 0, -1.0),
+                        ([on(i), y, lo], 2, 1.0),
+                        ([on(i), 204.0, on(j)], 1, 1.0),
+                        ([on(i), 356.0, on(j)], 1, -1.0),
+                    ] {
+                        before = before.max(seen(&l, p, axis, way, false));
+                        inside = inside.max(seen(&l, p, axis, way, true));
+                    }
+                    outside = outside.min(seen(&l, [o as f32, y, on(i)], 0, -1.0, true));
+                }
+            }
+        }
+        assert!(before > 0.4, "it's not about anything: {before}");
+        assert!(inside < 0.01, "{inside} inside");
+        assert!(outside > 0.95, "{outside} outside");
     }
 
     /// (Its colour is only a sign then that its state is how it looks.)

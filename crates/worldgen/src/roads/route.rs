@@ -158,7 +158,7 @@ fn eased(
 /// A road from `a` to `b`, along x first (or z first), with tunnels
 /// through hills if `bored`.
 pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) -> Option<Road> {
-    let paved = |k: Kind| matches!(k, Kind::Station | Kind::Resort);
+    let paved = |k: Kind| matches!(k, Kind::Station | Kind::Resort | Kind::Airstrip);
     let class = match (a.kind, b.kind) {
         (p, q) if by_freeway(p, q) => Class::Freeway,
         (Kind::City, _) | (_, Kind::City) => Class::Road,

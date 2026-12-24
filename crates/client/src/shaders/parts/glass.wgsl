@@ -88,7 +88,7 @@ fn glass(c: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, edge: f32, out: vec3<f32>, 
 
 // Crystal seen up close, as glass: what's behind it bent and tinted by it,
 // split a little into colours; planes within it catching the light; and the
-// sky off its face. `ridge`: how much of an edge of it this is, `pix` the
+// sky off its face (what `light_at` found of it). `ridge`: how much of an edge of it this is, `pix` the
 // pixel it's drawn at. Before fog.
 fn crystal(base: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ridge: f32, footprint: f32, pix: vec2<f32>) -> vec3<f32> {
     let at = rel + vec3(g.water.y, g.refract.y, g.water.z);
@@ -134,11 +134,11 @@ fn crystal(base: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ridge: f32, footprint:
     let slant = 0.05 + 0.95 * pow(1.0 - abs(dot(view, nn)), 5.0);
     let refl = reflect(view, nn);
     c = c * (1.0 - slant) + sky_along(refl) * slant;
-    let lit = 0.12 + 0.6 * g.sun.w;
+    let lit = (0.12 + 0.6 * g.sun.w) * open_here;
     let pane = smoothstep(0.42, 0.46, refl.y) * (1.0 - smoothstep(0.60, 0.64, refl.y));
     c += vec3(0.32) * pane * seen * lit * (0.3 + 0.7 * front.x);
     let sun = normalize(g.sun_dir.xyz);
-    c += vec3(1.6) * pow(max(dot(refl, sun), 0.0), 180.0) * length(g.sun.xyz);
+    c += vec3(1.6) * pow(max(dot(refl, sun), 0.0), 180.0) * length(g.sun.xyz) * open_here;
     c += (base * 0.5 + 0.12) * ridge * 0.4;
     // Water in front of it has the scene's say.
     let here = textureLoad(scene_colour, vec2<i32>(pix), 0).rgb;

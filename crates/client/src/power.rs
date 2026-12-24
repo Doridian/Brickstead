@@ -11,7 +11,7 @@ use std::sync::Arc;
 use glam::I64Vec3;
 use superbrick_common::cable::{CableKind, LocalCable};
 use superbrick_common::colour;
-use superbrick_common::lattice::SectionPos;
+use superbrick_common::lattice::{SectionPos, WorldBox};
 use superbrick_common::power::{Role, Roles};
 use superbrick_common::quick::{Map, Set};
 use superbrick_common::section::{Section, SectionBrick};
@@ -21,8 +21,14 @@ use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry};
 /// and brick count.
 type Seen = (usize, u64, usize);
 
-/// A section as drawn, and as of how many `changes`.
-type Drawn = (u64, Arc<Section>);
+/// How a section looked when it was last drawn.
+enum Drawn {
+    /// As it is: there are no lamps, light pipes or the like in it.
+    Plain,
+    As(Arc<Section>),
+    /// The server's said otherwise since of one of them.
+    Outdated,
+}
 
 /// Lamps and light pipes that went on or off.
 #[derive(Debug, Default, PartialEq)]
@@ -42,12 +48,9 @@ pub struct Power {
     looks: Map<I64Vec3, u32>,
     /// By shape: whether it's drawn as the server says it is.
     told: Vec<bool>,
-    /// Each section as last drawn: what it was then, and if it has lamps,
-    /// light pipes and the like, when that was (`changes`) and how they
-    /// looked. It's asked for again for each of its neighbours.
-    drawn: Map<SectionPos, (Seen, Option<Drawn>)>,
-    /// How many times the server's word has changed anything.
-    changes: u64,
+    /// Each section as last drawn: what it was then, and how it looked. It's
+    /// asked for again for each of its neighbours.
+    drawn: Map<SectionPos, (Seen, Drawn)>,
 }
 
 impl Power {
@@ -62,7 +65,6 @@ impl Power {
             .collect();
         Self {
             told,
-            changes: 0,
             roles,
             lamps: Set::default(),
             pipes: Map::default(),
@@ -79,19 +81,26 @@ impl Power {
         lamps: (Vec<[i64; 3]>, Vec<[i64; 3]>),
         pipes: Vec<([i64; 3], i8)>,
     ) -> Toggled {
-        fn apply(
-            set: &mut Set<I64Vec3>,
-            reset: bool,
-            (on, off): (Vec<[i64; 3]>, Vec<[i64; 3]>),
-        ) -> Vec<I64Vec3> {
-            let mut new = if reset { Set::default() } else { set.clone() };
-            new.extend(on.into_iter().map(I64Vec3::from_array));
-            for p in off {
-                new.remove(&I64Vec3::from_array(p));
+        let (on, off) = lamps;
+        let mut toggled: Set<I64Vec3> = Set::default();
+        let mut toggle = |p: I64Vec3| {
+            // (There and back is no change.)
+            if !toggled.remove(&p) {
+                toggled.insert(p);
             }
-            let changed = new.symmetric_difference(set).copied().collect();
-            *set = new;
-            changed
+        };
+        if reset {
+            self.lamps.drain().for_each(&mut toggle);
+        }
+        for p in on.into_iter().map(I64Vec3::from_array) {
+            if self.lamps.insert(p) {
+                toggle(p);
+            }
+        }
+        for p in off.into_iter().map(I64Vec3::from_array) {
+            if self.lamps.remove(&p) {
+                toggle(p);
+            }
         }
         let mut changed: Vec<I64Vec3> = Vec::new();
         if reset {
@@ -111,11 +120,31 @@ impl Power {
         }
         changed.sort_unstable_by_key(|p| p.to_array());
         changed.dedup();
-        self.changes += 1;
-        Toggled {
-            lamps: apply(&mut self.lamps, reset, lamps),
+        let toggled = Toggled {
+            lamps: toggled.into_iter().collect(),
             pipes: changed,
+        };
+        self.outdate(&toggled.lamps);
+        self.outdate(&toggled.pipes);
+        toggled
+    }
+
+    /// What's at `changed` looks different.
+    fn outdate(&mut self, changed: &[I64Vec3]) {
+        for &p in changed {
+            if let Some((_, drawn @ Drawn::As(_))) = self.drawn.get_mut(&SectionPos::containing(p))
+            {
+                *drawn = Drawn::Outdated;
+            }
         }
+    }
+
+    /// The lit lamps within `space`, in order.
+    pub fn lamps_in(&self, space: WorldBox) -> Vec<I64Vec3> {
+        let within = |p: &&I64Vec3| p.cmpge(space.min).all() && p.cmplt(space.max).all();
+        let mut all: Vec<_> = self.lamps.iter().filter(within).copied().collect();
+        all.sort_unstable_by_key(|p| p.to_array());
+        all
     }
 
     pub fn roles(&self) -> &Roles {
@@ -136,7 +165,7 @@ impl Power {
                 changed.push(p);
             }
         }
-        self.changes += 1;
+        self.outdate(&changed);
         changed
     }
 
@@ -159,7 +188,7 @@ impl Power {
                 changed.push(p);
             }
         }
-        self.changes += 1;
+        self.outdate(&changed);
         changed
     }
 
@@ -194,16 +223,16 @@ impl Power {
         );
         let known = self.drawn.get(&pos).filter(|(s, _)| *s == seen);
         match known {
-            Some((_, None)) => return section.clone(),
-            Some((_, Some((then, drawn)))) if *then == self.changes => return drawn.clone(),
-            Some(_) => {}
+            Some((_, Drawn::Plain)) => return section.clone(),
+            Some((_, Drawn::As(drawn))) => return drawn.clone(),
+            Some((_, Drawn::Outdated)) => {}
             None => {
                 let has = section.kinds().any(|kind| {
                     let told = self.told.get(kind.shape.0 as usize);
                     kind.colour == colour::LAMP || told.is_some_and(|&t| t)
                 }) || section.cables().iter().any(|c| c.kind == CableKind::Fiber);
                 if !has {
-                    self.drawn.insert(pos, (seen, None));
+                    self.drawn.insert(pos, (seen, Drawn::Plain));
                     return section.clone();
                 }
             }
@@ -217,8 +246,7 @@ impl Power {
             look: &|p| looks.get(&p).copied(),
         };
         let drawn = said.recolour(reg, pos, section);
-        self.drawn
-            .insert(pos, (seen, Some((self.changes, drawn.clone()))));
+        self.drawn.insert(pos, (seen, Drawn::As(drawn.clone())));
         drawn
     }
 }

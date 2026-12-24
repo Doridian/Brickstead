@@ -87,10 +87,13 @@ struct Globals {
     // The rivers' current grid (water::Currents): its first point
     // (camera-relative x, z), units between points, and 1 if there's one.
     currents: vec4<f32>,
-    // x: the sea's level, camera-relative. z: the lava sea's.
+    // x: the sea's level, camera-relative. y: the mist's density there. z:
+    // the lava sea's. w: how much daylight there is about the eye, 0 to 1.
     shore: vec4<f32>,
     // How far the camera is into the realms over and under the world
-    // (`realms` in worldgen), 0 to 1. x: the sky islands. y: the depths.
+    // (`realms` in worldgen), 0 to 1. x: the sky islands. y: the depths. z:
+    // how far it's under the ground, in the dark. w: how many lights there are
+    // in people's hands.
     realm: vec4<f32>,
     // Who's walking through the grass (feet, camera-relative; w: how hard
     // they push it aside, 0 to 1), then where they just were.
@@ -107,6 +110,12 @@ struct Globals {
     // The nearest volcano's crater, full of melt: its middle (camera-
     // relative) and radius, 0 for none.
     crater: vec4<f32>,
+    // The lights in people's hands (`hand_lights`): camera-relative, and how
+    // far they reach; their colours, and how far off half of it is left;
+    // which way they shine, and 1 for a beam.
+    hand_at: array<vec4<f32>, 8>,
+    hand_colour: array<vec4<f32>, 8>,
+    hand_dir: array<vec4<f32>, 8>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;

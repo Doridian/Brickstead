@@ -66,10 +66,9 @@ fn every_biome_has_its_features() {
             let (x, z) = (cx * structures::CELL, cz * structures::CELL);
             biomes.insert(wg.biome(x, z));
             let grove = groves::grove(&wg, cx, cz);
-            let Some(pieces) = features::feature(&wg, cx, cz)
-                .or_else(|| (!grove.pieces.is_empty()).then(|| grove.pieces.clone()))
-            else {
-                continue;
+            let pieces = match structures::standing(&wg, cx, cz) {
+                pieces if pieces.is_empty() => grove.pieces.clone(),
+                pieces => pieces,
             };
             for (i, (name, colour, _)) in wanted.iter().enumerate() {
                 let shape = reg.by_name(name).unwrap();

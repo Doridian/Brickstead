@@ -94,10 +94,10 @@ pub enum ClientMsg {
     /// Hold out food to an animal, or, if it's the player's, tell it to
     /// stay or come along.
     Greet { animal: u16 },
-    /// The tool the player has in hand now, for others to see: sent when
-    /// it changes. (Moving with it is the client's own affair, like
+    /// The tool the player has in hand now, and their light, for others to
+    /// see: sent when either changes. (Moving with it is the client's own affair, like
     /// walking.)
-    Hold(Holding),
+    Hold(Holding, HandLight),
     /// The player crouches, lies down or stands up again: sent before the
     /// `Position` that goes with it, as their eye's at another height.
     Pose(Posture),
@@ -136,6 +136,7 @@ pub struct PlayerState {
     /// Driving from a seat.
     pub seated: bool,
     pub holding: Holding,
+    pub light: HandLight,
     pub posture: Posture,
 }
 

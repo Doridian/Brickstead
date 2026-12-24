@@ -231,5 +231,7 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     if g.realm.x + g.realm.y <= 0.0 {
         col = mix(col, haze_colour(dir), 1.0 - exp(-mist(dir * 9000.0) - snowed_under(9000.0)));
     }
+    // Down in a cave there's no sky under one, only rock that isn't drawn.
+    col *= 1.0 - g.realm.z * smoothstep(-0.02, -0.12, dir.y);
     return vec4(col, 1.0);
 }

@@ -68,7 +68,7 @@ impl Renderer {
     /// Dev aid: save the next rendered frame as a PNG.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save_next_frame(&mut self, path: std::path::PathBuf) {
-        let light: usize = self.world.sections.values().map(|s| s.light_bytes).sum();
+        let light: usize = self.world.sections.values().map(|s| s.light_bytes()).sum();
         log::info!(
             "light of {} sections: {:.0} MB",
             self.world.sections.len(),
