@@ -556,7 +556,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
             return vec4(from_under(in, n, to_eye), 1.0);
         }
         let there = light_at(in.rel, vec3(0.0, -1.0, 0.0), in.origin);
-        let lit = base * ((0.3 + 0.5 * g.sun.w) * open_here + glow_of(there) + hand_lights(in.rel, vec3(0.0, -1.0, 0.0)));
+        let lit = base * ((0.3 + 0.5 * g.sun.w) * open_here + glow_of(there) + hand_lights(in.rel, vec3(0.0, -1.0, 0.0), vec3(0.0, -1.0, 0.0)));
         return vec4(lit * 0.5, 0.5);
     }
 
@@ -619,7 +619,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // Light scattered back out of the water, and foam where it meets the
     // shore.
     // In a cave, only what light reaches it.
-    let glow = glow_of(lit) + hand_lights(in.rel, n);
+    let glow = glow_of(lit) + hand_lights(in.rel, n, vec3(0.0, 1.0, 0.0));
     let light = (g.sun.w * 1.5 + max(sun_dir.y, 0.0) * sun_strength * sunlit) * lit.x * lit.x + DARK * open_here + dot(glow, vec3(0.33));
     let deep = water_deep() * light;
     // A thin line of it where the water meets what's in it (the sea's

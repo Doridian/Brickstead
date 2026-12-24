@@ -6,9 +6,14 @@ use superbrick_common::colour::COLOURS;
 use wgpu::util::DeviceExt;
 
 use super::globals::Globals;
+use crate::sight;
 
 /// Texels of the wave patch, at the start of `wave_cells`.
 const WAVE_TEXELS: usize = superbrick_worldgen::waves::SIDE * superbrick_worldgen::waves::SIDE;
+/// Where in `wave_cells` what moving lights see begins (bytes): after the
+/// currents.
+const SIGHTS_AT: u64 =
+    16 * (WAVE_TEXELS + 2 * crate::water::CURRENT_SIDE * crate::water::CURRENT_SIDE) as u64;
 
 /// Where a draw's mesh is, camera-relative, its scale, and how it's turned
 /// (`Draw` in parts/globals.wgsl).
@@ -48,7 +53,8 @@ pub(super) struct Shared {
     places: wgpu::Buffer,
     /// How many it holds.
     room: usize,
-    /// Wakes and splashes, then the rivers' currents.
+    /// Wakes and splashes, then the rivers' currents, then what moving
+    /// lights see.
     wave_cells: wgpu::Buffer,
     pub(super) bind: wgpu::BindGroup,
     pub(super) hud_bind: wgpu::BindGroup,
@@ -72,9 +78,7 @@ impl Shared {
         });
         let wave_cells = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("wave cells"),
-            size: (WAVE_TEXELS + 2 * crate::water::CURRENT_SIDE * crate::water::CURRENT_SIDE)
-                as u64
-                * 16,
+            size: SIGHTS_AT + (sight::MOST * sight::SIDE * sight::SIDE * 4) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -130,6 +134,13 @@ impl Shared {
     /// Take the wave patch's cells (`Patch::texels`).
     pub(super) fn set_waves(&self, queue: &wgpu::Queue, cells: &[[f32; 4]]) {
         queue.write_buffer(&self.wave_cells, 0, bytemuck::cast_slice(cells));
+    }
+
+    /// Take what the moving light at `place` sees (`sight/`).
+    pub(super) fn set_sight(&self, queue: &wgpu::Queue, place: usize, map: &sight::Map) {
+        let bytes = bytemuck::cast_slice(&**map);
+        let at = SIGHTS_AT + (place * bytes.len()) as u64;
+        queue.write_buffer(&self.wave_cells, at, bytes);
     }
 
     /// Take the rivers' currents (`water::Currents`).

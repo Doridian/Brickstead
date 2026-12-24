@@ -1060,6 +1060,11 @@ impl Figure {
         light::shines(self.at.light, self.hands()[1].0, look)
     }
 
+    /// Where it looks from.
+    pub fn eye(&self) -> DVec3 {
+        self.at.eye
+    }
+
     /// Where it pushes grass aside, and how hard: at its feet, and where
     /// it's just been, the grass not yet standing up again.
     pub fn treads(&self) -> [(DVec3, f32); 2] {

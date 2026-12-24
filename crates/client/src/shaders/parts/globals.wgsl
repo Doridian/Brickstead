@@ -118,12 +118,17 @@ struct Globals {
     climes: vec4<f32>,
     // How warm it is at each, eight along x in each row.
     warmth: array<vec4<f32>, 16>,
-    // The lights in people's hands (`hand_lights`): camera-relative, and how
-    // far they reach; their colours, and how far off half of it is left;
-    // which way they shine, and 1 for a beam.
-    hand_at: array<vec4<f32>, 8>,
-    hand_colour: array<vec4<f32>, 8>,
-    hand_dir: array<vec4<f32>, 8>,
+    // The lights in people's hands and on vehicles (`hand_lights`): camera-
+    // relative, and how far they reach; their colours, and how far off half of
+    // it is left; which way they shine, and 1 for a beam, or less than 0 for
+    // how much of it goes that way.
+    hand_at: array<vec4<f32>, 12>,
+    hand_colour: array<vec4<f32>, 12>,
+    hand_dir: array<vec4<f32>, 12>,
+    // Where from their maps of what they see are (camera-relative), and 1 if
+    // there's one; and which way.
+    seen_from: array<vec4<f32>, 12>,
+    seen_along: array<vec4<f32>, 12>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;

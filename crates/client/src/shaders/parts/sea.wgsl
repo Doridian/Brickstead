@@ -8,6 +8,8 @@
 @group(0) @binding(3) var<storage, read> wave_cells: array<vec4<f32>>;
 const WAVE_SIDE = 160;
 const CURRENT_SIDE = 128;
+// Where in `wave_cells` what moving lights see begins (parts/hand_lights.wgsl).
+const SIGHTS_AT = WAVE_SIDE * WAVE_SIDE + 2 * CURRENT_SIDE * CURRENT_SIDE;
 
 // The wave patch at camera-relative `xz`, interpolated between cells'
 // middles (zero off it).

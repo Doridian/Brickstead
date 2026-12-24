@@ -21,6 +21,7 @@ use crate::lit::{Extents, Lights};
 use crate::lit_air::Levels;
 use crate::lod::{self, LodKey, LodMesh};
 use crate::mesh::{SectionMesh, Turner};
+use crate::sight::{self, Ask, Traced};
 
 /// At most this many workers, however many cores: in the browser each is
 /// a whole worker.
@@ -42,6 +43,8 @@ pub enum Job {
     Again(SectionPos, World, bool, Relit),
     /// Build a far-terrain node.
     Lod(LodKey),
+    /// How far a light sees.
+    Sight(Box<Ask>),
 }
 
 /// How a section that's been meshed is to be lit again: not at all, as it
@@ -74,6 +77,7 @@ pub enum Done {
         Option<(Lamps, Arc<Lights>)>,
     ),
     Lod(LodKey, LodMesh),
+    Sight(Traced),
 }
 
 /// What every job needs, shared by all workers.
@@ -81,19 +85,25 @@ pub struct Context {
     pub reg: ShapeRegistry,
     pub wg: WorldGen,
     pub times: crate::times::Jobs,
+    /// What of the sections lately traced through stops light.
+    pub solids: sight::Cache,
 }
 
 impl Context {
     fn run(&self, job: Job) -> Done {
         let start = web_time::Instant::now();
+        // (Traces are too short to tell of.)
         let kind = match &job {
-            Job::Generate(..) => 0,
-            Job::Decode(..) => 1,
-            Job::Mesh(..) | Job::Again(..) => 2,
-            Job::Lod(..) => 3,
+            Job::Generate(..) => Some(0),
+            Job::Decode(..) => Some(1),
+            Job::Mesh(..) | Job::Again(..) => Some(2),
+            Job::Lod(..) => Some(3),
+            Job::Sight(..) => None,
         };
         let done = self.do_job(job);
-        self.times.did(kind, start);
+        if let Some(kind) = kind {
+            self.times.did(kind, start);
+        }
         done
     }
 
@@ -131,6 +141,7 @@ impl Context {
                 Done::Again(pos, mesh, light)
             }
             Job::Lod(key) => Done::Lod(key, lod::mesh(&self.wg, key)),
+            Job::Sight(ask) => Done::Sight(sight::trace(&self.reg, &self.solids, *ask)),
         }
     }
 
@@ -237,6 +248,14 @@ impl Jobs {
         wake.notify_one();
     }
 
+    /// Before all that's queued: it's for what's seen now.
+    pub fn submit_first(&mut self, job: Job) {
+        self.in_flight += 1;
+        let (queue, wake) = &*self.queue;
+        queue.lock().expect("lock poisoned").jobs.push_front(job);
+        wake.notify_one();
+    }
+
     /// The next of the jobs finished.
     pub fn poll(&mut self) -> Option<Done> {
         let done = self.done.try_recv().ok()?;
@@ -307,5 +326,6 @@ pub fn context(seed: u64) -> Arc<Context> {
         reg,
         wg,
         times: Default::default(),
+        solids: Default::default(),
     })
 }

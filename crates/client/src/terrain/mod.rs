@@ -18,6 +18,7 @@ mod constructs;
 mod edits;
 mod far;
 mod holds;
+mod lamps;
 mod look;
 mod turns;
 
@@ -48,6 +49,7 @@ use crate::lit_air::Levels;
 use crate::lod::{self, LodKey, LodMesh};
 use crate::mesh::SectionMesh;
 use crate::power::Power;
+use crate::sight::{self, Sights};
 
 use again::{Blinking, Why};
 use constructs::Loose;
@@ -120,6 +122,8 @@ pub struct Terrain {
     /// it's not known.
     pub surface: Option<crate::physics::Surface>,
     jobs: Jobs,
+    /// The lights that move about, and what they see.
+    sights: Sights,
     pub(crate) world: World,
     /// Top section of each column the server has announced.
     pub(crate) columns: Map<Slab, i32>,
@@ -224,6 +228,7 @@ impl Terrain {
     fn with_context(ctx: Arc<Context>) -> Self {
         Self {
             jobs: Jobs::new(ctx.clone()),
+            sights: Sights::default(),
             power: Power::new(&ctx.reg),
             spins: Map::default(),
             ctx,
@@ -625,6 +630,7 @@ impl Terrain {
                     self.show(pos, mesh, turners, &mut emit);
                 }
                 Done::Again(pos, mesh, light) => self.shown_again(pos, mesh, light, &mut emit),
+                Done::Sight(traced) => self.sights.traced(traced),
             }
         }
 

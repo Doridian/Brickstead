@@ -2,6 +2,7 @@
 //! aimed at and walked into.
 
 use super::*;
+use crate::tools::light::{Shines, Source};
 
 /// A construct as the client knows it, for aiming at.
 pub(super) struct Loose {
@@ -24,6 +25,8 @@ pub(super) struct Loose {
     /// Its jets that are running: where their nozzles are, as it was built,
     /// and which way what comes out goes.
     pub jets: Vec<(DVec3, DVec3)>,
+    /// What its lamps light about it.
+    pub lamps: Vec<lamps::Lamps>,
     /// Whether the server's said where it is since.
     pub told: bool,
 }
@@ -65,6 +68,7 @@ impl Terrain {
                 offset: glam::DVec3::ZERO,
                 rot: glam::DQuat::IDENTITY,
                 jets: Vec::new(),
+                lamps: Vec::new(),
                 told: false,
             },
         );
@@ -195,6 +199,7 @@ impl Terrain {
             let section = said.recolour(reg, pos, section);
             drawn.insert_section(pos, section);
         }
+        let lamps = lamps::of(reg, &drawn);
         let sections: Vec<SectionPos> = drawn.sections().map(|(pos, _)| pos).collect();
         let meshes = sections
             .iter()
@@ -291,7 +296,7 @@ impl Terrain {
         let centre = c.centre.as_i64vec3();
         let centre_at = c.centre;
         if let Some(c) = self.constructs.get_mut(&id) {
-            c.jets = jets;
+            (c.jets, c.lamps) = (jets, lamps);
         }
         let bounds = bounds.unwrap_or(WorldBox {
             min: centre,
@@ -372,6 +377,41 @@ impl Terrain {
                 (at, c.rot * out)
             })
         })
+    }
+
+    /// The lights of every construct's lamps, where they are now.
+    pub fn lamps(&self) -> impl Iterator<Item = sight::Light> {
+        self.constructs.iter().flat_map(|(&id, c)| {
+            c.lamps.iter().enumerate().map(move |(i, l)| {
+                let at = c.centre + c.offset + c.rot * (l.at - c.centre);
+                let lean = l.dir.length();
+                let much = l.count.sqrt().min(2.0);
+                sight::Light {
+                    whose: sight::Whose::Lamp(id, i),
+                    shines: Shines {
+                        what: Source::Lamp(much as f32, lean.min(1.0) as f32),
+                        at,
+                        dir: c.rot * l.dir.normalize_or(DVec3::Y),
+                    },
+                    by: at,
+                }
+            })
+        })
+    }
+
+    /// `lights` as they're to be drawn, and the maps of what they see that
+    /// have come since.
+    pub fn show_lights(&mut self, lights: &[sight::Light]) -> sight::Drawn {
+        let Self {
+            sights,
+            jobs,
+            world,
+            ..
+        } = self;
+        let shown = sights.show(lights, world, |ask| {
+            jobs.submit_first(Job::Sight(Box::new(ask)));
+        });
+        (shown, sights.take_fresh())
     }
 
     /// Construct `id` is drawn at `offset`, turned by `rot`: on its way to

@@ -18,10 +18,10 @@ use crate::camera::Camera;
 use crate::lit_air::LitAir;
 use crate::renderer::{DAYLIGHT, Renderer};
 use crate::session::SEATED_EYE;
+use crate::sight::{Light, Whose};
 use crate::sky::Sky;
 use crate::sound::{Ambience, Sound};
 use crate::terrain::TerrainEvent;
-use crate::tools::light::Shines;
 
 /// Longest frame step fed to movement, so a stall doesn't teleport the camera.
 const MAX_DT: f32 = 0.1;
@@ -34,6 +34,9 @@ const LABEL_ABOVE_EYE: f64 = 20.0;
 /// would be inside it.
 const VIEW_IN_FIGURE: f64 = 14.0;
 const VIEW_HIDE_FIGURE: f64 = 30.0;
+/// How far off (units) others' torches and lamps on vehicles still light
+/// what's about them.
+const LIGHTS_SEEN: f64 = 20_000.0;
 
 impl App {
     /// Do and draw a frame. True when the app should exit.
@@ -490,19 +493,35 @@ impl App {
             own_shade,
             |p| air.as_ref().map_or(DAYLIGHT, |a| a.packed(p)),
         );
-        // The player's own light, then the nearest of the others'.
-        let mut lights: Vec<_> = (self.figures.iter())
+        // The nearest of all lights that move about.
+        let mut lights: Vec<Light> = (self.figures.iter())
             .filter(|&(&id, _)| id != OWN_FIGURE || outside)
-            .filter_map(|(_, f)| f.shines())
+            .filter_map(|(&id, f)| {
+                Some(Light {
+                    whose: Whose::Player(id),
+                    shines: f.shines()?,
+                    by: f.eye(),
+                })
+            })
             .collect();
         if !outside {
-            lights.extend(self.fly.gear.own_light(&view));
+            let own = self.fly.gear.own_light(&view);
+            lights.extend(own.map(|shines| Light {
+                whose: Whose::Own,
+                shines,
+                by: view.pos,
+            }));
         }
-        lights.sort_by(|a, b| {
-            let far = |l: &Shines| l.at.distance_squared(view.pos);
-            far(a).total_cmp(&far(b))
-        });
-        renderer.set_hand_lights(lights);
+        drop(air);
+        if let Some(terrain) = self.session.terrain_mut() {
+            lights.extend(terrain.lamps());
+            let far = |l: &Light| l.shines.at.distance_squared(view.pos);
+            lights.retain(|l| far(l) < LIGHTS_SEEN * LIGHTS_SEEN);
+            lights.sort_by(|a, b| far(a).total_cmp(&far(b)));
+            renderer.set_hand_lights(terrain.show_lights(&lights));
+        } else {
+            renderer.set_hand_lights(Default::default());
+        }
         let mut treads: Vec<_> = self.figures.values().flat_map(|f| f.treads()).collect();
         let eye = self.camera.pos;
         treads.sort_by(|a, b| {

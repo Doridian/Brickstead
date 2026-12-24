@@ -611,7 +611,6 @@ impl Session {
         self.terrain.as_ref()
     }
 
-    #[cfg(test)]
     pub fn terrain_mut(&mut self) -> Option<&mut Terrain> {
         self.terrain.as_mut()
     }

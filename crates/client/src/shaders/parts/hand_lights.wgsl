@@ -1,12 +1,103 @@
-// Light in people's hands (tools/light.rs): torches, and flashlights with a
-// beam. What's in between isn't looked at. One in a cave takes about 0.05 ms
-// of 3.6 (2560 x 1440, a Radeon RX 7900 XTX).
+// Light that moves about: torches and flashlights in people's hands
+// (tools/light.rs), and lamps on vehicles. What's in between is in a map each
+// has of how far it is to the first brick in every direction (sight/). One
+// torch with its map doesn't show in the frame's 3.3 ms (2560 x 1440, a Radeon
+// RX 7900 XTX).
 
 // How far round the beam's middle it's bright, and where it ends (cosines).
 const BEAM = vec2(0.90, 0.972);
+// Directions along a map's side, and half as wide as a beam's is, a unit off.
+const SIGHT_SIDE = 64;
+const SIGHT_WIDE = 0.5;
+// How much nearer the light than a surface what's hidden it must be, and how
+// far before it (units): bricks are only known to a stud and a plate.
+const SIGHT_SLACK = 14.0;
 
-// What they give a surface at `rel` that faces `n`.
-fn hand_lights(rel: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+// Two directions square to `d` and each other.
+fn sight_beside(d: vec3<f32>) -> mat2x3<f32> {
+    let x = normalize(cross(select(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), abs(d.y) < 0.9), d));
+    return mat2x3(x, cross(d, x));
+}
+
+// The way direction `c` of a map goes: `way` in sight/mod.rs.
+fn sight_way(c: vec2<i32>, beam: bool, along: vec3<f32>, beside: mat2x3<f32>) -> vec3<f32> {
+    let uv = (vec2<f32>(c) + 0.5) * 2.0 / f32(SIGHT_SIDE) - 1.0;
+    if beam {
+        return normalize(along + beside * uv * SIGHT_WIDE);
+    }
+    let z = 1.0 - abs(uv.x) - abs(uv.y);
+    let fold = max(-z, 0.0);
+    return normalize(vec3(uv - fold * select(vec2(-1.0), vec2(1.0), uv >= vec2(0.0)), z));
+}
+
+// How much of light `i` gets to `rel`, on a surface that faces `n`.
+fn sight(i: u32, rel: vec3<f32>, n: vec3<f32>) -> f32 {
+    let origin = g.seen_from[i];
+    if origin.w == 0.0 {
+        return 1.0;
+    }
+    let to = rel - origin.xyz;
+    let far = length(to);
+    let d = to / max(far, 1e-3);
+    let beam = g.hand_dir[i].w > 0.0;
+    let along = g.seen_along[i].xyz;
+    var beside = mat2x3<f32>();
+    var uv: vec2<f32>;
+    if beam {
+        beside = sight_beside(along);
+        let ahead = dot(d, along);
+        if ahead < 0.1 {
+            return 0.0;
+        }
+        uv = d * beside / (ahead * SIGHT_WIDE);
+        if max(abs(uv.x), abs(uv.y)) > 1.0 {
+            return 0.0;
+        }
+    } else {
+        let o = d / (abs(d.x) + abs(d.y) + abs(d.z));
+        uv = o.xy;
+        if o.z < 0.0 {
+            uv = (1.0 - abs(o.yx)) * select(vec2(-1.0), vec2(1.0), o.xy >= vec2(0.0));
+        }
+    }
+    let at = (uv * 0.5 + 0.5) * f32(SIGHT_SIDE) - 0.5;
+    let first = vec2<i32>(floor(at));
+    let part = at - floor(at);
+    // The surface's own plane, seen from the light: what's on it hides none of
+    // it, however flat the light falls. (One facing away has all before it.)
+    let plane = dot(n, to);
+    let facing = plane < 0.0;
+    let start = 4 * SIGHTS_AT + i32(i) * SIGHT_SIDE * SIGHT_SIDE;
+    var sum = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let step = vec2(k & 1, k >> 1u);
+        var c = first + step;
+        if beam {
+            c = clamp(c, vec2(0), vec2(SIGHT_SIDE - 1));
+        } else {
+            // Over an edge is its other half, turned round.
+            if c.x < 0 || c.x >= SIGHT_SIDE {
+                c = vec2(clamp(c.x, 0, SIGHT_SIDE - 1), SIGHT_SIDE - 1 - c.y);
+            }
+            if c.y < 0 || c.y >= SIGHT_SIDE {
+                c = vec2(SIGHT_SIDE - 1 - c.x, clamp(c.y, 0, SIGHT_SIDE - 1));
+            }
+        }
+        let cell = start + c.y * SIGHT_SIDE + c.x;
+        let hit = wave_cells[cell >> 2u][cell & 3];
+        var hidden = hit < far - SIGHT_SLACK;
+        if hidden && facing {
+            hidden = dot(n, sight_way(c, beam, along, beside)) * hit - plane > SIGHT_SLACK;
+        }
+        let w = select(1.0 - part, part, step == vec2(1));
+        sum += select(w.x * w.y, 0.0, hidden);
+    }
+    return smoothstep(0.0, 1.0, sum);
+}
+
+// What they give a surface at `rel` that faces `n`, or `flat_n` but for its
+// relief.
+fn hand_lights(rel: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>) -> vec3<f32> {
     var sum = vec3(0.0);
     let count = u32(g.realm.w);
     for (var i = 0u; i < count; i++) {
@@ -27,8 +118,14 @@ fn hand_lights(rel: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         let beam = g.hand_dir[i];
         if beam.w > 0.0 {
             much *= 0.02 + 0.98 * smoothstep(BEAM.x, BEAM.y, -dot(beam.xyz, way));
+        } else {
+            // (Lamps that shine one way, `-w` of what they give.)
+            much *= mix(1.0, smoothstep(-0.2, 0.7, -dot(beam.xyz, way)), -beam.w);
         }
-        sum += colour.rgb * (fade * much);
+        if much * fade < 0.002 {
+            continue;
+        }
+        sum += colour.rgb * (fade * much * sight(i, rel, flat_n));
     }
     return sum;
 }

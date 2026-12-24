@@ -11,12 +11,11 @@ use superbrick_common::quick::{Map, Set};
 
 use super::Renderer;
 use super::constructs::{Loose, RopeKey};
-use super::globals::MAX_HAND_LIGHTS;
 use super::meshes::GpuSection;
 use crate::lit::Lights;
 use crate::lod::{LodKey, LodMesh};
 use crate::mesh::SectionMesh;
-use crate::tools::light::Shines;
+use crate::sight;
 
 /// Part of a figure as it's drawn: which mesh (`set_figure_parts`), where
 /// its joint is, how big it is, and how it's turned.
@@ -69,8 +68,8 @@ pub(super) struct World {
     pub(super) figures_lit: Vec<f32>,
     /// Parts of them that only cast shadows: what one can't see of oneself.
     pub(super) shades: Vec<Placed>,
-    /// The lights in people's hands.
-    pub(super) hand_lights: Vec<Shines>,
+    /// The lights that move about: in hands and on vehicles.
+    pub(super) hand_lights: [sight::Shown; sight::MOST],
     /// Who's walking through the grass: feet, and how hard they push.
     pub(super) walkers: Vec<(DVec3, f32)>,
     /// Bits of broken bricks, at a place of their own.
@@ -244,12 +243,13 @@ impl Renderer {
         world.shades.sort_by_key(|f| f.0);
     }
 
-    /// The lights in people's hands this frame, the ones that matter most
-    /// first: only [`MAX_HAND_LIGHTS`] are drawn.
-    pub fn set_hand_lights(&mut self, lights: impl IntoIterator<Item = Shines>) {
-        self.world.hand_lights.clear();
-        let lights = lights.into_iter().take(MAX_HAND_LIGHTS);
-        self.world.hand_lights.extend(lights);
+    /// The lights in people's hands and on vehicles this frame, and what's new
+    /// of what they see.
+    pub fn set_hand_lights(&mut self, (lights, maps): sight::Drawn) {
+        self.world.hand_lights = lights;
+        for (place, map) in &maps {
+            self.shared.set_sight(&self.queue, *place, map);
+        }
     }
 
     /// Whose feet push plants aside this frame, and how hard (0 to 1). Those

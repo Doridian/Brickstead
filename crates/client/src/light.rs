@@ -126,6 +126,16 @@ fn kind(c: Colour) -> u32 {
     }
 }
 
+/// Whether bricks of colour `c` stop light.
+pub fn stops(c: Colour) -> bool {
+    kind(c) == 0
+}
+
+/// Whether a brick of colour `c` is lit as lamps and fire are.
+pub fn burns(c: Colour) -> bool {
+    kind(c) == LAMP
+}
+
 /// A box of cells, in cells relative to a section's origin.
 struct Grid {
     lo: IVec3,

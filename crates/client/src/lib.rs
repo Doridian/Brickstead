@@ -34,6 +34,7 @@ mod renderer;
 mod seasons;
 mod session;
 mod shaders;
+mod sight;
 mod sky_gpu;
 mod sound;
 mod soundscape;

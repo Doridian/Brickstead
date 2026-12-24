@@ -107,7 +107,7 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
     // Lamps matter less out in the day, as they do to an eye used to it.
     let washed = 1.0 - 0.75 * g.sun.w * sky;
     let glow = glow_of(light) * washed * facing;
-    let held = hand_lights(rel, n) * washed;
+    let held = hand_lights(rel, n, flat_n) * washed;
     // (Snow has most of this in `snow_light`, near and far.)
     let bounced = BOUNCE * (1.0 - 0.8 * s.snow) * (round_glow * washed
         + round_day.rgb * day_round() * max(1.0 + 2.0 * round_day.w * n.y, 0.0));

@@ -3,8 +3,8 @@
 //! builds or mines with something else. They're in the left hand.
 //!
 //! The renderer lights what's near them (`hand_lights` in
-//! parts/hand_lights.wgsl) without looking what's in between: whoever holds
-//! one sees nearly the same from where they are.
+//! parts/hand_lights.wgsl), and for others' looks what's in between
+//! (`sight/`): whoever holds one sees nearly the same from where they are.
 
 use glam::{DQuat, DVec3, Vec3};
 use superbrick_common::colour as c;
@@ -27,12 +27,49 @@ const FLAME: DVec3 = DVec3::new(0.0, 13.0, 0.0);
 /// a wall they stand at.
 const OWN: DVec3 = DVec3::new(-5.0, 0.5, -8.0);
 
-/// A light held: what, where, and which way it shines.
+/// What gives light and moves about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Torch,
+    Flashlight,
+    /// Lamps on a vehicle: how strong, and how much of it goes the one way
+    /// (0 all round to 1).
+    Lamp(f32, f32),
+}
+
+/// A light held, or on a vehicle: what, where, and which way it shines.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shines {
-    pub what: HandLight,
+    pub what: Source,
     pub at: DVec3,
     pub dir: DVec3,
+}
+
+impl Shines {
+    /// Its colour, how far off half of it is left, and how far it reaches
+    /// (units), at `secs` on the clock.
+    pub fn gives(&self, secs: f64) -> (Vec3, f32, f32) {
+        match self.what {
+            Source::Torch => {
+                // It flickers a little.
+                let t = secs.rem_euclid(1000.0) as f32;
+                let flicker =
+                    1.0 + 0.05 * (t * 11.0).sin() * (t * 7.3).sin() + 0.04 * (t * 3.1).sin();
+                (Vec3::new(1.0, 0.68, 0.36) * 1.5 * flicker, 170.0, 1000.0)
+            }
+            Source::Flashlight => (Vec3::new(1.0, 0.95, 0.84) * 1.9, 700.0, 4500.0),
+            Source::Lamp(much, _) => (Vec3::new(1.0, 0.86, 0.6) * 2.4 * much, 320.0, 1800.0),
+        }
+    }
+
+    pub fn reach(&self) -> f64 {
+        self.gives(0.0).2 as f64
+    }
+
+    /// Whether it's all in a beam.
+    pub fn beam(&self) -> bool {
+        self.what == Source::Flashlight
+    }
 }
 
 /// Which way someone looks who's turned so.
@@ -107,10 +144,10 @@ pub(super) fn in_hand(first: usize, what: HandLight, hand: DVec3, look: DQuat) -
 
 /// The light `what` gives, held at `hand` by someone looking along `look`.
 pub fn shines(what: HandLight, hand: DVec3, look: DQuat) -> Option<Shines> {
-    let off = match what {
+    let (what, off) = match what {
         HandLight::None => return None,
-        HandLight::Torch => FLAME,
-        HandLight::Flashlight => look * DVec3::NEG_Z * 8.0,
+        HandLight::Torch => (Source::Torch, FLAME),
+        HandLight::Flashlight => (Source::Flashlight, look * DVec3::NEG_Z * 8.0),
     };
     Some(Shines {
         what,
