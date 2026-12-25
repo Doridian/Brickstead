@@ -29,6 +29,7 @@ mod hosting;
 mod running;
 mod says;
 mod who;
+mod works;
 
 #[cfg(not(target_arch = "wasm32"))]
 use hosting::{Guests, Lan};
@@ -155,6 +156,8 @@ pub struct Session {
     riding: Option<Ride>,
     /// What the menus for running a game go by.
     pub desk: running::Desk,
+    /// What we're building much at once.
+    pub works: works::Works,
     /// The world's seed, once joined.
     seed: Option<u64>,
     /// Which world this is, for `/report`: its name, or the server joined;
@@ -251,6 +254,7 @@ impl Session {
             dropped: Vec::new(),
             riding: None,
             desk: Default::default(),
+            works: Default::default(),
             seed: None,
             place: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -598,6 +602,22 @@ impl Session {
                         (p.id, (p, shown))
                     })
                     .collect();
+            }
+            ServerMsg::Progress(p) => self.works.hear(p),
+            ServerMsg::Edits {
+                section,
+                from_version,
+                ops,
+            } => {
+                for (from_version, op) in (from_version..).zip(ops) {
+                    let edit = ServerMsg::Edit {
+                        section,
+                        from_version,
+                        op,
+                        seq: None,
+                    };
+                    self.hear(edit, emit)?;
+                }
             }
             msg => match &mut self.terrain {
                 Some(t) => {

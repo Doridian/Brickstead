@@ -219,9 +219,9 @@ mod tests {
     fn the_next_key_pressed_is_the_new_one_and_is_kept() {
         let mut m = menu();
         ask(&mut m, Act::Use);
-        assert!(m.is_asking() && press(&mut m, KeyCode::KeyH));
+        assert!(m.is_asking() && press(&mut m, KeyCode::KeyU));
         assert!(!m.is_asking());
-        assert_eq!(name(&m, Act::Use), "H");
+        assert_eq!(name(&m, Act::Use), "U");
         assert_eq!(super::super::Options::load().keys, m.options.keys);
         // With Control, where that's any use.
         ask(&mut m, Act::Undo);
@@ -230,8 +230,8 @@ mod tests {
         assert!(!m.take_key(Some(KeyCode::ControlLeft), false, NOTHING));
         assert_eq!(name(&m, Act::Undo), "Control Z");
         ask(&mut m, Act::Forward);
-        assert!(m.take_key(Some(KeyCode::ArrowUp), true, CONTROL));
-        assert_eq!(name(&m, Act::Forward), "Arrow up");
+        assert!(m.take_key(Some(KeyCode::F7), true, CONTROL));
+        assert_eq!(name(&m, Act::Forward), "F7");
         // Back to what it was, by the button for it.
         m.reset_key();
         assert_eq!(name(&m, Act::Forward), "W");

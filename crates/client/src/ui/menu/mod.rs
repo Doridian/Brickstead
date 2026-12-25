@@ -45,6 +45,7 @@ pub enum Action {
     /// Let others on the local network into this world.
     OpenLan,
     /// Have a report written, of what there is to see behind the menu.
+    Plans,
     Report,
     SendReport {
         text: String,
@@ -171,6 +172,7 @@ enum Button {
     Download,
     /// What kind of game a new world is.
     Mode,
+    Plans,
     Report,
     /// Whether one goes with a report.
     Screenshot,
@@ -218,6 +220,7 @@ impl Button {
             Button::Download => "Get the app",
             // (`Menu::label` says which.)
             Button::Mode => "Mode",
+            Button::Plans => "Plans",
             Button::Report => "Report a problem",
             Button::Screenshot => "Include screenshot",
             Button::Send => "Send",
@@ -658,6 +661,7 @@ impl Menu {
             Button::MainMenu => return Some(Action::Leave),
             Button::Hdr => return Some(Action::Hdr),
             Button::OpenLan => return Some(Action::OpenLan),
+            Button::Plans => return Some(Action::Plans),
             Button::Report => return Some(Action::Report),
             Button::Screenshot => {
                 if let Some(Screen::Report { shot, .. }) = &mut self.screen {

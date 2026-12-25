@@ -483,6 +483,11 @@ impl Builder {
         self.hotbar[self.selected].1 = colour;
     }
 
+    /// How the next brick is turned, against a flat face.
+    pub fn orient(&self) -> Orientation {
+        self.orient
+    }
+
     /// The selected slot's colour.
     pub fn colour(&self) -> u16 {
         self.hotbar[self.selected].1
@@ -593,11 +598,26 @@ fn torch_on(reg: &ShapeRegistry, face: Dir, hit: DVec3, colour: Colour) -> Optio
 
 /// The player's own edits, for undo and redo. Undoing sends the opposite
 /// edit, which the server checks like any other: it fails if the world
-/// has moved on (the brick was since built over, say).
+/// has moved on (the brick was since built over, say). A whole job of many
+/// (`session/works.rs`) is one of them, which the server undoes itself.
 #[derive(Default)]
 pub struct History {
-    done: Vec<EditOp>,
-    undone: Vec<EditOp>,
+    done: Vec<Step>,
+    undone: Vec<Step>,
+}
+
+/// Something that can be undone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Edit(EditOp),
+    /// A job, by its number.
+    Work(u32),
+}
+
+impl From<EditOp> for Step {
+    fn from(op: EditOp) -> Self {
+        Step::Edit(op)
+    }
 }
 
 impl History {
@@ -605,26 +625,36 @@ impl History {
     const MAX: usize = 256;
 
     /// Remember an edit just made; it ends any redoing.
-    pub fn record(&mut self, op: EditOp) {
-        self.done.push(op);
+    pub fn record(&mut self, step: impl Into<Step>) {
+        self.done.push(step.into());
         if self.done.len() > Self::MAX {
             self.done.remove(0);
         }
         self.undone.clear();
     }
 
-    /// The edit that undoes the last one.
-    pub fn undo(&mut self) -> Option<EditOp> {
-        let op = self.done.pop()?;
-        self.undone.push(op);
-        Some(opposite(op))
+    /// `first` turned out to be the beginning of `job`, which undoes it with
+    /// the rest; with none it's a job like any other.
+    pub fn go_on(&mut self, first: Option<WireBrick>, job: u32) {
+        let first = first.map(|b| Step::Edit(EditOp::Place(b)));
+        match (self.done.iter().rposition(|s| Some(*s) == first)).filter(|_| first.is_some()) {
+            Some(k) => self.done[k] = Step::Work(job),
+            None => self.record(Step::Work(job)),
+        }
+    }
+
+    /// The edit that undoes the last one, or the job that's to be undone.
+    pub fn undo(&mut self) -> Option<Step> {
+        let step = self.done.pop()?;
+        self.undone.push(step);
+        Some(opposite(step))
     }
 
     /// The last undone edit, again.
-    pub fn redo(&mut self) -> Option<EditOp> {
-        let op = self.undone.pop()?;
-        self.done.push(op);
-        Some(op)
+    pub fn redo(&mut self) -> Option<Step> {
+        let step = self.undone.pop()?;
+        self.done.push(step);
+        Some(step)
     }
 
     /// The edit last undone (or redone, if `redo`) wasn't after all.
@@ -638,7 +668,8 @@ impl History {
 
     /// `op`, made or made again or as an undoing, was refused: there's
     /// nothing of it to undo or redo.
-    pub fn forget(&mut self, op: EditOp) {
+    pub fn forget(&mut self, op: impl Into<Step>) {
+        let op = op.into();
         if let Some(k) = self.done.iter().rposition(|o| *o == op) {
             self.done.remove(k);
         } else if let Some(k) = self.undone.iter().rposition(|o| opposite(*o) == op) {
@@ -647,8 +678,11 @@ impl History {
     }
 }
 
-fn opposite(op: EditOp) -> EditOp {
-    op.inverse()
+fn opposite(step: Step) -> Step {
+    match step {
+        Step::Edit(op) => Step::Edit(op.inverse()),
+        job => job,
+    }
 }
 
 /// How far off the stud grid a brick of `shape` turned `orient` goes,
@@ -867,6 +901,27 @@ mod tests {
     }
 
     #[test]
+    fn a_row_is_undone_with_the_piece_it_began_with() {
+        let w = WireBrick {
+            shape: 0,
+            colour: 1,
+            pos: [0; 3],
+            orient: 0,
+            state: 0,
+        };
+        let mut h = History::default();
+        h.record(EditOp::Place(w));
+        h.go_on(Some(w), 7);
+        assert_eq!((h.undo(), h.undo()), (Some(Step::Work(7)), None));
+        assert_eq!((h.redo(), h.redo()), (Some(Step::Work(7)), None));
+        // One that didn't begin with a piece leaves those alone.
+        h.record(EditOp::Place(w));
+        h.go_on(None, 8);
+        assert_eq!(h.undo(), Some(Step::Work(8)));
+        assert_eq!(h.undo(), Some(Step::Edit(EditOp::Remove(w))));
+    }
+
+    #[test]
     fn undo_reverses_edits_and_redo_brings_them_back() {
         let reg = ShapeRegistry::builtin();
         let brick = |x| {
@@ -884,14 +939,18 @@ mod tests {
         let mut h = History::default();
         h.record(EditOp::Place(brick(0)));
         h.record(EditOp::Remove(brick(10)));
-        assert_eq!(h.undo(), Some(EditOp::Place(brick(10))));
-        assert_eq!(h.undo(), Some(EditOp::Remove(brick(0))));
+        assert_eq!(h.undo(), Some(EditOp::Place(brick(10)).into()));
+        assert_eq!(h.undo(), Some(EditOp::Remove(brick(0)).into()));
         assert_eq!(h.undo(), None);
-        assert_eq!(h.redo(), Some(EditOp::Place(brick(0))));
+        assert_eq!(h.redo(), Some(EditOp::Place(brick(0)).into()));
         // A new edit drops what was left to redo.
         h.record(EditOp::Place(brick(20)));
         assert_eq!(h.redo(), None);
-        assert_eq!(h.undo(), Some(EditOp::Remove(brick(20))));
+        assert_eq!(h.undo(), Some(EditOp::Remove(brick(20)).into()));
+        // A job is undone as one.
+        h.record(Step::Work(3));
+        assert_eq!(h.undo(), Some(Step::Work(3)));
+        assert_eq!(h.redo(), Some(Step::Work(3)));
     }
 
     #[test]

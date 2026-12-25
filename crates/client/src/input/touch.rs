@@ -6,6 +6,7 @@
 use glam::Vec2;
 use superbrick_common::power::{Input, Key};
 
+use crate::input::bindings::Act;
 use crate::ui::inventory::Rect;
 use crate::ui::{self, UiRect};
 
@@ -20,12 +21,23 @@ pub enum Pad {
     Turn,
     Fly,
     Undo,
+    Ways,
     Bag,
     Chat,
     Menu,
 }
 
 impl Pad {
+    /// The action it stands for when that's what a key would do, too.
+    pub fn act(self) -> Option<Act> {
+        match self {
+            Pad::Break => Some(Act::Break),
+            Pad::Place => Some(Act::Place),
+            Pad::Turn => Some(Act::Turn),
+            _ => None,
+        }
+    }
+
     fn label(self, walking: bool) -> &'static str {
         match self {
             Pad::Break => "Break",
@@ -38,6 +50,7 @@ impl Pad {
             Pad::Fly if walking => "Fly",
             Pad::Fly => "Walk",
             Pad::Undo => "Undo",
+            Pad::Ways => "Build",
             Pad::Bag => "Bricks",
             Pad::Chat => "Chat",
             Pad::Menu => "Menu",
@@ -47,7 +60,14 @@ impl Pad {
 
 /// Along the top, from its right end; and by the right thumb, by column
 /// from the right edge and row from the bottom.
-const TOP: [Pad; 5] = [Pad::Menu, Pad::Chat, Pad::Bag, Pad::Undo, Pad::Fly];
+const TOP: [Pad; 6] = [
+    Pad::Menu,
+    Pad::Chat,
+    Pad::Bag,
+    Pad::Ways,
+    Pad::Undo,
+    Pad::Fly,
+];
 const THUMB: [(Pad, u8, u8); 6] = [
     (Pad::Place, 0, 0),
     (Pad::Break, 1, 0),
@@ -126,6 +146,8 @@ pub struct Touch {
     pub grounded: bool,
     /// Who only looks on has the buttons for that, and no hotbar.
     pub looks_on: bool,
+    /// How it's built, as its button says.
+    pub way: &'static str,
     fingers: Vec<Finger>,
 }
 
@@ -192,6 +214,11 @@ fn pads(size: Vec2, slots: usize) -> impl Iterator<Item = (Pad, Rect)> {
 /// How far down a screen `size` the buttons along its top reach.
 pub fn under_the_top(size: Vec2) -> f32 {
     MARGIN + button(size) * 0.7 + GAP
+}
+
+/// How far down a screen `size` the buttons along its top go.
+pub fn under_top(size: Vec2) -> f32 {
+    MARGIN + button(size) * 0.7
 }
 
 /// How far across a screen `size` there's room beside the thumb's buttons.
@@ -378,7 +405,10 @@ impl Touch {
         let mut out = Vec::new();
         for (p, r) in self.pads(size, slots) {
             let held = self.holds(p);
-            let label = p.label(walking);
+            let label = match p {
+                Pad::Ways if !self.way.is_empty() => self.way,
+                _ => p.label(walking),
+            };
             let px = (r.size.x * 0.86 / ui::text_width("Bricks", 1.0)).floor();
             let px = px.max(1.0);
             let back = if held { [0.45, 0.5, 0.62] } else { [0.05; 3] };

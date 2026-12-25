@@ -5,6 +5,7 @@ use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
 
 use super::globals::GRASS_FADE;
 use super::meshes::{GpuSection, draw_faces};
+use super::plans::{Ghosts, Plans};
 use super::shared::Place;
 use super::world::{Far, World};
 use crate::camera::Frustum;
@@ -39,6 +40,8 @@ pub(super) struct Drawn<'a> {
     /// Which of them are in view.
     seen: Vec<u32>,
     pub(super) ghost: Option<(u32, &'a GpuSection)>,
+    /// A plan being set down, and the like.
+    pub(super) ghosts: Ghosts<'a>,
     figures_at: u32,
     figures: &'a World,
     lods_at: u32,
@@ -101,8 +104,8 @@ impl World {
         }
     }
 
-    /// What to draw of it, and after that what goes to `hud`.
-    pub(super) fn drawn(&self, view: &View, hud: &[Place]) -> Drawn<'_> {
+    /// What to draw of it and of `plans`, and after that what goes to `hud`.
+    pub(super) fn drawn<'a>(&'a self, plans: &'a Plans, view: &View, hud: &[Place]) -> Drawn<'a> {
         let eye = view.eye;
         let still = DQuat::IDENTITY;
         // Relative to the camera, worked out in f64 so it's exact before the
@@ -175,21 +178,23 @@ impl World {
         }
         let moving_at = places.len() as u32;
         places.extend((moving.iter()).map(|(at, g)| place(g, *at, 1.0)));
+        // Bricks reach up to their largest size past their section.
+        let size = Vec3::splat((SECTION_SIZE + MAX_BRICK_EXTENT) as f32);
+        let frustum = Frustum::new(view.view_proj);
+        let moving_end = places.len() as u32;
+        let ghosts = plans.ghosts(eye, &mut places, |min| frustum.sees(min, min + size));
         let hud_at = places.len() as u32;
         places.extend(hud);
 
-        // Bricks reach up to their largest size past their section, and the
-        // sea's waves over it.
-        let frustum = Frustum::new(view.view_proj);
+        // (The sea's waves reach over it, too.)
         let waves = Vec3::Y * view.waves;
         let sees = |i: usize, size: Vec3| {
             let min = Vec3::from_array(places[i].origin);
             frustum.sees(min - waves, min + size + waves)
         };
-        let size = Vec3::splat((SECTION_SIZE + MAX_BRICK_EXTENT) as f32);
         let seen = (0..sections.len()).filter(|&i| sees(i, size));
         let seen = seen.map(|i| i as u32).collect();
-        let moving_seen = (moving_at..hud_at)
+        let moving_seen = (moving_at..moving_end)
             .filter(|&i| {
                 let g = moving[(i - moving_at) as usize].1;
                 in_ball(g, &places[i as usize]).is_none_or(|(lo, hi)| frustum.sees(lo, hi))
@@ -209,6 +214,7 @@ impl World {
             sections: sections.into_iter().map(|(_, g)| g).collect(),
             seen,
             ghost,
+            ghosts,
             figures_at,
             figures: self,
             lods_at,
@@ -237,6 +243,12 @@ fn in_ball(g: &GpuSection, place: &Place) -> Option<(Vec3, Vec3)> {
 pub(super) type Draw<'a> = (u32, &'a GpuSection);
 
 impl<'a> Drawn<'a> {
+    /// Whether there's nothing of a plan to show in the world.
+    pub(super) fn no_ghosts(&self) -> bool {
+        let g = &self.ghosts;
+        g.ghost.is_empty() && g.blocked.is_empty() && g.frame.is_empty()
+    }
+
     /// All sections, nearest first.
     pub(super) fn sections(&self) -> impl Iterator<Item = Draw<'a>> {
         (0..).zip(self.sections.iter().copied())

@@ -6,26 +6,36 @@ How much is built at once, kept, and brought in from elsewhere. Numbers are firs
 
 Whatever puts down more than one piece at a time (a row, a wall, a plan) is a **work**: the client says which bricks (`ClientMsg::Work`, `protocol/works.rs`), and the server lays them a bit at a time (`server/src/works.rs`), as ordinary edits. So there's one place that says what may be done, one kind of undo, and no tick that's long for it.
 
-- **Tasks**: lay, lay and clear what's in the way (creative), take down, and paint.
-- **Order**: from what holds, outwards, so that nothing's ever laid that hangs in the air. What has no room, or nothing to hold it, is left out and counted, and the player told.
-- **In creative** it goes as fast as ticks allow. **In survival** it takes a trowel in hand, material from the bag, being near (further than hands reach, by the trowel), and time (so many bricks a second, by the trowel). When something's missing it waits, and says what. Taking down gives material as mining does, and takes as long as mining would.
-- **Undo** (Z) takes back a whole work, and redo does it again. Pieces someone has changed since stay as they are.
-- One player has one work under way and a few waiting. Others see it grow brick by brick.
+- **Tasks**: lay, lay and clear what's in the way (creative), take down, paint, and swap one piece for another that fills the same box.
+- **Goals** (docs/progression.md §3): in survival what a job lays counts as built, as by hand; painting and swapping don't. Undoing and laying again is too easy to count: as many pieces of a kind as were undone don't count when they're next laid by a job (`count_laid`). A plan (`Work::Plan`) has to finish, and to have laid at least half of itself rather than found it there.
+- **Order**: from what holds, outwards, so that nothing's ever laid that hangs in the air: upwards, and what only hangs from something waits for that. What has no room, or nothing to hold it, is left out and counted, and the player told. Taking down goes from the top.
+- **In creative** it goes as fast as ticks allow. **In survival** it takes material from the bag, being near, a trowel for more than a few pieces, and time. When something's missing it waits, and says what (`Want`). It tries again by itself, and what doesn't get out of the way for some seconds is gone round. Taking down gives material as mining does, and takes as long as mining would; what one has built oneself comes down at the speed it's laid.
+- **Trowels** (`common/src/survival/trowel.rs`) say how far, how fast and how much. The best in the bag comes to hand by itself, as the tools for mining do, so that the piece that's built stays in the hotbar. Bare hands do 16 pieces at 6 a second within arm's reach, which is a short row or a door frame; then 256 at 10 a second within 8 m, 2048 at 20 within 16 m, and all that a job may be at 40 within 32 m.
+- **Undo** (Z) takes back a whole work, and redo does it again. Pieces someone has changed since stay as they are. In survival undoing gives back just what was spent, and redoing spends it again; what a work has done is forgotten when its builder leaves. Dying stops what's under way.
+- One player has one work under way and up to 32 waiting, 40,000 pieces in all. Others see it grow brick by brick.
+- **In a tick** works have 5 ms among all who build, less what looking over the sections changed in the last tick took (`A_TICK`, `TIME`), and what a client says is only put by as it comes. A long run of edits to one section goes out as one message (`ServerMsg::Edits`).
 
 ## 2. Plans
 
-A **plan** (`common/src/plan.rs`) is something built, by itself: a name, its bricks and its cables. It's built into the world, or set down **loose** as a vehicle is. Shapes and colours are saved by name, so a plan is good in later versions; it's a file of its own, kept on the player's computer (in the browser, with their worlds), that can be given to others.
+A **plan** (`common/src/plan.rs`) is something built, by itself: a name, its bricks and its cables. It's built into the world, or set down **loose** as a vehicle is. Shapes and colours are saved by name, so a plan is good in later versions; it's a file of its own (`.sbplan`), kept on the player's computer (in the browser, with their worlds), that can be given to others.
 
 - **Taking one**: what's joined to the brick aimed at, or a box marked by two corners, that can be made bigger and smaller by its sides; the land in it is left out unless asked for.
 - **The library** shows each as a small 3D picture, and the chosen one big and turning, with how big it is, how many pieces, and what it takes against what's in the bag. The ready-made vehicles are in it too. Rename, delete, export, import.
-- **Setting one down**: a ghost of all of it in the world, where one points; turned, mirrored where its pieces have a mirror image, moved by a stud or a plate at a time, or held in place to walk round. Pieces that have no room are red.
+- **Setting one down**: a ghost of all of it in the world, where one points; turned, mirrored where its pieces have a mirror image, moved by a stud or a plate at a time, or held in place to walk round. Pieces that have no room are red, and those that would have nothing to hold them orange. While it's built, the ghost shows what's still to come. A vehicle on the ground has nothing its wheels hold on to, so in survival it's built onto something, as by hand.
 
 ## 3. Tools for builders
 
-- **Drag**: hold the button that places and pull: a row of the piece in hand; by mode a wall, a floor, a box's outline. Its ghost shows it all, with how many and what it takes, before letting go. A single click is one brick, as ever.
-- **Stairs**: pulling up or down at a slant steps each piece on by itself; slopes and stair pieces make a roof or a stair.
-- **Mirror**: a plane set in the world has all that's built on one side built on the other.
-- **Paint and swap**: a brush for colour, and one piece for another of the same size, for one, or all that's joined and alike.
+What they make is worked out by the client from the first piece and where one looks (`client/src/shaping.rs`), and asked for as one job when the button's let go (`app/shaping.rs`).
+
+- **How to build** is chosen from a panel (N, by touch the button that names it), and always shown by the hotbar: one by one, row, stairs, wall, floor, room, paint, swap. Row is how it starts, as with it a click is still one piece, put down at once and as quick as ever: the rest only begins when one looks away from that piece with the button down. One by one is for whoever would rather have the button go on placing while it's held.
+- **Pulling**: the ghost of it all shows with how many pieces it is and what they take against the bag, what has no room in red, and what nothing would hold in orange; those are left out. Rows go whichever of six ways one looks along. The wheel (or Page up and down, by touch buttons) gives more layers: a thicker wall, a higher room, wider stairs. Breaking, or opening anything, leaves it be. The first piece is told to the server as part of the job (`Work::With`), so undoing takes it, too.
+- **Stairs** go on by all of the piece but a stud, a layer up or down each, so that each holds on the last. A piece only a stud long can't: under each there's a column then.
+- **Walls** of plain bricks and plates are in running bond, with half pieces at their ends, so they hold together where the land under them falls away. Of anything else they're columns.
+- **Rooms** have each wall begin at one corner and end short of the next, the other way round in every other course, which bonds them. Pieces as wide as they're long can't be.
+- **Mirror** (I): it stands where one looks, along the view, and what's laid on one side goes to the other, single pieces too. What can't be mirrored has no other. It doesn't take down on both sides.
+- **Brushes** paint, or swap for the piece in hand what fills the same box: what one goes over with the button held, or all that's joined and alike. The land isn't changed, as what's built stands on it.
+- **Limits**: 4096 pieces and 30 m in creative; in survival what the best trowel in the bag does (§1). Bare hands make a short row, so nobody needs a trowel for a wall's next course.
+- **Off the frame**: which pieces fit, what they take and their ghost are worked out by a thread, once for each change, and the last one's shown till then. For the most there can be (4096, mirrored), pulling takes up to 1.6 ms of the frame, and finding out which fit 13 to 100 ms of the thread (`the_most_pulled_is_worked_out_in`).
 
 ## 4. Real models
 

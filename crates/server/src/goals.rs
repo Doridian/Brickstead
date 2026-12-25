@@ -78,7 +78,6 @@ impl Server {
         let Some(shape) = self.reg.get(b.kind.shape) else {
             return;
         };
-        let top = shape.placed_bounds(b.orient).to_world(b.pos).max.y;
         let name = shape.name.clone();
         self.did(
             i,
@@ -87,6 +86,15 @@ impl Server {
                 colour: b.kind.colour,
             },
         );
+        self.did_build_high(i, b);
+    }
+
+    /// The part of it about how high `b` stands.
+    pub(crate) fn did_build_high(&mut self, i: usize, b: &Brick) {
+        let Some(shape) = self.reg.get(b.kind.shape) else {
+            return;
+        };
+        let top = shape.placed_bounds(b.orient).to_world(b.pos).max.y;
         // (On the land, not on an island or in a cave.)
         if (0..SKY_FROM as i64 * SECTION_SIZE as i64).contains(&b.pos.y) {
             let over = top - self.wg.surface_height(b.pos.x, b.pos.z);

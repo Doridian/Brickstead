@@ -236,6 +236,25 @@ pub(crate) struct AtWork {
     pub built_at: Option<u64>,
 }
 
+impl AtWork {
+    /// Whether they've only just built it, so that it comes down at once.
+    pub(crate) fn just_built(&self, key: &BrickKey) -> bool {
+        self.built.contains(key)
+    }
+
+    /// They're to be told what's in their bag.
+    pub(crate) fn tell_bag(&mut self) {
+        self.bag_unsent = true;
+    }
+
+    /// Something that's to be mined from `now` on, taking so many ticks:
+    /// when that's through, after all else they're at.
+    pub(crate) fn busy_for(&mut self, now: f64, takes: f64) -> f64 {
+        self.busy_until = self.busy_until.max(now) + takes;
+        self.busy_until
+    }
+}
+
 impl Server {
     pub(crate) fn life(&mut self, i: usize) -> Option<&mut Life> {
         let player = self.clients[i].player?;
@@ -361,31 +380,17 @@ impl Server {
             self.clients[i].at_work.bag_unsent = true;
             return;
         }
-        let (Some(b), Some(player)) = (brick, self.clients[i].player) else {
+        let Some(b) = brick else {
             return;
         };
-        let bag = &mut self.lives.all.entry(player).or_default().bag;
-        let work = &mut self.clients[i].at_work;
-        work.bag_unsent = true;
-        work.built_at = Some(self.ticks);
-        self.lives.unsaved = true;
-        if let EditOp::Place(_) = op {
-            bag.spend(&self.reg, b.kind);
-            work.built.push_back(b.key());
-            if work.built.len() > JUST_BUILT {
-                work.built.pop_front();
-            }
+        self.clients[i].at_work.bag_unsent = true;
+        let built = matches!(op, EditOp::Place(_));
+        let full = !self.settle_up(i, &b, built);
+        if built {
             self.did_build(i, &b);
             return;
         }
-        // (Started on once, it's mined once.)
-        work.mining.take_if(|m| m.0 == b.key());
-        let full = !bag.gather(&self.reg, b.kind);
         let found = b.flags.contains(BrickFlags::NATURAL);
-        // Whoever built it, what's put there next isn't it.
-        for c in &mut self.clients {
-            c.at_work.built.retain(|k| *k != b.key());
-        }
         let work = &mut self.clients[i].at_work;
         if full {
             let again = 30 * TICK_HZ as u64;
@@ -398,6 +403,34 @@ impl Server {
         if found {
             self.did(i, Feat::Mined(b.kind.colour));
         }
+    }
+
+    /// Client `i` has built `b`, or mined it: what it takes or gives goes out
+    /// of their bag or into it. False if there wasn't room for it all.
+    pub(crate) fn settle_up(&mut self, i: usize, b: &Brick, built: bool) -> bool {
+        let Some(player) = self.clients[i].player else {
+            return true;
+        };
+        let bag = &mut self.lives.all.entry(player).or_default().bag;
+        let work = &mut self.clients[i].at_work;
+        work.built_at = Some(self.ticks);
+        self.lives.unsaved = true;
+        if built {
+            bag.spend(&self.reg, b.kind);
+            work.built.push_back(b.key());
+            if work.built.len() > JUST_BUILT {
+                work.built.pop_front();
+            }
+            return true;
+        }
+        // (Started on once, it's mined once.)
+        work.mining.take_if(|m| m.0 == b.key());
+        let all = bag.gather(&self.reg, b.kind);
+        // Whoever built it, what's put there next isn't it.
+        for c in &mut self.clients {
+            c.at_work.built.retain(|k| *k != b.key());
+        }
+        all
     }
 
     /// Client `i` starts on a brick, or stops.
@@ -447,6 +480,8 @@ impl Server {
         if !self.survives(i) {
             return;
         }
+        // (What was built for nothing isn't undone for what it's made of.)
+        self.drop_works(i);
         let Some(life) = self.life(i) else {
             return;
         };
@@ -536,6 +571,7 @@ impl Server {
     fn die(&mut self, i: usize, harm: Harm) {
         self.clients[i].at_work.mining = None;
         self.refuse_late(i);
+        self.stop_works(i);
         let c = &mut self.clients[i];
         let (id, eye) = (c.id, c.pos);
         let (posture, player) = (c.posture, c.player);

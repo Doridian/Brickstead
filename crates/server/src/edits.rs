@@ -22,6 +22,13 @@ use crate::physics::Change;
 #[derive(Default)]
 pub(crate) struct Changing(Map<SectionPos, Vec<usize>>);
 
+impl Changing {
+    /// How many sections that is.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
 /// How far apart (units) things on the grid may be with nothing fitting
 /// between.
 const GAP: i64 = UNITS_PER_PLATE as i64 - 1;

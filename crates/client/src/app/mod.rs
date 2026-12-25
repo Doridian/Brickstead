@@ -25,16 +25,21 @@ mod fingers;
 mod frame;
 mod goals;
 mod hud;
+mod library;
+mod marking;
 mod open;
+mod placing;
 mod play;
 mod preview;
 mod rejoin;
 mod report;
+mod shaping;
 mod start;
 mod survive;
 #[cfg(test)]
 mod tests;
 mod window;
+mod works;
 
 pub use start::run;
 
@@ -79,13 +84,14 @@ struct App {
     builder: Builder,
     /// Our own edits, for undoing and redoing.
     history: crate::build::History,
+    shaping: shaping::Shaping,
     chat: crate::ui::chat::Chat,
     #[cfg(not(target_arch = "wasm32"))]
     backdrop_since: Instant,
     /// What was last asked of the window.
     fullscreen_set: Option<bool>,
-    /// What pasting sets down.
-    copied: Option<superbrick_common::craft::Craft>,
+    /// The library, and what's being set down, marked and built of it.
+    plans: library::Plans,
     clipboard: crate::ui::clipboard::Clipboard,
     mods: crate::ui::chat::Mods,
     survive: survive::Survive,

@@ -143,6 +143,8 @@ impl App {
         self.book.cursor = Some(at);
         self.menu.cursor = Some(at);
         self.menu.slide();
+        self.plans.shelf.point(at);
+        self.shaping.picker.cursor = Some(at);
         self.chat.moved(at);
         let size = self.renderer.as_ref().map(|r| r.size());
         if let Some(size) = size {
@@ -168,6 +170,14 @@ impl App {
         } else if self.chat.is_typing() {
             if left {
                 self.chat.click(pressed, self.mods.shift);
+            }
+        } else if self.plans.shelf.is_open() {
+            if left {
+                self.library_press(pressed);
+            }
+        } else if self.shaping.picker.is_open() {
+            if left && pressed {
+                self.picker_click();
             }
         } else if self.is_dead() && self.pointer_locked() {
             if pressed {
@@ -207,6 +217,9 @@ impl App {
     pub(super) fn hit(&mut self, button: MouseButton, pressed: bool) {
         if !pressed {
             self.tool_button(button, false);
+            if button == MouseButton::Right {
+                self.end_pull();
+            }
             if self.held.is_some_and(|(b, _)| b == button) {
                 self.held = None;
             }
@@ -221,7 +234,11 @@ impl App {
             self.tool_button(button, true);
             return;
         }
+        if button == MouseButton::Right && self.begin_pull() {
+            return;
+        }
         self.click(button);
+        self.mirror_one();
         if matches!(button, MouseButton::Left | MouseButton::Right) {
             self.held = Some((button, Instant::now() + REPEAT_DELAY));
         }
@@ -271,6 +288,16 @@ impl App {
             } else if pressed {
                 self.panel_key(code, event.repeat);
             }
+        } else if self.plans.shelf.is_open() {
+            let text = event.text.as_deref().filter(|_| !self.mods.control);
+            if pressed {
+                let closes = !event.repeat && act == Some(Act::Plans);
+                self.library_key(code, text, closes);
+            }
+        } else if self.shaping.picker.is_open() {
+            if fresh {
+                self.picker_key(code, act);
+            }
         } else if self.chat.is_typing() {
             if pressed {
                 self.chat_key(code, event.text.as_deref());
@@ -282,6 +309,12 @@ impl App {
                 self.open_book(None);
             } else if self.inventory.is_open() {
                 self.set_inventory(false);
+            } else if self.leave_pull() {
+                self.tick();
+            } else if self.plans.placing.is_some() {
+                self.stop_placing();
+            } else if self.plans.marking.is_some() {
+                self.stop_marking();
             } else {
                 self.set_grab(false);
                 self.fly.release_all();
@@ -297,7 +330,7 @@ impl App {
     /// held and `repeat`s.
     pub(super) fn begin(&mut self, act: Act, repeat: bool) {
         let locked = self.pointer_locked();
-        if repeat && !act.moves() {
+        if repeat && !act.moves() && !act.nudges() {
             return;
         }
         match act {
@@ -327,6 +360,7 @@ impl App {
             Act::Use if self.book.is_open() => self.open_book(Some(Page::Bag)),
             _ if self.book.is_open() => {}
             Act::Use if self.inventory.is_open() => self.set_inventory(false),
+            Act::Plans if self.inventory.is_open() => self.set_library(true),
             _ if self.inventory.is_open() => {
                 if self.builder.act(act) {
                     self.tick();
@@ -336,7 +370,9 @@ impl App {
             _ if self.is_dead() => {}
             // With the pointer already free (after Escape, say).
             Act::Use if !locked => self.set_inventory(true),
+            Act::Plans if !locked => self.set_library(true),
             _ if !locked => {}
+            _ if self.plans_act(act) => {}
             Act::Break => self.hit(MouseButton::Left, true),
             Act::Place => self.hit(MouseButton::Right, true),
             Act::Pick => self.hit(MouseButton::Middle, true),
@@ -354,7 +390,10 @@ impl App {
         for act in keys.all_on(on) {
             match act {
                 Act::Break => self.hit(MouseButton::Left, false),
-                Act::Place => self.hit(MouseButton::Right, false),
+                Act::Place => {
+                    self.let_go_side();
+                    self.hit(MouseButton::Right, false);
+                }
                 Act::Players => self.list_held = false,
                 _ if act.moves() => {
                     self.fly.act(act, false);
@@ -394,7 +433,7 @@ impl App {
     }
 
     /// Do what's done once at a press, other than getting about.
-    fn play(&mut self, act: Act) {
+    pub(super) fn play(&mut self, act: Act) {
         match act {
             // (There's nothing for them to do but look.)
             _ if self.session.looks_on() && !matches!(act, Act::Flashlight | Act::Mute) => {}
@@ -432,6 +471,8 @@ impl App {
         let by = notches(delta);
         if self.chat.is_typing() {
             self.chat.wheel(by);
+        } else if self.plans.shelf.is_open() {
+            self.plans.shelf.scroll(by);
         } else if self.menu.is_open() {
             self.menu.scroll(by);
         } else if self.book.is_open() {
@@ -445,7 +486,9 @@ impl App {
             let steps = self.wheel.trunc();
             self.wheel -= steps;
             if steps != 0.0 {
-                self.builder.scroll(steps as i32);
+                if !self.shaping.layers(steps as i64) {
+                    self.builder.scroll(steps as i32);
+                }
                 self.tick();
             }
         }
@@ -613,6 +656,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.inventory.cursor = None;
                 self.book.cursor = None;
                 self.menu.cursor = None;
+                self.plans.shelf.cursor = None;
                 false
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -626,6 +670,12 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Touch(touch) => self.touched(touch),
             WindowEvent::MouseWheel { delta, .. } => {
                 self.wheel(delta);
+                false
+            }
+            // A plan's file let fall on the window is kept.
+            #[cfg(not(target_arch = "wasm32"))]
+            WindowEvent::DroppedFile(path) => {
+                self.open_plan_file(move || crate::plans::store::read_file(&path));
                 false
             }
             WindowEvent::Focused(false) => {

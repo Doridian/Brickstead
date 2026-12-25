@@ -21,7 +21,7 @@ use superbrick_common::lattice::WorldBox;
 use superbrick_common::protocol::{HandLight, Holding};
 use superbrick_common::section::BrickFlags;
 use superbrick_common::shape::Colour;
-use superbrick_common::survival::material;
+use superbrick_common::survival::{material, trowel};
 use superbrick_common::world::Brick;
 
 use crate::input::bindings::{Act, Bindings};
@@ -42,10 +42,15 @@ pub enum Tool {
     Compass,
     /// Right click switches it on and off ([`light`]).
     Flashlight,
+    /// What much is built at once with (`survival/trowel.rs`): it does that
+    /// from the bag, too.
+    Trowel,
+    SteelTrowel,
+    GoldenTrowel,
 }
 
 impl Tool {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Picks,
         Self::Claws,
         Self::Gloves,
@@ -53,6 +58,9 @@ impl Tool {
         Self::Glider,
         Self::Compass,
         Self::Flashlight,
+        Self::Trowel,
+        Self::SteelTrowel,
+        Self::GoldenTrowel,
     ];
 
     /// Its piece.
@@ -65,6 +73,9 @@ impl Tool {
             Tool::Glider => "glider",
             Tool::Compass => "compass",
             Tool::Flashlight => "flashlight",
+            Tool::Trowel => "trowel",
+            Tool::SteelTrowel => "steel_trowel",
+            Tool::GoldenTrowel => "golden_trowel",
         }
     }
 
@@ -109,7 +120,23 @@ impl Tool {
                  hold. It stays on while you build and mine",
                 keys.name(Act::Flashlight)
             ),
+            Tool::Trowel | Tool::SteelTrowel | Tool::GoldenTrowel => {
+                let t = trowel::TROWELS.iter().find(|t| t.name == Some(self.name()));
+                format!(
+                    "a trowel in your bag is enough: with a piece in hand, hold {first} and \
+                     pull to build a row. {} picks walls, stairs and more. This one does {} \
+                     pieces at once, {:.0} metres off",
+                    keys.name(Act::Ways),
+                    t.map_or(0, |t| t.most),
+                    t.map_or(0.0, |t| t.reach / 100.0)
+                )
+            }
         }
+    }
+
+    /// Whether it's a trowel.
+    pub fn lays(self) -> bool {
+        matches!(self, Tool::Trowel | Tool::SteelTrowel | Tool::GoldenTrowel)
     }
 
     /// Whether it's for climbing walls.
@@ -414,7 +441,7 @@ impl Gear {
 
     /// Whether it's in use, or about to be: nobody crouches with it then.
     pub fn busy(&self) -> bool {
-        let idle = |t| matches!(t, Tool::Compass | Tool::Flashlight);
+        let idle = |t| matches!(t, Tool::Compass | Tool::Flashlight) || t.lays();
         (self.right || self.left) && self.held.is_some_and(|t| !idle(t))
             || self.climb.is_some()
             || self.mantle.is_some()
@@ -534,7 +561,7 @@ impl Gear {
             }
             Some(Tool::Hook) => self.swing_step(t, body, wants, went, dt),
             Some(Tool::Glider) => self.glide_step(t, body, wants, went, dt),
-            Some(Tool::Compass | Tool::Flashlight) | None => false,
+            _ => false,
         }
     }
 
@@ -637,6 +664,7 @@ impl Gear {
         }
         match self.held {
             None | Some(Tool::Flashlight) => Holding::Nothing,
+            Some(Tool::Trowel | Tool::SteelTrowel | Tool::GoldenTrowel) => Holding::Nothing,
             Some(Tool::Picks) => Holding::Picks(self.climb.as_ref().map(|c| c.hold())),
             Some(Tool::Claws) => Holding::Claws(self.climb.as_ref().map(|c| c.hold())),
             Some(Tool::Gloves) => Holding::Gloves(self.climb.as_ref().map(|c| c.hold())),

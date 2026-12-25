@@ -780,6 +780,12 @@ pub fn is_clear(c: Colour) -> bool {
     is_fluid(c) || is_glass(c)
 }
 
+/// The colour called `name`, as plans have them (`plan/file.rs`).
+pub fn by_name(name: &str) -> Option<Colour> {
+    let k = COLOURS.iter().position(|c| c.name == name)?;
+    Some(Colour(k as u16))
+}
+
 pub fn get(c: Colour) -> Option<&'static ColourDef> {
     COLOURS.get(c.0 as usize)
 }

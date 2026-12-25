@@ -220,3 +220,45 @@ fn garbage_is_an_error_not_a_panic() {
         let _ = from_wire::<ClientMsg>(bytes);
     }
 }
+
+/// Only what follows on, in one section and as nobody's answer, is put
+/// together; and nothing changes places.
+#[test]
+fn edits_that_follow_on_go_as_one_message() {
+    let op = |x| {
+        EditOp::Place(WireBrick {
+            shape: 1,
+            colour: 2,
+            pos: [x, 0, 0],
+            orient: 0,
+            state: 0,
+        })
+    };
+    let edit = |s: i32, from_version, seq| ServerMsg::Edit {
+        section: section_in(s, 0, 0),
+        from_version,
+        op: op(from_version as i64),
+        seq,
+    };
+    let say = || ServerMsg::Chat("hello".into());
+    let msgs = vec![
+        edit(0, 5, None),
+        edit(0, 6, None),
+        edit(0, 7, None),
+        edit(1, 8, None),
+        edit(0, 8, Some(3)),
+        edit(0, 9, None),
+        say(),
+        edit(0, 10, None),
+        edit(0, 12, None),
+    ];
+    let first = ServerMsg::Edits {
+        section: section_in(0, 0, 0),
+        from_version: 5,
+        ops: vec![op(5), op(6), op(7)],
+    };
+    let mut told = vec![first];
+    told.extend(msgs[3..].iter().cloned());
+    assert_eq!(condensed(msgs), told);
+    assert_eq!(condensed(vec![say()]), vec![say()]);
+}

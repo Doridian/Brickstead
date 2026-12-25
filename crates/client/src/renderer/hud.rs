@@ -223,7 +223,8 @@ impl Renderer {
             .iter()
             .zip(&self.hud.icon_places)
             .filter_map(|(icon, _)| Some(&icon.as_ref()?.0));
-        hotbar.chain(icons).collect()
+        let pictures = self.plans.shown(0.0).map(|(_, g)| g);
+        hotbar.chain(icons).chain(pictures).collect()
     }
 
     /// The overlay's and hotbar's globals, from the scene's: a camera in screen pixels
@@ -274,7 +275,8 @@ impl Renderer {
                 let centre = Vec3::new(centre.x, h - centre.y, 0.0);
                 let origin = centre - rot * (*mid * scale);
                 Place::new(origin, scale, rot)
-            });
+            })
+            .chain(self.plans.shown(h).map(|(place, _)| place));
         let Some(hud) = self.hud.shown else {
             return (globals, icons.collect());
         };
@@ -349,5 +351,10 @@ impl Renderer {
         pass.set_bind_group(2, &self.shadow.bind, &[]);
         let meshes: Vec<_> = (drawn.hud_at..).zip(meshes).collect();
         draw_whole(&mut pass, &meshes, &self.pipelines.whole);
+        for &(i, g) in meshes.iter().filter(|(_, g)| g.cables + g.glass_cables > 0) {
+            pass.set_pipeline(&self.pipelines.cable);
+            pass.set_bind_group(1, &g.bind, &[]);
+            pass.draw(0..g.cables + g.glass_cables, i..i + 1);
+        }
     }
 }

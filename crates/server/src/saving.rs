@@ -478,6 +478,7 @@ impl Server {
     /// Write modified sections, and where players are, to the saves.
     pub fn save(&mut self) {
         // (Saved, it would hang in the air for good.)
+        self.look_at_loose();
         self.all_fall();
         if let Some(saves) = &mut self.saves {
             self.away.forget(saves.is_written());

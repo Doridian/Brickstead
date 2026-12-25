@@ -492,6 +492,7 @@ impl Menu {
         page.title("Paused", 2.0);
         let mut buttons = vec![
             (Button::Resume, true),
+            (Button::Plans, true),
             (Button::Settings, true),
             (Button::Report, true),
             (Button::MainMenu, true),

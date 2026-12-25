@@ -9,7 +9,7 @@ use web_time::Instant;
 use winit::event::MouseButton;
 
 use super::App;
-use crate::build::REACH;
+use crate::build::{REACH, Step};
 use crate::input::bindings::Act;
 use crate::sound::Sound;
 
@@ -20,12 +20,15 @@ pub(super) const REPEAT_EVERY: Duration = Duration::from_millis(200);
 
 impl App {
     /// Make an edit of our own, which can be undone.
-    pub(super) fn edit(&mut self, op: EditOp) {
+    /// False if it can't be.
+    pub(super) fn edit(&mut self, op: EditOp) -> bool {
         self.edit_sound(op);
-        if self.session.edit(op) {
+        let done = self.session.edit(op);
+        if done {
             self.settle_up(op);
             self.history.record(op);
         }
+        done
     }
 
     /// Break (left), place (right) or pick (middle) at the crosshair.
@@ -133,8 +136,11 @@ impl App {
         {
             self.burst(&brick);
         }
-        if let Some(op) = op.filter(|op| self.can_do(*op)) {
-            self.edit(op);
+        if let Some(op) = op.filter(|op| self.can_do(*op))
+            && self.edit(op)
+            && let EditOp::Place(w) = op
+        {
+            self.shaping.put = Some(w);
         }
     }
 
@@ -147,6 +153,7 @@ impl App {
                 // (Mining goes on by itself.)
                 if button != MouseButton::Left || !self.session.survival() {
                     self.click(button);
+                    self.mirror_one();
                 }
                 self.held = Some((button, now + REPEAT_EVERY));
             } else {
@@ -204,8 +211,13 @@ impl App {
         } else {
             self.history.undo()
         };
-        let Some(op) = op else {
-            return;
+        let op = match op {
+            Some(Step::Edit(op)) => op,
+            Some(Step::Work(job)) => {
+                self.undo_job(job, redo);
+                return;
+            }
+            None => return,
         };
         if !self.can_do(op) {
             // Once there's what it takes, it can be done after all.

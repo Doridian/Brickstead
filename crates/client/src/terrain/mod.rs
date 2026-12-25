@@ -276,6 +276,14 @@ impl Terrain {
 
     /// Nothing received is waiting for work. (More may still be on its way
     /// from the server.)
+    /// Have these be there, as if they'd come.
+    #[cfg(test)]
+    pub fn have(&mut self, bricks: &[Brick]) {
+        for b in bricks {
+            self.world.place(&self.ctx.reg, *b).unwrap();
+        }
+    }
+
     #[cfg(test)]
     pub fn is_idle(&self) -> bool {
         !self.columns.is_empty()
@@ -459,6 +467,8 @@ impl Terrain {
             | ServerMsg::Progress(_)
             | ServerMsg::Here { .. }
             | ServerMsg::Riding(_) => {}
+            // (The session has each of them heard by itself.)
+            ServerMsg::Edits { .. } => {}
         }
     }
 

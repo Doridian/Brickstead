@@ -7,6 +7,7 @@
 use std::time::{Duration, Instant};
 
 use superbrick_common::colour as c;
+use superbrick_common::protocol::works::{PART, Task, Work};
 use superbrick_common::rules::{Crashes, Mode, Rules, Storms};
 use superbrick_common::shape::Colour;
 use superbrick_common::times::Steps;
@@ -379,5 +380,77 @@ fn someone_comes_near_many_loose_things() {
             });
             assert_eq!(server.constructs.len(), n as usize);
         }
+    }
+}
+
+/// Blocks of pieces are laid, painted and taken down again, by one of 40
+/// players and by ten of them at once.
+#[test]
+#[ignore = "a measurement"]
+fn much_is_built_at_once() {
+    let sizes = [("brick_1x1", 10, 10), ("brick_2x4", 20, 40)];
+    for (name, w, d) in sizes {
+        for (who, n) in [(1, 20_000), (10, 5000)] {
+            let (mut server, ends) = world(1, None, 40);
+            let up = server.wg.surface_height(0, 0).div_euclid(4) * 4 + 400;
+            let jobs: Vec<Vec<WireBrick>> = (0..who)
+                .map(|k| {
+                    let at = I64Vec3::new(k % 5 * 340 - 800, up, k / 5 * 340);
+                    for q in 0..16 {
+                        let at = at + I64Vec3::new(q % 4 * 80, 0, q / 4 * 80);
+                        lay(&mut server, "plate_8x8", c::DARK_GREY, at, true);
+                    }
+                    block(&server.reg, name, (w, d), at + I64Vec3::Y * 4, n)
+                })
+                .collect();
+            run("before", &mut server, &ends, 60);
+            for (job, task) in [(1, Task::Lay), (2, Task::Paint), (3, Task::Take)] {
+                for (end, bricks) in ends.iter().zip(&jobs) {
+                    say(end, job, task, bricks);
+                }
+                let what = format!("{who} x {n} {name}, {task:?}");
+                run(&format!("{what}: said"), &mut server, &ends, 1);
+                while server.clients.iter().any(|c| !c.works_are_none()) {
+                    run(&what, &mut server, &ends, 300);
+                }
+                run("  after", &mut server, &ends, 30);
+            }
+        }
+    }
+}
+
+/// `n` pieces of `name`, so `wide` and `deep`, packed on a square of 32
+/// studs from `at` up.
+fn block(
+    reg: &ShapeRegistry,
+    name: &str,
+    (wide, deep): (i64, i64),
+    at: I64Vec3,
+    n: i64,
+) -> Vec<WireBrick> {
+    let (row, rows) = (320 / wide, 320 / deep);
+    (0..n)
+        .map(|k| {
+            let (x, z, y) = (k % row, k / row % rows, k / (row * rows));
+            let at = at + I64Vec3::new(x * wide, 12 * y, z * deep);
+            WireBrick::new(&piece(reg, name, c::RED, Orientation::IDENTITY, at))
+        })
+        .collect()
+}
+
+/// Ask for a job as a client does, blue if it's painting.
+fn say(end: &ClientEnd, job: u32, task: Task, bricks: &[WireBrick]) {
+    let send = |w| end.send(ClientMsg::Work(w)).unwrap();
+    send(Work::Begin {
+        job,
+        task,
+        bricks: bricks.len() as u32,
+    });
+    for part in bricks.chunks(PART) {
+        let mut bricks = part.to_vec();
+        if task == Task::Paint {
+            bricks.iter_mut().for_each(|b| b.colour = c::BLUE.0);
+        }
+        send(Work::More { job, bricks });
     }
 }

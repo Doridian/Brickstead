@@ -324,7 +324,7 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
     ))
 }
 
-fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+pub(crate) fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {
         out.push(v as u8 | 0x80);
         v >>= 7;
@@ -332,10 +332,10 @@ fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     out.push(v as u8);
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn bytes(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
+    pub(crate) fn bytes(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
         if self.0.len() < n {
             return Err(DecodeError::Truncated);
         }
@@ -344,7 +344,7 @@ impl<'a> Reader<'a> {
         Ok(head)
     }
 
-    fn varint(&mut self) -> Result<u64, DecodeError> {
+    pub(crate) fn varint(&mut self) -> Result<u64, DecodeError> {
         let mut v = 0u64;
         for shift in (0..64).step_by(7) {
             let b = self.bytes(1)?[0];
@@ -358,7 +358,7 @@ impl<'a> Reader<'a> {
 
     /// A length that cannot exceed the blob size, so corrupt data cannot
     /// trigger huge allocations.
-    fn len(&mut self, limit: usize) -> Result<usize, DecodeError> {
+    pub(crate) fn len(&mut self, limit: usize) -> Result<usize, DecodeError> {
         let n = self.varint()?;
         usize::try_from(n)
             .ok()

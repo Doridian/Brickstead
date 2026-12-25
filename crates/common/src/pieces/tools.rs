@@ -188,3 +188,16 @@ pub(super) fn flashlight() -> BrickShape {
     ];
     tool("flashlight", (2 * S, B, 2 * S), parts)
 }
+
+/// A trowel lying flat: a pointed blade towards -z, and its handle.
+pub(super) fn trowel(name: &str, blade: Colour, handle: Colour) -> BrickShape {
+    let mut parts: Vec<_> = (0..5)
+        .map(|k| (bx(9 - k, 1, 2 * k, 11 + k, 2, 2 * k + 2), blade))
+        .collect();
+    parts.push((bx(5, 1, 10, 15, 2, 11), blade));
+    parts.push((bx(9, 2, 9, 11, 4, 11), c::LIGHT_GREY));
+    parts.push((bx(9, 4, 9, 11, 6, 13), c::LIGHT_GREY));
+    parts.push((bx(8, 3, 13, 12, 7, 19), handle));
+    parts.push((bx(9, 4, 19, 11, 6, 20), c::BLACK));
+    tool(name, (2 * S, 8, 2 * S), parts)
+}

@@ -86,6 +86,7 @@ impl App {
         self.dev_action(now);
         self.click_again(now);
         self.mine_on(dt);
+        self.see_to_plans(dt);
         self.show_ui();
         self.hear_chat();
         self.make_splashes(t);

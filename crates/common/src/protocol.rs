@@ -160,6 +160,53 @@ pub struct Push {
     pub dh: i16,
 }
 
+/// `msgs` with edits that follow on from one another as one message each: a
+/// big building is twenty thousand of them.
+pub fn condensed(msgs: Vec<ServerMsg>) -> Vec<ServerMsg> {
+    let mut out: Vec<ServerMsg> = Vec::with_capacity(msgs.len().min(1024));
+    for msg in msgs {
+        let ServerMsg::Edit {
+            section,
+            from_version,
+            op,
+            seq: None,
+        } = msg
+        else {
+            out.push(msg);
+            continue;
+        };
+        match out.last_mut() {
+            Some(ServerMsg::Edits {
+                section: at,
+                from_version: first,
+                ops,
+            }) if *at == section && *first + ops.len() as u64 == from_version => ops.push(op),
+            _ => out.push(ServerMsg::Edits {
+                section,
+                from_version,
+                ops: vec![op],
+            }),
+        }
+    }
+    for msg in &mut out {
+        if let ServerMsg::Edits {
+            section,
+            from_version,
+            ops,
+        } = msg
+            && let [op] = ops[..]
+        {
+            *msg = ServerMsg::Edit {
+                section: *section,
+                from_version: *from_version,
+                op,
+                seq: None,
+            };
+        }
+    }
+    out
+}
+
 impl Push {
     pub fn new(x: i64, z: i64, dh: f64) -> Self {
         Self {
@@ -219,6 +266,14 @@ pub enum ServerMsg {
         from_version: u64,
         op: EditOp,
         seq: Option<u32>,
+    },
+    /// Several of these to one section, one after the other, that aren't
+    /// answers to anybody: as they're put together to go over the network,
+    /// where much is built at once (`condensed`).
+    Edits {
+        section: SectionPos,
+        from_version: u64,
+        ops: Vec<EditOp>,
     },
     /// Water that moved in a section the client has: each column's spans,
     /// replacing what it had (`WaterColumn`). Like an edit, it takes the

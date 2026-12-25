@@ -59,7 +59,7 @@ impl App {
     }
 
     /// The note, and the one kept in view, for a screen of `size`.
-    pub(super) fn goals_ui(&self, size: glam::Vec2) -> Vec<UiRect> {
+    pub(super) fn goals_ui(&self, size: glam::Vec2, bar: &[UiRect]) -> Vec<UiRect> {
         let mut out = Vec::new();
         if !self.shows_goals() || !self.session.survival() || self.is_dead() {
             return out;
@@ -69,6 +69,11 @@ impl App {
             true => crate::input::touch::under_the_top(size),
             false => 12.0,
         };
+        // (Under the bar along the top, where they'd lie on each other.)
+        let wide = (size.x * 0.5).clamp(180.0, 330.0);
+        let edge = bar.iter().map(|r| r.rect[0]).fold(f32::MAX, f32::min);
+        let under = bar.iter().map(|r| r.rect[1] + r.rect[3]);
+        let under = under.fold(top, f32::max) + if bar.is_empty() { 0.0 } else { 6.0 };
         let noted = self.goals.notes.first().filter(|_| self.goals.age > 0.0);
         let doing = self.doing();
         // (The debug overlay has that corner, and a note may need its room.)
@@ -78,12 +83,11 @@ impl App {
                 true => String::new(),
                 false => self.keys().name(Act::Goals),
             };
-            let at = glam::Vec2::new(12.0, top);
-            let wide = (size.x * 0.5).clamp(180.0, 330.0);
+            let at = glam::Vec2::new(12.0, if edge < 12.0 + wide { under } else { top });
             goals::corner(&mut out, at, wide, k, doing.progress, &key);
         }
         if let Some(&k) = noted {
-            goals::note(&mut out, size, top, &GOALS[k], self.goals.age);
+            goals::note(&mut out, size, under, &GOALS[k], self.goals.age);
         }
         out
     }

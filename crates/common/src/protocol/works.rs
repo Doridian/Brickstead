@@ -18,6 +18,9 @@ pub enum Task {
     /// Have what's there with the same shape, place and orientation be of
     /// these colours instead.
     Paint,
+    /// Have these be there instead of the one piece each that fills the same
+    /// box now.
+    Swap,
 }
 
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
@@ -39,6 +42,17 @@ pub enum Work {
     Cables {
         job: u32,
         cables: Vec<Cable>,
+    },
+    /// This piece, which they've just put there by itself, is part of it: it
+    /// goes when the job's undone. Said before the last `More`.
+    With {
+        job: u32,
+        brick: WireBrick,
+    },
+    /// It's a plan that's set down, whole: a goal's reached by that. Said
+    /// before the last `More`.
+    Plan {
+        job: u32,
     },
     /// Leave it as far as it is.
     Stop {
@@ -84,6 +98,10 @@ pub enum Want {
     Piece(u16),
     /// The builder's to come nearer.
     Nearer,
-    /// The tool for it in hand.
+    /// A better trowel (`survival/trowel.rs`): it's more than theirs does.
     Tool,
+    /// Room in the bag for what's taken down.
+    Room,
+    /// Somebody, or something loose, to get out of its way.
+    Way,
 }

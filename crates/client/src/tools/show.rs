@@ -29,8 +29,9 @@ const SHOVEL: usize = 7;
 const AXE: usize = 8;
 const HAMMER: usize = 9;
 const SACK: usize = 10;
-/// The lights and the compass have several.
-const LIGHT: usize = 11;
+/// The three trowels; the lights and the compass have several, too.
+const TROWEL: usize = 11;
+const LIGHT: usize = TROWEL + 3;
 const COMPASS: usize = LIGHT + light::PARTS;
 /// Better tools, swords and armour (`kit.rs`).
 pub(super) const KIT: usize = COMPASS + compass::PARTS;
@@ -60,6 +61,11 @@ pub fn parts() -> Vec<SectionMesh> {
         .into_iter()
         .chain(MINING.map(|t| mining_tool(t, c::METAL, None)))
         .chain([sack()])
+        .chain([
+            trowel(c::METAL, c::PLANKS),
+            trowel(c::DARK_GREY, c::RED),
+            trowel(c::GOLD, c::DARK_BLUE),
+        ])
         .chain(light::parts())
         .chain(compass::parts())
         .chain(kit::parts())
@@ -168,6 +174,29 @@ fn mines_with(tool: material::Tool, grade: u8) -> usize {
         material::Tool::Axe => AXE,
         material::Tool::Hammer => HAMMER,
     }
+}
+
+/// A trowel: held by its handle, its blade out along -Z.
+fn trowel(blade: Colour, handle: Colour) -> Model {
+    let mut m = Model::default();
+    let v = Vec3::new;
+    m.tube(&[(v(0.0, 0.0, 4.5), 0.9), (v(0.0, 0.0, -2.0), 1.1)], handle);
+    m.tube(
+        &[
+            (v(0.0, 0.0, -2.0), 0.5),
+            (v(0.0, 0.2, -4.0), 0.5),
+            (v(0.0, -2.0, -5.0), 0.5),
+        ],
+        c::LIGHT_GREY,
+    );
+    // Broad where the neck comes down on it, and pointed.
+    let rings = [(-3.6, 3.0), (-5.0, 3.6), (-9.0, 2.6), (-14.0, 0.5)].map(|(z, half)| {
+        [(-half, -2.4), (half, -2.4), (half, -1.9), (-half, -1.9)]
+            .map(|(x, y)| v(x, y, z))
+            .to_vec()
+    });
+    m.loft(&rings, blade);
+    m
 }
 
 /// A bag left lying, tied up at the top.
@@ -624,7 +653,11 @@ impl Gear {
                     let out = back * if k == 0 { 6.0 } else { 0.0 };
                     (at - DVec3::Z * out, facing(DVec3::new(0.0, -0.5, -1.0)))
                 }
-                Tool::Compass | Tool::Flashlight => {
+                Tool::Compass
+                | Tool::Flashlight
+                | Tool::Trowel
+                | Tool::SteelTrowel
+                | Tool::GoldenTrowel => {
                     let at = DVec3::new(side * 7.2, -10.0 + breath, -17.0);
                     (at, DQuat::IDENTITY)
                 }
@@ -702,6 +735,16 @@ impl Gear {
             }
             // (That's in `light_hand`.)
             Tool::Flashlight => {}
+            Tool::Trowel | Tool::SteelTrowel | Tool::GoldenTrowel => {
+                let which = match tool {
+                    Tool::Trowel => 0,
+                    Tool::SteelTrowel => 1,
+                    _ => 2,
+                };
+                let (at, turned) = hold[0];
+                let turned = turned * DQuat::from_rotation_y(0.35) * DQuat::from_rotation_x(0.25);
+                near(placed(first + TROWEL + which, at, turned, 1.0));
+            }
             Tool::Compass => {
                 let feet = eye.y - crate::camera::EYE;
                 h.dial.step(view.yaw as f64, feet, dt);
@@ -726,7 +769,9 @@ impl Gear {
         }
         let show_arms = match tool {
             Tool::Glider => h.spread > 0.02,
-            Tool::Compass | Tool::Hook if self.hook.is_none() => {
+            Tool::Compass | Tool::Hook | Tool::Trowel | Tool::SteelTrowel | Tool::GoldenTrowel
+                if self.hook.is_none() =>
+            {
                 // Only the hand that throws (or holds it).
                 let (part, at) = arm(0, eye, look, hold[0].0);
                 near(placed(part, at.0, at.1, 1.0));

@@ -5,7 +5,7 @@
 
 use std::sync::mpsc::{Sender, channel};
 
-use superbrick_common::protocol::{ServerMsg, Tx};
+use superbrick_common::protocol::{ServerMsg, Tx, condensed};
 use superbrick_common::threads;
 
 /// To whom, and what, in order.
@@ -21,7 +21,7 @@ impl Post {
         let (post, letters) = channel::<Vec<Letter>>();
         threads::spawn("post".into(), move || {
             for (to, msgs) in letters.into_iter().flatten() {
-                for msg in msgs {
+                for msg in condensed(msgs) {
                     // (That somebody's gone, the tick notices when it
                     // listens to them.)
                     if to.send(msg).is_err() {

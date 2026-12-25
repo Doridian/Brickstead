@@ -201,6 +201,12 @@ fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
     return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);
 }
 
+// A plan's: more of its own colour, as only its outside is drawn.
+@fragment
+fn fs_plan(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4(mix(colour(in), vec3(1.0), 0.08), 0.72);
+}
+
 // Glass: lit and faintly tinted, mostly see-through.
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {

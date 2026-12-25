@@ -34,6 +34,19 @@ const COLOURS: &[(Colour, Colour)] = &[
     (Colour(9999), crate::colour::RED),
 ];
 
+/// Colours that went by another name, for what's saved by it (plans are),
+/// and what they're called since.
+const RENAMED: &[(&str, &str)] = &[
+    #[cfg(test)]
+    ("retired red", "red"),
+];
+
+/// The colour saved as `name`; `None` if there's never been such a one.
+pub fn colour(name: &str) -> Option<Colour> {
+    let now = RENAMED.iter().find(|r| r.0 == name).map_or(name, |r| r.1);
+    crate::colour::by_name(now)
+}
+
 /// What a brick saved with the shape called `name` and colour `colour` is
 /// now; `None` if there's never been such a shape.
 pub fn brick(reg: &ShapeRegistry, name: &str, colour: Colour) -> Option<Became> {
@@ -82,6 +95,10 @@ mod tests {
         }
         for (_, to) in COLOURS {
             assert!(colour::is_buildable(*to));
+        }
+        assert_eq!(super::colour("retired red"), Some(colour::RED));
+        for (from, to) in RENAMED {
+            assert!(colour::by_name(from).is_none() && colour::by_name(to).is_some());
         }
     }
 }

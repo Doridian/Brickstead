@@ -55,6 +55,16 @@ impl Craft {
     /// bricks, and the cables between. None if it's more than a vehicle may
     /// have.
     pub fn joined(reg: &ShapeRegistry, world: &World, start: Brick) -> Option<Self> {
+        Self::joined_upto(reg, world, start, MAX_VEHICLE_BRICKS)
+    }
+
+    /// The same, if it's no more than `most` bricks.
+    pub fn joined_upto(
+        reg: &ShapeRegistry,
+        world: &World,
+        start: Brick,
+        most: usize,
+    ) -> Option<Self> {
         let mut bricks = vec![start];
         let mut seen = HashSet::from([start.key()]);
         let mut k = 0;
@@ -65,19 +75,11 @@ impl Craft {
                     bricks.push(n);
                 }
             }
-            if bricks.len() > MAX_VEHICLE_BRICKS {
+            if bricks.len() > most {
                 return None;
             }
         }
-        let exits = exits(reg, &bricks);
-        let round: HashSet<_> = exits.iter().map(|&p| SectionPos::containing(p)).collect();
-        let cables: HashSet<Cable> = (round.into_iter())
-            .flat_map(|s| world.cables_near(s, 1))
-            .filter(|c| exits.contains(&c.a()) && exits.contains(&c.b()))
-            .collect();
-        let mut cables: Vec<_> = cables.into_iter().collect();
-        cables.sort_by_key(|c| (c.a().to_array(), c.b().to_array()));
-        Some(Self::new(&bricks, &cables))
+        Some(Self::new(&bricks, &cables_between(reg, world, &bricks)))
     }
 
     /// The same turned by `turn` and moved so that the middle of its bottom
@@ -132,8 +134,22 @@ impl Craft {
     }
 }
 
+/// The cables in `world` strung between two of `bricks`.
+pub fn cables_between(reg: &ShapeRegistry, world: &World, bricks: &[Brick]) -> Vec<Cable> {
+    let exits = exits(reg, bricks);
+    // (Kept where its first end is.)
+    let round: HashSet<_> = exits.iter().map(|&p| SectionPos::containing(p)).collect();
+    let cables: HashSet<Cable> = (round.into_iter())
+        .flat_map(|s| world.cables_near(s, 0))
+        .filter(|c| exits.contains(&c.a()) && exits.contains(&c.b()))
+        .collect();
+    let mut cables: Vec<_> = cables.into_iter().collect();
+    cables.sort_by_key(|c| (c.a().to_array(), c.b().to_array()));
+    cables
+}
+
 /// Every place a cable can be plugged in or tied to on `bricks`.
-fn exits(reg: &ShapeRegistry, bricks: &[Brick]) -> HashSet<I64Vec3> {
+pub(crate) fn exits(reg: &ShapeRegistry, bricks: &[Brick]) -> HashSet<I64Vec3> {
     (bricks.iter())
         .flat_map(|b| cable::all_exits(reg, b))
         .map(|e| e.0)

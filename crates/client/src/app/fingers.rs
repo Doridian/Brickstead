@@ -37,6 +37,8 @@ impl App {
         if self.menu.is_open()
             || self.inventory.is_open()
             || self.book.is_open()
+            || self.plans.shelf.is_open()
+            || self.shaping.picker.is_open()
             || self.panel.is_some()
         {
             let did = match touch.phase {
@@ -56,6 +58,9 @@ impl App {
             }
             return false;
         }
+        if self.touched_bar(id, at, touch.phase) {
+            return false;
+        }
         let slots = self.builder.showing().len() + 1;
         let did = match touch.phase {
             TouchPhase::Started => self.touch.down(id, at, size, slots),
@@ -73,6 +78,9 @@ impl App {
                 self.builder.select(k);
                 self.tick();
             }
+            Did::Release(Pad::Place) if self.plans.marking.is_some() => self.let_go_side(),
+            // A plan's set down with the pads, too.
+            Did::Press(pad) if pad.act().is_some_and(|a| self.plans_act(a)) => {}
             Did::Press(Pad::Break) => self.hit(MouseButton::Left, true),
             Did::Release(Pad::Break) => self.hit(MouseButton::Left, false),
             Did::Press(Pad::Place) => self.hit(MouseButton::Right, true),
@@ -105,6 +113,7 @@ impl App {
             }
             Did::Press(Pad::Undo) => self.undo(false),
             // (As they're lifted: a browser only asks for text then.)
+            Did::Release(Pad::Ways) => self.set_picker(true),
             Did::Release(Pad::Bag) => self.set_inventory(true),
             Did::Release(Pad::Chat) => {
                 let line = touch::ask("Say to everyone (or a /command)", "");
@@ -131,7 +140,11 @@ impl App {
             InMenu::Down => {
                 self.wheel = 0.0;
                 self.point(at);
-                if panel || (self.menu.is_open() && self.menu.on_slider()) {
+                if self.plans.shelf.is_open() {
+                    if self.plans.shelf.on_picture() {
+                        self.library_press(true);
+                    }
+                } else if panel || (self.menu.is_open() && self.menu.on_slider()) {
                     self.mouse(true, MouseButton::Left);
                 }
             }
@@ -147,6 +160,8 @@ impl App {
                 } else if self.book.is_open() {
                     self.book.cursor = None;
                     self.scroll_book(-by.y);
+                } else if self.plans.shelf.is_open() {
+                    self.plans.shelf.drag(by.y);
                 } else if self.inventory.is_open() {
                     self.inventory.cursor = None;
                     self.inventory.drag(-by.y);
@@ -155,6 +170,25 @@ impl App {
             InMenu::Up => {
                 self.mouse(false, MouseButton::Left);
                 self.menu.cursor = None;
+                self.plans.shelf.cursor = None;
+            }
+            InMenu::Tap if self.plans.shelf.is_open() => {
+                self.point(at);
+                let plans = &mut self.plans;
+                let field = plans.shelf.on_field(&plans.library);
+                self.library_press(true);
+                self.library_press(false);
+                if let Some((what, now)) = field
+                    && let Some(text) = touch::ask(what, &now)
+                {
+                    self.plans.shelf.fill(&text);
+                    self.library_key(winit::keyboard::KeyCode::Enter, None, false);
+                }
+                self.plans.shelf.cursor = None;
+            }
+            InMenu::Tap if self.shaping.picker.is_open() => {
+                self.point(at);
+                self.picker_click();
             }
             InMenu::Tap if panel => {
                 self.mouse(false, MouseButton::Left);
@@ -196,7 +230,10 @@ impl App {
                 self.point(at);
                 if let Some(k) = touch::slot(size, slots, at) {
                     self.builder.select(k);
-                } else if self.inventory.holds() || self.inventory.on_tabs(&self.pages()) {
+                } else if self.inventory.holds()
+                    || self.inventory.on_tabs(&self.pages())
+                    || self.on_plans_button()
+                {
                     self.inventory_click();
                 } else {
                     self.set_inventory(false);

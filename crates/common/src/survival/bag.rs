@@ -129,6 +129,9 @@ fn recipe(name: &str) -> Vec<(Colour, u32)> {
         (&["heartstone_tools"], &[(OBSIDIAN, 96), (GOLD, 64)]),
         (&["heartstone_sword"], &[(OBSIDIAN, 96), (GOLD, 64)]),
         (&["heartstone_armour"], &[(OBSIDIAN, 192), (GOLD, 128)]),
+        (&["trowel"], &[(METAL, 4), (PLANKS, 2)]),
+        (&["steel_trowel"], &[(METAL, 24), (COPPER, 8), (PLANKS, 2)]),
+        (&["golden_trowel"], &[(GOLD, 24), (METAL, 24), (GLASS, 8)]),
     ];
     let of = table
         .iter()

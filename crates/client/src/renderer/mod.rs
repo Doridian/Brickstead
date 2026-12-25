@@ -11,6 +11,7 @@ mod hud;
 mod layouts;
 mod meshes;
 mod pipelines;
+mod plans;
 mod scene;
 mod see_through;
 mod shadow;
@@ -41,6 +42,7 @@ use frame::Frame;
 use see_through::SeeThrough;
 
 pub use globals::MAX_RIPPLES;
+pub use plans::PlanPicture;
 pub use world::Placed;
 
 /// How long to rest instead of drawing a frame that can't be seen.
@@ -67,6 +69,7 @@ pub struct Renderer {
     times: Option<crate::gpu_times::GpuTimes>,
 
     world: world::World,
+    plans: plans::Plans,
     sea: Sea,
     hud: hud::Hud,
     weather: Option<crate::weather::View>,
@@ -210,6 +213,7 @@ impl Renderer {
                 ghost_fits: true,
                 ..Default::default()
             },
+            plans: Default::default(),
             sea: Default::default(),
             hud: hud::Hud::new(),
             weather: None,
@@ -288,6 +292,7 @@ impl Renderer {
     /// it and the preview, for another world (or none) to come.
     pub fn clear_world(&mut self) {
         self.world.clear();
+        self.plans.clear();
         self.far_lights.clear();
         self.hud.clear();
     }
@@ -405,7 +410,7 @@ impl Renderer {
             stud_end: globals.stud_fade[1],
             waves: self.sea.swell.iter().map(|w| w[2]).sum(),
         };
-        let drawn = self.world.drawn(&view, &hud_places);
+        let drawn = self.world.drawn(&self.plans, &view, &hud_places);
         self.shared
             .set_places(&self.device, &self.queue, &drawn.places);
         self.meshes.fit_corners();
@@ -461,6 +466,7 @@ impl Renderer {
         self.draw_glow_mask(f, &drawn);
         self.draw_glass_behind(f, &drawn, &clear);
         self.draw_see_through(f, &drawn, &clear, under);
+        self.draw_ghosts(f, &drawn);
 
         let saving = self.capture.is_some();
         let shown = &targets.shown_view;

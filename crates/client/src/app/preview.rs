@@ -58,9 +58,13 @@ impl App {
                 Some((b, !blocked && t.can_place(&b) && !self.inside_player(t, &b)))
             })
             .map_or((None, false), |(b, f)| (Some(b), f));
-        // Locked pointer, or a scripted screenshot.
+        // Locked pointer, or a scripted screenshot. (A plan has a ghost of its
+        // own.)
+        let planning =
+            self.plans.wants_hands() || self.shaping.is_pulling() || self.shaping.way.brushes();
         let showing = self.grabbed || (self.dev.picture.is_some() && !self.dev.no_ghost);
-        let brick = brick.filter(|_| showing);
+        let brick = brick.filter(|_| showing && !planning);
+        self.show_image(brick);
         let tip = self.tip_axis();
         if let Some(renderer) = &mut self.renderer {
             renderer.set_ghost_fits(fits);

@@ -53,6 +53,7 @@ mod town;
 mod turning;
 mod untrusted;
 mod upright;
+mod works;
 
 fn drain(end: &ClientEnd) -> Vec<ServerMsg> {
     std::iter::from_fn(|| end.try_recv().unwrap()).collect()

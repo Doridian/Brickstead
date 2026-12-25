@@ -37,6 +37,24 @@ pub enum Act {
     Copy,
     Cut,
     Paste,
+    /// How to build: one by one, a row, a wall and so on.
+    Ways,
+    /// Set up a mirror for what's built, or take it away.
+    Mirror,
+    /// The library of plans.
+    Plans,
+    /// Mark a box to make a plan of.
+    Mark,
+    /// Have a plan stay where it is while it's set down, or follow again;
+    /// or stop building one.
+    Hold,
+    /// Move what's being set down by a stud or a plate.
+    NudgeForward,
+    NudgeBack,
+    NudgeLeft,
+    NudgeRight,
+    NudgeUp,
+    NudgeDown,
     /// A cell of the hotbar, from 0.
     Slot(u8),
     EmptyHand,
@@ -68,6 +86,20 @@ impl Act {
     pub fn moves(self) -> bool {
         use Act::*;
         matches!(self, Forward | Back | Left | Right | Up | Down | Sprint)
+    }
+
+    /// Whether it nudges what's being set down: again and again while held.
+    pub fn nudges(self) -> bool {
+        use Act::*;
+        matches!(
+            self,
+            NudgeForward | NudgeBack | NudgeLeft | NudgeRight | NudgeUp | NudgeDown
+        )
+    }
+
+    /// The one that's kept under `saved`.
+    pub fn named(saved: &str) -> Option<Self> {
+        ROWS.iter().find(|r| r.saved == saved).map(|r| r.act)
     }
 
     /// What it's called in the menus.
@@ -301,11 +333,12 @@ const fn mouse(button: MouseButton) -> Bind {
 
 const ABOUT: &str = "Getting about";
 const BUILD: &str = "Building";
+const PLANS: &str = "Plans";
 const HAND: &str = "What's in hand";
 const REST: &str = "Everything else";
 
 #[rustfmt::skip]
-const ROWS: [Row; 45] = [
+const ROWS: [Row; 56] = [
     row_of(ABOUT, Act::Forward, "forward", "Forward", key(KeyCode::KeyW)),
     row_of(ABOUT, Act::Back, "back", "Back", key(KeyCode::KeyS)),
     row_of(ABOUT, Act::Left, "left", "Left", key(KeyCode::KeyA)),
@@ -327,6 +360,17 @@ const ROWS: [Row; 45] = [
     row_of(BUILD, Act::Copy, "copy", "Copy", Bind::control(KeyCode::KeyC)),
     row_of(BUILD, Act::Cut, "cut", "Cut", Bind::control(KeyCode::KeyX)),
     row_of(BUILD, Act::Paste, "paste", "Paste", Bind::control(KeyCode::KeyV)),
+    row_of(BUILD, Act::Ways, "ways", "Rows, walls, paint", key(KeyCode::KeyN)),
+    row_of(BUILD, Act::Mirror, "mirror", "Mirror", key(KeyCode::KeyI)),
+    row_of(PLANS, Act::Plans, "plans", "Plans", key(KeyCode::KeyP)),
+    row_of(PLANS, Act::Mark, "mark", "Mark a box", key(KeyCode::KeyO)),
+    row_of(PLANS, Act::Hold, "hold", "Hold a plan in place", key(KeyCode::KeyH)),
+    row_of(PLANS, Act::NudgeForward, "nudge_forward", "Nudge away", key(KeyCode::ArrowUp)),
+    row_of(PLANS, Act::NudgeBack, "nudge_back", "Nudge nearer", key(KeyCode::ArrowDown)),
+    row_of(PLANS, Act::NudgeLeft, "nudge_left", "Nudge left", key(KeyCode::ArrowLeft)),
+    row_of(PLANS, Act::NudgeRight, "nudge_right", "Nudge right", key(KeyCode::ArrowRight)),
+    row_of(PLANS, Act::NudgeUp, "nudge_up", "Nudge up", key(KeyCode::PageUp)),
+    row_of(PLANS, Act::NudgeDown, "nudge_down", "Nudge down", key(KeyCode::PageDown)),
     row_of(HAND, Act::Slot(0), "slot_1", "Hotbar 1", key(KeyCode::Digit1)),
     row_of(HAND, Act::Slot(1), "slot_2", "Hotbar 2", key(KeyCode::Digit2)),
     row_of(HAND, Act::Slot(2), "slot_3", "Hotbar 3", key(KeyCode::Digit3)),
@@ -564,7 +608,7 @@ mod tests {
         // Listed group by group.
         let mut groups: Vec<_> = all().map(|a| a.0).collect();
         groups.dedup();
-        assert_eq!(groups, [ABOUT, BUILD, HAND, REST]);
+        assert_eq!(groups, [ABOUT, BUILD, PLANS, HAND, REST]);
     }
 
     #[test]
@@ -592,7 +636,7 @@ mod tests {
         assert_eq!(find(KeyCode::KeyQ, CONTROL), Some(Act::NextPage));
         assert_eq!(find(KeyCode::KeyW, CONTROL), Some(Act::Forward));
         assert_eq!(find(KeyCode::Tab, SHIFT), Some(Act::Players));
-        assert_eq!(find(KeyCode::KeyP, NOTHING), None);
+        assert_eq!(find(KeyCode::KeyU, NOTHING), None);
         assert_eq!(find(KeyCode::Escape, NOTHING), None);
         let left = On::Mouse(MouseButton::Left);
         assert_eq!(keys.find(left, CONTROL), Some(Act::Break));
@@ -615,11 +659,11 @@ mod tests {
     fn only_what_is_changed_is_kept() {
         let mut keys = Bindings::default();
         assert_eq!(serde_json::to_string(&keys).unwrap(), "{}");
-        keys.set(Act::Use, Some(key(KeyCode::KeyH)));
+        keys.set(Act::Use, Some(key(KeyCode::KeyU)));
         keys.set(Act::Copy, Some(Bind::shift(KeyCode::Insert)));
         keys.set(Act::Mute, None);
         let kept = serde_json::to_string(&keys).unwrap();
-        assert_eq!(kept, r#"{"copy":"Shift+Insert","use":"KeyH","mute":""}"#);
+        assert_eq!(kept, r#"{"copy":"Shift+Insert","use":"KeyU","mute":""}"#);
         assert_eq!(read(&kept), keys);
         assert_eq!(keys.without().collect::<Vec<_>>(), [Act::Mute]);
     }
@@ -632,13 +676,13 @@ mod tests {
             "null",
             "[3]",
             r#""KeyE""#,
-            r#"{"use":5,"dance":"KeyP"}"#,
-            r#"{"use":"Escape","undo":"Hyper+KeyZ","redo":"KeyÄ","forward":"Control+KeyP"}"#,
+            r#"{"use":5,"dance":"KeyU"}"#,
+            r#"{"use":"Escape","undo":"Hyper+KeyZ","redo":"KeyÄ","forward":"Control+KeyU"}"#,
         ] {
             assert_eq!(read(odd), first, "{odd}");
         }
         assert_eq!(
-            read(r#"{"use":"KeyP","undo":"Nope"}"#).find(on(KeyCode::KeyP), NOTHING),
+            read(r#"{"use":"KeyU","undo":"Nope"}"#).find(on(KeyCode::KeyU), NOTHING),
             Some(Act::Use)
         );
     }
@@ -650,8 +694,8 @@ mod tests {
         assert_eq!(keys.find(on(KeyCode::KeyM), NOTHING), Some(Act::Use));
         assert_eq!(keys.of(Act::Mute), None);
         // Of two the first has it, and the other's as it was.
-        let keys = read(r#"{"undo":"KeyP","use":"KeyP"}"#);
-        assert_eq!(keys.find(on(KeyCode::KeyP), NOTHING), Some(Act::Undo));
+        let keys = read(r#"{"undo":"KeyU","use":"KeyU"}"#);
+        assert_eq!(keys.find(on(KeyCode::KeyU), NOTHING), Some(Act::Undo));
         assert_eq!(keys.of(Act::Use), Some(key(KeyCode::KeyE)));
         // Two that changed places are both the player's own.
         let keys = read(r#"{"use":"KeyG","settle":"KeyE"}"#);

@@ -77,12 +77,14 @@ pub(super) struct Dev {
     pub flocks: bool,
     /// The list of who's here is up (`SUPERBRICK_WHO`).
     pub who: bool,
+    /// There are buttons for fingers from the start (`SUPERBRICK_TOUCH`).
+    pub touch: bool,
     /// The camera was put somewhere absolute (`SUPERBRICK_CAMERA="@..."`):
     /// the spawn the server sends doesn't move it.
     pub pinned: bool,
     /// Building actions to go through once the world has loaded
     /// (`SUPERBRICK_ACTIONS`), and till when they wait.
-    actions: VecDeque<String>,
+    pub actions: VecDeque<String>,
     wait_until: Option<Instant>,
     /// Keys they hold, and till when.
     pub keys: u64,
@@ -114,6 +116,7 @@ impl Dev {
             zoo: std::env::var("SUPERBRICK_ZOO").ok(),
             flocks: is_set("SUPERBRICK_FLOCKS"),
             who: asked_at_home("who").is_some(),
+            touch: asked_at_home("touch").is_some(),
             actions: asked_at_home("actions")
                 .map(|a| a.split(',').map(action).collect())
                 .unwrap_or_default(),
@@ -192,6 +195,10 @@ impl App {
         if !self.session.is_loaded() || self.dev.waiting(now) {
             return;
         }
+        // (What's asked for next is done to what the last asked for.)
+        if self.plans.is_busy() || self.shaping.is_busy() {
+            return;
+        }
         let Some(action) = self.dev.actions.pop_front() else {
             return;
         };
@@ -200,7 +207,12 @@ impl App {
             return self.dev_action_with(what, with, now);
         }
         match action.as_str() {
-            "P" => self.click(MouseButton::Right),
+            "P" => {
+                self.click(MouseButton::Right);
+                self.mirror_one();
+            }
+            // What was begun with PULL.
+            "LET" => self.end_pull(),
             "B" => self.click(MouseButton::Left),
             // In survival that's held down, or let go.
             "MINE" => {
@@ -230,12 +242,17 @@ impl App {
                     self.open_panel(b);
                 }
             }
+            "ESC" if self.plans.shelf.is_open() => self.set_library(false),
+            "ESC" if self.shaping.picker.is_open() => self.set_picker(false),
             "ESC" if self.panel.is_some() => self.open_panel(None),
             "MENU" if self.menu.is_open() => {
                 self.menu_action(crate::ui::menu::Action::Resume);
             }
             "MENU" => self.menu.show(crate::ui::menu::Screen::Pause),
             "REPORT" => self.ask_report(false, String::new()),
+            "ENTER" if self.plans.shelf.is_open() => {
+                self.library_key(winit::keyboard::KeyCode::Enter, None, false);
+            }
             // What Enter does in a menu: sends a report, say.
             "ENTER" => {
                 let enter = winit::keyboard::Key::Named(winit::keyboard::NamedKey::Enter);
@@ -313,6 +330,35 @@ impl App {
                     self.choose_in_book(k);
                 }
             }
+            // ACT=name: what the key kept under that name does (`bindings.rs`).
+            "ACT" => match Act::named(with) {
+                Some(act) if !self.plans_act(act) => self.play(act),
+                Some(_) => {}
+                None => log::warn!("no such act"),
+            },
+            // PLAN=name: set down the plan of that name.
+            "PLAN" => self.place_named(with),
+            // WAY=stairs: how it's built.
+            "WAY" => {
+                let way = (crate::shaping::Way::ALL.into_iter())
+                    .find(|w| w.short().eq_ignore_ascii_case(with));
+                match way {
+                    Some(way) => self.shaping.way = way,
+                    None => log::warn!("no such way to build"),
+                }
+            }
+            // PULL=yaw;pitch;layers: press, and look there (degrees). LET ends
+            // it.
+            "PULL" => {
+                let n: Vec<f32> = (with.split(';')).filter_map(|v| v.parse().ok()).collect();
+                if let [yaw, pitch, layers] = n[..] {
+                    self.begin_pull();
+                    self.camera.yaw = yaw.to_radians();
+                    self.camera.pitch = pitch.to_radians();
+                    self.shaping.layers(layers as i64);
+                }
+            }
+            "TYPE" => self.plans.shelf.enter(with),
             "READY" => self.set_down_ready(with.parse().unwrap_or(0)),
             "TOOL" => {
                 let reg = self.session.terrain().map(|t| t.registry());
@@ -379,7 +425,11 @@ impl App {
     pub(super) fn dev_picture(&self, now: Instant) -> Option<PathBuf> {
         let secs = (now - self.started).as_secs_f64();
         let there = self.session.is_loaded() || (!self.session.is_playing() && secs > MENU_PICTURE);
-        let done = there && self.dev.actions.is_empty() && !self.dev.waiting(now);
+        let done = there
+            && !self.plans.is_busy()
+            && !self.shaping.is_busy()
+            && self.dev.actions.is_empty()
+            && !self.dev.waiting(now);
         let due = done || self.dev.picture_after.is_some_and(|s| secs > s);
         self.dev.picture.clone().filter(|_| due)
     }

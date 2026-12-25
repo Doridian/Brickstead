@@ -83,6 +83,7 @@ mod upright;
 mod waiting;
 mod wildlife;
 mod wings;
+mod works;
 
 use constructs::Construct;
 use players::Client;
@@ -172,6 +173,8 @@ pub struct Server {
     away: away::Away,
     /// What's come loose and is yet to fall.
     falls: falling::Falls,
+    /// Building much at once.
+    works: works::Shared,
     /// Whether it's time to save.
     saving: bool,
     next_construct: u32,
@@ -299,6 +302,7 @@ impl Server {
             next_id: 0,
             constructs: Vec::new(),
             falls: Default::default(),
+            works: Default::default(),
             saving: false,
             // (From here on they're with those away.)
             constructs_unsaved: !constructs.list.is_empty() || away.untold(),
@@ -375,6 +379,8 @@ impl Server {
         }
         self.make_waiting();
         self.times.done("messages");
+        self.work();
+        self.times.done("works");
         self.encoded = 0;
         for i in 0..self.clients.len() {
             self.stream(i);
@@ -416,7 +422,8 @@ impl Server {
         self.times.done("animals");
         let late = self.ticks % SAVE_INTERVAL;
         self.saving |= late == 0;
-        if self.saving && (self.falls.is_empty() || late > FALLING) {
+        let falling = !self.falls.is_empty() || !self.works.is_idle();
+        if self.saving && (!falling || late > FALLING) {
             self.saving = false;
             self.save();
             self.times.done("saving");
@@ -442,6 +449,9 @@ impl Drop for Server {
             .collect();
         for id in drivers {
             self.release(id);
+        }
+        for i in 0..self.clients.len() {
+            self.stop_works(i);
         }
         self.constructs_unsaved = true;
         self.save();

@@ -66,6 +66,10 @@ impl App {
                     )),
                 }
             }
+            Action::Plans => {
+                self.menu.close();
+                self.set_library(true);
+            }
             Action::Report => self.ask_report(true, String::new()),
             Action::SendReport { text, shot } => {
                 self.menu.close();
@@ -154,12 +158,17 @@ impl App {
         self.early.clear();
         if let Some(r) = &mut self.renderer {
             r.clear_world();
+            r.set_plan_ghost(None);
         }
         // High in an empty sky, until a server says where to be.
         let at = DVec3::new(0.0, 2000.0, 0.0);
         self.camera = Camera::new(at);
         self.spawn = at;
         self.history = Default::default();
+        self.shaping.leave();
+        self.plans.leave();
+        self.show_frame(None);
+        self.show_no_pictures();
         self.ghost = None;
         self.ghost_cable = None;
         self.cable_start = None;

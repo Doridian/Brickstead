@@ -86,6 +86,8 @@ pub(crate) struct Client {
     /// What they're mining, and all else survival needs to know.
     pub at_work: AtWork,
     pub waiting: crate::waiting::Waiting,
+    /// What they're building much at once.
+    pub works: crate::works::Works,
     /// What their menus show of running the server.
     pub desk: crate::running::Desk,
     /// What's to be sent.
@@ -277,6 +279,7 @@ impl Server {
             pasted: None,
             at_work: AtWork::default(),
             waiting: Default::default(),
+            works: Default::default(),
             desk: Default::default(),
             out: Vec::new(),
             post,
@@ -349,6 +352,11 @@ impl Server {
     /// Forget who's gone, and tell the others. (Of whoever was kicked
     /// they've heard.)
     pub(crate) fn see_off(&mut self) {
+        for i in 0..self.clients.len() {
+            if self.clients[i].gone {
+                self.stop_works(i);
+            }
+        }
         let gone: Vec<Client> = self.clients.extract_if(.., |c| c.gone).collect();
         for c in gone {
             self.comings += 1;
@@ -514,7 +522,7 @@ impl Server {
             ClientMsg::Hit(id) => self.hit(i, id),
             ClientMsg::HitFoe(id) => self.hit_foe(i, id),
             ClientMsg::Admin(ask) => self.run(i, ask),
-            ClientMsg::Work(_) => {}
+            ClientMsg::Work(said) => self.hear_work(i, said),
         }
     }
 

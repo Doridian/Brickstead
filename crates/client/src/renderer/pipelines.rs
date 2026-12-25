@@ -55,6 +55,8 @@ pub(super) struct Pipelines {
     /// The placement preview.
     pub(super) ghost: Bricks,
     pub(super) ghost_cable: wgpu::RenderPipeline,
+    /// A whole plan's, over its own depth.
+    pub(super) plan_ghost: Bricks,
     /// The glow round it: the piece itself as a mask, then a thin halo drawn
     /// round that, green where it fits and red where not, seen through
     /// what's in front of it.
@@ -139,6 +141,7 @@ impl Pipelines {
             cable_glass: pipeline(&glass, "glass cable", shaders::CABLE, Pass::Glass),
             ghost: bricks(&solid, "ghost", Pass::Ghost),
             ghost_cable: pipeline(&solid, "ghost cable", shaders::CABLE, Pass::Ghost),
+            plan_ghost: bricks(&solid, "plan ghost", Pass::PlanGhost),
             ghost_mask: Bricks {
                 faces: mask(shaders::TERRAIN),
                 studs: mask(shaders::STUDS),
@@ -160,6 +163,9 @@ enum Pass {
     /// Translucent preview: depth-tested but not written, alpha-blended,
     /// using the `fs_ghost` entry point.
     Ghost,
+    /// The same with `fs_plan`, where that's just as deep as what's there
+    /// already.
+    PlanGhost,
     /// The nearest glass: like `Ghost`, with `fs_glass`.
     Glass,
     /// Glass behind that, with `fs_glass_behind`.
@@ -207,6 +213,7 @@ fn create_pipeline(
                 Pass::Overlay => wgpu::CompareFunction::Always,
                 // (It's drawn as far off as can be: 0.)
                 Pass::Sky => wgpu::CompareFunction::Equal,
+                Pass::PlanGhost => wgpu::CompareFunction::GreaterEqual,
                 _ => wgpu::CompareFunction::Greater,
             }),
             stencil: Default::default(),
@@ -217,6 +224,7 @@ fn create_pipeline(
             module: &shader,
             entry_point: Some(match pass {
                 Pass::Ghost => "fs_ghost",
+                Pass::PlanGhost => "fs_plan",
                 Pass::Glass => "fs_glass",
                 Pass::GlassBehind => "fs_glass_behind",
                 Pass::Crystal => "fs_crystal",
@@ -233,7 +241,9 @@ fn create_pipeline(
                     Pass::Glass | Pass::GlassBehind => {
                         Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
                     }
-                    Pass::Ghost | Pass::Overlay => Some(wgpu::BlendState::ALPHA_BLENDING),
+                    Pass::Ghost | Pass::PlanGhost | Pass::Overlay => {
+                        Some(wgpu::BlendState::ALPHA_BLENDING)
+                    }
                 },
                 write_mask: wgpu::ColorWrites::ALL,
             })],

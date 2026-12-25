@@ -17,6 +17,36 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>, DecompressError> {
     zstd::decode_all(data).map_err(|e| DecompressError(e.to_string()))
 }
 
+/// The same for what may come from a stranger: refused if it comes to more
+/// than `max` bytes, before there's room made for more than that.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn decompress_upto(data: &[u8], max: usize) -> Result<Vec<u8>, DecompressError> {
+    let new = || {
+        let mut d = zstd::Decoder::with_buffer(data)?;
+        // (How far back it may look: 8 MB, which it needs room for.)
+        d.window_log_max(23)?;
+        Ok::<_, std::io::Error>(d)
+    };
+    read_upto(new().map_err(|e| DecompressError(e.to_string()))?, max)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn decompress_upto(data: &[u8], max: usize) -> Result<Vec<u8>, DecompressError> {
+    let read = ruzstd::decoding::StreamingDecoder::new(data);
+    read_upto(read.map_err(|e| DecompressError(e.to_string()))?, max)
+}
+
+fn read_upto(from: impl std::io::Read, max: usize) -> Result<Vec<u8>, DecompressError> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    (from.take(max as u64 + 1).read_to_end(&mut out))
+        .map_err(|e| DecompressError(e.to_string()))?;
+    if out.len() > max {
+        return Err(DecompressError("too much of it".into()));
+    }
+    Ok(out)
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn compress(data: &[u8]) -> Vec<u8> {
     ruzstd::encoding::compress_to_vec(data, ruzstd::encoding::CompressionLevel::Fastest)
@@ -49,6 +79,15 @@ mod tests {
     fn round_trip() {
         let data = sample();
         assert_eq!(decompress(&compress(&data)).unwrap(), data);
+    }
+
+    #[test]
+    fn no_more_is_unpacked_than_is_wanted() {
+        let data = vec![7; 1_000_000];
+        let small = compress(&data);
+        assert_eq!(decompress_upto(&small, data.len()).unwrap(), data);
+        assert!(decompress_upto(&small, data.len() - 1).is_err());
+        assert!(decompress_upto(&small[..small.len() / 2], data.len()).is_err());
     }
 
     /// Native and wasm builds must read each other's output.

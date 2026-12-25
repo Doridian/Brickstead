@@ -47,6 +47,7 @@ pub fn run() -> anyhow::Result<()> {
     let camera = start_camera(spawn, &mut dev)?;
     let session = start_session(world.as_ref())?;
     let mut app = App::new(dev, session, (spawn, camera), seed);
+    app.touch.on = app.dev.touch;
     app.proxy = Some(event_loop.create_proxy());
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -104,11 +105,12 @@ impl App {
             kept_sent: None,
             builder: Builder::new(&ShapeRegistry::builtin()),
             history: crate::build::History::default(),
+            shaping: Default::default(),
             chat: crate::ui::chat::Chat::default(),
             #[cfg(not(target_arch = "wasm32"))]
             backdrop_since: Instant::now(),
             fullscreen_set: None,
-            copied: None,
+            plans: Default::default(),
             clipboard: Default::default(),
             mods: Default::default(),
             survive: Default::default(),

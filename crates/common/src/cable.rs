@@ -193,7 +193,7 @@ const JET_POWER: &[(IVec3, Dir)] = &[
 
 /// Every set of exits a shape has, each for a kind of cable: its main
 /// one first.
-fn exit_sets(name: &str) -> Vec<(&'static [(IVec3, Dir)], CableKind)> {
+pub(crate) fn exit_sets(name: &str) -> Vec<(&'static [(IVec3, Dir)], CableKind)> {
     let mut sets: Vec<_> = exits_local(name).into_iter().collect();
     if name == "motor" {
         sets.push((MOTOR_POWER, CableKind::Wire));

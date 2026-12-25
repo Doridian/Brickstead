@@ -377,6 +377,18 @@ impl Game {
         }
     }
 
+    /// All that was given to them for their goals.
+    fn gifts(&self) -> Worth {
+        let (mut sum, reg) = (Worth::new(), ShapeRegistry::builtin());
+        for p in &self.all {
+            let goals = p.app.session.goals();
+            for goal in GOALS.iter().filter(|g| goals.is_done(g)) {
+                add_bag(&mut sum, &reg, &goal.gift());
+            }
+        }
+        sum
+    }
+
     /// All there is, once everyone's got up and has fetched their bag.
     fn worth(&mut self, when: &str) -> Worth {
         self.settle();
@@ -440,6 +452,11 @@ fn live_together(seed: u64, rounds: u32, breaking: bool) {
     });
     println!("built after {:?}", g.began.elapsed());
     let mut had = g.worth("before");
+    // (On a slow machine a storm may have come by till here: what they got
+    // for that they have.)
+    for (c, n) in g.gifts() {
+        *had.entry(c).or_default() -= n;
+    }
     for round in 0..rounds {
         for k in 0..g.all.len() {
             if dice.roll(3) == 0 {
@@ -462,11 +479,8 @@ fn live_together(seed: u64, rounds: u32, breaking: bool) {
     println!("lived after {:?}", g.began.elapsed());
     let has = g.worth("after");
     // (Given to them for their goals.)
-    for p in &g.all {
-        let (session, reg) = (&p.app.session, ShapeRegistry::builtin());
-        for goal in GOALS.iter().filter(|g| session.goals().is_done(g)) {
-            add_bag(&mut had, &reg, &goal.gift());
-        }
+    for (c, n) in g.gifts() {
+        *had.entry(c).or_default() += n;
     }
     let did: Vec<_> = g.all.iter().map(|p| &p.did).collect();
     println!("seed {seed}, {:?}: {did:?}", g.began.elapsed());

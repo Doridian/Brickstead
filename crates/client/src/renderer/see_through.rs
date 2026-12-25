@@ -197,7 +197,12 @@ impl Renderer {
         clear: &SeeThrough,
         underwater: bool,
     ) {
-        let depth = (&self.targets.depth, LoadOp::Load, StoreOp::Discard);
+        // (Plans' ghosts go by it after this.)
+        let store = match drawn.no_ghosts() {
+            true => StoreOp::Discard,
+            false => StoreOp::Store,
+        };
+        let depth = (&self.targets.depth, LoadOp::Load, store);
         let mut pass = frame.pass(
             "see-through",
             &[over(&self.targets.scene_view)],

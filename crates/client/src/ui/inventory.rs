@@ -140,7 +140,7 @@ fn category(name: &str) -> usize {
         "turntable",
     ]) {
         7
-    } else if name == TORCH || crate::tools::Tool::of(name).is_some() {
+    } else if name == TORCH || name.ends_with("trowel") || crate::tools::Tool::of(name).is_some() {
         8
     } else {
         9
@@ -642,6 +642,12 @@ impl Inventory {
                 .is_some_and(|c| l.panel.contains(c) && c.y > top)
         };
         self.layout.as_ref().is_some_and(on)
+    }
+
+    /// Where its title is, and how big its letters are.
+    pub fn title(&self) -> Option<(Vec2, f32)> {
+        let l = self.layout.as_ref()?;
+        Some((l.title, l.font_px()))
     }
 
     /// What the pointer is over.

@@ -289,7 +289,7 @@ pub static GOALS: &[Goal] = {
         goal(Building, Some("bricks_1"), ("colours", "Colourful", "Build in 12 colours."), (Colours, 12), ("tulip", YELLOW)).stuff(&[(MAGENTA, 120), (LIME, 120), (TEAL, 120)]),
         goal(Building, Some("bricks_1"), ("tower_1", "Up and up", "Build something that stands 20 m over the land."), (Tall, 20), ("round_brick_2x2", TAN)).stuff(&[(LIGHT_GREY, 480)]),
         goal(Building, Some("tower_1"), ("tower_2", "Touching the clouds", "Build something that stands 100 m over the land."), (Tall, 100), ("cone_4x4", LIGHT_GREY)).stuff(&[(GOLD, 96)]).big(),
-        goal(Building, Some("colours"), ("plan", "By the book", "Build a plan."), (Plan, 1), ("tile_2x2", MEDIUM_BLUE)).stuff(&[(WHITE, 480)]),
+        goal(Building, Some("colours"), ("plan", "By the book", "Have a plan from your library, or a copy of something, set down and built."), (Plan, 1), ("tile_2x2", MEDIUM_BLUE)).stuff(&[(WHITE, 480)]),
 
         goal(Machines, None, ("switch", "On and off", "Build a switch and use it. With a battery and a lamp on it, there's light."), (Switch, 1), ("switch_off", DARK_GREY)).stuff(&[(COPPER, 48), (LAMP, 24)]),
         goal(Machines, Some("switch"), ("power", "Sunshine", "Build a solar panel."), (BuildOf(&["solar_"]), 1), ("solar_panel_2x2", DARK_BLUE)).parts(&[("battery_2x2", 1)]),

@@ -100,7 +100,11 @@ impl App {
             r.set_overlay_shown(false);
             return;
         }
-        r.set_overlay_shown(true);
+        if self.plans.shelf.is_open() {
+            self.show_library();
+            return;
+        }
+        r.set_overlay_shown(!self.shaping.picker.is_open());
         self.update_ghost();
         self.update_hud();
         let Some(r) = &mut self.renderer else {
@@ -151,7 +155,19 @@ impl App {
         let size = self.renderer.as_ref().map(|r| r.size());
         let pages = self.pages();
         let mut life = size.map_or_else(Vec::new, |s| self.survival_ui(s));
-        life.extend(size.map_or_else(Vec::new, |s| self.goals_ui(s)));
+        self.plans.buttons.clear();
+        if let Some(size) = size.filter(|_| !self.busy()) {
+            let bar = self.plans_bar(size);
+            life.extend(self.goals_ui(size, &bar));
+            life.extend(bar);
+            life.extend(self.ways_chip(size));
+        } else {
+            life.extend(size.map_or_else(Vec::new, |s| self.goals_ui(s, &[])));
+        }
+        self.touch.way = self.shaping.way.short();
+        let picker = size
+            .filter(|_| self.shaping.picker.is_open())
+            .map(|s| self.picker_ui(s));
         let (Some(renderer), Some(terrain)) = (&mut self.renderer, self.session.terrain()) else {
             return;
         };
@@ -162,7 +178,8 @@ impl App {
             return;
         }
         let looks_on = self.session.looks_on();
-        renderer.set_hud((!looks_on).then(|| self.builder.hud(reg)));
+        // (Its bricks would lie over the choice of ways.)
+        renderer.set_hud((!looks_on && picker.is_none()).then(|| self.builder.hud(reg)));
         // Remesh the hotbar's bricks when the page or a slot changes.
         let showing = self.builder.showing();
         if self.hotbar_shown.as_ref() != Some(&showing) {
@@ -188,6 +205,10 @@ impl App {
         }
         if self.book.is_open() {
             return self.show_book();
+        }
+        if let Some(picker) = picker {
+            renderer.set_ui(&picker);
+            return;
         }
         if self.touch.on && !self.inventory.is_open() {
             let slots = self.builder.showing().len() + 1;
@@ -226,6 +247,8 @@ impl App {
         };
         inv.set_tabs(survival);
         inv.layout(reg, renderer.size());
+        let plans_key = self.menu.options.keys.name(Act::Plans);
+        let button = super::library::Button::over(inv, self.touch.on, &plans_key);
         let hover = inv.hover();
         let tabs = inv.tabs(&pages);
         let cursor = inv.cursor;
@@ -239,7 +262,9 @@ impl App {
             &key,
         );
         book::draw_strip(&mut all, &tabs, cursor);
+        all.extend(button.iter().flat_map(|b| b.draw()));
         renderer.set_ui(&all);
+        self.plans.button = button;
         if self.icons_shown != Some(Icons::Bag(colour)) {
             let icons: Vec<_> = layout
                 .icon_cells()

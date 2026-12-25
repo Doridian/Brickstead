@@ -141,5 +141,10 @@ pub fn all() -> Vec<BrickShape> {
         dripstone(crate::shape::STALACTITES[1], 2, 5 * B, true),
     ];
     all.extend(gear::all());
+    all.extend([
+        trowel("trowel", c::METAL, c::PLANKS),
+        trowel("steel_trowel", c::DARK_GREY, c::RED),
+        trowel("golden_trowel", c::GOLD, c::DARK_BLUE),
+    ]);
     all
 }

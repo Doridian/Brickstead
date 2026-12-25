@@ -10,6 +10,14 @@ What's new for those who play, or run a server. Versions with only small fixes a
 - **Goals**, in survival: over fifty things to do, from your first piece of wood to hell, the sky islands, a jet and the best of gear, most with something given for them. J shows them, and the next one stays in view; Settings can turn that off.
 - For server owners: the rule `cheers` says whether everybody's told in the chat when somebody reaches one of the big goals.
 - For ops: `/give metal 48` or `/give iron_sword` puts something in your bag, or in a named player's, in survival.
+- **Plans**: anything you've built can be kept and built again, in any world. P opens your library: each plan as a small picture, the chosen one big and turning, how big it is, how many pieces, and what it takes against what's in your bag. The ready-made vehicles are in it too. Each is a file of its own that you can give to others.
+- **Marking a box**: O marks a box in the world by two corners. Pull its sides, or have it fit what's built, then keep it as a plan, copy it or cut it out. The land in it, with its grass and flowers, stays out unless you ask for it.
+- **Setting down with a ghost**: a plan, a copy or a ready-made vehicle shows as a ghost where you point, with what has no room in red and what nothing would hold in orange. Turn it, mirror it, move it by a stud or a plate, or hold it in place and walk round it. In creative it's there in a moment; in survival it's built piece by piece with what's in your bag. Undo takes all of it back.
+- Copying works in survival worlds, and for up to 20,000 pieces. What you copy from the world is built in again, not set down loose, unless you ask for that.
+- **Rows, walls, floors, rooms and stairs in one pull**: hold the button that places and look along. A ghost shows all of it with how many pieces and what they take, with what doesn't fit in red or orange, and it's built when you let go. The wheel makes it thicker, higher or wider. A click is still one piece. N chooses how you build, and Z takes back all of it. To have a held button place piece after piece as before, choose "One by one".
+- **Brushes**: paint what you go over, or swap it for the piece in your hand; or do it with all that's joined and alike.
+- **A mirror** for building: press I where it's to stand, and what you build on one side is built on the other, too.
+- **Trowels** for survival: with one in your bag you build further off, faster, and far more at once. There are three, under Tools in the inventory. Bare hands do rows of 16.
 
 ## 0.2.8 (2026-12-24)
 
