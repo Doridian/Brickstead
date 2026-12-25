@@ -165,11 +165,60 @@ const fn foe(species: Species) -> Kind {
             body: body(34.0, 20.0, 20.0, 22.0, 18.0, 26.0),
             ..FOE
         },
+        Species::Bramble => Kind {
+            variants: &["bramble", "tumbleweed"],
+            traits: traits(34.0, 17.0, 40.0, 110.0, (13, 30, 4), 0.0),
+            body: body(17.0, 17.0, 17.0, 17.0, 17.0, 0.0),
+            ..FOE
+        },
+        Species::Scarecrow => Kind {
+            variants: &["scarecrow"],
+            traits: traits(66.0, 12.0, 40.0, 205.0, (25, 40, 8), 0.0),
+            body: body(12.0, 11.0, 11.0, 11.0, 26.0, 21.0),
+            ..FOE
+        },
+        Species::Snowman => Kind {
+            variants: &["snowman"],
+            traits: traits(60.0, 18.0, 35.0, 85.0, (13, 30, 4), 0.0),
+            body: body(18.0, 18.0, 18.0, 17.5, 19.0, 0.0),
+            ..FOE
+        },
+        Species::Colossus => Kind {
+            variants: &["mossy colossus", "sandstone colossus", "frozen colossus"],
+            traits: traits(150.0, 50.0, 45.0, 100.0, (38, 70, 50), 0.0),
+            body: body(52.0, 40.0, 40.0, 48.0, 48.0, 50.0),
+            ..FOE
+        },
         _ => Kind {
             variants: &["witch", "wizard"],
             traits: traits(44.0, 24.0, 90.0, 190.0, (0, 0, 0), 0.0),
             ..FOE
         },
+    }
+}
+
+/// Those about the flowers.
+const fn insect(species: Species) -> Kind {
+    match species {
+        Species::Bee => Kind {
+            variants: &["bee"],
+            traits: traits(2.0, 1.5, 85.0, 140.0, (0, 0, 0), 0.0),
+            eats: false,
+            ..KIND
+        },
+        Species::Hive => Kind {
+            variants: &["beehive"],
+            traits: traits(12.0, 5.0, 0.0, 0.0, (0, 0, 0), 0.0),
+            eats: false,
+            ..KIND
+        },
+        Species::Butterfly => Kind {
+            variants: &["orange butterfly", "blue butterfly", "white butterfly"],
+            traits: traits(4.0, 2.0, 48.0, 110.0, (0, 0, 0), 90.0),
+            eats: false,
+            ..KIND
+        },
+        _ => KIND,
     }
 }
 
@@ -350,25 +399,11 @@ const fn kind(species: Species) -> Kind {
             swims: true,
             ..KIND
         },
-        Species::Bee => Kind {
-            variants: &["bee"],
-            traits: traits(2.0, 1.5, 85.0, 140.0, (0, 0, 0), 0.0),
-            eats: false,
-            ..KIND
-        },
-        Species::Hive => Kind {
-            variants: &["beehive"],
-            traits: traits(12.0, 5.0, 0.0, 0.0, (0, 0, 0), 0.0),
-            eats: false,
-            ..KIND
-        },
-        Species::Butterfly => Kind {
-            variants: &["orange butterfly", "blue butterfly", "white butterfly"],
-            traits: traits(4.0, 2.0, 48.0, 110.0, (0, 0, 0), 90.0),
-            eats: false,
-            ..KIND
-        },
+        Species::Bee | Species::Hive | Species::Butterfly => insect(species),
         Species::RustHound | Species::Cinder | Species::Wrecker | Species::Witch => foe(species),
+        Species::Bramble | Species::Scarecrow | Species::Snowman | Species::Colossus => {
+            foe(species)
+        }
         Species::Unicorn | Species::Fairy | Species::Moth => skyborn(species),
     }
 }

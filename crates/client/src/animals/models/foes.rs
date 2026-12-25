@@ -6,7 +6,7 @@ use std::f32::consts::TAU;
 use super::*;
 
 /// Rebar, bent through these points.
-fn bar(m: &mut Model, path: &[Vec3], r: f32, colour: Colour) {
+pub(super) fn bar(m: &mut Model, path: &[Vec3], r: f32, colour: Colour) {
     let path: Vec<_> = path.iter().map(|&p| (p, r)).collect();
     m.tube(&path, colour);
 }

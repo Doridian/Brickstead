@@ -4,7 +4,8 @@
 
 use superbrick_common::fauna::{Act, Species};
 
-use crate::sound::Sound;
+use crate::sound::{Ground, Sound};
+use crate::tools::Struck;
 
 /// A kind's own ways.
 #[derive(Clone, Copy, Debug)]
@@ -230,9 +231,57 @@ impl Kind for Species {
                 murmur: murmur(20.0, Sound::Cackle),
                 ..BEAST
             },
+            Self::Bramble | Self::Scarecrow | Self::Snowman | Self::Colossus => roamer(self),
             Self::Unicorn | Self::Fairy | Self::Moth => skyborn(self),
             Self::Fish | Self::Crab | Self::Hive | Self::Butterfly => BEAST,
         }
+    }
+}
+
+/// The foes of the land.
+fn roamer(species: Species) -> Ways {
+    let cries: &'static [(Act, Sound)] = match species {
+        Species::Bramble => &[
+            (Act::Alert, Sound::Rustle),
+            (Act::Warn, Sound::Rustle),
+            (Act::Charge, Sound::Throw),
+            (Act::Flinch, Sound::Rustle),
+            (Act::Crumble, Sound::Break { size: 0.4 }),
+        ],
+        Species::Scarecrow => &[
+            (Act::Alert, Sound::Creak),
+            (Act::Warn, Sound::Creak),
+            (Act::Strike, Sound::Throw),
+            (Act::Flinch, Sound::Rustle),
+            (Act::Crumble, Sound::Break { size: 0.4 }),
+        ],
+        Species::Snowman => &[
+            (Act::Alert, Sound::Step(Ground::Snow)),
+            (Act::Cast, Sound::Pick(Struck::Snow)),
+            (Act::Strike, Sound::Throw),
+            (Act::Flinch, Sound::Pick(Struck::Snow)),
+            (Act::Crumble, Sound::Pick(Struck::Snow)),
+        ],
+        _ => &[
+            (Act::Alert, Sound::Groan),
+            (Act::Smash, Sound::Groan),
+            (Act::Cast, Sound::Scrape),
+            (Act::Strike, Sound::Throw),
+            (Act::Huddle, Sound::Rockfall),
+            (Act::Flinch, Sound::Pick(Struck::Rock)),
+            (Act::Crumble, Sound::Rockfall),
+        ],
+    };
+    Ways {
+        reach: -0.5,
+        tail: 0.0,
+        cries,
+        murmur: match species {
+            Species::Scarecrow => Some((16.0, Sound::Creak)),
+            Species::Colossus => Some((14.0, Sound::Groan)),
+            _ => None,
+        },
+        ..BEAST
     }
 }
 

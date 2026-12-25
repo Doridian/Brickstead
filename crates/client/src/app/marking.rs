@@ -244,7 +244,7 @@ impl App {
         if self.plans.marking.is_none() {
             return;
         }
-        let showing = self.grabbed || self.dev.picture.is_some();
+        let showing = self.grabbed || self.plays_itself();
         let aimed = self.aimed_cell();
         let (eye, dir) = self.aim();
         let world = self.session.terrain().map(|t| t.world());

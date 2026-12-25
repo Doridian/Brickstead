@@ -1,11 +1,18 @@
 //! Load for a dedicated server: players that join, fly about, look round
 //! and build, to see how many it keeps up with (it warns when it can't).
 //!
-//! cargo run --release -p superbrick-server --example bots -- URL [players] [seconds] [deep]
+//! cargo run --release -p superbrick-server --example bots -- URL [players] [seconds] [deep|far|meek]
 //!
 //! With `deep` they're spread through the hard rock over hell instead, each
 //! digging its own shaft down, two bricks a second (the world has to be a
 //! creative one; with a pick that rock takes four seconds a brick).
+//!
+//! With `far` they stand about on the land in fives, each five where it's
+//! more dangerous (docs/progression.md §1), turning round slowly, hitting
+//! what foe they can reach (not with `meek`) and getting up again when they
+//! die; it says what they met. (In survival nobody gets there at once: have
+//! the world creative as they join, and say `/rule mode survival` in the
+//! server's console then.)
 //!
 //! It must let in as many (`max_players`) without accounts, and this many
 //! from one address.
@@ -24,6 +31,60 @@ use superbrick_worldgen::{GEN_VERSION, WorldGen};
 
 /// Units a second: a brisk flight.
 const SPEED: f64 = 600.0;
+
+/// One that stands about where it's dangerous: the foes it knows of, how
+/// many there have been, how often it was hurt, and how often it died.
+#[derive(Default)]
+struct Stander {
+    danger: u8,
+    foes: Vec<u16>,
+    met: std::collections::BTreeMap<String, usize>,
+    halves: u8,
+    lost: u32,
+    died: u32,
+    beaten: u32,
+}
+
+impl Stander {
+    /// Somewhere on land, out along `heading` till it's `danger`, and the
+    /// `n`th of those who are there.
+    fn place(seed: u64, reg: &ShapeRegistry, heading: f64, danger: u8, n: usize) -> DVec3 {
+        let wg = WorldGen::new(seed, reg);
+        let ahead = DVec3::new(heading.cos(), 0.0, heading.sin());
+        for k in 1..4000 {
+            let p = ahead * 500.0 * k as f64;
+            let up = superbrick_worldgen::biome::land_height(seed, p.x, p.z);
+            if up > 80.0 && superbrick_worldgen::danger::danger(seed, p) == danger {
+                let at = p + DVec3::new(60.0 * n as f64, 0.0, 0.0);
+                let up = wg.surface_height(at.x as i64, at.z as i64);
+                return at.with_y(up as f64 + 60.0);
+            }
+        }
+        DVec3::ZERO
+    }
+
+    fn told(&mut self, msg: &ServerMsg) {
+        match msg {
+            ServerMsg::Animals(news) => {
+                self.foes.retain(|id| !news.gone.contains(id));
+                for i in news.here.iter().filter(|i| i.species.hostile()) {
+                    if !self.foes.contains(&i.id) {
+                        self.foes.push(i.id);
+                        let called = i.species.graded(i.variant, i.grade);
+                        *self.met.entry(called).or_default() += 1;
+                    }
+                }
+            }
+            ServerMsg::Health(halves, _) => {
+                self.lost += self.halves.saturating_sub(*halves) as u32;
+                self.died += (*halves == 0 && self.halves > 0) as u32;
+                self.halves = *halves;
+            }
+            ServerMsg::Chat(line) if line.starts_with("you beat") => self.beaten += 1,
+            _ => {}
+        }
+    }
+}
 
 /// One that digs: what it knows of the world, as a client does.
 struct Digger {
@@ -80,6 +141,7 @@ impl Digger {
 struct Bot {
     joined: Joined,
     digger: Option<Digger>,
+    stander: Option<Stander>,
     from: DVec3,
     heading: f64,
     edits: u32,
@@ -90,7 +152,10 @@ fn main() -> anyhow::Result<()> {
     let url = args.next().context("whose server? https://host:port")?;
     let players: usize = args.next().map_or(Ok(20), |n| n.parse())?;
     let secs: u64 = args.next().map_or(Ok(30), |n| n.parse())?;
-    let deep = args.next().is_some_and(|a| a == "deep");
+    let how = args.next();
+    let deep = how.as_deref() == Some("deep");
+    let meek = how.as_deref() == Some("meek");
+    let far = meek || how.as_deref() == Some("far");
     let rt = tokio::runtime::Runtime::new()?;
     let reg = ShapeRegistry::builtin();
     let brick = reg.by_name("brick_2x4").context("no brick to build with")?;
@@ -115,6 +180,7 @@ fn main() -> anyhow::Result<()> {
         bots.push(Bot {
             joined,
             digger: None,
+            stander: None,
             from: DVec3::ZERO,
             heading: n as f64 * 2.399963,
             edits: 0,
@@ -132,6 +198,9 @@ fn main() -> anyhow::Result<()> {
         for (i, b) in bots.iter_mut().enumerate() {
             while let Some(msg) = b.joined.end.try_recv()? {
                 messages += 1;
+                if let Some(s) = &mut b.stander {
+                    s.told(&msg);
+                }
                 match msg {
                     ServerMsg::Welcome { seed, .. } if deep => {
                         // From just under the ground to just over hell.
@@ -146,6 +215,16 @@ fn main() -> anyhow::Result<()> {
                             wg: WorldGen::new(seed, &reg),
                             world: World::new(),
                             made: Default::default(),
+                        });
+                    }
+                    ServerMsg::Welcome { seed, .. } if far => {
+                        let danger = 1 + (i / 5 % 5) as u8;
+                        let heading = (i / 5) as f64 * 2.399963;
+                        b.from = Stander::place(seed, &reg, heading, danger, i % 5);
+                        b.stander = Some(Stander {
+                            danger,
+                            halves: superbrick_common::survival::health::MOST,
+                            ..Default::default()
                         });
                     }
                     ServerMsg::Welcome { spawn, .. } => b.from = spawn,
@@ -163,6 +242,21 @@ fn main() -> anyhow::Result<()> {
                     }
                     _ => {}
                 }
+            }
+            if let Some(s) = &mut b.stander {
+                b.joined.end.send(ClientMsg::Position(b.from))?;
+                let yaw = (t * 0.4 + i as f64) as f32 % 6.0;
+                b.joined.end.send(ClientMsg::Look { yaw, pitch: 0.0 })?;
+                if (beat + i as u64).is_multiple_of(5) {
+                    if s.halves == 0 {
+                        b.joined.end.send(ClientMsg::Rise)?;
+                    }
+                    // (The server says which are near enough.)
+                    for &id in s.foes.iter().filter(|_| !meek) {
+                        b.joined.end.send(ClientMsg::HitFoe(id))?;
+                    }
+                }
+                continue;
             }
             if let Some(d) = &mut b.digger {
                 b.joined.end.send(ClientMsg::Position(b.from))?;
@@ -214,6 +308,23 @@ fn main() -> anyhow::Result<()> {
         }
         beat += 1;
         std::thread::sleep(Duration::from_millis(100));
+    }
+    for danger in 1..=superbrick_worldgen::danger::MOST {
+        let there =
+            || (bots.iter().filter_map(|b| b.stander.as_ref())).filter(|s| s.danger == danger);
+        let (n, sum) = (there().count(), |f: fn(&Stander) -> u32| {
+            there().map(f).sum::<u32>()
+        });
+        if n > 0 {
+            let most = there().max_by_key(|s| s.met.values().sum::<usize>());
+            println!(
+                "danger {danger}: {n} players, {} hearts lost, {} died, {} foes beaten; one met {:?}",
+                sum(|s| s.lost) / 2,
+                sum(|s| s.died),
+                sum(|s| s.beaten),
+                most.map(|s| &s.met).into_iter().collect::<Vec<_>>(),
+            );
+        }
     }
     waits.sort_by(f64::total_cmp);
     let at = |p: f64| waits.get((waits.len() as f64 * p) as usize).copied();

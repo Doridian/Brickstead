@@ -141,6 +141,7 @@ pub fn all() -> Vec<BrickShape> {
         dripstone("stalagmite_2x2", 2, 5 * B, false),
         dripstone(crate::shape::STALACTITES[0], 1, 2 * B, true),
         dripstone(crate::shape::STALACTITES[1], 2, 5 * B, true),
+        heartstone(crate::survival::bag::HEARTSTONE),
     ];
     all.extend(gear::all());
     all.extend([

@@ -169,6 +169,9 @@ pub struct Watcher {
     pub afoot: bool,
     /// Foes go for them: they're alive, and can be hurt.
     pub prey: bool,
+    /// How dangerous it is where they are (`worldgen::danger`), if the rules
+    /// have it so.
+    pub danger: u8,
     /// When they last built something (a tick).
     pub built_at: Option<u64>,
     /// When an animal last hit them (a tick).
@@ -468,7 +471,7 @@ impl Fauna {
                 w.still = if w.speed < 25.0 { w.still + dt } else { 0.0 };
                 (w.feet, w.yaw) = (seen.feet, seen.yaw);
                 (w.player, w.afoot, w.posture) = (seen.player, seen.afoot, seen.posture);
-                (w.prey, w.built_at) = (seen.prey, seen.built_at);
+                (w.prey, w.danger, w.built_at) = (seen.prey, seen.danger, seen.built_at);
             }
             None => self.watchers.push(Watcher {
                 since: tick,
@@ -490,6 +493,7 @@ impl Fauna {
             wet: false,
             afoot: true,
             prey: false,
+            danger: 0,
             built_at: None,
             hit_at: 0,
             since: 0,
@@ -637,6 +641,13 @@ impl Fauna {
         self.map.tiles.insert(slab, tile);
     }
 
+    /// Whether the map at `p` lags behind what's there.
+    #[cfg(test)]
+    pub fn lags_at(&self, p: DVec3) -> bool {
+        let slab = tile_of(p);
+        self.stale.contains_key(&slab) || self.asking.contains(&slab)
+    }
+
     /// Something was built, broken or flooded in column `slab`.
     pub fn changed(&mut self, slab: Slab, tick: u64) {
         // (Bricks reach over into the columns past it.)
@@ -653,6 +664,11 @@ impl Fauna {
         self.watchers.retain(|w| here(w.client));
         self.told.retain(|c, _| here(*c));
     }
+}
+
+/// The layer of the world `p` is in.
+pub fn layer_of(p: DVec3) -> Layer {
+    tile_of(p).0
 }
 
 /// What `species` gets about in.

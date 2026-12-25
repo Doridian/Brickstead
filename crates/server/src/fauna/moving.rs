@@ -2,7 +2,7 @@
 //! the water, in the air and up trunks.
 
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Body, Species};
+use superbrick_common::fauna::{Act, Body, Species, grown};
 
 use super::body::{self, Fit};
 use super::way::{self, Look, Map, Medium};
@@ -209,7 +209,13 @@ impl Animal {
 
     /// The room it takes, if that matters.
     pub(super) fn body(&self) -> Option<Body> {
-        self.species.body(self.act, self.young)
+        self.body_as(self.act)
+    }
+
+    /// The same, doing `act`.
+    fn body_as(&self, act: Act) -> Option<Body> {
+        let body = self.species.body(act, self.young)?;
+        Some(body.scaled(grown(self.grade())))
     }
 
     /// Take `step`, having turned from `faced` with `off` still to turn, as
@@ -242,7 +248,7 @@ impl Animal {
             let lies = matches!(self.act, Act::Sit | Act::Sleep | Act::Huddle);
             if was.jam > 0
                 && !lies
-                && let Some(b) = self.species.body(Act::Idle, self.young)
+                && let Some(b) = self.body_as(Act::Idle)
                 && b != *body
                 && let Some(f) = body::fit(look, &b, m, self.at, faced)
                 && f.jam < was.jam

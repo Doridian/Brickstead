@@ -25,10 +25,13 @@ impl Server {
     /// The animals' tick: look after their map, let them do what they do,
     /// and tell players about it.
     pub(crate) fn animals(&mut self) {
+        let tell = self.ticks.is_multiple_of(PLAYERS_INTERVAL);
+        if tell {
+            self.mind_danger();
+        }
         if !self.fauna.on {
             return;
         }
-        let tell = self.ticks.is_multiple_of(PLAYERS_INTERVAL);
         if tell {
             let clients = &self.clients;
             (self.fauna).keep_clients(|id| clients.iter().any(|c| c.id == id && c.pos.is_some()));
@@ -51,7 +54,8 @@ impl Server {
                     let walks = self.kept.get(&player).is_none_or(|k| k.walking);
                     w.afoot = (walks || self.survives(i)) && !self.constructs.iter().any(rides);
                     w.posture = c.posture;
-                    w.prey = self.is_prey(i) && !self.fauna.is_haven(w.feet);
+                    w.danger = c.at_work.danger;
+                    w.prey = self.is_prey(i) && !self.is_haven(i, w.feet);
                     w.built_at = c.at_work.built_at;
                     self.fauna.see(w, dt, self.ticks);
                 }

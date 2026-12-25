@@ -147,6 +147,7 @@ fn goes_for(
     let client = server.clients[0].id;
     server.fauna.set_on(g.expect("there's room"), client, now);
     let mut went = Went::default();
+    let mut lagged = 0;
     for t in 0..30 * secs {
         // (They stay, however hurt.)
         server.life(0).unwrap().health = Default::default();
@@ -159,13 +160,22 @@ fn goes_for(
             }
         }
         went.gave_up |= server.fauna.groups.values().any(|g| !g.is_after());
+        // (Where it breaks the floor it stands on, the map of that is made
+        // again beside the ticks, which go by much faster here than in a
+        // game: until then, and while it steps down, it's over the hole.)
+        if (server.fauna.animals.iter()).any(|a| server.fauna.lags_at(a.at)) {
+            lagged = t + 30;
+        }
         if t % 30 == 0 {
             let all: Vec<_> = server.fauna.animals.iter().map(|a| a.at).collect();
             for at in all {
                 let (under, inside) = stands(server, at, species);
                 assert_eq!(inside, 0, "{species:?} in bricks at {at}");
                 let floats = species == Species::Cinder;
-                assert!(floats || under < 9.0, "{species:?} {under} over {at}");
+                assert!(
+                    floats || t < lagged || under < 9.0,
+                    "{species:?} {under} over {at}"
+                );
             }
         }
         std::thread::sleep(Duration::from_millis(1));

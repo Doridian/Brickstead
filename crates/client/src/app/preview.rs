@@ -62,7 +62,7 @@ impl App {
         // own.)
         let planning =
             self.plans.wants_hands() || self.shaping.is_pulling() || self.shaping.way.brushes();
-        let showing = self.grabbed || (self.dev.picture.is_some() && !self.dev.no_ghost);
+        let showing = self.grabbed || (self.plays_itself() && !self.dev.no_ghost);
         let brick = brick.filter(|_| showing && !planning);
         self.show_image(brick);
         let tip = self.tip_axis();

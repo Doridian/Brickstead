@@ -3,8 +3,9 @@
 use super::*;
 
 /// How much (seconds of mining) goes at a blow of a wrecker's, and where an
-/// ember bursts.
+/// ember bursts, or a boulder comes down.
 pub(super) const SMASHES: f32 = 8.0;
+pub(super) const CRUSHES: f32 = 4.0;
 pub const BURNS: f32 = 1.0;
 /// So many hounds of a pack go for somebody at once; the others go round.
 const AT_ONCE: usize = 2;
@@ -12,13 +13,19 @@ const AT_ONCE: usize = 2;
 const LEAPS: (f64, f64) = (60.0, 165.0);
 const ROUNDS: f64 = 270.0;
 /// Whoever's so far up (units) from where it stands is out of its reach.
-const HIGH_UP: f64 = 45.0;
+pub(super) const HIGH_UP: f64 = 45.0;
 /// Those that throw get their breath after so many, for so long (ticks), and
 /// come down to do it: that's when they're got at.
 const THROWS: u8 = 3;
 const BREATH: u64 = 4 * TICK_HZ as u64;
 /// How far off (units) they throw from.
-const RANGE: f64 = 950.0;
+fn range(kind: BoltKind) -> f64 {
+    match kind {
+        BoltKind::Snowball => 650.0,
+        BoltKind::Boulder => 1100.0,
+        _ => 950.0,
+    }
+}
 /// A witch is elsewhere when somebody comes this near (units), so often.
 const TOO_NEAR: f64 = 240.0;
 const BLINKS: (f64, f64) = (6.0, 9.0);
@@ -61,16 +68,25 @@ impl Fauna {
         }
     }
 
-    fn ready(&mut self, i: usize, now: Now, (lo, hi): (f64, f64)) {
+    pub(super) fn ready(&mut self, i: usize, now: Now, (lo, hi): (f64, f64)) {
         let next = now.tick + self.rng.secs(lo, hi);
         if let Some(f) = &mut self.animals[i].fight {
             f.ready = next;
         }
     }
 
-    fn is_ready(&self, i: usize, now: Now) -> bool {
+    pub(super) fn is_ready(&self, i: usize, now: Now) -> bool {
         let f = self.animals[i].fight.as_ref();
         f.is_some_and(|f| now.tick >= f.ready)
+    }
+
+    /// How many of `g` are at it right now.
+    pub(super) fn striking(&self, g: &Group) -> usize {
+        let busy = |id: &&u16| {
+            let one = self.slots.get(id).map(|&k| &self.animals[k]);
+            one.is_some_and(|o| o.fight.as_ref().is_some_and(|f| f.strike.is_some()))
+        };
+        g.members.iter().filter(busy).count()
     }
 
     /// In a ring round them, till there's room to go in; then a leap at where
@@ -82,18 +98,11 @@ impl Fauna {
         let d = (w.feet - a.at).with_y(0.0);
         let far = d.length();
         let level = (w.feet.y - a.at.y).abs() < HIGH_UP;
-        let busy = |id: &u16| {
-            let one = self.slots.get(id).map(|&k| &self.animals[k]);
-            one.is_some_and(|o| o.fight.as_ref().is_some_and(|f| f.strike.is_some()))
-        };
-        let turn = g.members.iter().filter(|m| busy(m)).count() < AT_ONCE;
+        let turn = self.striking(g) < AT_ONCE;
         let look = Look::new(&self.map, a.at.y);
         let clear = level && far < 500.0 && way::straight(&look, &m, a.at, w.feet, 0.0);
         if clear {
-            g.after = g.after.map(|q| Quarry {
-                reached: now.tick,
-                ..q
-            });
+            g.reaches(now);
         }
         let goes_in = turn && level && self.is_ready(i, now);
         if goes_in && clear && (LEAPS.0..LEAPS.1).contains(&far) {
@@ -145,7 +154,7 @@ impl Fauna {
 
     /// Those that throw: whether `i` has done all it can for now, having
     /// thrown something, or getting its breath down by the ground.
-    fn throws(
+    pub(super) fn throws(
         &mut self,
         i: usize,
         g: &mut Group,
@@ -170,15 +179,12 @@ impl Fauna {
         }
         let a = &self.animals[i];
         if !self.is_ready(i, now)
-            || a.at.distance(w.feet) > RANGE
+            || a.at.distance(w.feet) > range(kind)
             || !self.in_sight(a.species, a.at, w)
         {
             return false;
         }
-        g.after = g.after.map(|q| Quarry {
-            reached: now.tick,
-            ..q
-        });
+        g.reaches(now);
         self.wind_up(i, Blow::Throw(kind), w.feet, ticks, now);
         self.ready(i, now, (2.4, 3.6));
         if let Some(f) = &mut self.animals[i].fight {
@@ -262,16 +268,10 @@ impl Fauna {
         let t = a.species.traits();
         let d = (w.feet - a.at).with_y(0.0);
         let far = d.length();
-        let reached = |g: &mut Group| {
-            g.after = g.after.map(|q| Quarry {
-                reached: now.tick,
-                ..q
-            });
-        };
         let ready = self.is_ready(i, now);
         if far < 105.0 && (w.feet.y - a.at.y).abs() < HIGH_UP {
             if ready {
-                reached(g);
+                g.reaches(now);
                 let at = a.at + d.clamp_length_max(65.0);
                 self.wind_up(i, Blow::Smash { wall: None }, at, RAISES, now);
                 self.ready(i, now, (2.4, 3.2));
@@ -292,7 +292,7 @@ impl Fauna {
                 a.act = Act::Idle;
                 go(a, wall, t.run);
             } else if ready {
-                reached(g);
+                g.reaches(now);
                 let at = wall.with_y(a.at.y + 45.0);
                 self.wind_up(i, Blow::Smash { wall: Some(at) }, at, RAISES, now);
                 self.ready(i, now, (1.6, 2.2));

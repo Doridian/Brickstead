@@ -424,7 +424,9 @@ impl Fauna {
             Butterfly => (vec![variant; two(rng, 2, 4)], 0),
             RustHound => (vec![variant; two(rng, 3, 4)], 0),
             Cinder => (vec![variant; two(rng, 1, 3)], 0),
-            Wrecker | Witch => (vec![variant], 0),
+            Wrecker | Witch | Colossus => (vec![variant], 0),
+            Bramble | Snowman => (vec![variant; two(rng, 2, 3)], 0),
+            Scarecrow => (vec![variant; two(rng, 1, 3)], 0),
             Moth => (vec![variant; two(rng, 3, 6)], 0),
             // One in a while is of another colour.
             Unicorn => {
@@ -579,6 +581,10 @@ impl Fauna {
             }
         }
         let id = self.next_id;
+        let fight = species.hostile().then(|| {
+            let grade = self.grade_at(at, now.seed);
+            Box::new(foes::Fight::new(species, grade))
+        });
         let mut rank = 0;
         if let Some(g) = self.groups.get_mut(&group) {
             rank = g.members.len() as u8;
@@ -633,7 +639,7 @@ impl Fauna {
             spent: 0,
             fed: None,
             pet: None,
-            fight: (species.hostile()).then(|| Box::new(foes::Fight::new(species))),
+            fight,
             rev: 0,
             far: false,
             rough: false,
@@ -723,7 +729,9 @@ impl Fauna {
     /// `/animal kind`: a group of them in front of player `client` (for
     /// trying things out).
     pub fn summon(&mut self, client: u32, what: &str, now: Now) -> String {
-        let Some((species, variant)) = Species::by_name(what) else {
+        // (Of any grade, too: "dread wrecker".)
+        let (grade, kind) = superbrick_common::fauna::grade_named(what);
+        let Some((species, variant)) = Species::by_name(kind) else {
             let all: Vec<_> = (Species::ALL.iter())
                 .map(|s| format!("{s:?}").to_lowercase())
                 .collect();
@@ -743,6 +751,9 @@ impl Fauna {
                 };
                 let p = p.with_y(s.ground);
                 if let Some(g) = self.settle(now, species, variant.unwrap_or(0), p) {
+                    if species.hostile() {
+                        self.regrade(g, grade);
+                    }
                     let n = self.groups[&g].members.len();
                     return format!("{n}: {what}");
                 }

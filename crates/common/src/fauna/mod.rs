@@ -57,6 +57,39 @@ pub enum Species {
     Fairy,
     /// It glows, and flies by night.
     Moth,
+    // Those that mean harm on the land, away from the world's middle.
+    /// A thorny bush, or dry weeds: it lies there like one, and rolls at
+    /// whoever comes by.
+    Bramble,
+    /// Out in the fields, in twos and threes. It stands still for as long
+    /// as somebody looks at it.
+    Scarecrow,
+    /// It throws snowballs.
+    Snowman,
+    /// A hill of boulders with a tree on it that gets up: rare, far out, and
+    /// alone.
+    Colossus,
+}
+
+/// How many grades there are of each foe: plain, hardened and dread ones.
+/// The further out, the more there are of the later.
+pub const GRADES: u8 = 3;
+
+const GRADED: [&str; GRADES as usize] = ["", "hardened", "dread"];
+
+/// The grade `name` starts with, and the rest of it.
+pub fn grade_named(name: &str) -> (u8, &str) {
+    let of = |(k, how): (usize, &&str)| {
+        let rest = name.strip_prefix(*how)?.strip_prefix(['-', ' '])?;
+        Some((k as u8, rest))
+    };
+    let mut all = GRADED.iter().enumerate().skip(1);
+    all.find_map(of).unwrap_or((0, name))
+}
+
+/// How large one of grade `grade` is, next to a plain one.
+pub fn grown(grade: u8) -> f64 {
+    [1.0, 1.1, 1.22][grade.min(GRADES - 1) as usize]
 }
 
 /// How a kind of animal is built and how it gets about.
@@ -102,7 +135,7 @@ impl Body {
         (self.belly + 5.0).max(13.0)
     }
 
-    fn scaled(self, k: f64) -> Self {
+    pub fn scaled(self, k: f64) -> Self {
         Self {
             nose: self.nose * k,
             rump: self.rump * k,
@@ -116,7 +149,7 @@ impl Body {
 }
 
 impl Species {
-    pub const ALL: [Species; 34] = [
+    pub const ALL: [Species; 38] = [
         Self::Bear,
         Self::Wolf,
         Self::Coyote,
@@ -151,6 +184,10 @@ impl Species {
         Self::Unicorn,
         Self::Fairy,
         Self::Moth,
+        Self::Bramble,
+        Self::Scarecrow,
+        Self::Snowman,
+        Self::Colossus,
     ];
 
     /// What its variants are called, in order.
@@ -164,6 +201,15 @@ impl Species {
         (kind.young.filter(|_| young))
             .or_else(|| kind.variants.get(variant as usize).copied())
             .unwrap_or("animal")
+    }
+
+    /// What a foe of that grade is called.
+    pub fn graded(self, variant: u8, grade: u8) -> String {
+        let called = self.called(variant, false);
+        match GRADED[grade.min(GRADES - 1) as usize] {
+            "" => called.to_string(),
+            how => format!("{how} {called}"),
+        }
     }
 
     /// The kind (and variant) called `name`: its own name, or one of its
@@ -335,7 +381,7 @@ pub enum Act {
     Curl,
     /// Winding up to throw something: time to get out of its way.
     Cast,
-    /// Both arms up, for as long as [`SMASH`] says, and down.
+    /// Both arms up, for as long as [`SMASH`] or [`STOMP`] says, and down.
     Smash,
     /// Struck, and out of step for a moment.
     Flinch,
@@ -345,6 +391,8 @@ pub enum Act {
 
 /// How long (seconds) a wrecker has its arms up before they come down.
 pub const SMASH: f64 = 1.1;
+/// And a colossus.
+pub const STOMP: f64 = 1.5;
 
 impl Act {
     pub const ALL: [Act; 33] = [
@@ -408,6 +456,10 @@ mod tests {
             Some((Species::Bear, Some(2)))
         );
         assert_eq!(Species::by_name("dragon"), None);
+        assert_eq!(grade_named("dread-witch"), (2, "witch"));
+        assert_eq!(grade_named("dreadful"), (0, "dreadful"));
+        assert_eq!(Species::Witch.graded(1, 1), "hardened wizard");
+        assert_eq!(Species::Snowman.graded(0, 0), "snowman");
         for s in Species::ALL {
             assert_eq!(
                 Species::by_name(&format!("{s:?}")).map(|f| f.0),

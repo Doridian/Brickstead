@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 use glam::{DQuat, DVec3};
-use superbrick_common::fauna::{Act, Bond, Info, News, Place, REACH, SMASH, Species, told_every};
+use superbrick_common::fauna::{
+    Act, Bond, GRADES, Info, News, Place, REACH, SMASH, STOMP, Species, grown, told_every,
+};
 use superbrick_worldgen::SEA_LEVEL;
 
 use crate::camera::Camera;
@@ -50,6 +52,10 @@ fn bits_of(species: Species) -> u16 {
         Species::RustHound => superbrick_common::colour::REDDISH_BROWN.0,
         Species::Cinder => superbrick_common::colour::MAGMA.0,
         Species::Witch => superbrick_common::colour::CRYSTAL_PINK.0,
+        Species::Bramble => superbrick_common::colour::LEAF_DARK.0,
+        Species::Scarecrow => superbrick_common::colour::YELLOW.0,
+        Species::Snowman => superbrick_common::colour::SNOW.0,
+        Species::Colossus => superbrick_common::colour::ROCK.0,
         _ => superbrick_common::colour::ASH.0,
     }
 }
@@ -191,13 +197,12 @@ impl Animals {
         for species in Species::ALL {
             all.first.insert(species, all.rigs.len());
             let looks = models::looks(species);
-            let many = if models::glows(species) {
-                2 * looks
-            } else {
-                looks
-            };
+            // (Those that glow have each twice, foes once for each grade.)
+            let glows = models::glows(species);
+            let grades = models::grades(species) as usize;
+            let many = looks * if glows { 2 } else { grades };
             for look in 0..many {
-                let lit = look >= looks;
+                let lit = glows && look >= looks;
                 let Shape {
                     gait,
                     parts,
@@ -205,7 +210,11 @@ impl Animals {
                     hips,
                     leg,
                     top,
-                } = models::shape(species, (look % looks) as u8, lit);
+                } = if grades > 1 {
+                    models::graded(species, (look % looks) as u8, (look / looks) as u8)
+                } else {
+                    models::shape(species, (look % looks) as u8, lit)
+                };
                 // (Bodies stand as modelled: their highest corner's it.)
                 let back = models::height(&parts[0].2);
                 all.rigs.push(Rig {
@@ -218,7 +227,7 @@ impl Animals {
                     back,
                     top,
                     stiff: None,
-                    lit: (many > looks && !lit).then_some(all.rigs.len() + looks),
+                    lit: (glows && !lit).then_some(all.rigs.len() + looks),
                 });
                 let own = meshes.len();
                 meshes.extend(parts.into_iter().map(|p| p.2.0));
@@ -229,8 +238,8 @@ impl Animals {
                 }
             }
         }
-        for (k, m) in models::bolts().into_iter().enumerate() {
-            all.thrown.meshes[k] = first + meshes.len();
+        for m in models::bolts() {
+            all.thrown.meshes.push(first + meshes.len());
             meshes.push(m.0);
         }
         (all, meshes)
@@ -250,26 +259,34 @@ impl Animals {
         let mut p = DVec3::ZERO;
         for &species in Species::ALL.get(kinds).unwrap_or(&Species::ALL) {
             let young = !matches!(species.called(0, true), n if n == species.called(0, false));
-            for v in 0..species.variants().len() + young as usize {
-                let young = v == species.variants().len();
+            let looks = species.variants().len();
+            let grades = if species.hostile() {
+                GRADES as usize
+            } else {
+                1
+            };
+            for v in 0..looks * grades + young as usize {
+                let young = young && v == looks;
                 let id = 60_000 + here.len() as u16;
                 here.push(Info {
                     id,
                     species,
-                    variant: if young { 0 } else { v as u8 },
+                    variant: if young { 0 } else { (v % looks) as u8 },
                     young,
                     bond: Bond::Wild,
+                    grade: if young { 0 } else { (v / looks) as u8 },
                     name: None,
                 });
                 let wide = species.traits().long * 1.6 + 9.0;
                 if p.x + wide > 330.0 {
-                    p = DVec3::new(0.0, 0.0, p.z + 62.0);
+                    let deep = if species.hostile() { 130.0 } else { 62.0 };
+                    p = DVec3::new(0.0, 0.0, p.z + deep);
                 }
                 p.x += wide;
                 let fly = act == 12
                     || !matches!(
                         self.rigs[self.first[&species]].gait,
-                        Gait::Beast | Gait::Bird | Gait::Crab | Gait::Hover
+                        Gait::Beast | Gait::Bird | Gait::Crab | Gait::Hover | Gait::Ball
                     );
                 let to = at + p + DVec3::Y * if fly { 16.0 } else { 0.0 };
                 p.x += wide;
@@ -296,7 +313,11 @@ impl Animals {
             self.all.remove(id);
         }
         let crowd = news.crowd();
-        let rigs = |i: &Info| self.first[&i.species] + models::look(i.species, i.variant, i.young);
+        let rigs = |i: &Info| {
+            let look = models::look(i.species, i.variant, i.young);
+            let grade = i.grade.min(models::grades(i.species) - 1) as usize;
+            self.first[&i.species] + look + grade * models::looks(i.species)
+        };
         let mut new: HashMap<u16, Info> = news.here.into_iter().map(|i| (i.id, i)).collect();
         for (id, to) in moves {
             let to_now = (to.at(), to.facing(), to.lean());
@@ -366,7 +387,8 @@ impl Animals {
             }
             let was = a.acting;
             a.acting += dt;
-            if a.act == Act::Smash && was < SMASH && a.acting >= SMASH && near {
+            let down = a.arms_up();
+            if a.act == Act::Smash && was < down && a.acting >= down && near {
                 heard.push((Sound::Slam, a.at));
             }
             if a.act == Act::Spray && was < TAIL_UP && a.acting >= TAIL_UP && near {
@@ -565,7 +587,15 @@ impl Animal {
     }
 
     fn size(&self) -> f64 {
-        self.info.species.size(self.info.young)
+        self.info.species.size(self.info.young) * grown(self.info.grade)
+    }
+
+    /// How long (seconds) it has its arms up before they come down.
+    fn arms_up(&self) -> f64 {
+        match self.info.species {
+            Species::Colossus => STOMP,
+            _ => SMASH,
+        }
     }
 
     /// What's heard of it: when it starts something, or now and then
@@ -638,7 +668,7 @@ impl Animal {
         let quick = match self.act {
             Act::Pounce | Act::Fly | Act::Roll | Act::Strike | Act::Stamp => 14.0,
             Act::Flinch => 20.0,
-            Act::Smash if self.acting > SMASH => 24.0,
+            Act::Smash if self.acting > self.arms_up() => 24.0,
             _ => 6.5,
         };
         self.held.ease(to, ease(quick));
@@ -658,6 +688,8 @@ impl Animal {
         let one = match rig.gait {
             Gait::Beast => leg * (2.3 + 3.2 * self.gallop) + 0.05 * self.speed,
             Gait::Bird => 2.6 * leg + 2.0,
+            // (Once round.)
+            Gait::Ball => TAU * leg,
             Gait::Crab => 7.0,
             _ => 20.0,
         };

@@ -92,6 +92,10 @@ pub struct Rules {
     pub hostiles: bool,
     /// What foes break of what stands in the world.
     pub ravages: Crashes,
+    /// Whether there are more and stronger foes the further out one goes, on
+    /// the land too, and better to be found there; without it, as many and
+    /// as strong everywhere, in hell and the sky alone.
+    pub danger: bool,
     /// Whether everybody may be a spectator, or only ops.
     pub spectating: bool,
     /// Whether everybody's told when somebody reaches one of the big goals
@@ -115,6 +119,7 @@ impl Default for Rules {
             seasons: true,
             hostiles: false,
             ravages: Crashes::Nothing,
+            danger: false,
             spectating: false,
             cheers: true,
         }
@@ -134,7 +139,7 @@ fn switch(on: bool) -> &'static str {
 pub const TOLD_MAX: usize = 80;
 
 impl Rules {
-    pub const NAMES: [&str; 12] = [
+    pub const NAMES: [&str; 13] = [
         "mode",
         "breaking",
         "toughness",
@@ -145,6 +150,7 @@ impl Rules {
         "seasons",
         "hostiles",
         "ravages",
+        "danger",
         "spectating",
         "cheers",
     ];
@@ -155,6 +161,7 @@ impl Rules {
             mode,
             breaking: true,
             hostiles: mode == Mode::Survival,
+            danger: mode == Mode::Survival,
             ..Self::default()
         }
     }
@@ -172,12 +179,21 @@ impl Rules {
         if self.foes() {
             out += ", hostiles";
         }
+        if self.wilds() {
+            out += ", harder far out";
+        }
         out
     }
 
     /// Whether there are any that mean harm.
     pub fn foes(&self) -> bool {
         self.survival() && self.hostiles
+    }
+
+    /// Whether it's more dangerous the further out one goes. (Not without
+    /// foes: there's nothing to fear then.)
+    pub fn wilds(&self) -> bool {
+        self.foes() && self.danger
     }
 
     pub fn spectator(&self) -> bool {
@@ -200,6 +216,7 @@ impl Rules {
             "seasons" => switch(self.seasons).into(),
             "hostiles" => switch(self.hostiles).into(),
             "ravages" => self.ravages.name().into(),
+            "danger" => switch(self.danger).into(),
             "spectating" => switch(self.spectating).into(),
             "cheers" => switch(self.cheers).into(),
             _ => return None,
@@ -265,6 +282,7 @@ impl Rules {
                 Crashes::ALL,
                 Crashes::name,
             ),
+            "danger" => flip(&mut self.danger, value),
             "spectating" => flip(&mut self.spectating, value),
             "cheers" => flip(&mut self.cheers, value),
             _ => Err(format!("the rules are {}", Self::NAMES.join(", "))),
@@ -304,6 +322,7 @@ mod tests {
             ("seasons", "off"),
             ("hostiles", "off"),
             ("ravages", "builds"),
+            ("danger", "off"),
             ("spectating", "on"),
             ("cheers", "off"),
         ] {
@@ -323,6 +342,10 @@ mod tests {
         let old = Rules::from_text("mode=survival\nfighting=on\n");
         assert!(!old.foes() && old.ravages == Crashes::Nothing);
         assert!(Rules::new(Mode::Survival).foes() && !Rules::new(Mode::Creative).foes());
+        // And one with foes keeps those it has, where it has them.
+        let old = Rules::from_text("mode=survival\nhostiles=on\nravages=builds\n");
+        assert!(old.foes() && !old.wilds());
+        assert!(Rules::new(Mode::Survival).wilds() && !Rules::new(Mode::Creative).wilds());
     }
 
     #[test]
@@ -347,8 +370,10 @@ mod tests {
         rules.mode = Mode::Survival;
         rules.crashes = Crashes::Everything;
         rules.fighting = true;
+        rules.danger = true;
+        assert!(!rules.wilds());
         rules.hostiles = true;
-        let told = "survival, builds can be damaged, players can fight, hostiles";
+        let told = "survival, builds can be damaged, players can fight, hostiles, harder far out";
         // (All there can be to say, and the list has room for it.)
         assert!(told.len() <= TOLD_MAX);
         assert_eq!(rules.told(), told);

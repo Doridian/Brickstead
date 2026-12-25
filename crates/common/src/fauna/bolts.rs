@@ -1,4 +1,5 @@
-//! What foes throw: an ember in a high arc, or a slow star straight ahead.
+//! What foes throw: embers, snowballs and boulders in an arc, or a slow star
+//! straight ahead.
 //! Players are told of it once, as it leaves; where it goes from there both
 //! sides work out the same way.
 
@@ -10,29 +11,35 @@ pub enum BoltKind {
     Ember,
     /// A witch's: it goes straight, till it meets somebody or something.
     Star,
+    /// A snowman's: it comes down where one stood.
+    Snowball,
+    /// A colossus's, as large as whoever it's thrown at: the same.
+    Boulder,
 }
 
 impl BoltKind {
     /// How hard it falls (units a second, each second).
     fn weight(self) -> f64 {
         match self {
-            Self::Ember => 600.0,
+            Self::Ember | Self::Snowball => 600.0,
             Self::Star => 0.0,
+            Self::Boulder => 500.0,
         }
     }
 
     /// How fast it goes over the ground (units a second).
     fn speed(self) -> f64 {
         match self {
-            Self::Ember => 420.0,
-            Self::Star => 380.0,
+            Self::Ember | Self::Snowball => 420.0,
+            Self::Star | Self::Boulder => 380.0,
         }
     }
 
     /// Seconds till it's burnt out.
     pub fn lasts(self) -> f64 {
         match self {
-            Self::Ember => 3.0,
+            Self::Ember | Self::Snowball => 3.0,
+            Self::Boulder => 4.0,
             Self::Star => 5.0,
         }
     }
@@ -42,6 +49,8 @@ impl BoltKind {
         match self {
             Self::Ember => 52.0,
             Self::Star => 24.0,
+            Self::Snowball => 34.0,
+            Self::Boulder => 76.0,
         }
     }
 }
@@ -96,6 +105,8 @@ mod tests {
             (BoltKind::Ember, 700.0),
             (BoltKind::Ember, 60.0),
             (BoltKind::Star, 900.0),
+            (BoltKind::Snowball, 500.0),
+            (BoltKind::Boulder, 1000.0),
         ] {
             let to = from + DVec3::new(far, -80.0, 0.3 * far);
             let bolt = Bolt::new(kind, from, to);

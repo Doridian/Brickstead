@@ -22,9 +22,15 @@ if [ "${1:-}" != quick ]; then
   port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("", 0)); print(s.getsockname()[1])')
   python3 web/serve.py "$port" >/dev/null 2>&1 & serve=$!
   sleep 2
+  # One with all shaders; and one that draws as little as it can and sets a
+  # vehicle down, for the server in the browser to have a job.
+  acts='mode=creative&light=1&actions=READY=1,W,ACT=place,W'
+  SIZE=500,300 python3 web/shot.py "http://localhost:$port/play?seed=54&$acts" "$log/profile2" 60 "$log/shot2.png" >"$log/built" 2>&1 & built=$!
   python3 web/shot.py "http://localhost:$port/play?seed=54" "$log/profile" 40 "$log/shot.png" >"$log/web" 2>&1
+  wait $built
   kill $serve
-  grep -iE 'error|panic|exception' "$log/web" && exit 1
+  grep -hiE 'error|panic|exception' "$log/web" "$log/built" && exit 1
   grep -q 'joined: seed 54' "$log/web" || { echo "the browser never joined"; tail -5 "$log/web"; exit 1; }
+  grep -q 'Buggy is done' "$log/built" || { echo "nothing was built in the browser"; tail -5 "$log/built"; exit 1; }
 fi
 echo ok

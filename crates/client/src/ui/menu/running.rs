@@ -229,6 +229,13 @@ pub(super) const RULES: &[About] = &[
         control: DAMAGE,
     },
     About {
+        name: "danger",
+        label: "Harder further out",
+        about: "Foes on the land too, more and stronger ones the further from the \
+                middle, and better finds. Off: foes in hell and the sky alone.",
+        control: SWITCH,
+    },
+    About {
         name: "spectating",
         label: "All may spectate",
         about: "Whether everybody may fly about unseen and look, or only ops.",

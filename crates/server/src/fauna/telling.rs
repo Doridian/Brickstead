@@ -85,6 +85,7 @@ impl Animal {
                 Some(p) if p.owner == to => Bond::Yours,
                 Some(_) => Bond::Theirs,
             },
+            grade: self.grade(),
             name: self.pet.as_ref().and_then(|p| p.name.clone()),
         }
     }

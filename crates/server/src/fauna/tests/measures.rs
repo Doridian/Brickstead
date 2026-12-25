@@ -204,7 +204,7 @@ fn where_gulls_live() {
                     .iter()
                     .filter(|a| a.species == Species::Gull);
                 near += gulls.filter(by).count() * (n > 30 * 30) as usize;
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                std::thread::sleep(std::time::Duration::from_millis(3));
             }
             let gulls: Vec<_> = (server.fauna.animals.iter())
                 .filter(|a| a.species == Species::Gull)
@@ -320,9 +320,9 @@ fn what_a_zoo_costs() {
 }
 
 /// What a tick costs with as many foes as there may be, all after somebody,
-/// and 40 players in hell with everything to be broken: `cargo test
-/// --release -p superbrick-server --lib -- --ignored --nocapture
-/// what_foes_cost`
+/// and 40 players in hell with everything to be broken, or far out on the
+/// land with `AREA=land`: `cargo test --release -p superbrick-server --lib
+/// -- --ignored --nocapture what_foes_cost`
 #[test]
 #[ignore = "a measurement"]
 fn what_foes_cost() {
@@ -331,11 +331,21 @@ fn what_foes_cost() {
     use superbrick_worldgen::realms;
 
     let seed = 55;
+    let land = std::env::var("AREA").is_ok_and(|a| a == "land");
+    let who = |k: usize| Species::ALL[if land { 34 } else { 27 } + k % 4];
     // On open land, five to a place.
     let mut spots = Vec::new();
     let mut rng = Rng::new(9);
     while spots.len() < 8 {
         let (x, z) = (rng.range(-3e4, 3e4), rng.range(-3e4, 3e4));
+        if land {
+            let p = DVec3::new(x + 1.3e6, 0.0, z);
+            let up = superbrick_worldgen::biome::land_height(seed, p.x, p.z);
+            if up > 100.0 && superbrick_worldgen::danger::danger(seed, p) == 5 {
+                spots.push(p.with_y(up + 60.0));
+            }
+            continue;
+        }
         let rock = realms::hell_ground(seed, x as i64, z as i64);
         if !rock.sea() && rock.roof - rock.land > 400 && realms::ruin_at(seed, x, z) {
             spots.push(DVec3::new(x, rock.land as f64 + 55.0, z));
@@ -363,7 +373,7 @@ fn what_foes_cost() {
                     let now = server.fauna_now();
                     for k in 0..60 {
                         let p = spots[k % 8] + rng.way() * rng.range(300.0, 1500.0);
-                        let species = Species::ALL[27 + (k + t / 30) % 4];
+                        let species = who(k + t / 30);
                         if let Some(s) = server.fauna.map.at(p) {
                             (server.fauna).settle(now, species, 0, p.with_y(s.ground));
                         }
@@ -395,9 +405,11 @@ fn what_foes_cost() {
             server.ticks += 1;
             server.animals();
         }
-        let below = |p: DVec3| way::tile_of(p).0 == superbrick_common::layer::Layer::Hell;
-        let there = (server.fauna.watchers.iter()).filter(|w| below(w.feet));
-        assert_eq!(there.count(), ends.len(), "all in hell");
+        use superbrick_common::layer::Layer;
+        let place = if land { Layer::Ground } else { Layer::Hell };
+        let there = |w: &&Watcher| way::tile_of(w.feet).0 == place;
+        let there = server.fauna.watchers.iter().filter(there).count();
+        assert_eq!(there, ends.len(), "all in {place:?}");
         let foes = |a: &&Animal| a.fight.is_some();
         println!(
             "foes {on}: {} of them, {} tiles; a tick {:.3} ms, middle {:.3}, 99% {:.3}, worst {:.3}; {:.4} ms a tick by themselves",
@@ -409,5 +421,92 @@ fn what_foes_cost() {
             took[took.len() - 1].as_secs_f64() * 1000.0,
             t.elapsed().as_secs_f64() / 3.0,
         );
+    }
+}
+
+/// Whom somebody meets who stands about for ten minutes, in six places of
+/// each danger, by day and by night (docs/survival.md §8 has the table):
+/// `cargo test --release -p superbrick-server --lib -- --ignored
+/// --nocapture whom_one_meets`, with `FROM=4` only from that danger on
+#[test]
+#[ignore = "a measurement"]
+fn whom_one_meets() {
+    use std::collections::{BTreeMap, HashSet};
+    use superbrick_common::rules::{Mode, Rules};
+    use superbrick_worldgen::danger;
+
+    const PLACES: usize = 6;
+    let seed = 2;
+    let from = std::env::var("FROM").map_or(0, |f| f.parse().expect("a danger"));
+    for level in from..=danger::MOST {
+        let mut rng = Rng::new(7 + level as u64);
+        let mut spots: Vec<DVec3> = Vec::new();
+        for _ in 0..200_000 {
+            let far = match level {
+                0 => rng.range(0.0, 3e4),
+                k => danger::BORDERS[k as usize - 1] * rng.range(1.1, 1.8),
+            };
+            let p = rng.way() * far;
+            let up = biome::land_height(seed, p.x, p.z);
+            let apart = spots.iter().all(|s| s.distance(p) > 9000.0);
+            if up > 80.0 && apart && danger::danger(seed, p) == level {
+                spots.push(p.with_y(up + 60.0));
+            }
+            if spots.len() == PLACES {
+                break;
+            }
+        }
+        for night in [false, true] {
+            let mut server = crate::Server::new(seed, None);
+            server.work_ahead();
+            server.fauna.on = true;
+            server.set_rules(Rules::new(Mode::Survival));
+            server.set_day(if night { 0.95 } else { 0.35 });
+            let join = |s: &DVec3| crate::tests::join(&mut server, *s);
+            let ends: Vec<_> = spots.iter().map(join).collect();
+            let mut met = HashSet::new();
+            let mut told: BTreeMap<String, usize> = BTreeMap::new();
+            let (mut most, mut hurt) = (0, 0u32);
+            for t in 0..30 * 600 {
+                if t % 3600 == 0 {
+                    server.set_day(if night { 0.95 } else { 0.35 });
+                }
+                server.tick();
+                // (The map they walk by is made by other threads.)
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                for e in &ends {
+                    while let Ok(Some(_)) = e.try_recv() {}
+                }
+                if t % 30 > 0 {
+                    continue;
+                }
+                let foes = server.fauna.animals.iter();
+                let foes = foes.filter_map(|a| Some((a, a.fight.as_ref()?.grade)));
+                let mut here = vec![0; ends.len()];
+                for (a, grade) in foes {
+                    let near = |k: &usize| a.at.distance(spots[*k]) < 5000.0;
+                    if let Some(k) = (0..spots.len()).find(near) {
+                        here[k] += 1;
+                    }
+                    if met.insert(a.id) {
+                        *told.entry(a.species.graded(a.variant, grade)).or_default() += 1;
+                    }
+                }
+                most = most.max(here.into_iter().max().unwrap_or(0));
+                for i in 0..server.clients.len() {
+                    if let Some(l) = server.life(i) {
+                        hurt +=
+                            (superbrick_common::survival::health::MOST - l.health.halves) as u32;
+                        l.health = Default::default();
+                    }
+                }
+            }
+            println!(
+                "danger {level}, night {night}, {} places: {:.1} each, {most} at once at most, {:.1} hearts lost each; {told:?}",
+                spots.len(),
+                met.len() as f64 / spots.len() as f64,
+                hurt as f64 / 2.0 / spots.len() as f64,
+            );
+        }
     }
 }

@@ -344,7 +344,7 @@ impl App {
 
     /// Have the ghost be as it's to be, and where; each frame.
     pub(super) fn update_placing(&mut self) {
-        let showing = self.grabbed || self.dev.picture.is_some();
+        let showing = self.grabbed || self.plays_itself();
         let spot = match &self.plans.placing {
             Some(p) if !p.held && showing => p.posed.as_ref().map(|(_, s)| s.posed.size.as_dvec3()),
             _ => None,

@@ -16,7 +16,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use glam::{DVec3, I64Vec3};
 use superbrick_common::cable::Cable;
@@ -32,6 +32,8 @@ use superbrick_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
 use superbrick_common::survival::bag::{Cost, cost};
 use superbrick_common::survival::trowel::{self, TROWELS, Trowel};
 use superbrick_common::world::{Brick, BrickKey};
+// (The standard one there's none of in a browser, where this runs too.)
+use web_time::Instant;
 
 use crate::edits::Changing;
 use crate::{Server, TICK_HZ};

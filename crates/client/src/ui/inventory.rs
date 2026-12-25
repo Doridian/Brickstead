@@ -10,6 +10,7 @@ use glam::Vec2;
 use superbrick_common::colour::{self, COLOURS};
 use superbrick_common::craft::ready;
 use superbrick_common::shape::{Colour, DOORS, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL};
+use superbrick_common::survival::bag::HEARTSTONE;
 use superbrick_common::survival::gear;
 
 use crate::ui::{self, UiRect, book};
@@ -117,7 +118,7 @@ fn category(name: &str) -> usize {
         "stala",
     ]) {
         7
-    } else if starts(&["coin", "gold_"]) {
+    } else if name == HEARTSTONE || starts(&["coin", "gold_"]) {
         8
     } else if starts(&[
         "lamp",

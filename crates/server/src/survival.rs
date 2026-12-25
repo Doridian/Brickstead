@@ -234,6 +234,10 @@ pub(crate) struct AtWork {
     pub metres: f64,
     /// When they last built or mined something.
     pub built_at: Option<u64>,
+    /// How dangerous it is where they are (`wilds.rs`).
+    pub danger: u8,
+    /// The tick that was looked at.
+    pub danger_seen: Option<u64>,
 }
 
 impl AtWork {
@@ -403,6 +407,7 @@ impl Server {
         if found {
             self.did(i, Feat::Mined(b.kind.colour));
         }
+        self.finds_more(i, &b);
     }
 
     /// Client `i` has built `b`, or mined it: what it takes or gives goes out

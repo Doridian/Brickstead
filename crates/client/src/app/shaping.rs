@@ -288,7 +288,7 @@ impl App {
 
     /// Whatever's pulled follows where they look; each frame.
     pub(super) fn update_pull(&mut self) {
-        let playing = self.pointer_locked() || self.dev.picture.is_some();
+        let playing = self.pointer_locked() || self.plays_itself();
         let lost = !playing
             || self.busy()
             || self.is_dead()

@@ -23,6 +23,7 @@ fn info(species: Species, variant: u8, young: bool) -> Info {
         variant,
         young,
         bond: Bond::Wild,
+        grade: 0,
         name: None,
     }
 }
@@ -156,7 +157,9 @@ fn their_feet_are_on_the_slope() {
         let rig = &all.rigs[all.all[&1].rig];
         for (part, at, size, rot) in placed {
             let role = rig.parts[part - rig.first].0;
-            if !matches!(role, Role::Leg(_)) {
+            // (Some have arms there, that hang.)
+            let arms = matches!(species, Species::Snowman | Species::Colossus);
+            if !matches!(role, Role::Leg(k) if !arms || k > 1) {
                 continue;
             }
             let corners = meshes[part].free.iter().flat_map(|q| q.corners);
@@ -168,7 +171,13 @@ fn their_feet_are_on_the_slope() {
             });
             let low = over.fold(f64::MAX, f64::min);
             // (The edge of a flat paw is in a steep slope a little.)
-            let least = if lean.abs() > 0.5 { -7.0 } else { -4.0 };
+            // (A large one's the more.)
+            let paw = if species == Species::Colossus {
+                1.6
+            } else {
+                1.0
+            };
+            let least = paw * if lean.abs() > 0.5 { -7.0 } else { -4.0 };
             assert!(
                 (least..2.5).contains(&low),
                 "{species:?}, {lean}: {role:?} {low}"
@@ -452,4 +461,29 @@ fn a_witch_is_gone_in_bits_and_one_beaten_comes_apart() {
     told(&mut all, &witch, there, Act::Idle, false);
     assert_eq!(all.foe(eye, DVec3::X, 170.0), Some(1));
     assert_eq!(all.aimed(eye, DVec3::X, 170.0), None, "nor feeds it");
+}
+
+/// A stronger foe is larger, and doesn't look like a plain one.
+#[test]
+fn grades_are_told_apart_by_looking() {
+    let (all, meshes) = Animals::new(0);
+    for species in Species::ALL.into_iter().filter(|s| s.hostile()) {
+        let looks = models::looks(species);
+        let colours = |grade: usize| {
+            let rig = &all.rigs[all.first[&species] + grade * looks];
+            let own = &meshes[rig.first..][..rig.parts.len()];
+            let quads = own.iter().flat_map(|m| m.free.iter());
+            quads.map(|q| q.colour_edges & 0xffff).collect::<Vec<_>>()
+        };
+        let (plain, hard, dread) = (colours(0), colours(1), colours(2));
+        assert!(hard.len() > plain.len() && dread.len() > hard.len());
+        let same = plain.iter().zip(&dread).filter(|(a, b)| a == b).count();
+        assert!(
+            4 * same < plain.len(),
+            "{species:?}: {same} of {}",
+            plain.len()
+        );
+        let gold = superbrick_common::colour::GOLD.0 as u32;
+        assert!(dread.contains(&gold), "{species:?} has its crown");
+    }
 }

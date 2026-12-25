@@ -6,12 +6,16 @@ use super::super::way::tests::land;
 use super::*;
 use superbrick_common::layer::Layer;
 
+mod land;
+
 /// Foes on made land and one player there, who stands where `feet` says.
 struct Fighting {
     f: Fauna,
     now: Now,
     feet: DVec3,
     prey: bool,
+    yaw: f64,
+    danger: u8,
     deeds: Vec<(u64, Deed)>,
 }
 
@@ -31,6 +35,8 @@ impl Fighting {
             now,
             feet,
             prey: true,
+            yaw: 0.0,
+            danger: 0,
             deeds: Vec::new(),
         };
         s.step();
@@ -39,8 +45,8 @@ impl Fighting {
 
     fn step(&mut self) {
         self.now.tick += 1;
-        let mut w = Fauna::watcher(1, ME, self.feet, 0.0);
-        w.prey = self.prey;
+        let mut w = Fauna::watcher(1, ME, self.feet, self.yaw);
+        (w.prey, w.danger) = (self.prey, self.danger);
         self.f.see(w, 1.0 / 30.0, self.now.tick);
         self.f.tick(self.now);
         let tick = self.now.tick;
@@ -78,11 +84,15 @@ fn plain() -> Map {
     land(|_, _| (0, None))
 }
 
-const FOES: [Species; 4] = [
+const FOES: [Species; 8] = [
     Species::RustHound,
     Species::Cinder,
     Species::Wrecker,
     Species::Witch,
+    Species::Bramble,
+    Species::Scarecrow,
+    Species::Snowman,
+    Species::Colossus,
 ];
 
 /// Whoever stands there is found, warned and then hit: never without at
@@ -128,8 +138,15 @@ fn a_blow_is_dodged_by_stepping_aside() {
             let flies = (s.f.foes.bolts.first()).map(|b| b.bolt.at(0.0));
             if let Some(from) = flies.or(comes) {
                 let d = (s.feet - from).with_y(0.0).normalize_or(DVec3::X);
-                s.feet += DVec3::new(-d.z, 0.0, d.x) * 140.0 / TICK_HZ as f64;
+                // (From a foot that shakes the ground, off.)
+                let foot = species == Species::Colossus && flies.is_none();
+                let aside = if foot { d } else { DVec3::new(-d.z, 0.0, d.x) };
+                s.feet += aside * 140.0 / TICK_HZ as f64;
                 struck += 1;
+            }
+            // (Never turning round to it, or a scarecrow wouldn't.)
+            if let Some(a) = s.f.animals.first() {
+                s.yaw = way::towards((s.feet - a.at).with_y(0.0));
             }
             s.step();
         }
@@ -137,7 +154,7 @@ fn a_blow_is_dodged_by_stepping_aside() {
         // (Two hounds at once may still get one of them in.)
         let hits = s.hurt().len();
         let most = if species == Species::RustHound { 5 } else { 1 };
-        assert!(hits <= most, "{species:?} hit {hits} times");
+        assert!(hits <= most, "{species:?} hit {hits} times: {:?}", s.hurt());
     }
 }
 
@@ -166,7 +183,12 @@ fn whoever_is_up_on_something_is_let_be() {
             (if up { 80 } else { 0 }, None)
         })
     };
-    for species in [Species::RustHound, Species::Wrecker] {
+    for species in [
+        Species::RustHound,
+        Species::Wrecker,
+        Species::Bramble,
+        Species::Scarecrow,
+    ] {
         let mut s = Fighting::new(tower(), DVec3::Y * 80.0);
         let g = s.put(species, DVec3::new(0.0, 0.0, 600.0));
         s.run(5);
@@ -196,7 +218,11 @@ fn they_are_beaten_blow_by_blow() {
             blows += s.f.strike_foe(1, id, 3, 220.0, now) as u32;
             assert!(blows < 30);
         }
-        assert_eq!(blows, (nature(species).health as u32).div_ceil(3));
+        // (A colossus is another matter.)
+        let health = nature(species).health as u32;
+        if species != Species::Colossus {
+            assert_eq!(blows, health.div_ceil(3));
+        }
         let beaten = |d: &&(u64, Deed)| matches!(d.1, Deed::Beaten { client: 1, .. });
         assert_eq!(s.deeds.iter().filter(beaten).count(), 1);
     }
@@ -356,7 +382,7 @@ fn none_come_where_they_could_not_get_out() {
     assert_eq!(come(&mut Fighting::new(map, feet), 300).0, 0);
 }
 
-/// On the ground there are none, whatever the rules.
+/// On the ground there are none, unless it's harder further out.
 #[test]
 fn the_ground_is_as_peaceful_as_ever() {
     let mut s = Fighting::new(plain(), DVec3::ZERO);

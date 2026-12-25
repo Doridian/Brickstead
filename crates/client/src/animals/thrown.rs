@@ -9,6 +9,7 @@ use superbrick_common::fauna::{Bolt, BoltKind};
 use crate::renderer::Placed;
 use crate::sound::Sound;
 use crate::terrain::Terrain;
+use crate::tools::Struck;
 
 /// As many at once, whatever a server says.
 const MOST: usize = 128;
@@ -36,13 +37,15 @@ pub struct Shown {
 pub struct Thrown {
     all: Vec<One>,
     /// Which of the figures' meshes theirs are.
-    pub meshes: [usize; 2],
+    pub meshes: Vec<usize>,
 }
 
 fn colour_of(kind: BoltKind) -> u16 {
     match kind {
         BoltKind::Ember => colour::MAGMA.0,
         BoltKind::Star => colour::CRYSTAL_PINK.0,
+        BoltKind::Snowball => colour::SNOW.0,
+        BoltKind::Boulder => colour::ROCK.0,
     }
 }
 
@@ -65,7 +68,7 @@ impl Thrown {
             let was = b.bolt.at(b.age);
             if b.age == 0.0 {
                 let sound = match kind {
-                    BoltKind::Ember => Sound::Throw,
+                    BoltKind::Ember | BoltKind::Snowball | BoltKind::Boulder => Sound::Throw,
                     BoltKind::Star => Sound::Chime,
                 };
                 shown.heard.push((sound, was));
@@ -84,6 +87,9 @@ impl Thrown {
                 let sound = match kind {
                     BoltKind::Ember => Sound::EmberBurst,
                     BoltKind::Star => Sound::StarBurst,
+                    BoltKind::Snowball => Sound::Pick(Struck::Snow),
+                    // (The server says how it comes down: a crash.)
+                    BoltKind::Boulder => Sound::Rockfall,
                 };
                 shown.heard.push((sound, at));
                 return false;
@@ -98,7 +104,7 @@ impl Thrown {
 
     pub fn placed(&self) -> impl Iterator<Item = Placed> {
         self.all.iter().map(|b| {
-            let part = self.meshes[(b.bolt.kind == BoltKind::Star) as usize];
+            let part = self.meshes[b.bolt.kind as usize];
             let turn = DQuat::from_rotation_y(7.0 * b.age) * DQuat::from_rotation_x(4.0 * b.age);
             let size = 1.0 + 0.12 * (b.age * 20.0).sin();
             let middle = turn * DVec3::splat(crate::avatar::MIDDLE_AT) * size;
@@ -111,9 +117,16 @@ impl Thrown {
 mod tests {
     use super::*;
 
+    fn thrown() -> Thrown {
+        Thrown {
+            meshes: vec![0; 4],
+            ..Thrown::default()
+        }
+    }
+
     #[test]
     fn it_flies_till_it_is_burnt_out_and_is_seen_to() {
-        let mut all = Thrown::default();
+        let mut all = thrown();
         let far = DVec3::new(9000.0, 0.0, 0.0);
         all.add(Bolt::new(BoltKind::Star, DVec3::ZERO, DVec3::X * 300.0));
         let shown = all.step(0.03, far, None);
@@ -127,7 +140,7 @@ mod tests {
 
     #[test]
     fn it_bursts_on_whoever_it_reaches() {
-        let mut all = Thrown::default();
+        let mut all = thrown();
         let me = DVec3::X * 300.0;
         all.add(Bolt::new(BoltKind::Star, DVec3::ZERO, me));
         let bursts: usize = (0..60).map(|_| all.step(0.03, me, None).bursts.len()).sum();

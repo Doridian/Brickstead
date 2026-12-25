@@ -299,13 +299,13 @@ pub static GOALS: &[Goal] = {
         goal(Machines, Some("wheels"), ("drive_1", "A drive", "Drive 200 m: build a seat on it, and use that."), (Drive, 200), ("seat_2x2", BLACK)).stuff(&[(METAL, 96)]),
         goal(Machines, Some("drive_1"), ("drive_2", "On the road", "Drive 10 km."), (Drive, 10_000), ("small_wheels", BLACK)).stuff(&[(METAL, 240), (GOLD, 48)]),
 
-        goal(Foes, None, ("foe", "Standing up to it", "Beat a foe. They're in hell and on sky islands."), (Beat(None), 1), ("iron_sword", METAL)).stuff(&[(METAL, 48)]),
+        goal(Foes, None, ("foe", "Standing up to it", "Beat a foe. They're in hell, on sky islands and far out on the land."), (Beat(None), 1), ("iron_sword", METAL)).stuff(&[(METAL, 48)]),
         goal(Foes, Some("foe"), ("foes", "Not to be trifled with", "Beat 25 foes."), (Beat(None), 25), ("crystal_sword", METAL)).stuff(&[(GOLD, 96)]),
         goal(Foes, Some("foe"), ("wrecker", "The bigger they are", "Beat a wrecker."), (Beat(Some(Species::Wrecker)), 1), ("brick_2x4", RUST)).parts(&[(HEARTSTONE, 1)]).big(),
         goal(Foes, Some("wrecker"), ("witch", "Spellbreaker", "Beat a witch or a wizard."), (Beat(Some(Species::Witch)), 1), ("cone_2x2", PURPLE)).stuff(&[(CRYSTAL_AMETHYST, 72)]),
         goal(Foes, Some("foes"), ("danger", "Where it's dangerous", "Go where the danger is 3."), (Danger, 3), ("rebar", RUST)).stuff(&[(GOLD, 48)]),
         goal(Foes, Some("danger"), ("danger_most", "As far as it goes", "Go where the danger is 5, the most there is."), (Danger, 5), ("obsidian_sword", METAL)).parts(&[(HEARTSTONE, 2)]).big(),
-        goal(Foes, Some("danger"), ("strong", "One of the strong ones", "Beat a foe that's stronger than its kind."), (BeatStrong, 1), ("heartstone_sword", METAL)).parts(&[(HEARTSTONE, 1)]).big(),
+        goal(Foes, Some("danger"), ("strong", "One of the strong ones", "Beat a hardened or a dread foe: they wear a crest or a crown."), (BeatStrong, 1), ("heartstone_sword", METAL)).parts(&[(HEARTSTONE, 1)]).big(),
     ]
 };
 

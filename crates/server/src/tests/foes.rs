@@ -13,6 +13,8 @@ use superbrick_common::fauna::Species;
 fn rules(ravages: Crashes) -> Rules {
     Rules {
         ravages,
+        // (They're all near the middle, where it's calm else.)
+        danger: false,
         ..Rules::new(Mode::Survival)
     }
 }
@@ -197,7 +199,12 @@ fn whoever_beats_one_gets_something_for_it() {
     settle_in(&mut server, &a);
     let client = server.clients[0].id;
     let species = Species::Wrecker;
-    let deed = Deed::Beaten { client, species };
+    let deed = Deed::Beaten {
+        client,
+        species,
+        variant: 0,
+        grade: 0,
+    };
     server.fauna.foes.deeds.push(deed);
     server.see_to_foes();
     let bag = &server.life(0).unwrap().bag;

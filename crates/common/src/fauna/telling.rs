@@ -20,6 +20,8 @@ pub struct Info {
     pub variant: u8,
     pub young: bool,
     pub bond: Bond,
+    /// How strong a foe it is (`GRADES`).
+    pub grade: u8,
     pub name: Option<String>,
 }
 

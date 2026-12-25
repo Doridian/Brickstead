@@ -1,8 +1,10 @@
 //! What survival adds to the screen: hearts, breath, how far a brick is
-//! mined, how much there is of what's on the hotbar, and dying.
+//! mined, how much there is of what's on the hotbar, how dangerous it is, and
+//! dying.
 
 use glam::Vec2;
 use superbrick_common::survival::health::MOST;
+use superbrick_worldgen::danger;
 
 use super::{UiRect, outline, text, text_width};
 use crate::input::touch::{GAP, MARGIN, SLOT};
@@ -17,6 +19,9 @@ const HEART: [&str; 7] = [
 ];
 const BUBBLE: [&str; 7] = [
     "..###..", ".#...#.", "#..#..#", "#.#...#", "#.....#", ".#...#.", "..###..",
+];
+const SKULL: [&str; 7] = [
+    ".#####.", "#######", "#..#..#", "#######", ".##.##.", "..###..", "..#.#..",
 ];
 /// Screen pixels to one of theirs, and from one to the next.
 const DOT: f32 = 2.0;
@@ -36,6 +41,8 @@ pub struct Shown {
     /// How many there are of each hotbar slot's piece; none for what isn't
     /// counted.
     pub counts: Vec<Option<u32>>,
+    /// How dangerous it is here (`worldgen::danger`), 0 being nothing.
+    pub danger: u8,
     /// How red the view is, from being hurt.
     pub red: f32,
     /// How they get up, dead.
@@ -136,6 +143,22 @@ pub fn draw(shown: &Shown, size: Vec2) -> Vec<UiRect> {
             dots(&mut out, &BUBBLE, at, 7, [0.7, 0.9, 1.0], 0.95);
         }
     }
+    // Skulls where the breath would be, small: who's out of air has that to
+    // think of.
+    if shown.danger > 0 && shown.breath.is_none() {
+        let hot = shown.danger as f32 / danger::MOST as f32;
+        let rgb = [0.95, 0.9 - 0.45 * hot, 0.75 - 0.5 * hot];
+        for k in 0..danger::MOST {
+            let at = Vec2::new(size.x / 2.0 + 8.0 + k as f32 * APART, row).floor();
+            let there = k < shown.danger;
+            if there {
+                let under = at + Vec2::splat(DOT / 2.0);
+                dots(&mut out, &SKULL, under, 7, [0.0; 3], 0.7);
+            }
+            let (rgb, a) = if there { (rgb, 0.95) } else { ([0.0; 3], 0.35) };
+            dots(&mut out, &SKULL, at, 7, rgb, a);
+        }
+    }
     if let Some(done) = shown.mined {
         let bar = Vec2::new(64.0, 7.0);
         let min = Vec2::new((size.x - bar.x) / 2.0, size.y / 2.0 + 26.0).floor();
@@ -188,6 +211,21 @@ mod tests {
         };
         assert_eq!(area(0), 0.0);
         assert!((1..=MOST).all(|h| area(h) > area(h - 1)));
+    }
+
+    #[test]
+    fn a_calm_place_shows_no_skulls_and_nobody_out_of_breath_does() {
+        let many = |danger, breath| {
+            let shown = Shown {
+                halves: MOST,
+                danger,
+                breath,
+                ..Default::default()
+            };
+            draw(&shown, Vec2::new(390.0, 844.0)).len()
+        };
+        assert!(many(1, None) > many(0, None));
+        assert_eq!(many(5, Some(0.5)), many(0, Some(0.5)));
     }
 
     #[test]

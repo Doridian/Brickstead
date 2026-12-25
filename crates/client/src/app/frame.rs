@@ -67,6 +67,7 @@ impl App {
         self.feel_sea();
         self.get_about(dt);
         self.survive(dt);
+        self.step_wilds(dt);
         self.times.done("move");
         if self.hear_server() {
             return true;

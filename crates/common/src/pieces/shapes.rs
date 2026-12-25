@@ -362,6 +362,21 @@ pub(super) fn coin(name: &str) -> BrickShape {
     )
 }
 
+/// A heartstone: a cut gem, broad in the middle, standing on its point's
+/// flattened end.
+pub(super) fn heartstone(name: &str) -> BrickShape {
+    let c = S / 2;
+    let cut = |r: i32| octagon(c, c, r, (r * 2 + 2) / 5);
+    let rings = vec![(0, cut(2)), (4, cut(4)), (6, cut(4)), (9, cut(2))];
+    special(
+        name,
+        vec![bx(0, 0, 0, S, 9, S)],
+        vec![bx(1, 0, 1, S - 1, 9, S - 1)],
+        loft(c, c, &rings),
+        connectors(1, 1, None, true),
+    )
+}
+
 /// A gold bar: a 1×2 plate-high block, narrower on top.
 pub(super) fn bar(name: &str) -> BrickShape {
     let (w, d) = (S, 2 * S);

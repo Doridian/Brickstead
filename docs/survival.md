@@ -17,6 +17,7 @@ Each world has its rules (`common/src/rules.rs`): saved with it, sent to players
 | `death` | `keep`, `drop` (the bag, where one died) | keep | keep | drop |
 | `fighting` (players hurt players) | `off`, `on` | off | off | on |
 | `hostiles` (there are foes, §8) | `off`, `on` | on in survival | off | on |
+| `danger` (harder further out, [progression.md](progression.md) §1) | `off`, `on` | on in survival | off | its owner's to turn on |
 | `ravages` (what foes break) | `nothing`, `builds`, `everything` | nothing | nothing | everything |
 | `spectating` (everybody may look on, not only ops) | `off`, `on` | off | on | off |
 | `cheers` (others hear of the big goals somebody reaches, [progression.md](progression.md) §3) | `off`, `on` | on | on | on |
@@ -87,16 +88,44 @@ The showroom's vehicles, dropped: all whole from 5 m, a wheel or two off from 7 
 
 ## 8. Foes
 
-Animals never mean harm; foes do, and there are some only where `hostiles` is on, in survival. (In a creative world `/animal rust hound` still calls one up, but not in hell, and it goes for nobody.) What counts is the player's own mode, if they've one (`/gamemode`): whoever is in creative in a survival world is left alone. A world that doesn't say has none. They belong to two places, and never leave them:
+Animals never mean harm; foes do, and there are some only where `hostiles` is on, in survival. (In a creative world `/animal rust hound` still calls one up, but not in hell, and it goes for nobody.) What counts is the player's own mode, if they've one (`/gamemode`): whoever is in creative in a survival world is left alone. A world that doesn't say has none. In hell and the sky there are some everywhere; on the land only with the rule `danger`, and where a place's danger isn't 0 ([progression.md](progression.md) §1). They never leave where they belong:
 
 | Foe | Where | Hearts | What it does | How one sees it coming | What it leaves |
 |---|---|---|---|---|---|
 | Rust hound | Hell, in threes and fours | 4 | Goes round its prey, and two at a time leap: 1½ hearts | Crouches and shakes for 0.6 s | Metal, copper |
 | Cinder | Hell, one to three | 3 | Throws embers from the air: 1 heart to all within 5 studs | Its shell opens for 0.8 s; the ember takes 0.6 s or more | Lamp, gold |
 | Wrecker | Hell's ruins, by itself | 18 | Brings both arms down: 3 hearts; goes through walls where it may | Arms up for 1.1 s | Much metal and copper, a gold bar |
-| Witch, wizard | Sky islands, rare, never in a heavenly city | 6 | Keeps 6 m off and throws slow stars: 1½ hearts; is elsewhere when one gets near | Wand up for 1.1 s; the star takes 0.6 s or more | Coins, gold, lamp |
+| Witch, wizard | Sky islands, rare, never in a heavenly city; magic land from danger 3 | 6 | Keeps 6 m off and throws slow stars: 1½ hearts; is elsewhere when one gets near | Wand up for 1.1 s; the star takes 0.6 s or more | Coins, gold, lamp |
+| Bramble; tumbleweed where it's dry | The land, in twos and threes | 4½ | Goes round like the bush it looks like, then rolls over where one stood: 1½ hearts | Rattles for 0.7 s; then lies there dizzy for 2 s | Bark (or sand), copper |
+| Scarecrow | Fields and meadows, one to three | 6 | Comes only while nobody looks at it, and has its rake down on one's back: 2 hearts | It's nearer every time one looks. Turning round stops it, with its rake up too | Planks, tan, a coin |
+| Snowman | Where it's cold, in twos and threes | 5 | Keeps 3 to 5 m off and throws snowballs: 1 heart | Arm back for 0.7 s; after three it needs 4 s to roll new ones | Snow, glass |
+| Colossus: mossy, of sandstone, frozen | The land from danger 4, one at a time, rare | 24 | Throws boulders from afar (2½ hearts), stamps near by (3 hearts to all within 1.9 m who are on the ground) | A hill that walks. Boulder up for 1.5 s, foot up for 1.5 s: walk away, or be in the air as it comes down | Much rock, metal and gold, 2 gold bars, coins, a heartstone |
+
+**Grades.** With `danger` on every kind comes stronger, too, the more so the more dangerous it is there:
+
+| | Hearts | Blows | Looks | Leaves |
+|---|---|---|---|---|
+| Plain | × 1 | × 1 | As it is | As above |
+| Hardened | × 1.6 | × 1¼ | Of iron, a tenth larger, a crest of iron spikes | × 1½, 2 coins, sometimes a heartstone |
+| Dread | × 2.4 | × 1¾, 5 hearts at most | Black and red, a fifth larger, a gold crown | × 2½, 4 coins, a gold bar, a heartstone in one of two |
+
+A wrecker leaves a heartstone one time in four in any case. A colossus's hide takes half of any blow, but for the 3 seconds it's stuck after a stamp, when what it lives by is laid open: a blow then counts double.
+
+**What one meets on the land:**
+
+| Danger | By day | By night | At once at most | Of ten there are | Hearts lost, by day / by night |
+|---|---|---|---|---|---|
+| 0 | none | none | 0 | | 0 / 0 |
+| 1 | none | 2.8 | 3 | 10 plain | 0 / 52 |
+| 2 | none | 3.2 | 4 | 7 plain, 3 hardened | 0 / 99 |
+| 3 | 1.7, in woods | 4.7 | 5 | 4 plain, 5 hardened, 1 dread | 103 / 279 |
+| 4 | 6 | 6 | 6 | 5 or 6 hardened, 4 or 5 dread; hardly any plain | 360 / 630 |
+| 5 | 7.8 | 8 | 8 | 3 hardened, 7 dread | 611 / 699 |
+
+That's how many come to one player in ten minutes in one place, on average of six places in a world (`whom_one_meets` in `server/src/fauna/tests/measures.rs`; it's by chance, so the last column can be half or twice as much another time). They stood still and never hit back, and got their hearts back every second: whoever moves on or hits back loses far less. In 24 such stays at 4 and 5 there were 7 colossi.
 
 - **Hitting back**: the left button, with a tool in hand or none, 1½ hearts a blow, or more with a sword ([progression.md](progression.md) §2), twice a second. It stops all but the wrecker in what they're about. Those in the air come down to get their breath after three throws, for 4 seconds: that's the time to go for them.
 - **Getting away**: a blow comes down where it was aimed, so a step aside does. What's thrown is aimed as it leaves. All are slower than somebody running. Those on the ground can't get at anyone four bricks up. Unseen for 8 seconds, or kept from their prey for 20, they give up and leave it for a while.
-- **When they come**: at least 20 m from the player they come near, 17 m from any other, only past 27 m in front of them; not in the first 40 seconds there, nor within a minute of building or mining something, nor for a while after some have come or one's been beaten. Never where anybody has built or dug within a column. In hell only out in the open, where they can get about, not in a house. At most 8 round a player and 60 in the world. In hell most are in the ruined cities, elsewhere there one place in seventeen will do. They're gone when nobody's near.
+- **On the land** most are of the night: they come once it's dark, and at dawn fall to bits, with nothing to be had for it. From danger 3 they're about in dense woods by day too, from 4 everywhere. Towns and calm places are havens: nobody's followed into one.
+- **When they come**: at least 20 m from the player they come near, 17 m from any other, only past 27 m in front of them; not in the first 40 seconds there, nor within a minute of building or mining something, nor for a while after some have come or one's been beaten. Never where anybody has built or dug within a column. In hell only out in the open, where they can get about, not in a house. At most 8 round a player (on the land 3, 4, 5, 6 and 8, by danger) and 60 in the world. In hell most are in the ruined cities, elsewhere there one place in seventeen will do. They're gone when nobody's near.
 - **What they break** (`ravages`, as `crashes`): a wrecker after somebody behind a wall smashes that, 8 seconds of mining a blow and 14 bricks at most; an ember what takes less than a second. All of them together break at most 40 bricks a second (60 at once, after a quiet while). It goes the way crashes do: what's lost its hold falls, and bedrock stays. With `builds`, as there, the land is spared but not the towns on it. Foes break things only on their way to somebody: where nobody is, nothing happens. A wall that didn't give is left alone for 12 seconds.

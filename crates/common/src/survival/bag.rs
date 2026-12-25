@@ -176,7 +176,7 @@ pub fn makes_once(name: &str) -> bool {
 
 pub fn cost(shape: &BrickShape) -> Cost {
     match shape.name.as_str() {
-        "coin" | "gold_bar" => Cost::Found,
+        "coin" | "gold_bar" | HEARTSTONE => Cost::Found,
         // ("crystal_tools" aren't a crystal to build with.)
         name if plain(name) && super::gear::of(name).is_none() => Cost::Own(bulk(shape)),
         name => Cost::Recipe(recipe(name)),

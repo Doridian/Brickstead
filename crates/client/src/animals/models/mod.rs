@@ -6,7 +6,7 @@
 
 use glam::{DVec3, Vec3};
 use superbrick_common::colour as c;
-use superbrick_common::fauna::Species;
+use superbrick_common::fauna::{GRADES, Species};
 use superbrick_common::shape::Colour;
 
 use crate::avatar::Model;
@@ -15,11 +15,11 @@ mod beasts;
 mod birds;
 mod cats;
 mod foes;
+mod grades;
 mod others;
+mod roamers;
 mod skyborn;
 mod small;
-
-pub use foes::bolts;
 
 /// Which part it is, for how it moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +46,8 @@ pub enum Gait {
     Hover,
     /// Upright in the air, on wings: a fairy.
     Sprite,
+    /// It rolls, when it's in a hurry: about its middle, `leg` up.
+    Ball,
     /// Not at all.
     Still,
 }
@@ -286,6 +288,21 @@ fn own_young(species: Species) -> bool {
     matches!(species, Species::Duck | Species::Gull)
 }
 
+/// What foes throw, as many as there are of `BoltKind`.
+pub fn bolts() -> Vec<Model> {
+    foes::bolts().into_iter().chain(roamers::bolts()).collect()
+}
+
+/// How many grades of each look there are.
+pub fn grades(species: Species) -> u8 {
+    if species.hostile() { GRADES } else { 1 }
+}
+
+/// One of grade `grade`.
+pub fn graded(species: Species, look: u8, grade: u8) -> Shape {
+    grades::graded(species, shape(species, look, false), grade)
+}
+
 /// How many looks `species` has.
 pub fn looks(species: Species) -> usize {
     species.variants().len() + own_young(species) as usize
@@ -354,6 +371,10 @@ pub fn shape(species: Species, look: u8, lit: bool) -> Shape {
         Species::Cinder => foes::cinder(),
         Species::Wrecker => foes::wrecker(),
         Species::Witch => foes::witch(look),
+        Species::Bramble => roamers::bramble(look),
+        Species::Scarecrow => roamers::scarecrow(),
+        Species::Snowman => roamers::snowman(),
+        Species::Colossus => roamers::colossus(look),
         Species::Unicorn => skyborn::unicorn(look, lit),
         Species::Fairy => skyborn::fairy(look, lit),
         Species::Moth => skyborn::moth(look, lit),

@@ -3,6 +3,7 @@ open a URL, print its console (workers' too) for SECONDS, then save a screenshot
 web/serve.py first. Reusing PROFILE keeps the
 browser's storage (saves, player id) between runs, for the same origin
 (host and port).
+SIZE=W,H is how big the window is.
 Usage: web/shot.py URL PROFILE SECONDS OUT.png [JS-to-eval-at-end]"""
 import base64, json, os, subprocess, sys, time, select
 
@@ -15,7 +16,7 @@ def fds():
 flags = ["--headless=new", "--no-sandbox", "--enable-unsafe-webgpu", "--enable-unsafe-swiftshader",
          "--use-angle=swiftshader", "--use-gl=angle", "--enable-features=Vulkan",
          "--use-webgpu-adapter=swiftshader", "--remote-debugging-pipe", "--mute-audio",
-         "--autoplay-policy=no-user-gesture-required", "--window-size=800,600",
+         "--autoplay-policy=no-user-gesture-required", f"--window-size={os.environ.get('SIZE', '800,600')}",
          f"--user-data-dir={profile}", "about:blank"]
 p = subprocess.Popen(["chromium", *flags], preexec_fn=fds, pass_fds=(3, 4),
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

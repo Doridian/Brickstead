@@ -82,6 +82,7 @@ mod upkeep;
 mod upright;
 mod waiting;
 mod wildlife;
+mod wilds;
 mod wings;
 mod works;
 

@@ -298,6 +298,10 @@ impl App {
         let heading = ["north", "west", "south", "east"][(turns * 4.0).round() as usize % 4];
         let minutes = (self.day().rem_euclid(1.0) * 24.0 * 60.0) as u32;
         let (sections, quads, studs) = self.renderer.as_ref().map_or((0, 0, 0), |r| r.stats());
+        // (As many lines as the overlay's shader has room for.)
+        let danger = self.wilds.here.map_or_else(String::new, |d| {
+            format!(", danger {d} of {}", superbrick_worldgen::danger::MOST)
+        });
         vec![
             format!(
                 "{} - {:.0} fps",
@@ -321,7 +325,7 @@ impl App {
                 quads as f64 / 1e6,
                 studs as f64 / 1e6
             ),
-            format!("seed {}", self.session.seed().unwrap_or_default()),
+            format!("seed {}{danger}", self.session.seed().unwrap_or_default()),
         ]
     }
 }

@@ -117,6 +117,7 @@ impl App {
             clipboard: Default::default(),
             mods: Default::default(),
             survive: Default::default(),
+            wilds: Default::default(),
             particles: Default::default(),
             held: None,
             touch: crate::input::touch::Touch::new(),

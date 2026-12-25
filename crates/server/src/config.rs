@@ -89,6 +89,8 @@ public = false
 # fighting = false        # whether players can hurt each other
 # hostiles = false        # whether there are foes, in survival
 # ravages = "nothing"     # what those break: or "builds", "everything"
+# danger = false          # whether foes are on the land too, more and stronger
+#                         # ones the further out one goes, and finds better
 # spectating = false      # whether everybody may fly about unseen and look
 #                         # (/gamemode spectator), or only ops
 # cheers = true           # whether everybody's told of the big goals others reach

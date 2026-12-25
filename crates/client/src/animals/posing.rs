@@ -86,6 +86,12 @@ impl Animal {
                 lift += self.stride * rig.leg * (0.03 * step(0.0).abs() + 0.16 * g * step(0.1));
                 pitch += 0.16 * g * step(0.35);
                 roll += 0.025 * self.stride * (1.0 - g) * step(0.0);
+                if matches!(self.info.species, Species::Scarecrow | Species::Snowman) {
+                    // On one leg, or none.
+                    let hop = if self.act == Act::Crumble { 0.0 } else { 5.0 };
+                    lift += hop * self.stride * step(0.0).abs();
+                    roll += 0.09 * self.stride * step(0.0);
+                }
                 if self.info.species == Species::Rabbit {
                     lift += 0.9 * rig.leg * self.stride * step(0.0).abs();
                     if self.act == Act::Hide {
@@ -152,6 +158,12 @@ impl Animal {
                 let up;
                 (up, pitch, roll) = self.hangs(rig.gait, pitch);
                 lift += up;
+            }
+            Gait::Ball => {
+                (pitch, roll) = self.rolls();
+                if self.act == Act::Warn {
+                    lift += 2.0 * (t * 21.0).sin().abs();
+                }
             }
             Gait::Still => {}
         }
@@ -221,33 +233,8 @@ impl Animal {
                         body * y(wag) * x(-h.tail - level)
                     }
                 },
-                Role::Wing(right) => {
-                    let side = if right { 1.0 } else { -1.0 };
-                    let beat = self.beat();
-                    if rig.gait == Gait::Sprite {
-                        // Together behind its back, and out.
-                        body * y(-side * beat)
-                    } else if rig.gait == Gait::Bug {
-                        body * z(side * beat)
-                    } else {
-                        // Folded, it lies back along its side.
-                        let spread = z(side * beat * h.open);
-                        let folded = folded(side);
-                        body * folded.slerp(spread, h.open.clamp(0.0, 1.0))
-                    }
-                }
-                Role::Claw(_) if rig.gait == Gait::Hover => body * self.wand(),
-                Role::Claw(right) => {
-                    let side = if right { 1.0 } else { -1.0 };
-                    if rig.gait == Gait::Sprite {
-                        // Its arms, out to the sides.
-                        let wave = 0.12 * (t * 3.1 + side).sin() * h.front.min(1.0);
-                        body * z(side * (h.front + wave))
-                    } else {
-                        let snap = 0.12 * h.open * (t * 7.0 + side).sin();
-                        body * x(0.95 * h.open + snap) * y(side * 0.35 * h.open)
-                    }
-                }
+                Role::Wing(right) => body * self.wing(rig, right),
+                Role::Claw(right) => body * self.claw(rig, right),
             };
             let mut turn = turn;
             if self.act == Act::Crumble {
@@ -257,6 +244,66 @@ impl Animal {
             at -= turn * DVec3::splat(crate::avatar::MIDDLE_AT) * scale;
             (rig.first + i, at, scale as f32, turn)
         }));
+    }
+
+    /// How a wing's turned from its body.
+    fn wing(&self, rig: &Rig, right: bool) -> DQuat {
+        let side = if right { 1.0 } else { -1.0 };
+        let (beat, open) = (self.beat(), self.held.open);
+        match rig.gait {
+            // Together behind its back, and out.
+            Gait::Sprite => DQuat::from_rotation_y(-side * beat),
+            Gait::Bug => DQuat::from_rotation_z(side * beat),
+            // Folded, it lies back along its side.
+            _ => {
+                let spread = DQuat::from_rotation_z(side * beat * open);
+                folded(side).slerp(spread, open.clamp(0.0, 1.0))
+            }
+        }
+    }
+
+    /// How a claw is, or an arm.
+    fn claw(&self, rig: &Rig, right: bool) -> DQuat {
+        let x = DQuat::from_rotation_x;
+        let y = DQuat::from_rotation_y;
+        let z = DQuat::from_rotation_z;
+        let (h, t) = (&self.held, self.time);
+        let side = if right { 1.0 } else { -1.0 };
+        match rig.gait {
+            Gait::Hover => self.wand(),
+            // The slabs over its heart.
+            _ if self.info.species == Species::Colossus => y(-1.9 * side * h.open.clamp(0.0, 1.0)),
+            // Its arms are out for good: its rake goes back, and down.
+            Gait::Beast => {
+                let sway = 0.05 * (t * 1.3 + side).sin();
+                z(sway) * y(side * -0.5 * h.open.min(0.0)) * x(h.open)
+            }
+            // Its arms, out to the sides.
+            Gait::Sprite => {
+                let wave = 0.12 * (t * 3.1 + side).sin() * h.front.min(1.0);
+                z(side * (h.front + wave))
+            }
+            _ => {
+                let snap = 0.12 * h.open * (t * 7.0 + side).sin();
+                x(0.95 * h.open + snap) * y(side * 0.35 * h.open)
+            }
+        }
+    }
+
+    /// How a ball's turned, nose down and to the side: over and over as it
+    /// goes for somebody, and swaying, dizzy, after it.
+    fn rolls(&self) -> (f64, f64) {
+        let t = self.time;
+        match self.act {
+            Act::Charge => (-self.phase * TAU, 0.0),
+            Act::Warn => (0.12 * (t * 37.0).sin(), 0.2 * (t * 31.0).sin()),
+            Act::Huddle => (0.25 * (t * 4.0).sin(), 0.35 * (t * 5.3).sin()),
+            Act::Flinch => (0.5, 0.4 * (t * 30.0).sin()),
+            _ => (
+                0.25 * self.stride * self.stepped(0.0),
+                0.03 * (t * 1.1).sin(),
+            ),
+        }
     }
 
     /// A part of one that's beaten, on its way off and down.
@@ -436,6 +483,10 @@ pub(super) fn in_one_piece(
     rig: &Rig,
     parts: &[SectionMesh],
 ) -> Option<[SectionMesh; 2]> {
+    // (Nor of one that wouldn't fit even so: there's never more than one.)
+    if rig.top > 100.0 {
+        return None;
+    }
     let lies = match rig.gait {
         Gait::Beast => Act::Sleep,
         Gait::Bird => Act::Sit,
@@ -448,6 +499,7 @@ pub(super) fn in_one_piece(
             variant: 0,
             young: false,
             bond: Bond::Wild,
+            grade: 0,
             name: None,
         };
         let mut a = Animal::new(info, 0, &Place::new(DVec3::ZERO, 0.0, 0.0, act, false));
@@ -481,6 +533,7 @@ fn turns_about(rig: &Rig) -> DVec3 {
     match rig.gait {
         Gait::Beast => DVec3::new(0.0, rig.leg, rig.hips.1),
         Gait::Bird => DVec3::new(0.0, rig.leg + 3.0, 0.0),
+        Gait::Ball => DVec3::new(0.0, rig.leg, 0.0),
         Gait::Sprite => DVec3::new(0.0, rig.leg, 0.0),
         _ => DVec3::ZERO,
     }

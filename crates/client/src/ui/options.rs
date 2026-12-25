@@ -169,7 +169,7 @@ impl Options {
             // (Phones and tablets start out light.)
             .unwrap_or_else(|| Self {
                 light: crate::input::touch::first()
-                    || std::env::var_os("SUPERBRICK_LIGHT").is_some(),
+                    || crate::app::dev::asked_at_home("light").is_some(),
                 ..Self::default()
             })
             .sane();

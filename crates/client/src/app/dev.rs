@@ -48,7 +48,7 @@ pub(super) fn asked(name: &str) -> Option<String> {
 
 /// The same, but in a browser only for a page this computer serves: links to
 /// the real game mustn't play it for whoever follows them.
-pub(super) fn asked_at_home(name: &str) -> Option<String> {
+pub(crate) fn asked_at_home(name: &str) -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     {
         let host = web_sys::window()?.location().hostname().ok()?;
@@ -72,6 +72,8 @@ pub(super) struct Dev {
     /// (`SUPERBRICK_SCREENSHOT`), or so many seconds in, loaded or not
     /// (`SUPERBRICK_SCREENSHOT_AFTER`).
     pub picture: Option<PathBuf>,
+    /// Whether any of the actions given has been done.
+    acted: bool,
     picture_after: Option<f64>,
     /// Pictures of just the world.
     pub no_ghost: bool,
@@ -262,6 +264,7 @@ impl App {
         if self.plans.is_busy() || self.shaping.is_busy() {
             return;
         }
+        self.dev.acted |= !self.dev.actions.is_empty();
         let Some(action) = self.dev.actions.pop_front() else {
             return;
         };
@@ -497,6 +500,11 @@ impl App {
         let lean = next();
         self.animals
             .zoo(DVec3::new(x, y, z), act as u8, kinds, lean);
+    }
+
+    /// Whether it's played with nobody at the mouse, for pictures and checks.
+    pub(super) fn plays_itself(&self) -> bool {
+        self.dev.picture.is_some() || self.dev.acted
     }
 
     /// Where to save the next frame as the picture asked for, once it's

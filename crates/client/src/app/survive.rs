@@ -640,6 +640,7 @@ impl App {
             breath: (s.breath < health::BREATH).then_some(s.breath / health::BREATH),
             mined: (s.mining.as_ref()).and_then(|m| Some(m.spent / m.takes?)),
             counts,
+            danger: self.wilds.here.unwrap_or(0),
             red: s.red,
             up: match self.touch.on {
                 true => "Tap to get up".into(),
@@ -708,6 +709,10 @@ fn how(harm: Harm) -> &'static str {
         Harm::Foe(Species::Cinder) => "You were burnt to a cinder",
         Harm::Foe(Species::Wrecker) => "The wrecker flattened you",
         Harm::Foe(Species::Witch) => "You were spirited away",
+        Harm::Foe(Species::Bramble) => "You were rolled over by a bush",
+        Harm::Foe(Species::Scarecrow) => "You looked away",
+        Harm::Foe(Species::Snowman) => "You lost a snowball fight",
+        Harm::Foe(Species::Colossus) => "A hill got up and stepped on you",
         Harm::Foe(_) => "Something got you",
     }
 }

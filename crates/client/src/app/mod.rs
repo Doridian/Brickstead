@@ -20,7 +20,7 @@ mod book;
 mod cabling;
 mod copy;
 mod dark;
-mod dev;
+pub(crate) mod dev;
 mod fingers;
 mod frame;
 mod goals;
@@ -38,6 +38,7 @@ mod start;
 mod survive;
 #[cfg(test)]
 mod tests;
+mod wilds;
 mod window;
 mod works;
 
@@ -97,6 +98,7 @@ struct App {
     clipboard: crate::ui::clipboard::Clipboard,
     mods: crate::ui::chat::Mods,
     survive: survive::Survive,
+    wilds: wilds::Wilds,
     particles: crate::particles::Particles,
     audio: crate::sound::Audio,
     /// Rings on the water, where wading started its last one, and where

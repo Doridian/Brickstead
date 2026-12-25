@@ -3,7 +3,6 @@
 use std::f64::consts::{PI, TAU};
 
 use super::kinds::Ways;
-use superbrick_common::fauna::SMASH;
 
 use super::*;
 use crate::sound::BARK_EVERY;
@@ -354,8 +353,63 @@ impl Beast<'_> {
     fn fighting(&self) -> Option<Held> {
         let Self { stand, .. } = *self;
         let a = self.a;
-        let hulk = a.info.species == Species::Wrecker;
+        let species = a.info.species;
+        let hulk = matches!(species, Species::Wrecker | Species::Colossus);
         Some(match a.act {
+            // Up on its toes, its rake behind it; and down with it.
+            Act::Warn if species == Species::Scarecrow => Held {
+                pitch: 0.16,
+                head: 0.1 + 0.05 * a.slow(0.13),
+                turn: 0.0,
+                open: 1.25,
+                ..stand
+            },
+            Act::Strike if species == Species::Scarecrow => Held {
+                pitch: -0.4,
+                head: 0.2,
+                turn: 0.0,
+                open: -1.5,
+                ..stand
+            },
+            Act::Stalk if species == Species::Scarecrow => Held {
+                pitch: -0.12,
+                turn: 0.0,
+                open: 0.35,
+                ..stand
+            },
+            // What it throws, up over its head; and off with it.
+            Act::Cast => Held {
+                pitch: 0.18,
+                front: 2.6,
+                head: 0.1,
+                turn: 0.0,
+                ..stand
+            },
+            Act::Strike if matches!(species, Species::Snowman | Species::Colossus) => Held {
+                pitch: -0.28,
+                front: 1.1,
+                turn: 0.0,
+                ..stand
+            },
+            Act::Huddle if species == Species::Colossus => Held {
+                hips: 0.86,
+                pitch: 0.12,
+                front: -0.35,
+                back: 0.25,
+                head: -0.45 + 0.05 * a.slow(1.4),
+                turn: 0.0,
+                open: 1.0,
+                ..stand
+            },
+            // Bent down for more snow.
+            Act::Huddle if species == Species::Snowman => Held {
+                pitch: -0.42 + 0.06 * a.slow(0.8),
+                front: 0.9 + 0.3 * a.slow(0.8),
+                head: -0.3,
+                turn: 0.0,
+                sink: 1.0,
+                ..stand
+            },
             // Down on its forelegs, shaking, before it leaps.
             Act::Warn if !hulk => Held {
                 hips: 0.8,
@@ -369,8 +423,9 @@ impl Beast<'_> {
             },
             Act::Smash => {
                 // Both arms up over its head; and down.
-                let up = (a.acting / (0.75 * SMASH)).min(1.0);
-                if a.acting < SMASH {
+                let down = a.arms_up();
+                let up = (a.acting / (0.75 * down)).min(1.0);
+                if a.acting < down {
                     Held {
                         pitch: 0.55 * up,
                         front: 2.7 * up,

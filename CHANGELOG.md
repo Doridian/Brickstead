@@ -22,6 +22,10 @@ What's new for those who play, or run a server. Versions with only small fixes a
 - **Brushes**: paint what you go over, or swap it for the piece in your hand; or do it with all that's joined and alike.
 - **A mirror** for building: press I where it's to stand, and what you build on one side is built on the other, too.
 - **Trowels** for survival: with one in your bag you build further off, faster, and far more at once. There are three, under Tools in the inventory. Bare hands do rows of 16.
+- **Harder further out**: in survival, the further you go from the middle of the world, the more dangerous it gets, from 0 to 5. Skulls over the hotbar show how much, and you're told when it changes. The rule `danger` turns it on or off: new survival worlds have it on, those you have don't until you turn it on (it needs `hostiles`).
+- **Foes on the land**, where it's dangerous, mostly at night: brambles that roll at you, scarecrows that only move while you're not looking, snowmen with snowballs, and far out, if you're unlucky, a hill that gets up. Towns are safe, and so is what you've built.
+- **Hardened and dread foes** of every kind: tougher, and worth more. You'll know them by their iron spikes and gold crowns.
+- **Heartstones**, for the best of gear: they can't be made. The strongest foes leave them, and there are some with treasure far out. There's more to coins and gold bars there, too.
 
 ## 0.2.8 (2026-12-24)
 

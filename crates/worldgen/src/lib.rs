@@ -22,6 +22,7 @@ mod cells;
 pub mod city;
 mod columns;
 mod cover;
+pub mod danger;
 mod features;
 mod footing;
 mod ground;
