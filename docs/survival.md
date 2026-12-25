@@ -88,7 +88,7 @@ The showroom's vehicles, dropped: all whole from 5 m, a wheel or two off from 7 
 
 ## 8. Foes
 
-Animals never mean harm; foes do, and there are some only where `hostiles` is on, in survival. (In a creative world `/animal rust hound` still calls one up, but not in hell, and it goes for nobody.) What counts is the player's own mode, if they've one (`/gamemode`): whoever is in creative in a survival world is left alone. A world that doesn't say has none. In hell and the sky there are some everywhere; on the land only with the rule `danger`, and where a place's danger isn't 0 ([progression.md](progression.md) §1). They never leave where they belong:
+Animals never mean harm; foes do, and there are some only where `hostiles` is on, in survival. (In a creative world `/animal rust hound` still calls one up, in hell and on the sky islands too, and it goes for nobody.) What counts is the player's own mode, if they've one (`/gamemode`): whoever is in creative in a survival world is left alone. A world that doesn't say has none. In hell and the sky there are some everywhere; on the land only with the rule `danger`, and where a place's danger isn't 0 ([progression.md](progression.md) §1). They never leave where they belong:
 
 | Foe | Where | Hearts | What it does | How one sees it coming | What it leaves |
 |---|---|---|---|---|---|

@@ -182,6 +182,12 @@ fn over(near: Laid, far: Laid) -> Laid {
     return Laid(near.col + near.trans * far.col, near.trans * far.trans);
 }
 
+// What blowing snow leaves to be seen of `cloud`, `t` away.
+fn snowed(cloud: Laid, t: f32) -> Laid {
+    let clear = exp(-snowed_under(t));
+    return Laid(cloud.col * clear, 1.0 - (1.0 - cloud.trans) * clear);
+}
+
 // How much of a cloud `t` away is lost in the haze.
 fn lost(t: f32) -> f32 {
     // (Rain thickens it, but it's under the clouds.)
@@ -520,6 +526,7 @@ fn plumes(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
         let seen = 1.0 - laid.trans;
         if seen > 0.0 {
             laid.col = mix(laid.col, light.haze * seen, lost(gone / seen));
+            laid = snowed(laid, gone / seen);
         }
         // Nearest first.
         out = over(out, laid);
@@ -589,14 +596,19 @@ fn funnels(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             let s = sin(swirl);
             let turn = vec2(c * off.x + s * off.y, c * off.y - s * off.x);
             let n = puff_at(vec3(turn.x / 2100.0, q.y / 3600.0 - layers.sun_at.w * 2.0, turn.y / 2100.0)).r - 0.5;
-            let core = smoothstep(1.12, 0.62, r / max(funnel, 1.0) + 0.75 * n) * smoothstep(0.0, 0.1, ends);
+            // It thins out up in the cloud, or it'd end in a lid where snow or
+            // a gap has none to be seen there. (It's so thick that it takes
+            // a hundredth of that to see through it.)
+            let melt = clamp((u - 0.62 + 0.3 * n) / 0.36, 0.0, 1.0);
+            let core = smoothstep(1.12, 0.62, r / max(funnel, 1.0) + 0.75 * n) * smoothstep(0.0, 0.1, ends)
+                * exp(-6.0 * melt) * (1.0 - melt);
             // The dust stands in a skirt round its foot, lower further out.
             let skirt = 3.6 * wide + 350.0;
             let high = (260.0 + 750.0 * (1.0 - smoothstep(0.0, skirt, r))) * (0.7 + 1.5 * n);
             let dust = smoothstep(high, 0.35 * high, q.y) * smoothstep(skirt, 0.45 * skirt, r * (1.0 + 0.7 * n))
                 * smoothstep(0.55, 1.0, down) * 0.8;
             let d = max(core, dust);
-            if d <= 0.004 {
+            if d <= 0.0005 {
                 continue;
             }
             let cut = 1.0 - exp(-d * step * mix(0.013, 0.0065, dust / d));
@@ -613,6 +625,7 @@ fn funnels(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
         let seen = 1.0 - laid.trans;
         if seen > 0.0 {
             laid.col = mix(laid.col, light.haze * seen, lost(gone / seen));
+            laid = snowed(laid, gone / seen);
         }
         out = over(out, laid);
     }
@@ -1012,6 +1025,9 @@ fn fs_main(in: CloudOut) -> Found {
     // one has to see coming.
     let cloudy = layers.map.w < 0.5;
     // Nearest first: the caps are under the heaps, the sheets over them.
+    // (Snow hides these as it does what's behind them. Funnels and smoke are
+    // near enough to go by where they are themselves: before the sky they'd
+    // be cut off along the skyline.)
     var out = curtains(dir, scene, jitter, light);
     if cloudy && layers.glide.w > 0.0 {
         let low = rags(dir, scene, jitter, light);
@@ -1022,9 +1038,10 @@ fn fs_main(in: CloudOut) -> Found {
     if cloudy && g.realm.x > 0.0 {
         out = over(out, drifts(dir, scene, jitter, light));
     }
+    out = snowed(out, scene);
     var low = plumes(dir, scene, jitter, light);
     if cloudy {
-        low = over(low, caps(dir, scene, jitter, light));
+        low = over(low, snowed(caps(dir, scene, jitter, light), scene));
     }
     if layers.air.w > 0.0 {
         low = over(funnels(dir, scene, jitter, light), low);
@@ -1033,13 +1050,15 @@ fn fs_main(in: CloudOut) -> Found {
         out = over(out, low);
     }
     if cloudy && !up {
-        out = over(out, over(cirrus(dir, scene, light), over(puffs(dir, scene, light), veil(dir, scene, light))));
+        let sheets = over(cirrus(dir, scene, light), over(puffs(dir, scene, light), veil(dir, scene, light)));
+        out = over(out, snowed(sheets, scene));
     }
     if cloudy && out.trans > 0.01 {
-        out = over(out, heaps(dir, scene, jitter, light));
+        out = over(out, snowed(heaps(dir, scene, jitter, light), scene));
     }
     if cloudy && up && out.trans > 0.01 {
-        out = over(out, over(veil(dir, scene, light), over(puffs(dir, scene, light), cirrus(dir, scene, light))));
+        let sheets = over(veil(dir, scene, light), over(puffs(dir, scene, light), cirrus(dir, scene, light)));
+        out = over(out, snowed(sheets, scene));
     }
     if g.cloud_cam.y >= CLOUD_BASE {
         out = over(out, low);

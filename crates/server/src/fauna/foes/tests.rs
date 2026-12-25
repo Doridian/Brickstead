@@ -4,6 +4,7 @@ use super::super::tests::{ME, NOON};
 use super::super::way::Map;
 use super::super::way::tests::land;
 use super::*;
+use superbrick_common::lattice::SECTION_SIZE;
 use superbrick_common::layer::Layer;
 
 mod land;
@@ -315,11 +316,19 @@ fn a_wrecker_goes_for_the_wall_only_where_it_may() {
 
 /// The plain, put down in hell, with somebody standing in it.
 fn in_hell() -> (Map, DVec3) {
-    let base = superbrick_worldgen::realms::LAVA_LEVEL + 100;
+    in_layer(Layer::Hell)
+}
+
+/// The same in hell or the sky.
+fn in_layer(layer: Layer) -> (Map, DVec3) {
+    let base = match layer {
+        Layer::Sky => Layer::Sky.span().0 as i64 * SECTION_SIZE as i64 + 1000,
+        _ => superbrick_worldgen::realms::LAVA_LEVEL + 100,
+    };
     let mut map = Map::default();
     for ((_, at), mut tile) in plain().tiles {
         tile.base = base;
-        map.tiles.insert((Layer::Hell, at), tile);
+        map.tiles.insert((layer, at), tile);
     }
     (map, DVec3::Y * base as f64)
 }
@@ -366,6 +375,26 @@ fn none_come_where_people_live_or_nobody_wants_them() {
     let mut s = Fighting::new(map, feet);
     s.f.have_foes(false, false);
     assert_eq!(come(&mut s, 300).0, 0);
+}
+
+/// The land is looked over in hell and on the sky islands though no foes
+/// come, so `/animal` finds somewhere to put one; it goes for nobody.
+#[test]
+fn they_can_be_called_up_in_hell_and_the_sky_where_none_come() {
+    for layer in [Layer::Hell, Layer::Sky] {
+        let (map, feet) = in_layer(layer);
+        let mut s = Fighting::new(Map::default(), feet);
+        s.f.have_foes(false, false);
+        s.prey = false;
+        let wanted = s.f.wants(s.now.tick);
+        assert!(!wanted.is_empty(), "{layer:?}");
+        assert!(wanted.iter().all(|w| w.0 == layer), "{wanted:?}");
+        s.f.map = map;
+        let said = s.f.summon(1, "cinder", s.now);
+        assert!(said.ends_with(": cinder"), "{layer:?}: {said}");
+        s.run(20);
+        assert!(s.f.foes_about() > 0 && s.hurt().is_empty());
+    }
 }
 
 /// None come to be in hollows they'd be shut up in, however many there are.

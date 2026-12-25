@@ -554,12 +554,8 @@ impl Fauna {
         let centres: Vec<Slab> = (self.watchers.iter())
             .filter(|w| w.speed < PASSING)
             .map(|w| tile_of(w.feet))
-            // (Nothing lives in hell but foes.)
-            .filter(|s| match s.0 {
-                Layer::Ground | Layer::Sky => true,
-                Layer::Hell => self.foes.on,
-                _ => false,
-            })
+            // (Hell too when no foes come: `/animal` calls some up there.)
+            .filter(|s| matches!(s.0, Layer::Ground | Layer::Sky | Layer::Hell))
             .collect();
         let far = |s: &Slab| {
             let away = |c: &Slab| {

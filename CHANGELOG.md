@@ -2,6 +2,11 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
+## 0.3.1 (2026-12-24)
+
+- **Tornadoes and volcanoes' smoke are whole in snow**: they were cut off where the sky began.
+- For ops: `/animal` calls up foes in hell in creative, too.
+
 ## 0.3.0 (2026-12-24)
 
 Players and servers have to update together: this version and older ones can't play with each other. Worlds load as they are.

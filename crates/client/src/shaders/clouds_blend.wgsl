@@ -53,7 +53,9 @@ fn gap(uv: vec2<f32>) -> f32 {
     if any(uv < vec2(0.0)) || any(uv > vec2(1.0)) {
         return 0.0;
     }
-    let sky = step(0.9 * SKY_FAR / FAR_UNIT, textureSampleLevel(far_tex, smooth_sampler, uv, 0.0).r);
+    let far = textureSampleLevel(far_tex, smooth_sampler, uv, 0.0).r;
+    // (Snow hides the sky's clouds, but lets no more sun through for it.)
+    let sky = step(0.9 * SKY_FAR / FAR_UNIT, far) * exp(-snowed_under(far * FAR_UNIT));
     let wide = vec2(g.screen.x / g.screen.y, 1.0);
     let off = length((uv - layers.sun_at.xy) * wide);
     let t = textureSampleLevel(cloud_tex, smooth_sampler, uv, 0.0).a;
@@ -153,11 +155,8 @@ fn laid_over(in: Screen) -> vec4<f32> {
         // There's more lit air before what's further.
         let air = 1.0 - exp(-scene / 14000.0);
         let rays = textureSampleLevel(rays_tex, smooth_sampler, in.uv, 0.0).r;
-        col += sun_colour() * rays * layers.sun_at.z * air;
+        // (Snow hides these too; the clouds have it in them already.)
+        col += sun_colour() * rays * layers.sun_at.z * air * exp(-snowed_under(scene));
     }
-    // A snowstorm hides them.
-    let clear = exp(-snowed_under(scene));
-    col *= clear;
-    trans = 1.0 - (1.0 - trans) * clear;
     return vec4(col, 1.0 - trans);
 }
