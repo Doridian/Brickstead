@@ -45,11 +45,26 @@ pub fn run() -> anyhow::Result<()> {
     );
     let mut dev = Dev::read();
     let camera = start_camera(spawn, &mut dev)?;
+    // Loaded again for a new version, it goes on where it was.
+    #[cfg(target_arch = "wasm32")]
+    let back = super::updating::Way::take();
+    #[cfg(target_arch = "wasm32")]
+    let session = match back {
+        Some(_) => Session::idle(),
+        None => start_session(world.as_ref())?,
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let session = start_session(world.as_ref())?;
     let mut app = App::new(dev, session, (spawn, camera), seed);
     app.touch.on = app.dev.touch;
     #[cfg(target_arch = "wasm32")]
-    app.plans.files.hear_drops();
+    {
+        app.plans.files.hear_drops();
+        crate::web::newer::watch();
+        if let Some(way) = back {
+            app.go_back(way);
+        }
+    }
     app.proxy = Some(event_loop.create_proxy());
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -88,6 +103,10 @@ impl App {
             lost: false,
             joined: None,
             rejoin: None,
+            #[cfg(any(target_arch = "wasm32", test))]
+            own: None,
+            #[cfg(target_arch = "wasm32")]
+            updating: Default::default(),
             ripples: Default::default(),
             wakes: Default::default(),
             currents: Default::default(),

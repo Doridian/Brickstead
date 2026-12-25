@@ -29,6 +29,15 @@
     #bricks i:nth-child(2) { background: #f5cd2f; animation-delay: .15s; }
     #bricks i:nth-child(3) { background: #287f46; animation-delay: .3s; }
     #bricks i:nth-child(4) { background: #0d69ab; animation-delay: .45s; }
+    #update { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 2;
+      display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 14px; border-radius: 4px;
+      background: #16202ce0; color: #dfe7ee; font: 15px/1.3 system-ui, sans-serif; }
+    #update[hidden] { display: none; }
+    #update button { border: 0; border-radius: 3px; padding: 6px 12px; font: inherit; color: #fff;
+      background: #287f46; cursor: pointer; }
+    #update:not(.caught) i, #update.caught button { display: none; }
+    #update i { font-style: normal; opacity: .75; padding-right: 6px; }
+    #update #update-later { background: #3a4756; }
     #loading.failed #bricks { display: none; }
     @keyframes hop { 0%, 50%, 100% { transform: none; } 25% { transform: translateY(-16px); } }
     @media (prefers-reduced-motion: reduce) { #bricks i { animation: none; } }
@@ -38,6 +47,13 @@
   <div id="loading">
     <div id="bricks" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     <p id="doing" role="status">Getting the game…</p>
+  </div>
+  <!-- Shown by crates/client/src/web/newer.rs. -->
+  <div id="update" role="status" hidden>
+    <span>There's an update</span>
+    <i>Escape to load it</i>
+    <button id="update-now">Reload</button>
+    <button id="update-later">Later</button>
   </div>
   <noscript>SuperBrick needs JavaScript.</noscript>
 </body>

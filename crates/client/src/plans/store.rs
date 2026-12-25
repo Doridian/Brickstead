@@ -242,6 +242,7 @@ export async function plans_delete(name, file) {
     ) -> Later<Result<String, String>> {
         let (later, give) = Later::new();
         spawn_local(async move {
+            let _unsaved = crate::web::save::Unsaved::new();
             let files = names(&slug).map(|n| JsValue::from(&n)).collect();
             let kept = plans_write(DIR, files, Uint8Array::from(&bytes[..]), before).await;
             give.give(kept.map(|n| n.as_string().unwrap_or_default()).map_err(why));
@@ -253,6 +254,7 @@ export async function plans_delete(name, file) {
         let (later, give) = Later::new();
         let name = name.to_string();
         spawn_local(async move {
+            let _unsaved = crate::web::save::Unsaved::new();
             let done = plans_delete(DIR, &name).await;
             give.give(done.map(drop).map_err(why));
         });

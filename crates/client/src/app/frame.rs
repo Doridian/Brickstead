@@ -55,6 +55,10 @@ impl App {
         if std::mem::take(&mut self.lost) {
             self.lost_world();
         }
+        #[cfg(target_arch = "wasm32")]
+        if self.see_to_update(now) {
+            return false;
+        }
         self.go_on_rejoining(now);
         self.show_backdrop();
         self.take_spawn(now);

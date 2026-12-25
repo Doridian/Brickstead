@@ -16,6 +16,7 @@ use crate::camera::Camera;
 use crate::session::Session;
 use crate::ui::menu::{Action, Screen};
 use crate::weather::WeatherState;
+use crate::worlds::WorldInfo;
 
 /// The world behind the menus: which, from how high over its spawn point
 /// (units), and how fast the view turns (radians a second).
@@ -33,8 +34,7 @@ impl App {
         self.stop_rejoining(&action);
         match action {
             Action::Play(world) => {
-                log::info!("playing {} ({})", world.name, world.id);
-                self.start(Session::singleplayer(&world), Some(world.seed));
+                self.play_own(world);
             }
             Action::Join { address, key, cert } => {
                 self.join_picked(&Joined { address, key, cert });
@@ -87,6 +87,16 @@ impl App {
             }
         }
         false
+    }
+
+    /// Play `world`, one of the player's own.
+    pub(super) fn play_own(&mut self, world: WorldInfo) {
+        log::info!("playing {} ({})", world.name, world.id);
+        self.start(Session::singleplayer(&world), Some(world.seed));
+        #[cfg(any(target_arch = "wasm32", test))]
+        {
+            self.own = Some(world);
+        }
     }
 
     /// Play `session` (a world with `seed`, if known), leaving any other.

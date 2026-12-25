@@ -16,6 +16,7 @@ use wasm_bindgen::prelude::*;
 use web_time::Instant;
 
 use crate::web::net::sleep;
+use crate::web::save::Unsaved;
 
 /// How often the worker looks for a world to run, in milliseconds.
 const IDLE_MS: i32 = 10;
@@ -26,6 +27,7 @@ struct World {
     seed: u64,
     mode: Option<Mode>,
     game: ServerEnd,
+    unsaved: Unsaved,
 }
 
 static NEXT: Mutex<Vec<World>> = Mutex::new(Vec::new());
@@ -43,6 +45,7 @@ pub fn start(world: &crate::worlds::WorldInfo) -> ClientEnd {
         seed: world.seed,
         mode: world.mode,
         game,
+        unsaved: Unsaved::new(),
     });
     if !STARTED.replace(true)
         && let Err(err) = crate::web::threads::start("server_main")
@@ -70,6 +73,7 @@ pub async fn server_main() {
 
 /// Run a world until the game hangs up, then save it.
 async fn serve(world: World) {
+    let _unsaved = world.unsaved;
     let files = crate::web::save::load(&world.id).await;
     let mut server = Server::new(world.seed, files.clone().map(saves));
     if let Some(mode) = world.mode {

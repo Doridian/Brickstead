@@ -2,11 +2,36 @@
 //! (`region::MemBackend`), loaded from the origin-private file system
 //! before playing and copied back to it whenever they change.
 
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
 use js_sys::{Array, Uint8Array};
 use superbrick_common::region::{MemFiles, SharedFiles};
 use wasm_bindgen::prelude::*;
+
+/// What's still to be written or sent, by the page or a worker.
+static UNSAVED: AtomicUsize = AtomicUsize::new(0);
+
+/// Held while there's something that would be lost with the page.
+pub struct Unsaved(());
+
+impl Unsaved {
+    pub fn new() -> Self {
+        UNSAVED.fetch_add(1, SeqCst);
+        Self(())
+    }
+}
+
+impl Drop for Unsaved {
+    fn drop(&mut self) {
+        UNSAVED.fetch_sub(1, SeqCst);
+    }
+}
+
+/// Whether the page can go without a loss, once no world is played.
+pub fn is_all_saved() -> bool {
+    UNSAVED.load(SeqCst) == 0
+}
 
 /// How often changed files are copied out.
 pub const FLUSH_EVERY: Duration = Duration::from_secs(1);

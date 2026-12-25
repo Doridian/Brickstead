@@ -38,6 +38,8 @@ mod start;
 mod survive;
 #[cfg(test)]
 mod tests;
+#[cfg(any(target_arch = "wasm32", test))]
+mod updating;
 mod wilds;
 mod window;
 mod works;
@@ -73,6 +75,11 @@ struct App {
     /// The server joined, and joining it again after it went.
     joined: Option<rejoin::Joined>,
     rejoin: Option<rejoin::Rejoin>,
+    /// The world of one's own played last.
+    #[cfg(any(target_arch = "wasm32", test))]
+    own: Option<crate::worlds::WorldInfo>,
+    #[cfg(target_arch = "wasm32")]
+    updating: updating::Updating,
     proxy: Option<EventLoopProxy<UserEvent>>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,

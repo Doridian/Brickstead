@@ -339,6 +339,55 @@ fn whoever_was_told_to_go_does_not_join_again() {
     assert_eq!(app.menu.screen(), Some(&said));
 }
 
+#[test]
+fn an_update_interrupts_nobody_and_goes_back_to_the_server() {
+    use updating::Way;
+    let mut app = app();
+    app.menu.show(Screen::Main);
+    assert!(app.is_free() && app.way_back().is_none());
+    app.menu.show(Screen::Servers { public: false });
+    assert!(!app.is_free());
+    // Playing it's in the way, waiting for the server it isn't.
+    let server = enter(&mut app, Mode::Creative, Bag::default(), None);
+    let joined = rejoin::Joined {
+        address: "localhost:1".into(),
+        key: None,
+        cert: None,
+    };
+    app.joined = Some(joined.clone());
+    assert!(!app.is_free());
+    assert_eq!(app.way_back(), Some(Way::Server(joined.clone())));
+    drop(server);
+    app.frame();
+    app.frame();
+    assert!(app.is_free());
+    assert_eq!(app.way_back(), Some(Way::Server(joined.clone())));
+    // The next page waits for it as this one did.
+    let mut next = self::app();
+    next.go_back(Way::Server(joined.clone()));
+    assert!(next.rejoin.is_some());
+    assert_eq!(next.way_back(), Some(Way::Server(joined)));
+    assert_eq!(next.menu.screen(), Some(&Screen::Rejoin(String::new())));
+}
+
+#[test]
+fn whoever_was_told_to_go_is_not_brought_back_by_an_update() {
+    let mut app = app();
+    let server = enter(&mut app, Mode::Creative, Bag::default(), None);
+    app.joined = Some(rejoin::Joined {
+        address: "localhost:1".into(),
+        key: None,
+        cert: None,
+    });
+    server.send(ServerMsg::Kicked("banned".into())).unwrap();
+    drop(server);
+    app.frame();
+    app.frame();
+    assert!(!app.is_free() && app.way_back().is_none());
+    app.menu.show(Screen::Main);
+    assert!(app.is_free() && app.way_back().is_none());
+}
+
 /// Or undoing it would take out what was there before.
 #[test]
 fn what_could_not_be_built_is_not_undone() {

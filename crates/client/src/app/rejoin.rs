@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use superbrick_common::auth::{CertHash, Key};
 use web_time::Instant;
 
@@ -17,7 +18,7 @@ const LONGEST: Duration = Duration::from_secs(180);
 const EVERY: Duration = Duration::from_secs(5);
 
 /// A server joined, as it was found.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Joined {
     pub(super) address: String,
     pub(super) key: Option<Key>,
@@ -80,6 +81,19 @@ impl App {
         }
         self.rejoin = None;
         self.menu.show(Screen::Message(why, Box::new(Screen::Main)));
+    }
+
+    /// Join `server`, trying till it's there, as after a loss.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn wait_for(&mut self, server: Joined) {
+        let now = Instant::now();
+        self.joined = Some(server.clone());
+        self.rejoin = Some(Rejoin {
+            server,
+            until: now + LONGEST,
+            next: now,
+        });
+        self.menu.show(Screen::Rejoin(String::new()));
     }
 
     /// See to joining again, if that's under way.

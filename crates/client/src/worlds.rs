@@ -400,7 +400,9 @@ export async function worlds_delete(id) {
             let shared = self.shared.clone();
             shared.borrow_mut().busy += 1;
             wasm_bindgen_futures::spawn_local(async move {
+                let unsaved = crate::web::save::Unsaved::new();
                 work.await;
+                drop(unsaved);
                 let list = read().await;
                 let mut s = shared.borrow_mut();
                 s.list = list;
