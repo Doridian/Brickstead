@@ -850,8 +850,14 @@ fn a_plan_built_in_survival_reaches_its_goal() {
     finish(&mut server, &a, 3, 120);
     undo(&a, 1);
     finish(&mut server, &a, 1, 120);
-    plan(4, &row);
+    // Nor is a few pieces.
+    plan(4, &row[..5]);
     finish(&mut server, &a, 4, 120);
+    assert!(!goal(&mut server, "plan").1);
+    undo(&a, 4);
+    finish(&mut server, &a, 4, 120);
+    plan(5, &row);
+    finish(&mut server, &a, 5, 120);
     assert!(goal(&mut server, "plan").1);
 }
 

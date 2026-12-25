@@ -25,7 +25,7 @@ if [ "${1:-}" != quick ]; then
   # One with all shaders; and one that draws as little as it can and sets a
   # vehicle down, for the server in the browser to have a job.
   acts='mode=creative&light=1&actions=READY=1,W,ACT=place,W'
-  SIZE=500,300 python3 web/shot.py "http://localhost:$port/play?seed=54&$acts" "$log/profile2" 60 "$log/shot2.png" >"$log/built" 2>&1 & built=$!
+  SIZE=500,300 UNTIL="Buggy is done" python3 web/shot.py "http://localhost:$port/play?seed=54&$acts" "$log/profile2" 240 "$log/shot2.png" >"$log/built" 2>&1 & built=$!
   python3 web/shot.py "http://localhost:$port/play?seed=54" "$log/profile" 40 "$log/shot.png" >"$log/web" 2>&1
   wait $built
   kill $serve

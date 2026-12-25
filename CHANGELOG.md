@@ -2,7 +2,9 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
-## Next
+## 0.3.0 (2026-12-24)
+
+Players and servers have to update together: this version and older ones can't play with each other. Worlds load as they are.
 
 - **Animals and players no longer turn black** when they face certain ways.
 - **Gear**, in survival: better tools to mine with, a sword and armour, each in four grades: iron, crystal, obsidian and heartstone. You use the best you have by itself, others see it on you, and you never lose it.
