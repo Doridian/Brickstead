@@ -36,7 +36,7 @@ jobs:
         run: nix develop .#release -c tools/release/build.sh
       - name: Pack
         run: tar -cf built.tar -C target release-files release-work/web
-      - uses: https://data.forgejo.org/forgejo/upload-artifact@v4
+      - uses: https://data.forgejo.org/forgejo/upload-artifact@v5
         with:
           name: built
           path: built.tar
