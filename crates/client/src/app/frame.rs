@@ -59,6 +59,10 @@ impl App {
         if self.see_to_update(now) {
             return false;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.see_to_update(now) {
+            return true;
+        }
         self.go_on_rejoining(now);
         self.show_backdrop();
         self.take_spawn(now);
@@ -142,6 +146,8 @@ impl App {
     /// Go by the settings, as they are now.
     pub(super) fn apply_options(&mut self) {
         let o = self.menu.options;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.updating.allow(o.updates);
         self.audio.volume = o.volume as f32 / 100.0;
         self.audio.weather = o.weather as f32 / 100.0;
         self.fly.mouse = o.mouse as f32 / 100.0;

@@ -6,6 +6,8 @@ What's new for those who play, or run a server. Versions with only small fixes a
 
 - **Updates in the browser**: when there's a new version the game says so, and Reload brings you back to the server or world you were in. In the main menu, or while a server restarts for the update, it reloads by itself.
 - **Reports go to us or nowhere**: the desktop game no longer saves them on your computer, where nobody read them. To send one, sign in to an account. If sending fails, what you wrote is still there when you open "Report a problem" again. Folders of old reports can be deleted.
+- **The game updates itself** on Windows and Linux: it gets a new version while you play, and the menu offers to restart into it, right back to where you were. If you don't, it's there the next time you start. You can turn it off in Settings. For this you have to download the game by hand one last time. On macOS the menu says when there's a new version, and leads to it.
+- **The game for Windows is signed.** Windows may still warn about it until enough people have it.
 
 ## 0.3.1 (2026-12-24)
 

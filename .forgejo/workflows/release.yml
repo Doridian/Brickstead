@@ -1,23 +1,26 @@
 # Releases the version Cargo.toml says. Start it by hand, on main, once that's
-# been raised. It builds everything (tools/release/build.sh), adds release.json,
-# with the files' hashes, in a commit of its own, tags that, and puts the files
-# in that tag's release. So the flake at a tag gets what was built from there
-# instead of building it, which is what FoxDen/core uses.
+# been raised. It builds everything (tools/release/build.sh), signs it
+# (tools/release/finish.sh), adds release.json, with the files' hashes, in a
+# commit of its own, tags that, and puts the files in that tag's release. So the
+# flake at a tag gets what was built from there instead of building it, which is
+# what FoxDen/core uses.
 name: Release
 
 on:
   workflow_dispatch:
 
 jobs:
-  release:
+  # Runs the build scripts of all we depend on, so it has nothing to sign with
+  # or publish by.
+  build:
     runs-on: nix
     env:
       # Nix and its substituters come pre-configured in the runner image
       NIX_CONFIG: access-tokens = github.com=${{ secrets.EXT_GITHUB_TOKEN }}
-      TOKEN: ${{ github.token }}
-      API: ${{ github.api_url }}/repos/${{ github.repository }}/releases
     steps:
       - uses: https://data.forgejo.org/actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Which version
         run: |
           tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
@@ -29,9 +32,43 @@ jobs:
             echo "CHANGELOG.md says nothing of ${tag#v}: \"Next\" becomes that, with the date" >&2
             exit 1
           fi
-          echo "TAG=$tag" >> "$GITHUB_ENV"
       - name: Build
         run: nix develop .#release -c tools/release/build.sh
+      - name: Pack
+        run: tar -cf built.tar -C target release-files release-work/web
+      - uses: https://data.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: built
+          path: built.tar
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: nix
+    # For azure.sh. Azure takes it only from main.
+    enable-openid-connect: true
+    env:
+      NIX_CONFIG: access-tokens = github.com=${{ secrets.EXT_GITHUB_TOKEN }}
+      API: ${{ github.api_url }}/repos/${{ github.repository }}/releases
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+      - uses: https://data.forgejo.org/forgejo/download-artifact@v4
+        with:
+          name: built
+      - name: Sign
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_VAULT: ${{ vars.AZURE_VAULT }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          mkdir -p target
+          tar -xf built.tar -C target
+          nix develop .#finish -c tools/release/finish.sh
+          tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          web/changelog.sh "${tag#v}" > notes.md
+          echo "TAG=$tag" >> "$GITHUB_ENV"
       - name: Tag
         run: |
           mv target/release-files/release.json .
@@ -41,6 +78,8 @@ jobs:
           git tag "$TAG"
           git push origin "refs/tags/$TAG"
       - name: Publish
+        env:
+          TOKEN: ${{ github.token }}
         run: |
           call() { curl -fsS -H "Authorization: token $TOKEN" "$@"; }
           id=$(jq -n --arg tag "$TAG" --rawfile notes notes.md \

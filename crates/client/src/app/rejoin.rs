@@ -84,7 +84,6 @@ impl App {
     }
 
     /// Join `server`, trying till it's there, as after a loss.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn wait_for(&mut self, server: Joined) {
         let now = Instant::now();
         self.joined = Some(server.clone());
@@ -132,6 +131,13 @@ impl App {
             log::warn!("couldn't join again yet: {err:#}");
             self.menu.show(Screen::Rejoin(sentence(format!("{err:#}"))));
         }
+    }
+
+    /// What's wrong with the server that's being rejoined, if it says.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn rejoin_trouble(&mut self) -> Option<String> {
+        let server = &self.rejoin.as_ref()?.server;
+        self.menu.trouble(&server.address, server.key)
     }
 
     /// What a player picked in the menu to join.

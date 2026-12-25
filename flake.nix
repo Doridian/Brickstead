@@ -198,11 +198,9 @@
         release = pkgs.mkShellNoCC {
           packages = with pkgs; [
             binaryen
-            brotli
             cargo-zigbuild
             cmake
             icoutils
-            jq
             libicns
             librsvg
             llvmPackages.lld
@@ -228,6 +226,20 @@
             url = "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64";
             hash = "sha256-L8qLRDySUQ8Ug6iD9gBhrQm0a5eLJjHIB82HOkfsJg0=";
           };
+        };
+        # What tools/release/finish.sh signs and packs with: little, as it's
+        # what's near the keys.
+        finish = pkgs.mkShellNoCC {
+          packages = with pkgs; [
+            brotli
+            curl
+            jq
+            jsign
+            openssl
+            osslsigncode
+            xxd
+            xz
+          ];
         };
         default = pkgs.mkShell {
           packages = with pkgs; [

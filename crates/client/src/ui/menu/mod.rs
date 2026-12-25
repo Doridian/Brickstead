@@ -40,6 +40,9 @@ pub enum Action {
     /// Leave the game for the main menu.
     Leave,
     Quit,
+    /// Start the new version, or go where it is.
+    #[cfg(not(target_arch = "wasm32"))]
+    Update,
     /// Go on to the next HDR setting.
     Hdr,
     /// Let others on the local network into this world.
@@ -140,6 +143,9 @@ enum Button {
     Singleplayer,
     Multiplayer,
     Quit,
+    /// To the new version.
+    #[cfg(not(target_arch = "wasm32"))]
+    Update,
     Play,
     New,
     Copy,
@@ -188,6 +194,9 @@ impl Button {
             Button::Singleplayer => "Singleplayer",
             Button::Multiplayer => "Multiplayer",
             Button::Quit => "Quit to desktop",
+            // (`Menu::label` says to which.)
+            #[cfg(not(target_arch = "wasm32"))]
+            Button::Update => "Update",
             Button::Play => "Play",
             Button::New => "New world",
             Button::Copy => "Copy",
@@ -271,6 +280,9 @@ pub struct Menu {
     /// In a browser that can fill the screen: whether that gives us its
     /// shortcut keys, too.
     pub fill: Option<bool>,
+    /// A newer version of the game, if there is one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub newer: Option<crate::update::Newer>,
     /// Whether it's played by touch.
     pub touch: bool,
     /// The key being asked for.
@@ -312,6 +324,8 @@ impl Menu {
             lan: None,
             options: Options::load(),
             fill: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            newer: None,
             touch: false,
             asking: Default::default(),
             sliding: None,
@@ -406,6 +420,15 @@ impl Menu {
     pub fn answers(&mut self, address: &str, key: Option<ServerKey>) -> bool {
         let health = self.online.health(address, key);
         matches!(health, Some(online::Health::Up { .. }))
+    }
+
+    /// What's wrong with it, if it was asked and something is.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn trouble(&mut self, address: &str, key: Option<ServerKey>) -> Option<String> {
+        match self.online.health(address, key) {
+            Some(online::Health::Down(why)) => Some(why),
+            _ => None,
+        }
     }
 
     /// How servers were doing says nothing of how they are.
@@ -656,6 +679,8 @@ impl Menu {
                 }
             },
             Button::Quit => return Some(Action::Quit),
+            #[cfg(not(target_arch = "wasm32"))]
+            Button::Update => return Some(Action::Update),
             Button::Resume => return Some(Action::Resume),
             Button::MainMenu => return Some(Action::Leave),
             Button::Hdr => return Some(Action::Hdr),

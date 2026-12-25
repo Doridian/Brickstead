@@ -46,6 +46,8 @@ mod terrain;
 mod times;
 mod tools;
 mod ui;
+#[cfg(not(target_arch = "wasm32"))]
+mod update;
 mod water;
 mod weather;
 #[cfg(any(target_arch = "wasm32", test))]

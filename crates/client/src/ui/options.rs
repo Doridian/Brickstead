@@ -27,6 +27,8 @@ pub struct Options {
     #[serde(skip_serializing)]
     light: bool,
     pub fullscreen: bool,
+    /// Whether the downloaded game updates itself.
+    pub updates: bool,
     pub vsync: bool,
     /// Most frames a second; 0 for no limit.
     pub fps: u16,
@@ -46,6 +48,7 @@ impl Default for Options {
             graphics: Graphics::FULL,
             light: false,
             fullscreen: false,
+            updates: true,
             vsync: true,
             fps: 0,
             keys: Bindings::default(),
@@ -80,12 +83,19 @@ pub enum Item {
     Detail,
     FarBlur,
     Fullscreen,
+    Updates,
     Vsync,
     Fps,
 }
 
 /// The settings on the first page, in order.
-pub const ITEMS: &[Item] = &[
+pub const ITEMS: &[Item] = if cfg!(target_arch = "wasm32") {
+    // (A page is always the latest.)
+    ALL_ITEMS.split_at(7).0
+} else {
+    ALL_ITEMS
+};
+const ALL_ITEMS: &[Item] = &[
     Item::Volume,
     Item::Weather,
     Item::Mouse,
@@ -93,6 +103,7 @@ pub const ITEMS: &[Item] = &[
     Item::Fov,
     Item::Goals,
     Item::Fullscreen,
+    Item::Updates,
 ];
 
 /// Those on the graphics page.
@@ -133,6 +144,7 @@ impl Item {
             Item::Detail => "Fine detail",
             Item::FarBlur => "Soft distance",
             Item::Fullscreen => "Fullscreen",
+            Item::Updates => "Update by itself",
             Item::Vsync => "Wait for display (vsync)",
             Item::Fps => "Frame rate limit",
         }
@@ -243,6 +255,7 @@ impl Options {
             Item::Detail => Some(&mut self.graphics.detail),
             Item::FarBlur => Some(&mut self.graphics.far_blur),
             Item::Fullscreen => Some(&mut self.fullscreen),
+            Item::Updates => Some(&mut self.updates),
             Item::Vsync => Some(&mut self.vsync),
             _ => None,
         }

@@ -48,6 +48,8 @@ impl App {
                 self.menu.show(Screen::Main);
             }
             Action::Quit => return true,
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::Update => return self.update(),
             Action::OpenLan =>
             {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -93,10 +95,7 @@ impl App {
     pub(super) fn play_own(&mut self, world: WorldInfo) {
         log::info!("playing {} ({})", world.name, world.id);
         self.start(Session::singleplayer(&world), Some(world.seed));
-        #[cfg(any(target_arch = "wasm32", test))]
-        {
-            self.own = Some(world);
-        }
+        self.own = Some(world);
     }
 
     /// Play `session` (a world with `seed`, if known), leaving any other.

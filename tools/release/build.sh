@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Build all that a release has, on x86-64 Linux, for .forgejo/workflows/release.yml:
 #   nix develop .#release -c tools/release/build.sh [HUB]
-# leaves in target/release-files the browser build, the game for Windows, macOS
-# and Linux, the servers, and release.json, which tells flake.nix what they are.
+# leaves in target/release-files the game for Windows, macOS and Linux and the
+# servers, and in target/release-work/web the website. tools/release/finish.sh
+# signs and packs them; this runs others' code, so it's kept from all that signs.
 # The game uses the hub at HUB.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -28,9 +29,6 @@ for size in 16 32 48 128 256 512; do icon "$size"; done
 echo "== browser"
 web/build.sh
 web/pack.sh "$work/web"
-# Beside each file, for the server to send instead.
-find "$work/web" -type f ! -name '*.webp' ! -name '*.ogg' -size +1k -exec brotli --best --keep {} +
-pack "$work/web" "$out/superbrick-web-$version.tar.xz"
 
 echo "== servers"
 for name in superbrick-server superbrick-hub; do
@@ -53,7 +51,7 @@ cp "$work/icon-256.png" "$app/superbrick.png"
 ln -s superbrick.png "$app/.DirIcon"
 cp $here/superbrick.desktop "$app/"
 mksquashfs "$app" "$work/app.squashfs" -root-owned -noappend -comp zstd -quiet
-image="$out/SuperBrick-$version-x86_64.AppImage"
+image="$out/SuperBrick-x86_64.AppImage"
 cat "$APPIMAGE_RUNTIME" "$work/app.squashfs" > "$image"
 chmod +x "$image"
 
@@ -66,7 +64,7 @@ CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$MINGW_PTHREADS/lib -C link-arg=$work/icon.o" \
   cargo build --release --locked -p superbrick-client --bin superbrick \
   --target x86_64-pc-windows-gnu
-cp "$target/x86_64-pc-windows-gnu/release/superbrick.exe" "$out/SuperBrick-$version.exe"
+cp "$target/x86_64-pc-windows-gnu/release/superbrick.exe" "$out/SuperBrick.exe"
 
 echo "== macOS"
 export SDKROOT="$MACOS_SDK" MACOSX_DEPLOYMENT_TARGET=11.0
@@ -87,9 +85,6 @@ png2icns "$app/Contents/Resources/superbrick.icns" "$work"/icon-{16,32,48,128,25
 fill $here/Info.plist > "$app/Contents/Info.plist"
 # By nobody in particular, but Apple's processors run nothing unsigned.
 rcodesign sign "$app"
-(cd "$work" && zip -qr -X "$out/SuperBrick-$version-macos.zip" SuperBrick.app)
+(cd "$work" && zip -qr -X "$out/SuperBrick-macos.zip" SuperBrick.app)
 
-(cd "$out" && sha256sum -- *) | jq -Rn --arg url "$url" \
-  '{url: $url, files: [inputs | split("  ") | {(.[1]): .[0]}] | add}' > "$work/release.json"
-mv "$work/release.json" "$out/"
 ls -l "$out"

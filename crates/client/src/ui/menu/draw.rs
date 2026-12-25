@@ -461,6 +461,12 @@ impl Menu {
                 };
                 format!("{what} ({})", self.options.keys.name(Act::Fullscreen))
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            (Button::Update, ..) => match &self.newer {
+                Some(n) if n.ready => format!("Restart to update to {}", n.version),
+                Some(n) => format!("Get version {}", n.version),
+                None => b.label().into(),
+            },
             (Button::Running(p), ..) => self.running_label(p),
             (Button::OpenLan, _, Some(port)) => format!("Open to LAN, port {port}"),
             (Button::Mode, ..) => match self.screen {
@@ -478,6 +484,10 @@ impl Menu {
             (Button::Multiplayer, true),
             (Button::Settings, true),
         ];
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.newer.is_some() {
+            buttons.insert(0, (Button::Update, true));
+        }
         if cfg!(not(target_arch = "wasm32")) {
             buttons.push((Button::Quit, true));
         } else if crate::RELEASE.is_some() && !self.touch {
@@ -500,6 +510,10 @@ impl Menu {
         }
         if cfg!(not(target_arch = "wasm32")) {
             buttons.push((Button::Quit, true));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.newer.is_some() {
+            buttons.insert(1, (Button::Update, true));
         }
         if self.fill.is_some() {
             buttons.insert(1, (Button::Fullscreen, true));

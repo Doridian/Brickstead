@@ -1,0 +1,24 @@
+# Whether the release workflow could sign, without releasing anything. Start it
+# by hand on main, after tools/release/azure-setup.sh or a change to signing.
+name: Try signing
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sign:
+    runs-on: nix
+    enable-openid-connect: true
+    env:
+      NIX_CONFIG: access-tokens = github.com=${{ secrets.EXT_GITHUB_TOKEN }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_VAULT: ${{ vars.AZURE_VAULT }}
+      AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Sign something
+        run: nix develop .#finish -c tools/release/try-signing.sh

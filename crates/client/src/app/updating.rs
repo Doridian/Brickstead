@@ -1,7 +1,7 @@
-//! A new version of the game on the website: the page is loaded again when
-//! that's in nobody's way, or when the player says so (`web/newer.rs` has the
-//! banner), and goes on where it was. (Only the browser's; natively it's here
-//! for the tests.)
+//! A new version of the game: started when that's in nobody's way, or when
+//! the player says so, and going on where they were. In the browser that's
+//! loading the page again (`web/newer.rs`, which has the banner), natively
+//! starting the file that took this one's place (`update/`).
 
 use serde::{Deserialize, Serialize};
 
@@ -10,7 +10,7 @@ use super::rejoin::Joined;
 use crate::ui::menu::Screen;
 use crate::worlds::{self, WorldInfo};
 
-/// Where the player was, for the page that comes next.
+/// Where the player was, for the game that comes next.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) enum Way {
     Server(Joined),
@@ -44,12 +44,13 @@ impl App {
     }
 
     /// Whether loading the page again would interrupt nothing.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn is_free(&self) -> bool {
         self.needs_update()
             || (!self.session.is_playing() && self.menu.screen() == Some(&Screen::Main))
     }
 
-    /// Where to go on after loading the page again.
+    /// Where to go on in the new version.
     pub(super) fn way_back(&self) -> Option<Way> {
         if self.needs_update() || (self.session.is_playing() && !self.session.is_alone()) {
             return self.joined.clone().map(Way::Server);
@@ -58,7 +59,7 @@ impl App {
         Some(Way::to_world(world))
     }
 
-    /// Go on where the page before this one was.
+    /// Go on where the game before this one was.
     pub(super) fn go_back(&mut self, way: Way) {
         match way {
             // (It may well be starting anew itself.)
@@ -140,8 +141,100 @@ mod page {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod program {
+    use std::time::Duration;
+
+    use web_time::Instant;
+
+    use super::*;
+    use crate::update::{self, Updates};
+
+    /// How often to ask while a new version is waited for.
+    const ASK_EVERY: Duration = Duration::from_secs(15);
+    /// Has where to go on, for the new version.
+    const WAY: &str = "SUPERBRICK_WAY_BACK";
+
+    #[derive(Default)]
+    pub struct Updating {
+        updates: Updates,
+        asked: Option<Instant>,
+    }
+
+    impl Updating {
+        pub fn start(&mut self) {
+            self.updates = Updates::start();
+        }
+
+        pub fn allow(&self, yes: bool) {
+            self.updates.allow(yes);
+        }
+    }
+
+    impl Way {
+        /// What the game before this one left.
+        pub fn take() -> Option<Self> {
+            serde_json::from_str(&std::env::var(WAY).ok()?).ok()
+        }
+    }
+
+    impl App {
+        /// See to new versions. True to quit, as one's been started.
+        pub fn see_to_update(&mut self, now: Instant) -> bool {
+            if self.needs_update() {
+                let due = |t: Instant| now - t >= ASK_EVERY;
+                if self.updating.asked.is_none_or(due) {
+                    self.updating.asked = Some(now);
+                    self.updating.updates.look_now();
+                }
+            }
+            self.menu.newer = self.updating.updates.found();
+            if !self.menu.newer.as_ref().is_some_and(|n| n.ready) {
+                return false;
+            }
+            // Only where this version won't do: a server that's just starting
+            // anew may not be of the new one, and there's no way back.
+            let why = self.rejoin_trouble();
+            (self.is_refused() || why.is_some_and(|w| is_about_versions(&w))) && self.update()
+        }
+
+        /// Start the new version, or show where it is. True to quit.
+        pub fn update(&mut self) -> bool {
+            let Some(newer) = self.menu.newer.clone() else {
+                return false;
+            };
+            if !newer.ready {
+                if let Some(site) = superbrick_common::hub::DEFAULT_URL {
+                    crate::net::online::open_url(&format!("{site}/#download"));
+                }
+                return false;
+            }
+            let way = self.way_back();
+            let way = way.and_then(|w| serde_json::to_string(&w).ok());
+            // All's saved before the new one looks.
+            if self.session.is_playing() {
+                self.leave_world();
+            }
+            self.rejoin = None;
+            match update::start_new(&newer.version, (WAY, way)) {
+                Ok(()) => return true,
+                Err(why) => {
+                    log::error!("can't start the new version: {why}");
+                    self.menu.show(Screen::Message(
+                        "The update is there: quit, and start the game again.".into(),
+                        Box::new(Screen::Main),
+                    ));
+                }
+            }
+            false
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub(super) use page::Updating;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use program::Updating;
 
 #[cfg(test)]
 mod tests {
