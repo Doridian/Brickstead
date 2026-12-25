@@ -11,14 +11,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glam::{DVec3, I64Vec3, IVec3};
-use superbrick_common::colour;
+use superbrick_common::colour::{self, COLOURS};
 use superbrick_common::connect;
 use superbrick_common::craft::Craft;
 use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
 use superbrick_common::orientation::{Dir, Orientation};
-use superbrick_common::plan::{Plan, Pose, Posed};
+use superbrick_common::plan::{Bill, Plan, Pose, Posed};
 use superbrick_common::protocol::WireBrick;
-use superbrick_common::shape::ShapeRegistry;
+use superbrick_common::shape::{ShapeId, ShapeRegistry};
 use superbrick_common::survival::bag::Bag;
 use superbrick_common::world::{Brick, World};
 use web_time::Instant;
@@ -86,6 +86,8 @@ impl Shown {
 pub(super) struct Placing {
     name: String,
     plan: Arc<Plan>,
+    /// What it takes.
+    bill: Arc<Bill>,
     not_loose: Option<&'static str>,
     loose: bool,
     pose: Pose,
@@ -188,6 +190,25 @@ fn look(reg: &ShapeRegistry, world: &World, shown: &Shown, corner: I64Vec3) -> L
     }
 }
 
+/// What there isn't in `bag` of what `bill` says, in words, if anything: what
+/// most is missing of first.
+fn missing(bill: &Bill, bag: &Bag) -> Option<String> {
+    let (stuff, found) = bill.short(shapes(), bag);
+    let colour = |c: u16| COLOURS.get(c as usize).map_or("", |c| c.name);
+    let shape = |s: u16| shapes().get(ShapeId(s)).map_or("", |s| &s.name);
+    let stuff = stuff.into_iter().map(|(c, n)| (n, colour(c)));
+    let mut all: Vec<_> = stuff
+        .chain(found.into_iter().map(|(s, n)| (n, shape(s))))
+        .collect();
+    all.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    let named = |(n, name): &(u32, &str)| format!("{} {}", count(*n as usize), display_name(name));
+    let mut names: Vec<String> = all.iter().take(3).map(named).collect();
+    if all.len() > names.len() {
+        names.push(format!("{} more kinds", all.len() - names.len()));
+    }
+    (!names.is_empty()).then(|| format!("Missing from your bag: {}", names.join(", ")))
+}
+
 impl Placing {
     /// Whether what's shown isn't as it's to be yet.
     pub fn is_busy(&self) -> bool {
@@ -232,7 +253,7 @@ impl Placing {
             && !shown.posed.unlike.is_empty()
         {
             let names = (shown.posed.unlike.iter()).filter_map(|(shape, n)| {
-                let shape = shapes().get(superbrick_common::shape::ShapeId(*shape))?;
+                let shape = shapes().get(ShapeId(*shape))?;
                 Some(format!("{n} {}", display_name(&shape.name)))
             });
             let mut names: Vec<String> = names.collect();
@@ -247,8 +268,8 @@ impl Placing {
         if let Some(name) = trowel {
             lines.push((format!("Takes a {name}, and there's none in your bag"), BAD));
         }
-        if bag.is_some() && self.plan.loose {
-            lines.push(("In survival it's built where it stands".into(), PLAIN));
+        if let Some(bag) = bag {
+            lines.extend(missing(&self.bill, bag).map(|l| (l, BAD)));
         }
         lines
     }
@@ -263,8 +284,9 @@ impl App {
         self.plans.placing = Some(Placing {
             name: entry.plan.name.clone(),
             plan: entry.plan.clone(),
+            bill: entry.bill.clone(),
             not_loose: entry.not_loose,
-            loose: entry.plan.loose && entry.not_loose.is_none() && !self.session.survival(),
+            loose: entry.plan.loose && entry.not_loose.is_none(),
             pose: Pose {
                 mirrored: false,
                 quarters: facing(shapes(), &entry.plan, ahead),
@@ -329,13 +351,10 @@ impl App {
             _ => None,
         }
         .map(|size| self.plan_spot(size));
-        let survival = self.session.survival();
         let world = self.session.terrain().map(|t| t.world());
         let Some(p) = &mut self.plans.placing else {
             return;
         };
-        // (Somebody may be put into survival while they're at it.)
-        p.loose &= !survival;
         if let Some(at) = spot {
             p.at = at;
         }
@@ -415,7 +434,6 @@ impl App {
     /// Do `act` to what's being set down, if it's about that.
     pub(super) fn placing_act(&mut self, act: Act) -> bool {
         let by = self.nudge_by(act);
-        let survival = self.session.survival();
         let Some(p) = &mut self.plans.placing else {
             return false;
         };
@@ -439,10 +457,6 @@ impl App {
                 if !p.held {
                     p.nudge = I64Vec3::ZERO;
                 }
-            }
-            Act::Settle if survival => {
-                self.chat
-                    .push("only creative worlds have things set down loose".into());
             }
             Act::Settle => match p.not_loose {
                 Some(why) if !p.loose => self.chat.push(why.into()),
@@ -501,15 +515,15 @@ impl App {
             return;
         }
         let (bricks, cables) = posed.at(corner);
-        if p.loose {
+        if p.loose && !self.session.survival() {
             self.session.paste(Craft::new(&bricks, &cables));
         } else {
             let wire: Vec<WireBrick> = bricks.iter().map(WireBrick::new).collect();
-            let Some(job) = self.session.work_plan(&wire, &cables) else {
+            let Some(job) = self.session.work_plan(p.loose, &wire, &cables) else {
                 return;
             };
             self.history.record(Step::Work(job));
-            let job = Job::of_plan(job, p.name.clone(), posed.clone(), corner);
+            let job = Job::of_plan(job, p.name.clone(), p.loose, posed.clone(), corner);
             self.plans.jobs.push(job);
         }
         self.audio.play(Sound::Place { size: 1.0 }, 1.0);
@@ -541,7 +555,7 @@ impl App {
                 },
             ),
         ];
-        if !survival && (p.loose || p.not_loose.is_none()) {
+        if p.loose || p.not_loose.is_none() {
             ways.push(way(
                 &[Act::Settle],
                 if p.loose { "Build in" } else { "Loose" },

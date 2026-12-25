@@ -4,7 +4,8 @@
 use super::WireBrick;
 use crate::cable::Cable;
 
-/// Most bricks said in one [`Work::More`].
+/// Most bricks said in one [`Work::More`], and cables in one
+/// [`Work::Cables`].
 pub const PART: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
@@ -21,6 +22,15 @@ pub enum Task {
     /// Have these be there instead of the one piece each that fills the same
     /// box now.
     Swap,
+    /// Set these down as one loose thing: all of it, or none.
+    Loose,
+}
+
+impl Task {
+    /// Whether it puts something there, that can have cables and be a plan.
+    pub fn lays(self) -> bool {
+        matches!(self, Self::Lay | Self::Clear | Self::Loose)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
@@ -37,8 +47,8 @@ pub enum Work {
         job: u32,
         bricks: Vec<WireBrick>,
     },
-    /// Cables to string once the bricks are laid: said before the last
-    /// `More`.
+    /// Cables to string once the bricks are laid, in as many of these as it
+    /// takes ([`PART`]): said before the last `More`.
     Cables {
         job: u32,
         cables: Vec<Cable>,

@@ -11,11 +11,11 @@ use superbrick_common::survival::bag::{Bag, ROOM};
 use super::*;
 
 /// How high the floor of these tests is.
-const FLOOR: i64 = 3000;
+pub(super) const FLOOR: i64 = 3000;
 
 /// A world with a floor of 8 × 4 big plates high up, that holds as the land
 /// does, and somebody by it.
-fn world(mode: Mode) -> (Server, ClientEnd) {
+pub(super) fn world(mode: Mode) -> (Server, ClientEnd) {
     let mut server = Server::new(1, None);
     server.set_rules(Rules::new(mode));
     for x in 0..8 {
@@ -40,12 +40,12 @@ fn floor(server: &mut Server, x: i64, z: i64) {
     server.touched(r.section);
 }
 
-fn brick(server: &Server, name: &str, colour: Colour, p: [i64; 3]) -> Brick {
+pub(super) fn brick(server: &Server, name: &str, colour: Colour, p: [i64; 3]) -> Brick {
     let at = I64Vec3::new(p[0], FLOOR + p[1], p[2]);
     piece(&server.reg, name, colour, Orientation::IDENTITY, at)
 }
 
-fn wire(server: &Server, name: &str, colour: Colour, p: [i64; 3]) -> WireBrick {
+pub(super) fn wire(server: &Server, name: &str, colour: Colour, p: [i64; 3]) -> WireBrick {
     WireBrick::new(&brick(server, name, colour, p))
 }
 
@@ -78,7 +78,7 @@ fn say(a: &ClientEnd, job: u32, task: Task, bricks: &[WireBrick]) {
     }
 }
 
-fn progress(msgs: &[ServerMsg]) -> Vec<Progress> {
+pub(super) fn progress(msgs: &[ServerMsg]) -> Vec<Progress> {
     let one = |m: &ServerMsg| match m {
         ServerMsg::Progress(p) => Some(p.clone()),
         _ => None,
@@ -88,7 +88,7 @@ fn progress(msgs: &[ServerMsg]) -> Vec<Progress> {
 
 /// Tick till job `job` is over (at most `ticks`): how it ended, how long that
 /// took, and all that was said.
-fn finish(
+pub(super) fn finish(
     server: &mut Server,
     a: &ClientEnd,
     job: u32,
@@ -107,11 +107,11 @@ fn finish(
     panic!("not over: {:?}", progress(&msgs).last());
 }
 
-fn undo(a: &ClientEnd, job: u32) {
+pub(super) fn undo(a: &ClientEnd, job: u32) {
     a.send(ClientMsg::Work(Work::Undo { job })).unwrap();
 }
 
-fn redo(a: &ClientEnd, job: u32) {
+pub(super) fn redo(a: &ClientEnd, job: u32) {
     a.send(ClientMsg::Work(Work::Redo { job })).unwrap();
 }
 
@@ -124,7 +124,7 @@ fn count(server: &mut Server, all: &[WireBrick]) -> usize {
     all.iter().filter(|w| is_there(server, w)).count()
 }
 
-fn bag(server: &mut Server) -> &mut Bag {
+pub(super) fn bag(server: &mut Server) -> &mut Bag {
     &mut server.life(0).unwrap().bag
 }
 
@@ -800,7 +800,7 @@ fn the_dead_leave_their_work() {
 }
 
 /// Have client 0 through with all goals, so that nothing's given for any.
-fn all_goals_done(server: &mut Server) {
+pub(super) fn all_goals_done(server: &mut Server) {
     server.life(0).unwrap().goals = goals::Progress(
         (goals::GOALS.iter())
             .map(|g| (g.name.to_string(), u32::MAX))
@@ -809,7 +809,7 @@ fn all_goals_done(server: &mut Server) {
 }
 
 /// How far client 0 is with the goal `name`, and whether that's reached.
-fn goal(server: &mut Server, name: &str) -> (u32, bool) {
+pub(super) fn goal(server: &mut Server, name: &str) -> (u32, bool) {
     let goal = &goals::GOALS[goals::by_name(name).unwrap()];
     let goals = &server.life(0).unwrap().goals;
     (goals.got(goal), goals.is_done(goal))

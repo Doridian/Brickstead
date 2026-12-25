@@ -33,6 +33,15 @@ impl Changing {
 /// between.
 const GAP: i64 = UNITS_PER_PLATE as i64 - 1;
 
+/// All that cable `c` could run through, and the connectors at its ends.
+pub(crate) fn round_cable(c: &Cable) -> WorldBox {
+    let reach = MAX_BRICK_EXTENT as i64 + cable::MAX_LEN / 4;
+    WorldBox {
+        min: c.a().min(c.b()) - reach,
+        max: c.a().max(c.b()) + reach,
+    }
+}
+
 impl Server {
     /// Send an applied edit to every client that has its column, and to
     /// `asker` (client index and edit number) in any case.
@@ -172,12 +181,7 @@ impl Server {
         if !c.valid() {
             return false;
         }
-        // All it could run through, and the connectors at its ends.
-        let reach = MAX_BRICK_EXTENT as i64 + cable::MAX_LEN / 4;
-        self.load_around(WorldBox {
-            min: c.a().min(c.b()) - reach,
-            max: c.a().max(c.b()) + reach,
-        });
+        self.load_around(round_cable(c));
         let kind = c.kind();
         let plugged = |p: I64Vec3, d: Dir| {
             let inside = p - d.vec().as_i64vec3();

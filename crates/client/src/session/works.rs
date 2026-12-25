@@ -63,9 +63,15 @@ impl Session {
         self.work_with(None, task, bricks, cables)
     }
 
-    /// The same for a plan that's set down.
-    pub fn work_plan(&mut self, bricks: &[WireBrick], cables: &[Cable]) -> Option<u32> {
-        self.ask(true, None, Task::Lay, bricks, cables)
+    /// The same for a plan that's set down, built in or `loose`.
+    pub fn work_plan(
+        &mut self,
+        loose: bool,
+        bricks: &[WireBrick],
+        cables: &[Cable],
+    ) -> Option<u32> {
+        let task = if loose { Task::Loose } else { Task::Lay };
+        self.ask(true, None, task, bricks, cables)
     }
 
     /// The same, with a piece that's just been put there by itself: it goes
@@ -105,10 +111,10 @@ impl Session {
         if let Some(brick) = first {
             say(Work::With { job, brick });
         }
-        if !cables.is_empty() {
+        for part in cables.chunks(PART) {
             say(Work::Cables {
                 job,
-                cables: cables.to_vec(),
+                cables: part.to_vec(),
             });
         }
         for part in bricks.chunks(PART) {

@@ -128,18 +128,28 @@ fn what_would_hang_in_the_air_is_not_begun() {
 }
 
 #[test]
-fn vehicles_are_set_down_loose_in_creative_only() {
+fn vehicles_are_set_down_loose_at_once_or_as_a_job_in_survival() {
     for mode in [Mode::Creative, Mode::Survival] {
         let (mut app, server) = on_floor(mode);
         app.set_down_ready(2);
         settled(&mut app);
-        // (Its wheels don't hold on to the land: it's not begun.)
+        let bar = app.placing_bar().unwrap();
+        let told = |what: &str| bar.lines.iter().any(|l| l.0.starts_with(what));
+        let survival = mode == Mode::Survival;
+        assert_eq!(told("Missing from your bag: "), survival, "{:?}", bar.lines);
         app.begin(Act::Place, false);
-        let said = said(&server);
-        let loose = said.iter().any(|m| matches!(m, ClientMsg::Paste(_)));
-        assert_eq!(loose, mode == Mode::Creative);
-        assert_eq!(app.plans.placing.is_some(), !loose);
-        assert!(jobs(&said).is_empty());
+        assert!(app.plans.placing.is_none());
+        let said_now = said(&server);
+        let pasted = said_now.iter().any(|m| matches!(m, ClientMsg::Paste(_)));
+        assert_eq!(pasted, !survival);
+        let jobs = jobs(&said_now);
+        assert_eq!(jobs.len(), survival as usize);
+        let Some((job, task, bricks)) = jobs.first() else {
+            continue;
+        };
+        assert!(*task == Task::Loose && bricks.len() > 5);
+        app.undo(false);
+        assert!(said(&server).contains(&ClientMsg::Work(Work::Undo { job: *job })));
     }
 }
 

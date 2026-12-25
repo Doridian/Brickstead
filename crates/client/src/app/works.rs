@@ -35,6 +35,10 @@ type Rest = (usize, Model);
 pub(super) struct Job {
     id: u32,
     name: String,
+    /// It comes to be all at once, as one loose thing.
+    loose: bool,
+    /// How many bricks it has.
+    pieces: usize,
     /// It, and where its lowest corner is, till it's built.
     plan: Option<(Arc<Posed>, I64Vec3)>,
     undoing: bool,
@@ -83,10 +87,12 @@ fn waits(want: Want, bag: &Bag, pieces: usize) -> String {
 }
 
 impl Job {
-    pub fn of_plan(id: u32, name: String, posed: Arc<Posed>, corner: I64Vec3) -> Self {
+    pub fn of_plan(id: u32, name: String, loose: bool, posed: Arc<Posed>, corner: I64Vec3) -> Self {
         Self {
             id,
             name,
+            loose,
+            pieces: posed.bricks.len(),
             plan: Some((posed, corner)),
             undoing: false,
             looked: None,
@@ -159,6 +165,7 @@ impl App {
     fn job_over(&mut self, p: &Progress) {
         let job = self.plans.jobs.iter_mut().find(|j| j.id == p.job);
         let (mut undone, named) = (false, job.is_some());
+        let loose = job.as_ref().is_some_and(|j| j.loose);
         let mut name = "It".to_string();
         if let Some(job) = job {
             undone = std::mem::take(&mut job.undoing);
@@ -172,7 +179,11 @@ impl App {
             }
         }
         let mut say = match (p.state, undone) {
+            (Stage::Stopped, _) if loose => format!("{name}: stopped, and nothing's used up"),
             (Stage::Stopped, _) => format!("{name}: stopped, with {} laid", count(p.done as usize)),
+            (_, true) if loose && p.left_out > 0 => {
+                format!("{name} isn't as it was set down any more, so it stays")
+            }
             (_, true) => format!("{name}: taken back"),
             _ => format!("{name} is done"),
         };
@@ -181,7 +192,7 @@ impl App {
             let n = count(p.left_out as usize);
             say += &format!(", but {n} piece{s} had no room or nothing to hold on to");
         }
-        if !undone && p.done > 0 {
+        if !undone && p.done > 0 && !(loose && p.state == Stage::Stopped) {
             say += &format!(" ({} takes it back)", self.keys().name(Act::Undo));
         }
         // (A row or a wall is small, and seen to be there.)
@@ -232,7 +243,8 @@ impl App {
             lines.push((format!("{done} of {}{what}", count(p.of as usize)), PLAIN));
         }
         if let Stage::Waits(want) = p.state {
-            lines.push((waits(want, self.session.bag(), p.of as usize), BAD));
+            let pieces = job.map_or(p.of as usize, |j| j.pieces);
+            lines.push((waits(want, self.session.bag(), pieces), BAD));
         }
         let more = going.count();
         if more > 0 {

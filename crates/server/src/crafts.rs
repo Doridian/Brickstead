@@ -2,8 +2,10 @@
 //! that's one thing) that a player has copied, and cutting one away.
 
 use glam::{DVec3, I64Vec3};
+use superbrick_common::cable::Cable;
 use superbrick_common::craft::{self, Craft, MAX_VEHICLE_SIZE};
 use superbrick_common::lattice::UNITS_PER_BRICK;
+use superbrick_common::power::Roles;
 use superbrick_common::protocol::ServerMsg;
 use superbrick_common::world::Brick;
 
@@ -12,10 +14,12 @@ use crate::{Server, TICK_HZ};
 
 /// Ticks between one thing a player sets down and their next: each is a new
 /// body, and told to everybody.
-const BETWEEN: u64 = TICK_HZ as u64 / 3;
+pub(crate) const BETWEEN: u64 = TICK_HZ as u64 / 3;
 /// How far up it may go to be clear of what's there, in bricks: not so far
 /// that whoever set it down doesn't see where it went.
 const LIFTS: i64 = 12;
+/// The same in units.
+pub(crate) const HIGHEST: i64 = LIFTS * UNITS_PER_BRICK as i64;
 
 impl Server {
     /// Whether client `i` may cut and paste here: they're told if not.
@@ -40,13 +44,15 @@ impl Server {
         if c.ride.is_some() || c.rotor.is_some() || self.distance_to(c.body, eye) > SETTLE_REACH {
             return;
         }
+        self.do_away_with(k);
+    }
+
+    /// Do away with construct `k`.
+    pub(crate) fn do_away_with(&mut self, k: usize) {
         self.take_berth(k);
         let c = self.constructs.remove(k);
-        self.physics.remove_body(c.body);
+        self.take_away(&c);
         self.constructs_unsaved = true;
-        for client in &mut self.clients {
-            client.send(ServerMsg::ConstructGone { id, landed: None });
-        }
     }
 
     /// Client `i` sets down `craft`, loose, where it says its bricks are or
@@ -76,7 +82,20 @@ impl Server {
             self.clients[i].send(ServerMsg::Chat(msg));
             return;
         };
-        let bricks = (bricks.iter())
+        self.set_loose(&bricks, &cables, up, 1.0);
+    }
+
+    /// Have `bricks` with their `cables` be a loose thing, `up` from where
+    /// they are, its batteries as `full` (0 to 1): its bricks then, and its
+    /// number.
+    pub(crate) fn set_loose(
+        &mut self,
+        bricks: &[Brick],
+        cables: &[Cable],
+        up: I64Vec3,
+        full: f32,
+    ) -> (Vec<Brick>, u32) {
+        let bricks: Vec<Brick> = (bricks.iter())
             .map(|b| Brick {
                 pos: b.pos + up,
                 ..*b
@@ -85,12 +104,18 @@ impl Server {
         let cables = (cables.iter())
             .map(|c| c.moved(|p| p + up, |d| d))
             .collect();
-        self.add_construct(bricks, cables, Default::default(), None);
+        let roles = Roles::new(&self.reg);
+        let fills = (bricks.iter())
+            .filter(|b| roles.is_battery(b.kind.shape))
+            .map(|b| (b.pos, full))
+            .collect();
+        let k = self.add_construct(bricks.clone(), cables, fills, None);
+        (bricks, self.constructs[k].id)
     }
 
     /// How far up `bricks` have to go to be in nothing: not the world's
     /// bricks, nor where another loose thing is.
-    fn clear_over(&mut self, bricks: &[Brick]) -> Option<I64Vec3> {
+    pub(crate) fn clear_over(&mut self, bricks: &[Brick]) -> Option<I64Vec3> {
         let bounds = self.around(bricks);
         self.load_around(bounds);
         let loose: Vec<(DVec3, DVec3)> = (self.constructs.iter())

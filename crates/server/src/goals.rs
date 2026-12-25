@@ -75,6 +75,12 @@ impl Server {
 
     /// Client `i` built `b`.
     pub(crate) fn did_build(&mut self, i: usize, b: &Brick) {
+        self.did_put(i, b);
+        self.did_build_high(i, b);
+    }
+
+    /// The part of it about what `b` is.
+    pub(crate) fn did_put(&mut self, i: usize, b: &Brick) {
         let Some(shape) = self.reg.get(b.kind.shape) else {
             return;
         };
@@ -86,7 +92,6 @@ impl Server {
                 colour: b.kind.colour,
             },
         );
-        self.did_build_high(i, b);
     }
 
     /// The part of it about how high `b` stands.

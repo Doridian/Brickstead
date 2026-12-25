@@ -53,6 +53,7 @@ mod town;
 mod turning;
 mod untrusted;
 mod upright;
+mod whole;
 mod works;
 
 fn drain(end: &ClientEnd) -> Vec<ServerMsg> {

@@ -7,6 +7,8 @@
 use std::time::{Duration, Instant};
 
 use superbrick_common::colour as c;
+use superbrick_common::craft::Craft;
+use superbrick_common::plan::MAX_CABLES;
 use superbrick_common::protocol::works::{PART, Task, Work};
 use superbrick_common::rules::{Crashes, Mode, Rules, Storms};
 use superbrick_common::shape::Colour;
@@ -416,6 +418,151 @@ fn much_is_built_at_once() {
                 run("  after", &mut server, &ends, 30);
             }
         }
+    }
+}
+
+/// As many cables as a plan may have, by one of 40 players and by five of them
+/// at once; and taken down again. (Those too long or with a plug in the way,
+/// half of them, are left out.)
+#[test]
+#[ignore = "a measurement"]
+fn as_many_cables_as_a_plan_has_are_strung() {
+    /// Two rows of plugs face each other, and all of one are tied to all of the
+    /// other.
+    /// (A section keeps 512 cables, so there are sixteen such pairs.)
+    const LONG: i64 = 24;
+    for who in [1i64, 5] {
+        let (mut server, ends) = world(1, None, 40);
+        let up = server.wg.surface_height(0, 0).div_euclid(4) * 4 + 400;
+        let mut jobs = Vec::new();
+        for k in 0..who {
+            let mut bank = |pair: i64, side: i64| -> Vec<Brick> {
+                let size = SECTION_SIZE as i64;
+                let up = up.div_euclid(size) + 1 + k;
+                let at = I64Vec3::new(pair % 4 - 2, up, pair / 4 - 2) * size;
+                let at = at + I64Vec3::new(80, 100, 300);
+                (0..LONG)
+                    .map(|x| {
+                        let at = at + I64Vec3::new(x * 20, 0, side * 200);
+                        lay(&mut server, "brick_1x1", c::DARK_GREY, at, true);
+                        let (up, at) = (Orientation::IDENTITY, at + I64Vec3::Y * 12);
+                        piece(&server.reg, "wire_connector", c::METAL, up, at)
+                    })
+                    .collect()
+            };
+            let banks: Vec<_> = (0..16).map(|n| (bank(n, -1), bank(n, 1))).collect();
+            let exit = |b: &Brick, to: Dir| {
+                let all = cable::all_exits(&server.reg, b);
+                all.into_iter().find(|e| e.1 == to).unwrap()
+            };
+            let mut cables: Vec<Cable> = Vec::new();
+            for (near, far) in &banks {
+                let all = near.iter().flat_map(|a| far.iter().map(move |b| (a, b)));
+                cables.extend(all.take(MAX_CABLES / 16).map(|(a, b)| {
+                    let (a, b) = (exit(a, Dir::PosZ), exit(b, Dir::NegZ));
+                    Cable::new(a, b, cable::CableKind::Wire, c::RED)
+                }));
+            }
+            let bricks: Vec<_> = (banks.iter())
+                .flat_map(|(near, far)| near.iter().chain(far))
+                .map(WireBrick::new)
+                .collect();
+            assert_eq!(cables.len(), MAX_CABLES);
+            jobs.push((bricks, cables));
+        }
+        let size = |cables: &[Cable]| {
+            let cables = cables.to_vec();
+            bitcode::encode(&ClientMsg::Work(Work::Cables { job: 1, cables })).len()
+        };
+        let all = &jobs[0].1;
+        println!(
+            "{} B said at once, {} B a part",
+            size(all),
+            size(&all[..PART])
+        );
+        run("before", &mut server, &ends, 60);
+        for (end, (bricks, cables)) in ends.iter().zip(&jobs) {
+            let work = |w| end.send(ClientMsg::Work(w)).unwrap();
+            work(Work::Begin {
+                job: 1,
+                task: Task::Lay,
+                bricks: bricks.len() as u32,
+            });
+            for part in cables.chunks(PART) {
+                let cables = part.to_vec();
+                work(Work::Cables { job: 1, cables });
+            }
+            for part in bricks.chunks(PART) {
+                let bricks = part.to_vec();
+                work(Work::More { job: 1, bricks });
+            }
+        }
+        for what in ["strung", "taken down"] {
+            let what = format!("{who} x {MAX_CABLES} cables, {what}");
+            run(&format!("{what}: said"), &mut server, &ends, 1);
+            for _ in 0..20 {
+                if server.clients.iter().all(|c| c.works_are_none()) {
+                    break;
+                }
+                run(&what, &mut server, &ends, 300);
+            }
+            assert!(server.clients.iter().all(|c| c.works_are_none()), "stuck");
+            let there: usize = server.world.sections().map(|(_, s)| s.cables().len()).sum();
+            println!("{there} there");
+            for end in ends.iter().take(who as usize) {
+                end.send(ClientMsg::Work(Work::Undo { job: 1 })).unwrap();
+            }
+        }
+    }
+}
+
+/// The biggest thing there may be is set down loose, by one and by ten.
+#[test]
+#[ignore = "a measurement"]
+fn the_biggest_things_are_set_down_loose() {
+    for who in [1usize, 10] {
+        let (mut server, ends) = world(1, None, 40);
+        let up = server.wg.surface_height(0, 0).div_euclid(4) * 4 + 400;
+        run("before", &mut server, &ends, 60);
+        for (k, end) in ends.iter().enumerate().take(who) {
+            let k = k as i64;
+            let at = I64Vec3::new(k % 5 * 340 - 800, up, k / 5 * 340);
+            // (Bonded, or it's so many columns.)
+            let mut bricks = block(&server.reg, "brick_2x4", (20, 40), at, 2048);
+            for b in &mut bricks {
+                let layer = (b.pos[1] - at.y) / 12;
+                b.pos[0] += layer % 2 * 10;
+                b.pos[2] += layer % 2 * 10;
+            }
+            say(end, 1, Task::Loose, &bricks);
+        }
+        let what = format!("{who} x 2048, loose");
+        for _ in 0..20 {
+            run(&what, &mut server, &ends, 30);
+        }
+        assert!(server.clients.iter().all(|c| c.works_are_none()), "stuck");
+        println!("{} there", server.constructs.len());
+        run("  after", &mut server, &ends, 60);
+        // What the longest tick is made of.
+        let bricks = server.constructs[0].bricks.clone();
+        let wire: Vec<WireBrick> = bricks.iter().map(WireBrick::new).collect();
+        let craft = Craft {
+            bricks: wire,
+            cables: Vec::new(),
+        };
+        let mut from = Instant::now();
+        let mut took = |what: &str| {
+            println!("  {what}: {:.1} ms", from.elapsed().as_secs_f64() * 1000.0);
+            from = Instant::now();
+        };
+        assert!(craft.sound(&server.reg).is_some());
+        took("is it one thing");
+        superbrick_common::plan::Bill::of(&server.reg, &craft.bricks);
+        took("what it takes");
+        server.clear_over(&bricks);
+        took("is there room");
+        server.set_loose(&bricks, &[], I64Vec3::Y * 2000, 0.0);
+        took("there");
     }
 }
 

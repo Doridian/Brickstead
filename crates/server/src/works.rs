@@ -14,6 +14,8 @@
 //! anything and loses nothing.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use glam::{DVec3, I64Vec3};
@@ -21,7 +23,7 @@ use superbrick_common::cable::Cable;
 use superbrick_common::connect;
 use superbrick_common::goals::Feat;
 use superbrick_common::lattice::WorldBox;
-use superbrick_common::plan::{Bill, MAX_BRICKS, MAX_SIZE};
+use superbrick_common::plan::{Bill, MAX_BRICKS, MAX_CABLES, MAX_SIZE};
 use superbrick_common::protocol::works::{PART, Progress, Stage, Task, Want, Work};
 use superbrick_common::protocol::{ServerMsg, WireBrick};
 use superbrick_common::quick::{Map, Set};
@@ -35,6 +37,9 @@ use crate::edits::Changing;
 use crate::{Server, TICK_HZ};
 
 mod laying;
+mod whole;
+
+use whole::Whole;
 
 /// What's done of all jobs in a tick, by about how long each thing takes
 /// (microseconds, `much_is_built_at_once`): looking at a piece,
@@ -63,8 +68,6 @@ const MOST_PIECES: usize = 2 * MAX_BRICKS;
 /// So many are remembered, with so many pieces.
 const MOST_KEPT: usize = 256;
 const MOST_KEPT_PIECES: usize = 3 * MAX_BRICKS;
-/// The most cables with one.
-const MOST_CABLES: usize = 4096;
 /// Ticks between two tries of what had to wait.
 const AGAIN: u64 = 10;
 /// Someone (or something) in the way is waited for so long (ticks).
@@ -218,6 +221,14 @@ struct Run {
     own: Set<BrickKey>,
     /// Joined to what it took out, to be looked at once it's through.
     freed: Map<BrickKey, Brick>,
+    /// The loose thing it's about, if it is; and whether that's no longer
+    /// what it was, so that there's no undoing it.
+    whole: Option<Box<Whole>>,
+    /// Whether it's one thing at all, once a thread has looked.
+    checking: Option<Receiver<Option<Box<Whole>>>>,
+    spoilt: bool,
+    /// How many of its things are cables.
+    strings: u32,
     /// Since when nothing's got on, and what it waits for.
     waits: Option<(u64, Want)>,
 }
@@ -243,12 +254,17 @@ impl Run {
             did: Vec::new(),
             own: Set::default(),
             freed: Map::default(),
+            whole: None,
+            checking: None,
+            spoilt: false,
+            strings: 0,
             waits: None,
         }
     }
 
     fn add(&mut self, step: Step) {
         self.of += 1;
+        self.strings += step.brick().is_none() as u32;
         self.stages[step.stage()].push_back(step);
     }
 
@@ -279,6 +295,14 @@ impl Run {
     fn size(&self) -> usize {
         let said: usize = self.said.iter().map(|s| s.len()).sum();
         said + self.of as usize + self.did.len()
+    }
+
+    /// How many bricks it's about: what a trowel's good for goes by that.
+    fn pieces(&self) -> usize {
+        match &self.whole {
+            Some(w) => w.bricks.len(),
+            None => (self.of - self.strings) as usize,
+        }
     }
 
     /// Keep `b` till something it fits on is laid.
@@ -333,6 +357,14 @@ struct Record {
     job: u32,
     done: Vec<Deed>,
     undone: Vec<Deed>,
+    /// If it was about a loose thing, that.
+    whole: Option<Box<Whole>>,
+}
+
+impl Record {
+    fn size(&self) -> usize {
+        self.done.len() + self.undone.len() + self.whole.as_ref().map_or(0, |w| w.len())
+    }
 }
 
 /// A job that's being said.
@@ -354,6 +386,9 @@ pub(crate) struct Works {
     /// Pieces undone that counted for goals when they were laid: as many of
     /// that kind don't count again (`count_laid`).
     counted: Map<BrickKind, u32>,
+    /// Shared with the thread that looks whether something of theirs is one
+    /// thing, as long as it does.
+    checking: Arc<()>,
     /// What's being dug out, and when it's through.
     digging: Option<(BrickKey, f64)>,
     told: Option<(Progress, u64)>,
@@ -430,11 +465,11 @@ impl Server {
                 let Some(c) = &mut self.clients[i].works.coming else {
                     return;
                 };
-                let lays = matches!(c.run.task, Task::Lay | Task::Clear);
+                let lays = c.run.task.lays();
                 if c.run.job != job || !lays {
                     return;
                 }
-                let room = MOST_CABLES.saturating_sub(c.run.stages[4].len());
+                let room = MAX_CABLES.saturating_sub(c.run.stages[4].len());
                 for cable in cables.into_iter().filter(|c| c.exists()).take(room) {
                     c.run.add(Step::String(cable));
                 }
@@ -443,7 +478,7 @@ impl Server {
             Work::Plan { job } => {
                 if let Some(c) = &mut self.clients[i].works.coming
                     && c.run.job == job
-                    && matches!(c.run.task, Task::Lay | Task::Clear)
+                    && c.run.task.lays()
                 {
                     c.run.plan = true;
                 }
@@ -521,7 +556,7 @@ impl Server {
             && (!survival || client.at_work.just_built(&b.key()))
             && let Some(c) = &mut client.works.coming
             && (c.run.job, c.run.did.is_empty()) == (job, true)
-            && matches!(c.run.task, Task::Lay | Task::Clear)
+            && c.run.task.lays()
         {
             c.run.did.push(Deed::Laid(b));
         }
@@ -551,7 +586,7 @@ impl Server {
                 }
                 run.bounds = Some(all);
                 run.add(match run.task {
-                    Task::Lay | Task::Clear => Step::Lay(b),
+                    Task::Lay | Task::Clear | Task::Loose => Step::Lay(b),
                     Task::Take => Step::Take(b),
                     Task::Paint => Step::Paint(b),
                     Task::Swap => Step::Swap(b),
@@ -583,6 +618,12 @@ impl Server {
                 _ => std::mem::take(&mut r.undone),
             };
             deeds.into_iter().for_each(|d| run.add(d.back()));
+            let right = |w: &mut Box<Whole>| w.stands.is_some() == (way == Way::Undo);
+            if let Some(w) = r.whole.take_if(right) {
+                run.task = Task::Loose;
+                run.of = w.len() as u32;
+                run.whole = Some(w);
+            }
         }
         if run.of == 0 {
             self.tell_work(i, run.progress(Stage::Stopped));
@@ -604,7 +645,7 @@ impl Server {
     fn end_run(&mut self, i: usize, mut run: Run, stage: Stage) {
         self.loosen(&mut run, self.clients[i].pos);
         self.tell_work(i, run.progress(stage));
-        if run.plan && stage == Stage::Finished {
+        if run.plan && run.whole.is_none() && stage == Stage::Finished {
             // (Most of it has to be laid by this: what's there already is
             // no plan built.)
             let count = |of: fn(&Deed) -> bool| run.did.iter().filter(|d| of(d)).count() as u32;
@@ -635,13 +676,16 @@ impl Server {
                 record.done.extend(run.did);
             }
         }
-        if !record.done.is_empty() || !record.undone.is_empty() {
+        // (One that never came to be, or was changed since, is nothing to
+        // undo.)
+        record.whole =
+            (run.whole).filter(|w| !run.spoilt && (run.way != Way::Do || w.stands.is_some()));
+        if record.size() > 0 {
             works.kept.push_back(record);
         }
-        let size = |r: &Record| r.done.len() + r.undone.len();
-        let mut all: usize = works.kept.iter().map(size).sum();
+        let mut all: usize = works.kept.iter().map(Record::size).sum();
         while all > MOST_KEPT_PIECES || works.kept.len() > MOST_KEPT {
-            all -= works.kept.pop_front().map_or(0, |r| size(&r));
+            all -= works.kept.pop_front().map_or(0, |r| r.size());
         }
     }
 
@@ -764,8 +808,15 @@ impl Server {
                 self.end_run(i, run, Stage::Stopped);
                 continue;
             }
-            if run.said.is_empty() && self.go_on(&mut run, &mut site) {
-                self.end_run(i, run, Stage::Finished);
+            let over = if !run.said.is_empty() {
+                None
+            } else if run.task == Task::Loose {
+                self.go_on_whole(&mut run, &mut site)
+            } else {
+                self.go_on(&mut run, &mut site).then_some(Stage::Finished)
+            };
+            if let Some(stage) = over {
+                self.end_run(i, run, stage);
                 continue;
             }
             let state = run.waits.map_or(Stage::Going, |w| Stage::Waits(w.1));
@@ -806,7 +857,7 @@ impl Server {
 
     /// Get on with `run` as far as `site` has time. Whether it's over.
     fn go_on(&mut self, run: &mut Run, site: &mut Site) -> bool {
-        if site.survival && run.of as usize > site.trowel.most {
+        if site.survival && run.pieces() > site.trowel.most {
             self.wait(run, Want::Tool);
             return false;
         }

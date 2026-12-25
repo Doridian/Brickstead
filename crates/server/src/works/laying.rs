@@ -15,6 +15,7 @@ use superbrick_common::survival::material::bulk;
 use superbrick_common::world::Brick;
 
 use super::{CHANGE, Deed, Did, MAKE, Run, SECTION, Site, Step, Way, Why};
+use crate::edits::round_cable;
 use crate::{Server, TICK_HZ};
 
 impl Server {
@@ -82,6 +83,9 @@ impl Server {
             Step::String(c) => {
                 if !site.reaches(ends(&c)) {
                     return Did::Later(Why::Nearer);
+                }
+                if self.ahead.is_some() && !self.make_ahead(round_cable(&c)) {
+                    return Did::Later(Why::Land);
                 }
                 site.spend(5 * CHANGE);
                 if !self.can_string(&c) {
@@ -172,7 +176,7 @@ impl Server {
             self.settle_up(site.i, &b, true);
             site.settled = true;
             if run.way != Way::Undo {
-                self.count_laid(site.i, &b);
+                self.count_put(site.i, &b, true);
             }
         }
         if clear {
@@ -221,18 +225,21 @@ impl Server {
 
     /// Client `i`'s job laid `b`: that counts for goals as building by hand
     /// does. But a job's undone and done again at a stroke, so what stands in
-    /// for a piece that was undone doesn't count twice.
-    fn count_laid(&mut self, i: usize, b: &Brick) {
+    /// for a piece that was undone doesn't count twice. `stands`: it's built
+    /// into the world, and may be high up there.
+    pub(super) fn count_put(&mut self, i: usize, b: &Brick, stands: bool) {
         let counted = &mut self.clients[i].works.counted;
         if let Some(n) = counted.get_mut(&b.kind) {
             *n -= 1;
             if *n == 0 {
                 counted.remove(&b.kind);
             }
-            // (It may stand higher.)
-            self.did_build_high(i, b);
         } else {
-            self.did_build(i, b);
+            self.did_put(i, b);
+        }
+        // (What's put there again may stand higher.)
+        if stands {
+            self.did_build_high(i, b);
         }
     }
 
@@ -374,7 +381,7 @@ impl Server {
     }
 
     /// Whether there's time for another piece this tick: then it's taken.
-    fn has_time(&mut self, site: &Site) -> bool {
+    pub(super) fn has_time(&mut self, site: &Site) -> bool {
         let now = self.ticks as f64;
         let free = &mut self.clients[site.i].works.free_at;
         if *free >= now + 1.0 {
