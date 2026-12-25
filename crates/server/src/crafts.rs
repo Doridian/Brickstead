@@ -1,9 +1,8 @@
-//! Copying in creative worlds: setting down a vehicle (or anything else
-//! that's one thing) that a player has copied, and cutting one away.
+//! Loose things (vehicles, or anything else that's one thing): cutting one
+//! away in creative worlds, and what a job needs to set one down.
 
 use glam::{DVec3, I64Vec3};
 use superbrick_common::cable::Cable;
-use superbrick_common::craft::{self, Craft, MAX_VEHICLE_SIZE};
 use superbrick_common::lattice::UNITS_PER_BRICK;
 use superbrick_common::power::Roles;
 use superbrick_common::protocol::ServerMsg;
@@ -22,7 +21,7 @@ const LIFTS: i64 = 12;
 pub(crate) const HIGHEST: i64 = LIFTS * UNITS_PER_BRICK as i64;
 
 impl Server {
-    /// Whether client `i` may cut and paste here: they're told if not.
+    /// Whether client `i` may cut here: they're told if not.
     fn may_copy(&mut self, i: usize) -> bool {
         let creative = !self.survives(i);
         if !creative {
@@ -53,36 +52,6 @@ impl Server {
         let c = self.constructs.remove(k);
         self.take_away(&c);
         self.constructs_unsaved = true;
-    }
-
-    /// Client `i` sets down `craft`, loose, where it says its bricks are or
-    /// as far over that as there's room.
-    pub(crate) fn paste(&mut self, i: usize, craft: &Craft) {
-        let (Some(eye), true) = (self.clients[i].pos, self.may_copy(i)) else {
-            return;
-        };
-        if (self.clients[i].pasted).is_some_and(|t| self.ticks < t + BETWEEN) {
-            return;
-        }
-        self.clients[i].pasted = Some(self.ticks);
-        let sound = craft.sound(&self.reg);
-        let near = |(bricks, _): &(Vec<Brick>, _)| {
-            craft::around(&self.reg, bricks).is_some_and(|b| {
-                let middle = ((b.min + b.max) / 2).as_dvec3();
-                middle.distance(eye) < SETTLE_REACH + MAX_VEHICLE_SIZE as f64 / 2.0
-            })
-        };
-        let Some((bricks, cables)) = sound.filter(near) else {
-            let msg = "that can't be set down here".to_owned();
-            self.clients[i].send(ServerMsg::Chat(msg));
-            return;
-        };
-        let Some(up) = self.clear_over(&bricks) else {
-            let msg = "there's no room to set that down here".to_owned();
-            self.clients[i].send(ServerMsg::Chat(msg));
-            return;
-        };
-        self.set_loose(&bricks, &cables, up, 1.0);
     }
 
     /// Have `bricks` with their `cables` be a loose thing, `up` from where

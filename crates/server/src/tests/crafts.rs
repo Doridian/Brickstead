@@ -1,6 +1,7 @@
 //! Copying: what's set down and what's cut away.
 
 use superbrick_common::craft::{Craft, around, ready};
+use superbrick_common::protocol::works::{Task, Work};
 use superbrick_common::rules::Mode;
 
 use super::*;
@@ -21,23 +22,36 @@ fn by_the_ground(k: usize) -> (Server, ClientEnd, Craft) {
     (server, a, craft)
 }
 
+/// Set `craft` down as job `job`, a moment later than the last.
+fn paste(server: &mut Server, a: &ClientEnd, job: u32, craft: &Craft) {
+    let work = |w| a.send(ClientMsg::Work(w)).unwrap();
+    work(Work::Begin {
+        job,
+        task: Task::Loose,
+        bricks: craft.bricks.len() as u32,
+    });
+    work(Work::Cables {
+        job,
+        cables: craft.cables.clone(),
+    });
+    work(Work::More {
+        job,
+        bricks: craft.bricks.clone(),
+    });
+    for _ in 0..12 {
+        server.tick();
+    }
+}
+
 /// A pasted vehicle comes loose, whole and wired, clear of what's there;
 /// a second in the same place goes over the first; and it can be driven,
 /// and cut away when nobody drives it.
 #[test]
 fn a_pasted_vehicle_is_there_to_drive_and_can_be_cut() {
     let (mut server, a, craft) = by_the_ground(1);
-    a.send(ClientMsg::Paste(craft.clone())).unwrap();
-    server.tick();
-    // (At once is too soon.)
-    a.send(ClientMsg::Paste(craft.clone())).unwrap();
-    server.tick();
+    paste(&mut server, &a, 1, &craft);
     assert_eq!(server.constructs.len(), 1, "{:?}", drain(&a));
-    for _ in 0..12 {
-        server.tick();
-    }
-    a.send(ClientMsg::Paste(craft.clone())).unwrap();
-    server.tick();
+    paste(&mut server, &a, 2, &craft);
     assert_eq!(server.constructs.len(), 2);
     let boxes: Vec<_> = (server.constructs.iter())
         .map(|c| around(&server.reg, &c.bricks).unwrap())
@@ -64,24 +78,21 @@ fn a_pasted_vehicle_is_there_to_drive_and_can_be_cut() {
     assert!(drain(&a).iter().any(gone));
 }
 
-/// Nothing's pasted in a survival world, nor far away, nor in pieces.
+/// Nothing's pasted far away, nor in pieces, nor in survival for nothing.
 #[test]
-fn only_sound_things_near_by_in_creative_worlds_are_pasted() {
+fn only_sound_things_near_by_are_pasted_and_for_nothing_only_in_creative() {
     let (mut server, a, craft) = by_the_ground(0);
     let far = craft
         .set_at(&server.reg, DVec3::X * 90_000.0, Orientation::IDENTITY)
         .unwrap();
     let mut apart = craft.clone();
     apart.bricks[0].pos[1] += 400;
-    for bad in [far, apart] {
-        a.send(ClientMsg::Paste(bad)).unwrap();
-        for _ in 0..12 {
-            server.tick();
-        }
+    for (job, bad) in [(1, far), (2, apart)] {
+        paste(&mut server, &a, job, &bad);
         assert!(server.constructs.is_empty());
+        a.send(ClientMsg::Work(Work::Stop { job })).unwrap();
     }
     server.rules.mode = Mode::Survival;
-    a.send(ClientMsg::Paste(craft)).unwrap();
-    server.tick();
+    paste(&mut server, &a, 3, &craft);
     assert!(server.constructs.is_empty());
 }

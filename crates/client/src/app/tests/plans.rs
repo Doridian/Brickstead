@@ -128,7 +128,7 @@ fn what_would_hang_in_the_air_is_not_begun() {
 }
 
 #[test]
-fn vehicles_are_set_down_loose_at_once_or_as_a_job_in_survival() {
+fn vehicles_are_set_down_loose_and_can_be_undone() {
     for mode in [Mode::Creative, Mode::Survival] {
         let (mut app, server) = on_floor(mode);
         app.set_down_ready(2);
@@ -140,13 +140,9 @@ fn vehicles_are_set_down_loose_at_once_or_as_a_job_in_survival() {
         app.begin(Act::Place, false);
         assert!(app.plans.placing.is_none());
         let said_now = said(&server);
-        let pasted = said_now.iter().any(|m| matches!(m, ClientMsg::Paste(_)));
-        assert_eq!(pasted, !survival);
         let jobs = jobs(&said_now);
-        assert_eq!(jobs.len(), survival as usize);
-        let Some((job, task, bricks)) = jobs.first() else {
-            continue;
-        };
+        assert_eq!(jobs.len(), 1);
+        let (job, task, bricks) = &jobs[0];
         assert!(*task == Task::Loose && bricks.len() > 5);
         app.undo(false);
         assert!(said(&server).contains(&ClientMsg::Work(Work::Undo { job: *job })));

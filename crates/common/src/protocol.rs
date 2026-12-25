@@ -72,9 +72,6 @@ pub enum ClientMsg {
     Settle { id: u32 },
     /// Do away with construct `id` (creative only: the client keeps a copy).
     Cut { id: u32 },
-    /// Set this down, loose, where its bricks say or a little over that
-    /// (creative only).
-    Paste(crate::craft::Craft),
     /// Untie one of the ropes that tie construct `id` to the world
     /// (`ServerMsg::Moored`).
     Untie { id: u32, rope: Cable },

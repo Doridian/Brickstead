@@ -490,12 +490,19 @@ fn live_together(seed: u64, rounds: u32, breaking: bool) {
         let bag = |p: &Player| p.app.session.bag().clone();
         g.all.iter().map(bag).collect()
     };
-    let thought = bags(&g);
-    for p in &mut g.all {
-        p.again(&mut g.server);
-    }
-    g.settle();
-    assert_eq!(bags(&g), thought, "seed {seed}");
+    let same = (0..5).any(|_| {
+        let (thought, given) = (bags(&g), g.gifts());
+        for p in &mut g.all {
+            p.again(&mut g.server);
+        }
+        g.settle();
+        // (Looked at again if a storm came by meanwhile, and they got that
+        // goal's gift for it.)
+        let same = g.gifts() == given;
+        assert!(!same || bags(&g) == thought, "seed {seed}: {thought:?}");
+        same
+    });
+    assert!(same, "seed {seed}: goals all the time");
     drop(g);
     let _ = std::fs::remove_dir_all(&dir);
 }

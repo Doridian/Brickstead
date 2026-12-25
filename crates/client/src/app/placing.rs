@@ -13,7 +13,6 @@ use std::time::Duration;
 use glam::{DVec3, I64Vec3, IVec3};
 use superbrick_common::colour::{self, COLOURS};
 use superbrick_common::connect;
-use superbrick_common::craft::Craft;
 use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
 use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::plan::{Bill, Plan, Pose, Posed};
@@ -515,17 +514,13 @@ impl App {
             return;
         }
         let (bricks, cables) = posed.at(corner);
-        if p.loose && !self.session.survival() {
-            self.session.paste(Craft::new(&bricks, &cables));
-        } else {
-            let wire: Vec<WireBrick> = bricks.iter().map(WireBrick::new).collect();
-            let Some(job) = self.session.work_plan(p.loose, &wire, &cables) else {
-                return;
-            };
-            self.history.record(Step::Work(job));
-            let job = Job::of_plan(job, p.name.clone(), p.loose, posed.clone(), corner);
-            self.plans.jobs.push(job);
-        }
+        let wire: Vec<WireBrick> = bricks.iter().map(WireBrick::new).collect();
+        let Some(job) = self.session.work_plan(p.loose, &wire, &cables) else {
+            return;
+        };
+        self.history.record(Step::Work(job));
+        let job = Job::of_plan(job, p.name.clone(), p.loose, posed.clone(), corner);
+        self.plans.jobs.push(job);
         self.audio.play(Sound::Place { size: 1.0 }, 1.0);
         self.stop_placing();
     }

@@ -76,11 +76,6 @@ impl Session {
         self.send(ClientMsg::Cut { id });
     }
 
-    /// Set `craft` down where it says it is.
-    pub fn paste(&self, craft: superbrick_common::craft::Craft) {
-        self.send(ClientMsg::Paste(craft));
-    }
-
     /// Let go of a rope construct `id`'s tied up with.
     pub fn untie(&self, id: u32, rope: Cable) {
         self.send(ClientMsg::Untie { id, rope });

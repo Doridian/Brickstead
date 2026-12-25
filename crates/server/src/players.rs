@@ -131,7 +131,6 @@ fn does_something(msg: &ClientMsg) -> bool {
         | ClientMsg::BoardConstruct { .. }
         | ClientMsg::Settle { .. }
         | ClientMsg::Cut { .. }
-        | ClientMsg::Paste(_)
         | ClientMsg::Work(_)
         | ClientMsg::Untie { .. }
         | ClientMsg::Drive(_)
@@ -375,7 +374,6 @@ impl Server {
             msg,
             ClientMsg::Settle { .. }
                 | ClientMsg::Cut { .. }
-                | ClientMsg::Paste(_)
                 | ClientMsg::Work(_)
                 | ClientMsg::Untie { .. }
                 | ClientMsg::Push { .. }
@@ -479,7 +477,6 @@ impl Server {
             ClientMsg::BoardConstruct { id, seat } => self.board_construct(i, id, seat),
             ClientMsg::Settle { id } => self.settle(i, id),
             ClientMsg::Cut { id } => self.cut(i, id),
-            ClientMsg::Paste(craft) => self.paste(i, &craft),
             ClientMsg::Untie { id, rope } => self.untie(i, id, rope),
             ClientMsg::Drive(input) => {
                 let id = self.clients[i].id;
