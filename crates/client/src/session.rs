@@ -160,11 +160,8 @@ pub struct Session {
     pub works: works::Works,
     /// The world's seed, once joined.
     seed: Option<u64>,
-    /// Which world this is, for `/report`: its name, or the server joined;
-    /// and the folder it's saved in, if it's here.
+    /// Which world this is, for `/report`: its name, or the server joined.
     place: String,
-    #[cfg(not(target_arch = "wasm32"))]
-    folder: Option<std::path::PathBuf>,
 }
 
 /// An edit of ours, on its way.
@@ -257,8 +254,6 @@ impl Session {
             works: Default::default(),
             seed: None,
             place: String::new(),
-            #[cfg(not(target_arch = "wasm32"))]
-            folder: None,
         }
     }
 
@@ -858,12 +853,6 @@ impl Session {
     /// Which world this is: its name, or the server joined.
     pub fn place(&self) -> &str {
         &self.place
-    }
-
-    /// The folder the world's saved in, if it's here.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn folder(&self) -> Option<&std::path::Path> {
-        self.folder.as_deref()
     }
 
     /// The world's seed, once joined.

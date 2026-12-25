@@ -14,9 +14,7 @@ pub(super) const MOST: usize = 1500;
 pub(super) enum Fate {
     /// It's sent to a hub, as somebody with an account there.
     Sent { hub: String, name: String },
-    /// Nobody's signed in: it's kept on this computer.
-    Saved,
-    /// The same in a browser, where there's nowhere to keep it.
+    /// Nobody's signed in, so it can't be.
     Nowhere,
 }
 
@@ -28,11 +26,7 @@ impl Fate {
                 name: p.account()?.user.name.clone(),
             })
         });
-        sent.unwrap_or(if cfg!(target_arch = "wasm32") {
-            Fate::Nowhere
-        } else {
-            Fate::Saved
-        })
+        sent.unwrap_or(Fate::Nowhere)
     }
 }
 
@@ -74,10 +68,27 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use glam::Vec2;
+    use superbrick_common::hub::{Account, User};
     use winit::keyboard::{Key, NamedKey};
 
     use super::super::{Button, Hit};
     use super::*;
+
+    fn sign_in() {
+        profile::with(|p| {
+            p.set("Somebody", "https://m.example").unwrap();
+            let account = Account {
+                user: User {
+                    id: String::new(),
+                    name: "Member".into(),
+                },
+                certificate: String::new(),
+                expires: 0,
+            };
+            let asked = p.asking().unwrap();
+            assert!(p.set_account(&asked, Some(account)));
+        });
+    }
 
     fn menu(paused: bool) -> Menu {
         let mut m = Menu::closed();
@@ -101,6 +112,7 @@ mod tests {
 
     #[test]
     fn a_report_says_what_was_typed_and_whether_a_picture_goes_with_it() {
+        sign_in();
         let mut m = menu(false);
         m.draw(Vec2::new(1280.0, 720.0), true);
         let sends = |m: &Menu| m.hits.iter().any(|h| h.1 == Hit::Button(Button::Send));
@@ -119,6 +131,17 @@ mod tests {
         assert_eq!(click_on(&mut m, Button::Send), sent(false));
         assert_eq!(click_on(&mut m, Button::Screenshot), None);
         assert_eq!(m.key(&Key::Named(NamedKey::Enter), None), sent(true));
+    }
+
+    #[test]
+    fn nothing_is_sent_or_kept_without_an_account() {
+        let mut m = menu(false);
+        m.paste("a wall fell");
+        m.draw(Vec2::new(1280.0, 720.0), true);
+        assert!(!m.hits.iter().any(|h| h.1 == Hit::Button(Button::Send)));
+        assert_eq!(m.key(&Key::Named(NamedKey::Enter), None), None);
+        sign_in();
+        assert!(click_on(&mut m, Button::Send).is_some());
     }
 
     #[test]

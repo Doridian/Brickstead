@@ -28,10 +28,6 @@ impl Menu {
                     [0.8, 0.9, 0.8],
                 )
             }
-            Fate::Saved => (
-                format!("You're not signed in: it's only saved on this computer, {with}"),
-                [1.0, 0.85, 0.6],
-            ),
             Fate::Nowhere => (
                 "You're not signed in, so it can't be sent: sign in to an account first (main \
                  menu, Multiplayer)."

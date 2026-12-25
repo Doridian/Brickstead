@@ -225,7 +225,6 @@ impl Session {
         s.guests = Some(guests);
         s.world = Some(world.clone());
         s.place = format!("\"{}\"", world.name);
-        s.folder = Some(crate::worlds::root().join(&world.id));
         s
     }
 }

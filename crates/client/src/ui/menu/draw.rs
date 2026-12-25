@@ -11,7 +11,6 @@ mod widgets;
 
 pub(super) use running::LEAST_ROWS;
 
-use super::report::Fate;
 use super::running::ways_in;
 use super::servers::Row;
 use super::{Button, Hit, Menu, ROWS, SERVER_ROWS, Screen};
@@ -464,7 +463,6 @@ impl Menu {
             }
             (Button::Running(p), ..) => self.running_label(p),
             (Button::OpenLan, _, Some(port)) => format!("Open to LAN, port {port}"),
-            (Button::Send, ..) if Fate::now() == Fate::Saved => "Save".into(),
             (Button::Mode, ..) => match self.screen {
                 Some(Screen::Create { mode, .. }) => format!("Mode: {}", mode.name()),
                 _ => b.label().into(),

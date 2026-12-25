@@ -2,6 +2,10 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
+## Next
+
+- **Reports go to us or nowhere**: the desktop game no longer saves them on your computer, where nobody read them. To send one, sign in to an account. If sending fails, what you wrote is still there when you open "Report a problem" again. Folders of old reports can be deleted.
+
 ## 0.3.1 (2026-12-24)
 
 - **Tornadoes and volcanoes' smoke are whole in snow**: they were cut off where the sky began.

@@ -1,13 +1,10 @@
 //! What the player says is wrong, with what they're looking at, where they
 //! are and in which world, so whoever looks into it can go and see. It's
 //! typed in a dialog, whose picture is of the frame before it opens and can
-//! be left out, or as `/report <text>`, with the next frame drawn. Signed in
-//! to an account, it's sent to the hub; and natively it's saved, in a folder
-//! of its own under `reports/` (or `$SUPERBRICK_REPORTS`): `report.md` and
-//! `shot.png`.
+//! be left out, or as `/report <text>`, with the next frame drawn. It's sent
+//! to the hub, for which one has to be signed in to an account. Nothing of
+//! it is saved here: nobody'd read that.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use superbrick_common::hub::{self, Report, civil};
@@ -20,8 +17,16 @@ use crate::ui::menu::Screen;
 /// Widest picture sent (pixels): a big window's is many MB.
 const WIDE: u32 = 1920;
 
-/// What there is to say about reports on their way, for the chat.
-pub type Said = Arc<Mutex<Vec<String>>>;
+/// What has become of reports on their way.
+#[derive(Default)]
+pub struct Post {
+    /// To be said in the chat.
+    lines: Vec<String>,
+    /// What the player wrote in the last one, if that couldn't be sent.
+    unsent: Option<String>,
+}
+
+pub type Said = Arc<Mutex<Post>>;
 
 /// What a report says besides the player's words.
 pub struct Facts {
@@ -56,27 +61,6 @@ enum Shot {
     Taken(Picture),
     /// The next frame.
     Next,
-}
-
-/// Where reports are saved.
-#[cfg(not(target_arch = "wasm32"))]
-fn root() -> PathBuf {
-    crate::worlds::kept("reports", "SUPERBRICK_REPORTS")
-}
-
-/// The folder for a report made at `secs`, made.
-#[cfg(not(target_arch = "wasm32"))]
-fn folder(secs: u64) -> std::io::Result<PathBuf> {
-    let (date, time) = civil(secs);
-    let mut dir = root().join(format!("{date}_{}", time.replace(':', "")));
-    // Two in one second get folders of their own.
-    let mut n = 1;
-    while dir.exists() {
-        n += 1;
-        dir = root().join(format!("{date}_{}-{n}", time.replace(':', "")));
-    }
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
 }
 
 /// The report's words, with a word of its picture if there's one.
@@ -130,16 +114,25 @@ fn for_older_hub(report: &Report, why: &str) -> Option<Report> {
     Some(Report::new(report.text.clone(), &pixel.png().ok()?))
 }
 
-/// Send it, and say how that went. No `png` is no picture.
-fn send(text: String, png: &[u8], said: Said, saved: Option<String>) {
+/// Send it with that picture, if any, and say how that went. If it didn't,
+/// the player's own `words` are kept for the next time the dialog opens.
+fn send(picture: Option<Picture>, text: String, words: String, said: Said) {
     let tell = move |sent: Result<(), String>| {
-        let saved = saved.map_or(String::new(), |dir| format!(" (it's saved in {dir})"));
-        said.lock().expect("not poisoned").push(match sent {
+        let mut said = said.lock().expect("not poisoned");
+        said.unsent = sent.is_err().then_some(words);
+        said.lines.push(match sent {
             Ok(()) => "report sent, thank you!".into(),
-            Err(why) => format!("couldn't send the report: {why}{saved}"),
+            Err(why) => format!(
+                "couldn't send the report: {why}. What you wrote is still there under \"Report a \
+                 problem\", till you leave the game"
+            ),
         });
     };
-    let report = Report::new(text, png);
+    let png = match picture.map(|p| p.no_wider(WIDE).png()).transpose() {
+        Ok(png) => png.unwrap_or_default(),
+        Err(err) => return tell(Err(format!("its picture: {err}"))),
+    };
+    let report = Report::new(text, &png);
     online::send_report(&report.clone(), move |sent| {
         let again = (sent.as_ref().err()).and_then(|why| for_older_hub(&report, why));
         match again {
@@ -147,34 +140,6 @@ fn send(text: String, png: &[u8], said: Said, saved: Option<String>) {
             None => tell(sent),
         }
     });
-}
-
-/// The same with a picture, or none.
-fn send_with(picture: Option<Picture>, text: String, said: Said, saved: Option<String>) {
-    match picture.map(|p| p.no_wider(WIDE).png()).transpose() {
-        Ok(png) => send(text, &png.unwrap_or_default(), said, saved),
-        Err(err) => log::error!("a report's picture: {err}"),
-    }
-}
-
-/// Save its picture natively, and send it if `signed_in`.
-#[cfg(not(target_arch = "wasm32"))]
-fn finish(text: String, dir: &Path, picture: Option<Picture>, signed_in: bool, said: Said) {
-    let shown = dir.canonicalize().unwrap_or(dir.into());
-    let shown = shown.display().to_string();
-    if let Some(picture) = &picture {
-        let saved = (picture.png().map_err(std::io::Error::other))
-            .and_then(|png| std::fs::write(dir.join("shot.png"), png));
-        if let Err(err) = saved {
-            log::error!("saving a report's picture: {err}");
-        }
-    }
-    if !signed_in {
-        let line = format!("report saved to {shown}. Signed in to an account, it's sent to us too");
-        said.lock().expect("not poisoned").push(line);
-        return;
-    }
-    send_with(picture, text, said, Some(shown));
 }
 
 impl App {
@@ -195,6 +160,16 @@ impl App {
         let facts = self.facts();
         let Some(renderer) = self.renderer.as_mut().filter(|_| self.session.is_playing()) else {
             return;
+        };
+        let text = match text.is_empty() {
+            true => (self
+                .report_said
+                .lock()
+                .expect("not poisoned")
+                .unsent
+                .clone())
+            .unwrap_or(text),
+            false => text,
         };
         let picture = Arc::new(Mutex::new(None));
         let to = picture.clone();
@@ -260,40 +235,22 @@ impl App {
         }
     }
 
-    fn make_report(&mut self, text: &str, facts: Facts, secs: u64, shot: Shot) {
-        let signed_in = profile::with(|p| p.account().is_some());
-        if cfg!(target_arch = "wasm32") && !signed_in {
+    fn make_report(&mut self, words: &str, facts: Facts, secs: u64, shot: Shot) {
+        if profile::with(|p| p.account().is_none()) {
             let how = "sign in to an account (main menu, Multiplayer) to send reports";
             self.chat.push(how.into());
             return;
         }
-        let seen = !matches!(shot, Shot::Left);
-        let sent = body(text, &facts, secs, seen);
-        let said = self.report_said.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        let done = {
-            // The folder's nobody else's business: only in what stays here.
-            let mut kept = facts;
-            if let Some(dir) = self.session.folder() {
-                kept.world += &format!(" (folder {})", dir.display());
-            }
-            let made = folder(secs).and_then(|dir| {
-                std::fs::write(dir.join("report.md"), body(text, &kept, secs, seen))?;
-                Ok(dir)
-            });
-            let dir = match made {
-                Ok(dir) => dir,
-                Err(err) => {
-                    let line = format!("couldn't save the report: {err}");
-                    return self.chat.push(line);
-                }
-            };
-            move |picture| {
-                std::thread::spawn(move || finish(sent, &dir, picture, signed_in, said));
-            }
+        let text = body(words, &facts, secs, !matches!(shot, Shot::Left));
+        let (words, said) = (words.to_owned(), self.report_said.clone());
+        let done = move |picture| {
+            let go = move || send(picture, text, words, said);
+            // (Making a PNG takes a while.)
+            #[cfg(not(target_arch = "wasm32"))]
+            std::thread::spawn(go);
+            #[cfg(target_arch = "wasm32")]
+            go();
         };
-        #[cfg(target_arch = "wasm32")]
-        let done = move |picture| send_with(picture, sent, said, None);
         match (shot, &mut self.renderer) {
             (Shot::Left, _) => done(None),
             (Shot::Taken(picture), _) => done(Some(picture)),
@@ -306,7 +263,7 @@ impl App {
 
     /// Say in the chat what there is to say of reports sent.
     pub(super) fn say_reports(&mut self) {
-        for line in std::mem::take(&mut *self.report_said.lock().expect("not poisoned")) {
+        for line in std::mem::take(&mut self.report_said.lock().expect("not poisoned").lines) {
             self.chat.push(line);
         }
     }
