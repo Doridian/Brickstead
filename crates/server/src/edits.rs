@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use glam::{I64Vec3, IVec3};
+use glam::{DVec3, I64Vec3, IVec3};
 use superbrick_common::cable::{self, Cable};
 use superbrick_common::connect;
 use superbrick_common::lattice::{MAX_BRICK_EXTENT, SectionPos, UNITS_PER_PLATE, WorldBox, split};
@@ -229,8 +229,10 @@ impl Server {
         }
     }
 
-    /// Swap the switch `w` for its other state, in place: same bounds and
-    /// studs, so nothing around it is freed or blocked. False if it isn't one.
+    /// Swap the switch or door `w` for its other state, in place: it has the
+    /// same studs, so nothing around it is freed. A door stays as it is if
+    /// something, or somebody, is in its way.
+    /// False if it did.
     pub(crate) fn toggle(&mut self, w: WireBrick) -> bool {
         let Some(key) = w.key(&self.reg) else {
             return false;
@@ -243,13 +245,24 @@ impl Server {
         let Some(old) = self.world.get(r) else {
             return false;
         };
-        let Some(shape) = superbrick_common::power::toggled(&self.reg, old.kind.shape) else {
+        let Some(new) = superbrick_common::power::flipped(&self.reg, &old) else {
             return false;
         };
-        let mut new = old;
-        new.kind.shape = shape;
+        if !superbrick_common::lattice::exists(new.pos) {
+            return false;
+        }
+        self.load_around(self.reach(&new));
+        let way = self.world.overlapping(&self.reg, &new);
+        if way.iter().any(|b| *b != old) || self.somebody_in_the_way(&new, &old) {
+            return false;
+        }
         self.world.remove(&self.reg, r);
+        let moves = self.reg.get(new.kind.shape).is_some_and(|s| s.is_door());
         let (section, from_version) = self.touched(r.section);
+        if moves {
+            let was = Change::Brick(self.reach(&old));
+            self.physics.note_change(section, from_version, was);
+        }
         self.broadcast_edit(
             section,
             from_version,
@@ -261,6 +274,12 @@ impl Server {
             return false;
         };
         let (section, from_version) = self.touched(r.section);
+        if moves {
+            let region = self.reach(&new);
+            (self.physics).note_change(section, from_version, Change::Brick(region));
+            self.wake_near(self.reach(&old));
+            self.wake_near(region);
+        }
         self.broadcast_edit(
             section,
             from_version,
@@ -268,6 +287,24 @@ impl Server {
             None,
         );
         true
+    }
+
+    /// Whether a player stands where `new` would be that isn't where `old`
+    /// is.
+    fn somebody_in_the_way(&self, new: &Brick, old: &Brick) -> bool {
+        let boxes = |b: &Brick| -> Vec<WorldBox> {
+            let shape = self.reg.get(b.kind.shape);
+            let boxes = shape.map(|s| s.placed_boxes(b.orient).map(|o| o.to_world(b.pos)));
+            boxes.map_or_else(Vec::new, Iterator::collect)
+        };
+        let (new, old) = (boxes(new), boxes(old));
+        let body = |c: &crate::players::Client| {
+            let feet = c.pos? - DVec3::Y * c.posture.eye();
+            Some(crate::beds::body(feet, c.posture.height()))
+        };
+        (self.clients.iter())
+            .filter_map(body)
+            .any(|b| new.iter().any(|n| n.intersects(b)) && !old.iter().any(|o| o.intersects(b)))
     }
 
     /// Bookkeeping for a change to `section`; returns it with its version

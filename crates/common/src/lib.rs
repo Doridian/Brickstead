@@ -16,6 +16,7 @@ pub mod hub;
 pub mod kinetic;
 pub mod lattice;
 pub mod layer;
+pub mod ldraw;
 pub mod machine;
 pub mod migrate;
 pub mod orientation;

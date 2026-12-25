@@ -48,6 +48,8 @@ pub fn run() -> anyhow::Result<()> {
     let session = start_session(world.as_ref())?;
     let mut app = App::new(dev, session, (spawn, camera), seed);
     app.touch.on = app.dev.touch;
+    #[cfg(target_arch = "wasm32")]
+    app.plans.files.hear_drops();
     app.proxy = Some(event_loop.create_proxy());
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -107,6 +109,7 @@ impl App {
             history: crate::build::History::default(),
             shaping: Default::default(),
             chat: crate::ui::chat::Chat::default(),
+            told_of_doors: false,
             #[cfg(not(target_arch = "wasm32"))]
             backdrop_since: Instant::now(),
             fullscreen_set: None,

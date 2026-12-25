@@ -9,7 +9,7 @@
 use glam::Vec2;
 use superbrick_common::colour::{self, COLOURS};
 use superbrick_common::craft::ready;
-use superbrick_common::shape::{BrickShape, Colour, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL};
+use superbrick_common::shape::{Colour, DOORS, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL};
 use superbrick_common::survival::gear;
 
 use crate::ui::{self, UiRect, book};
@@ -45,6 +45,12 @@ impl Rect {
         p.cmpge(self.min).all() && p.cmplt(self.min + self.size).all()
     }
 
+    /// Whether what's `tall` from `y` down is all in its height, give or take
+    /// what was lost in working it out.
+    fn spans(&self, y: f32, tall: f32) -> bool {
+        y >= self.min.y - 0.5 && y + tall <= self.min.y + self.size.y + 0.5
+    }
+
     pub fn centre(&self) -> Vec2 {
         self.min + self.size / 2.0
     }
@@ -57,12 +63,14 @@ pub struct Cell {
 }
 
 /// Categories, in the order shown.
-const CATEGORIES: [&str; 11] = [
+const CATEGORIES: [&str; 13] = [
     "Bricks",
     "Plates",
     "Tiles",
     "Slopes",
+    "Arches and wedges",
     "Round",
+    "Windows, doors and walls",
     "Nature",
     "Treasure",
     "Electrical",
@@ -71,13 +79,20 @@ const CATEGORIES: [&str; 11] = [
     "Vehicles",
 ];
 /// The one that isn't of shapes: what `craft::ready` has.
-const VEHICLES: usize = 10;
+const VEHICLES: usize = 12;
 
 /// Which of [`CATEGORIES`] a shape is in, by its name; anything new and
 /// unknown lands in "Other", so every shape shows somewhere.
 fn category(name: &str) -> usize {
     let starts = |p: &[&str]| p.iter().any(|p| name.starts_with(p));
-    if starts(&["brick_"]) {
+    let has = |p: &[&str]| p.iter().any(|p| name.contains(p));
+    if starts(&["round_", "cone_", "dome_", "dish_", "rebar"]) || has(&["_round_", "_quarter_"]) {
+        5
+    } else if starts(&["arch_", "plate_cut_", "plate_wing_"]) {
+        4
+    } else if starts(&["window_", "door_", "panel_", "fence_"]) {
+        6
+    } else if starts(&["brick_"]) {
         0
     } else if starts(&["plate_"]) {
         1
@@ -85,8 +100,6 @@ fn category(name: &str) -> usize {
         2
     } else if starts(&["slope_"]) {
         3
-    } else if starts(&["round_", "cone_", "dome_", "dish_", "rebar"]) {
-        4
     } else if starts(&[
         "flower",
         "cactus_",
@@ -103,9 +116,9 @@ fn category(name: &str) -> usize {
         "crystal_",
         "stala",
     ]) {
-        5
+        7
     } else if starts(&["coin", "gold_"]) {
-        6
+        8
     } else if starts(&[
         "lamp",
         "solar_",
@@ -139,12 +152,17 @@ fn category(name: &str) -> usize {
         "jet_",
         "turntable",
     ]) {
-        7
-    } else if name == TORCH || name.ends_with("trowel") || crate::tools::Tool::of(name).is_some() {
-        8
-    } else {
         9
+    } else if name == TORCH || name.ends_with("trowel") || crate::tools::Tool::of(name).is_some() {
+        10
+    } else {
+        11
     }
+}
+
+/// A torch is one piece, wherever it goes, and a door one, open or shut.
+fn is_left_out(name: &str) -> bool {
+    name == TORCH_ON_WALL || name == DOORS[1] || gear::of(name).is_some()
 }
 
 /// A shape's or colour's name as shown: words, not identifiers.
@@ -168,6 +186,12 @@ const FOOTER: f32 = 34.0;
 /// Screen kept clear below the panel, for the hotbar.
 const HOTBAR_CLEARANCE: f32 = 84.0;
 const SCREEN_MARGIN: f32 = 12.0;
+/// From one colour to the next, where they're beside the shapes.
+const SWATCH: f32 = 42.0;
+/// Rather than have everything smaller than this, it moves up and down.
+const LEAST_SCALE: f32 = 0.85;
+/// Where what isn't seen goes.
+const AWAY: Vec2 = Vec2::splat(-1e4);
 
 /// Where everything goes, for one screen size.
 #[derive(Clone, Debug, PartialEq)]
@@ -186,13 +210,106 @@ pub struct Layout {
     pub footer: Vec2,
     /// The shape each ready vehicle is shown as.
     ready: Vec<ShapeId>,
-    /// For fingers: how far it's moved up.
-    touch: Option<f32>,
+    touch: bool,
+    /// How far the shapes are moved up, and how far they can be: nought if
+    /// there's room for all of them.
+    scroll: f32,
+    longest: f32,
+    /// What moves of the panel.
+    window: Rect,
 }
 
 impl Layout {
-    pub fn new(reg: &ShapeRegistry, screen: Vec2) -> Self {
-        Self::columns(reg, screen, COLS)
+    /// For a mouse: all at once if that leaves the cells big enough to see
+    /// what's in them, else the shapes go by, moved up by `scroll`, and the
+    /// colours stay: beside them, or under them if it isn't wide enough.
+    pub fn new(reg: &ShapeRegistry, screen: Vec2, scroll: f32) -> Self {
+        let mut l = Self::columns(reg, screen, COLS);
+        if l.scale >= LEAST_SCALE {
+            return l;
+        }
+        // Back to full size, from the panel's corner.
+        let (from, was) = (l.panel.min, l.scale);
+        let whole = |p: Vec2| (p - from) / was;
+        let shapes = Vec2::new(l.panel.size.x / was, whole(l.palette_heading).y);
+        let colours = l
+            .cells
+            .iter()
+            .filter(|c| matches!(c.target, Target::Colour(_)));
+        let n = colours.count();
+        let top = PAD + TITLE;
+        let tall = screen.y - HOTBAR_CLEARANCE - 2.0 * SCREEN_MARGIN;
+        let room = screen.x - 2.0 * SCREEN_MARGIN;
+        let beside = screen.x > 1.5 * screen.y;
+        // How many colours side by side, how big that has all of it, and
+        // how high the colours are then.
+        let fit = |across: usize| {
+            let wide = match beside {
+                true => shapes.x + across as f32 * SWATCH + PAD,
+                false => shapes.x,
+            };
+            let scale = (room / wide).min(LEAST_SCALE);
+            let pitch = match beside {
+                true => SWATCH,
+                false => (shapes.x - 2.0 * PAD + GAP) / across as f32,
+            };
+            let high = HEADING + n.div_ceil(across) as f32 * pitch;
+            (across, wide, scale, pitch, high)
+        };
+        let fits = |f: &(usize, f32, f32, f32, f32)| {
+            let part = if beside { 1.0 } else { 0.4 };
+            (top + f.4 + FOOTER) * f.2 <= tall * part
+        };
+        let least = if beside { 6 } else { SWATCHES_PER_ROW };
+        let (across, wide, scale, pitch, high) = (least..n.max(least))
+            .map(fit)
+            .find(fits)
+            .unwrap_or_else(|| fit(n.max(least)));
+        let panel = Rect {
+            min: Vec2::new((screen.x - wide * scale) / 2.0, SCREEN_MARGIN).round(),
+            size: Vec2::new(wide * scale, tall),
+        };
+        let place = |p: Vec2| panel.min + p * scale;
+        let footer = tall / scale - FOOTER;
+        let palette = match beside {
+            true => Vec2::new(shapes.x, top),
+            false => Vec2::new(PAD, footer - high),
+        };
+        let bottom = if beside { footer } else { palette.y };
+        l.window = Rect {
+            min: place(Vec2::Y * top),
+            size: Vec2::new(shapes.x, bottom - top) * scale,
+        };
+        l.longest = ((shapes.y - bottom) * scale).max(0.0);
+        l.scroll = scroll.clamp(0.0, l.longest);
+        let mut k = 0;
+        for c in &mut l.cells {
+            if let Target::Colour(_) = c.target {
+                let at = Vec2::new((k % across) as f32, (k / across) as f32) * pitch;
+                c.rect.min = place(palette + Vec2::Y * HEADING + at);
+                c.rect.size = Vec2::splat((pitch - GAP) * scale);
+                k += 1;
+                continue;
+            }
+            c.rect.min = place(whole(c.rect.min)) - Vec2::Y * l.scroll;
+            c.rect.size *= scale / was;
+            if !l.window.spans(c.rect.min.y, c.rect.size.y) {
+                c.rect.min = AWAY;
+            }
+        }
+        for (p, _) in &mut l.headings {
+            *p = place(whole(*p)) - Vec2::Y * l.scroll;
+            // (Not one by itself, with nothing seen under it.)
+            if !l.window.spans(p.y, (HEADING + TILE) * scale) {
+                *p = AWAY;
+            }
+        }
+        l.title = place(whole(l.title));
+        l.palette_heading = place(palette);
+        l.footer = place(Vec2::new(PAD, footer + 6.0));
+        l.panel = panel;
+        l.scale = scale;
+        l
     }
 
     /// For fingers: cells of a size to tap, as many side by side as there's
@@ -218,27 +335,31 @@ impl Layout {
         };
         // Between the title and the panel's end, which stay; what doesn't
         // fit there is put out of the way.
-        let from = SCREEN_MARGIN + TITLE;
-        let shown = |y: f32, h: f32| y >= from && y + h <= window.min.y + window.size.y;
-        let away = Vec2::splat(-1e4);
+        let within = Rect {
+            min: Vec2::new(window.min.x, SCREEN_MARGIN + TITLE),
+            size: Vec2::new(window.size.x, window.size.y - TITLE),
+        };
         for c in &mut l.cells {
             c.rect.min = place(c.rect.min);
             c.rect.size /= scale;
-            if !shown(c.rect.min.y, c.rect.size.y) {
-                c.rect.min = away;
+            if !within.spans(c.rect.min.y, c.rect.size.y) {
+                c.rect.min = AWAY;
             }
         }
         let texts = (l.headings.iter_mut().map(|h| &mut h.0))
             .chain([&mut l.palette_heading, &mut l.footer]);
         for p in texts {
             *p = place(*p);
-            if !shown(p.y, HEADING * 0.8) {
-                *p = away;
+            if !within.spans(p.y, HEADING * 0.8) {
+                *p = AWAY;
             }
         }
         l.title = window.min + Vec2::new(PAD, PAD - 6.0);
         l.panel = window;
-        l.touch = Some(up);
+        l.touch = true;
+        l.scroll = up;
+        l.longest = length - window.size.y;
+        l.window = within;
         l.scale = 1.0;
         l
     }
@@ -248,10 +369,7 @@ impl Layout {
         let mut groups: Vec<Vec<Target>> = vec![Vec::new(); CATEGORIES.len()];
         for i in 0..reg.len() {
             let id = ShapeId(i as u16);
-            // (A torch is one piece, wherever it goes; and gear is used by
-            // itself, never built with.)
-            let shown = |s: &&BrickShape| s.name != TORCH_ON_WALL && gear::of(&s.name).is_none();
-            if let Some(shape) = reg.get(id).filter(shown) {
+            if let Some(shape) = reg.get(id).filter(|s| !is_left_out(&s.name)) {
                 groups[category(&shape.name)].push(Target::Shape(id));
             }
         }
@@ -345,7 +463,13 @@ impl Layout {
             },
             scale,
             ready,
-            touch: None,
+            touch: false,
+            scroll: 0.0,
+            longest: 0.0,
+            window: Rect {
+                min: origin,
+                size: size * scale,
+            },
             title: place(Vec2::new(PAD, PAD - 2.0)),
             headings,
             palette_heading: place(palette_heading),
@@ -361,6 +485,7 @@ impl Layout {
             &mut self.footer,
             &mut self.title,
             &mut self.panel.min,
+            &mut self.window.min,
             &mut self.screen,
         ]);
         (texts.chain(self.cells.iter_mut().map(|c| &mut c.rect.min))).for_each(|p| p.y += by);
@@ -432,8 +557,8 @@ impl Layout {
         };
         ui::text(&mut out, self.title, &title, px, WHITE);
         let hint = match self.touch {
-            Some(_) => "Tap here to close".into(),
-            None => format!("{key} or Esc to close"),
+            true => "Tap here to close".into(),
+            false => format!("{key} or Esc to close"),
         };
         let hint_at = Vec2::new(
             p.min.x + p.size.x - PAD * s - ui::text_width(&hint, px),
@@ -447,6 +572,17 @@ impl Layout {
             ui::text(&mut out, at, name, px, GOLD);
         }
         ui::text(&mut out, self.palette_heading, "Colours", px, GOLD);
+        // How far down it is, if there's more than is seen.
+        if self.longest > 0.0 {
+            let w = self.window;
+            let part = w.size.y / (w.size.y + self.longest);
+            let at = (w.size.y * (1.0 - part)) * self.scroll / self.longest;
+            let min = Vec2::new(w.min.x + w.size.x - 9.0 * s, w.min.y);
+            let wide = 5.0 * s;
+            out.push(UiRect::srgb(min, Vec2::new(wide, w.size.y), [1.0; 3], 0.06));
+            let (bar, tall) = (min + Vec2::Y * at, w.size.y * part);
+            out.push(UiRect::srgb(bar, Vec2::new(wide, tall), DIM, 0.8));
+        }
 
         for cell in &self.cells {
             let r = cell.rect;
@@ -561,8 +697,9 @@ pub struct Inventory {
     /// The pointer, in window pixels.
     pub cursor: Option<Vec2>,
     layout: Option<Layout>,
-    /// How far it's been moved up, if it's for fingers.
-    scroll: Option<f32>,
+    /// Whether it's for fingers, and how far it's been moved up.
+    touch: bool,
+    scroll: f32,
     /// There are other pages (`book.rs`), whose tabs go over it.
     tabs: bool,
 }
@@ -575,7 +712,7 @@ impl Inventory {
     pub fn set_open(&mut self, open: bool) {
         self.open = open;
         self.layout = None;
-        self.scroll = self.scroll.map(|_| 0.0);
+        self.scroll = 0.0;
     }
 
     /// The layout for a `screen` pixels in size.
@@ -583,14 +720,14 @@ impl Inventory {
         if self.layout.as_ref().is_none_or(|l| l.screen != screen) {
             let over = if self.tabs { book::TOP + 4.0 } else { 0.0 };
             let room = screen - Vec2::Y * over;
-            let mut l = match self.scroll {
-                Some(up) => Layout::for_touch(reg, room, up),
-                None => Layout::new(reg, room),
+            let mut l = match self.touch {
+                true => Layout::for_touch(reg, room, self.scroll),
+                false => Layout::new(reg, room, self.scroll),
             };
             l.lower(over);
-            self.layout = Some(l);
             // (No further than it goes.)
-            self.scroll = self.layout.as_ref().and_then(|l| l.touch);
+            self.scroll = l.scroll;
+            self.layout = Some(l);
         }
         self.layout.as_ref().expect("just made")
     }
@@ -619,18 +756,27 @@ impl Inventory {
 
     /// Have it be for fingers, or a mouse.
     pub fn set_touch(&mut self, on: bool) {
-        if self.scroll.is_some() != on {
-            self.scroll = on.then_some(0.0);
+        if self.touch != on {
+            self.touch = on;
+            self.scroll = 0.0;
             self.layout = None;
         }
     }
 
     /// Dragged up by `by`.
     pub fn drag(&mut self, by: f32) {
-        if let Some(up) = &mut self.scroll {
-            *up += by;
-            self.layout = None;
+        self.scroll += by;
+        self.layout = None;
+    }
+
+    /// The wheel turned so many notches up. Whether that moves anything:
+    /// not if all of it is in sight.
+    pub fn wheel(&mut self, by: f32) -> bool {
+        let moves = self.layout.as_ref().is_some_and(|l| l.longest > 0.0);
+        if moves {
+            self.drag(-by * PITCH);
         }
+        moves
     }
 
     /// Whether the pointer's on it at all.
@@ -691,16 +837,50 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_reaches_every_shape_and_the_colours_stay() {
+        let reg = ShapeRegistry::builtin();
+        let screens = [Vec2::new(1280.0, 720.0), Vec2::new(844.0, 390.0)];
+        for (screen, tabs) in screens.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+            let mut inv = Inventory::default();
+            inv.set_tabs(tabs);
+            inv.set_open(true);
+            let mut seen = std::collections::HashSet::new();
+            let first = inv.layout(&reg, screen);
+            let all = first.cells.len();
+            assert!(first.headings[0].0.y > 0.0, "{screen}");
+            for _ in 0..80 {
+                let l = inv.layout(&reg, screen);
+                assert!(l.scale >= 0.5, "{screen}: {}", l.scale);
+                for (k, c) in l.cells.iter().enumerate() {
+                    if c.rect.min.y > 0.0 {
+                        // In the panel, and under the title.
+                        let end = l.panel.min + l.panel.size;
+                        assert!(c.rect.min.y >= l.title.y && c.rect.min.x >= l.panel.min.x);
+                        assert!((c.rect.min + c.rect.size).cmple(end).all(), "{screen}");
+                        seen.insert(k);
+                    } else {
+                        assert!(!matches!(c.target, Target::Colour(_)));
+                    }
+                }
+                assert!(inv.wheel(-1.0));
+            }
+            assert_eq!(seen.len(), all, "{screen}");
+        }
+        // Where there's room for all of it, the wheel is the hotbar's.
+        let mut inv = Inventory::default();
+        inv.layout(&reg, Vec2::new(3840.0, 2160.0));
+        assert!(!inv.wheel(-1.0));
+    }
+
+    #[test]
     fn every_shape_and_buildable_colour_appears_once() {
         let reg = ShapeRegistry::builtin();
         for screen in [Vec2::new(1920.0, 1080.0), Vec2::new(800.0, 600.0)] {
-            let layout = Layout::new(&reg, screen);
+            let layout = Layout::new(&reg, screen, 0.0);
             let mut shapes: Vec<u16> = layout.shape_cells().map(|(s, _)| s.0).collect();
             shapes.sort_unstable();
-            let on_wall = reg.by_name(TORCH_ON_WALL).unwrap().0;
             let offered: Vec<u16> = (0..reg.len() as u16)
-                .filter(|&s| s != on_wall)
-                .filter(|&s| gear::of(&reg.get(ShapeId(s)).unwrap().name).is_none())
+                .filter(|&s| !is_left_out(&reg.get(ShapeId(s)).unwrap().name))
                 .collect();
             assert_eq!(shapes, offered);
             let colours: Vec<u16> = layout
@@ -721,7 +901,7 @@ mod tests {
     #[test]
     fn categories_come_in_order_and_nothing_known_is_other() {
         let reg = ShapeRegistry::builtin();
-        let layout = Layout::new(&reg, Vec2::new(1920.0, 1080.0));
+        let layout = Layout::new(&reg, Vec2::new(1920.0, 1080.0), 0.0);
         let order: Vec<usize> = layout
             .shape_cells()
             .map(|(s, _)| category(&reg.get(s).unwrap().name))
@@ -732,11 +912,8 @@ mod tests {
         assert!(names.contains(&"Electrical") && names.contains(&"Nature"));
         for (s, _) in layout.shape_cells() {
             let name = &reg.get(s).unwrap().name;
-            if category(name) == 9 {
-                assert!(
-                    ["seat_2x2", "fence_1x4", "bed_2x6"].contains(&name.as_str()),
-                    "{name}"
-                );
+            if category(name) == 11 {
+                assert!(["seat_2x2", "bed_2x6"].contains(&name.as_str()), "{name}");
             }
         }
     }
@@ -749,7 +926,8 @@ mod tests {
             Vec2::new(1280.0, 720.0),
             Vec2::new(800.0, 600.0),
         ] {
-            let l = Layout::new(&reg, screen);
+            let mut l = Layout::new(&reg, screen, 0.0);
+            l.cells.retain(|c| c.rect.min != AWAY);
             assert!(l.panel.min.cmpge(Vec2::ZERO).all());
             assert!(l.panel.min.y + l.panel.size.y <= screen.y - HOTBAR_CLEARANCE + 1.0);
             assert!(l.panel.min.x + l.panel.size.x <= screen.x);
@@ -769,8 +947,8 @@ mod tests {
     #[test]
     fn hit_finds_the_cell_under_the_pointer() {
         let reg = ShapeRegistry::builtin();
-        let l = Layout::new(&reg, Vec2::new(1920.0, 1080.0));
-        for cell in &l.cells {
+        let l = Layout::new(&reg, Vec2::new(1920.0, 1080.0), 0.0);
+        for cell in l.cells.iter().filter(|c| c.rect.min != AWAY) {
             assert_eq!(l.hit(cell.rect.centre()), Some(cell.target));
             assert_eq!(l.hit(cell.rect.min), Some(cell.target));
         }
@@ -802,7 +980,7 @@ mod tests {
     #[test]
     fn what_a_piece_takes_is_told_within_the_panel() {
         let reg = ShapeRegistry::builtin();
-        let l = Layout::new(&reg, Vec2::new(1920.0, 1080.0));
+        let l = Layout::new(&reg, Vec2::new(1920.0, 1080.0), 0.0);
         let carried = Carried {
             full: 0,
             of: &|_| 0,

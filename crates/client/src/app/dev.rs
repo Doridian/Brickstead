@@ -6,15 +6,23 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use glam::DVec3;
+use glam::{DVec3, I64Vec3};
+use superbrick_common::colour::{BLUE, DARK_GREY, LIME, ORANGE, RED, WHITE, YELLOW};
+use superbrick_common::craft::Craft;
+use superbrick_common::lattice::UNITS_PER_PLATE;
+use superbrick_common::orientation::Orientation;
+use superbrick_common::plan::Plan;
 use superbrick_common::power::Key;
 use superbrick_common::rules::Mode;
+use superbrick_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+use superbrick_common::world::{Brick, World};
 use web_time::Instant;
 use winit::event::MouseButton;
 
 use super::App;
 use super::start::DEFAULT_SEED;
 use crate::input::bindings::Act;
+use crate::plans::shapes;
 use crate::ui::book::Page;
 use crate::worlds::{self, WorldInfo};
 
@@ -183,6 +191,61 @@ pub(super) fn seed() -> u64 {
     }
 }
 
+/// One of each piece whose name starts with one of `names` (between
+/// semicolons), in rows on a floor.
+fn laid_out(reg: &ShapeRegistry, names: &str) -> Option<Craft> {
+    const WIDE: i64 = 230;
+    const COLOURS: [Colour; 6] = [RED, YELLOW, BLUE, LIME, ORANGE, WHITE];
+    let brick = |id: ShapeId, colour, orient, pos| Brick {
+        kind: BrickKind { shape: id, colour },
+        pos,
+        orient,
+        flags: Default::default(),
+        state: 0,
+    };
+    let names: Vec<&str> = names.split(';').map(str::trim).collect();
+    let mut world = World::new();
+    let (mut x, mut z, mut deep) = (0, 0, 0);
+    let wanted = (0..reg.len() as u16).map(ShapeId).filter(|&id| {
+        let name = &reg.get(id).expect("one of them").name;
+        names.iter().any(|n| name.starts_with(n))
+    });
+    for (k, id) in wanted.enumerate() {
+        // The long ones across.
+        let shape = reg.get(id)?;
+        let size = shape.placed_bounds(Orientation::IDENTITY).size();
+        let across = size.z > 40 && size.z > size.x;
+        let o = Orientation::yaw(across as u8);
+        let size = shape.placed_bounds(o).size().as_i64vec3();
+        let room = (size + 9) / 10 * 10;
+        if x + room.x > WIDE {
+            (x, z, deep) = (0, z + deep + 20, 0);
+        }
+        let at = I64Vec3::new(x, 2 * UNITS_PER_PLATE as i64, z);
+        // (What can't stand there by itself isn't shown.)
+        let _ = world.place(reg, brick(id, COLOURS[k % COLOURS.len()], o, at));
+        x += room.x + 10;
+        deep = deep.max(room.z);
+    }
+    let floor = reg.by_name("plate_16x16")?;
+    let mut first = None;
+    for (layer, shift) in [(0, 0), (1, 80)] {
+        for i in 0..=(WIDE - 1 + shift) / 160 {
+            for j in 0..=(z + deep - 1 + shift) / 160 {
+                let at = I64Vec3::new(
+                    i * 160 - shift,
+                    layer * UNITS_PER_PLATE as i64,
+                    j * 160 - shift,
+                );
+                let floor = brick(floor, DARK_GREY, Orientation::IDENTITY, at);
+                let _ = world.place(reg, floor);
+                first.get_or_insert(floor);
+            }
+        }
+    }
+    Craft::joined(reg, &world, first?)
+}
+
 impl App {
     /// The next of the building actions asked for (P place, B break, M
     /// pick, and so on: the README lists them), one a frame once the
@@ -329,6 +392,22 @@ impl App {
                 if let Some(k) = superbrick_common::goals::by_name(with) {
                     self.choose_in_book(k);
                 }
+            }
+            // PIECES=slope_;arch_: set down one of each whose name starts so.
+            "PIECES" => {
+                let terrain = self.session.terrain();
+                let all = terrain.and_then(|t| laid_out(t.registry(), with));
+                let all = all.map(|c| Plan::of_craft(shapes(), "pieces", true, &c));
+                if let Some(plan) = all {
+                    self.copied(plan);
+                    self.paste();
+                }
+            }
+            // OPEN=file: as if it was dropped on the window.
+            #[cfg(not(target_arch = "wasm32"))]
+            "OPEN" => {
+                self.plans.files.dropped(with.into());
+                self.dev.wait_until = Some(now + Duration::from_millis(500));
             }
             // ACT=name: what the key kept under that name does (`bindings.rs`).
             "ACT" => match Act::named(with) {

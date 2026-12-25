@@ -337,7 +337,6 @@ impl Menu {
         self.screen.is_some()
     }
 
-    #[cfg(test)]
     pub fn screen(&self) -> Option<&Screen> {
         self.screen.as_ref()
     }

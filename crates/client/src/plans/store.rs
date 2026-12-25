@@ -84,15 +84,6 @@ mod place {
         names.into_iter().map(read).collect()
     }
 
-    /// What's in the file at `path`, wherever that is.
-    pub fn read_file(path: &Path) -> Result<Vec<u8>, String> {
-        let size = std::fs::metadata(path).map_err(|e| e.to_string())?;
-        if !size.is_file() || size.len() > MAX_FILE as u64 {
-            return Err("that's no plan's file".into());
-        }
-        std::fs::read(path).map_err(|e| e.to_string())
-    }
-
     /// Keep `bytes` in a file called after `slug`, instead of the file
     /// `before` if there is one. The file's name.
     pub fn keep(

@@ -25,7 +25,8 @@ use crate::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
 use crate::orientation::Dir;
 use crate::quick::Map;
 use crate::section::SectionBrick;
-use crate::shape::{PartLook, ShapeId, ShapeRegistry, Signal};
+use crate::shape::{DOORS, PartLook, ShapeId, ShapeRegistry, Signal};
+use crate::world::{Brick, World};
 
 mod circuit;
 mod flow;
@@ -210,15 +211,37 @@ impl Role {
     }
 }
 
-/// The other state of a switch shape: `switch_off` for `switch_on` and
-/// back.
+/// The other state of a shape that has two: `switch_off` for `switch_on`
+/// and back, and a door open or shut.
 pub fn toggled(reg: &ShapeRegistry, shape: ShapeId) -> Option<ShapeId> {
     let name = &reg.get(shape)?.name;
     match name.as_str() {
         "switch_off" => reg.by_name("switch_on"),
         "switch_on" => reg.by_name("switch_off"),
-        _ => None,
+        name => {
+            let k = DOORS.iter().position(|d| *d == name)?;
+            reg.by_name(DOORS[1 - k])
+        }
     }
+}
+
+/// `brick` in its other state, if it has one: held by the same studs, though
+/// a door that's open reaches out further.
+pub fn flipped(reg: &ShapeRegistry, brick: &Brick) -> Option<Brick> {
+    let shape = toggled(reg, brick.kind.shape)?;
+    let offset = |id| reg.get(id).map(|s| s.placement_offset(brick.orient));
+    let by = offset(brick.kind.shape)? - offset(shape)?;
+    let mut other = *brick;
+    other.kind.shape = shape;
+    other.pos += by.as_i64vec3();
+    Some(other)
+}
+
+/// The piece that's `brick` in `world`, turned as it is and of its shape or
+/// in its other state: a switch may be thrown, or a door opened, since.
+pub fn there(reg: &ShapeRegistry, world: &World, brick: &Brick) -> Option<Brick> {
+    let at = |b: &Brick| world.get(world.find(reg, b.key())?);
+    at(brick).or_else(|| at(&flipped(reg, brick)?))
 }
 
 /// The shapes that have a role whatever their colour. A gate's role is

@@ -13,6 +13,7 @@ use superbrick_common::connect;
 use superbrick_common::lattice::UNITS_PER_STUD;
 use superbrick_common::orientation::Orientation;
 use superbrick_common::plan::turn;
+use superbrick_common::power;
 use superbrick_common::section::BrickFlags;
 use superbrick_common::shape::{BrickKind, ShapeId, ShapeRegistry};
 use superbrick_common::world::{Brick, World};
@@ -191,6 +192,11 @@ fn cut_to<const N: usize>(mut n: [i64; N], most: usize) -> ([i64; N], bool) {
     (n, cut)
 }
 
+/// The next multiple of `of` from `n` up.
+fn on(n: i64, of: i64) -> i64 {
+    (n + of - 1).div_euclid(of) * of
+}
+
 /// From 0 to `n`, whichever way that is.
 fn to(n: i64) -> impl Iterator<Item = i64> + Clone {
     (0..=n.abs()).map(move |k| k * n.signum())
@@ -211,12 +217,12 @@ pub fn pull(
         return Pulled::default();
     };
     let bounds = shape.placed_bounds(first.orient);
-    let size = bounds.size().as_i64vec3();
+    let own = bounds.size().as_i64vec3();
     let low = first.pos + bounds.min.as_i64vec3();
-    let middle = low.as_dvec3() + size.as_dvec3() / 2.0;
+    let middle = low.as_dvec3() + own.as_dvec3() / 2.0;
     let mut out = Pulled::default();
     // (Not before one looks away from it.)
-    if aim.is_on(low.as_dvec3(), (low + size).as_dvec3()) {
+    if aim.is_on(low.as_dvec3(), (low + own).as_dvec3()) {
         return out;
     }
     let grid = |out: &mut Pulled, steps: [I64Vec3; 3], n: [i64; 3]| {
@@ -236,6 +242,14 @@ pub fn pull(
             }
         }
     };
+    // (What's a bit deeper than its studs, like a bracket, goes on at the
+    // next ones that are free.)
+    let stud = UNITS_PER_STUD as i64;
+    let upright = first.orient.apply(IVec3::Y).y != 0;
+    let size = match upright {
+        true => I64Vec3::new(on(own.x, stud), own.y, on(own.z, stud)),
+        false => own,
+    };
     let (x, y, z) = (
         I64Vec3::X * size.x,
         I64Vec3::Y * size.y,
@@ -249,7 +263,7 @@ pub fn pull(
             let layers = if k < 4 { more } else { 0 };
             grid(&mut out, [steps[k], y, z], [n, layers, 0]);
         }
-        Way::Stairs => stairs(first, size, aim, (more, most), &mut out),
+        Way::Stairs => stairs(first, own, aim, (more, most), &mut out),
         Way::Wall => {
             // Across the way one stands to it.
             let to_it = middle - aim.eye;
@@ -283,7 +297,7 @@ pub fn pull(
         }
         Way::Room => {
             let off = aim.on_plane(middle, 1) - middle;
-            room(reg, first, (low, size), off, (more, most), &mut out);
+            room(reg, first, (low, own), off, (more, most), &mut out);
         }
         _ => {}
     }
@@ -537,7 +551,7 @@ pub fn fitting(
     let mut left: Vec<usize> = (0..bricks.len()).collect();
     left.retain(|&k| {
         let way = world.overlapping(reg, &bricks[k]);
-        let there = matches!(way[..], [o] if o.key() == bricks[k].key());
+        let there = way.len() == 1 && power::there(reg, world, &bricks[k]).is_some();
         there || connect::gives_way(reg, &bricks[k], &way)
     });
     left.iter().for_each(|&k| fits[k] = Fit::Hangs);

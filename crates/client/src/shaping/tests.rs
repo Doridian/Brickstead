@@ -402,3 +402,95 @@ fn the_most_pulled_is_worked_out_in() {
         );
     }
 }
+
+/// Whatever's pulled lies apart; and with studs over all of its foot, a row
+/// and a floor of it hold.
+#[test]
+fn every_piece_is_pulled_with_none_in_another() {
+    let reg = ShapeRegistry::builtin();
+    let pieces = (0..reg.len() as u16).map(ShapeId);
+    let offered = |name: &str| {
+        let names = [
+            "brick_", "plate_", "tile_", "slope_", "arch_", "window_", "door_",
+        ];
+        let more = ["panel_", "fence_", "round_", "cone_"];
+        names.iter().chain(&more).any(|n| name.starts_with(n))
+    };
+    for k in pieces {
+        let name = &reg.get(k).unwrap().name;
+        if !offered(name) {
+            continue;
+        }
+        for turn in [0, 1] {
+            let b = brick(&reg, name, turn);
+            let from = middle(&reg, &b);
+            for (way, to, holds) in [
+                (Way::Row, DVec3::X * 200.0, true),
+                (Way::Row, DVec3::Z * 200.0, true),
+                (Way::Row, DVec3::Y * 100.0, false),
+                (Way::Stairs, DVec3::new(100.0, 100.0, 0.0), false),
+                (Way::Wall, DVec3::new(200.0, 60.0, 0.0), false),
+                (Way::Floor, DVec3::new(200.0, 0.0, 200.0), true),
+                (Way::Room, DVec3::new(300.0, 0.0, 300.0), false),
+            ] {
+                let aim = looking(&reg, &b, from + to);
+                let all = pull(&reg, way, &b, &aim, 0, 500).bricks;
+                let fit = sound(&reg, &b, &all);
+                // (These hang over what's under them, which flat ground isn't.)
+                if holds && !name.ends_with("_down") {
+                    assert_eq!(fit, all.len(), "{name} {way:?} {turn}");
+                }
+            }
+        }
+    }
+}
+
+/// What has no image there isn't mirrored; the rest is just as far off, and
+/// a door that's open is none of either.
+#[test]
+fn new_pieces_are_mirrored_or_left_out() {
+    let reg = ShapeRegistry::builtin();
+    let mirror = Mirror { axis: 0, twice: 0 };
+    let image = |name: &str| {
+        let b = brick(&reg, name, 1);
+        mirror.image(&reg, &b).map(|i| {
+            assert_eq!(middle(&reg, &i).x, -middle(&reg, &b).x, "{name}");
+            assert_eq!(
+                mirror.image(&reg, &i).map(|b| b.key()),
+                Some(b.key()),
+                "{name}"
+            );
+            reg.get(i.kind.shape).unwrap().name.clone()
+        })
+    };
+    for same in [
+        "door_1x4x6",
+        "slope_corner_2x2",
+        "plate_bracket_1x2_up",
+        "plate_cut_4x4",
+    ] {
+        assert_eq!(image(same).as_deref(), Some(same));
+    }
+    assert_eq!(
+        image("plate_wing_2x3_left").as_deref(),
+        Some("plate_wing_2x3_right")
+    );
+    assert_eq!(image("door_1x4x6_open"), None);
+}
+
+#[test]
+fn windows_and_doors_are_swapped_for_what_fills_their_box() {
+    let reg = ShapeRegistry::builtin();
+    let kind = |name: &str| BrickKind {
+        shape: reg.by_name(name).unwrap(),
+        colour: BLUE,
+    };
+    let swap = |old: &str, new: &str| {
+        instead(&reg, &brick(&reg, old, 1), kind(new), Orientation::IDENTITY)
+    };
+    assert!(swap("door_1x4x6", "door_frame_1x4x6").is_some());
+    assert!(swap("brick_1x2x2", "window_1x2x2").is_some());
+    assert!(swap("slope_2x2", "slope_corner_2x2").is_some());
+    // (It fills more than when it's shut.)
+    assert!(swap("door_1x4x6_open", "door_frame_1x4x6").is_none());
+}

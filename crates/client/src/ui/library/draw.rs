@@ -10,7 +10,7 @@ use superbrick_common::plan::Plan;
 use superbrick_common::shape::{ShapeId, ShapeRegistry};
 use superbrick_common::survival::bag::Bag;
 
-use super::{Hit, Press, Shelf, Tab, Typing};
+use super::{Asking, Form, Hit, Press, Shelf, Tab, Typing};
 use crate::plans::pictures::Which;
 use crate::plans::{Entry, Library, Source};
 use crate::renderer::PlanPicture;
@@ -23,9 +23,6 @@ const DIM: [f32; 3] = [0.65, 0.68, 0.74];
 const LACKS: [f32; 3] = [1.0, 0.5, 0.42];
 const HAS: [f32; 3] = [0.55, 0.9, 0.55];
 const AMBER: [f32; 3] = [1.0, 0.72, 0.4];
-
-/// Whether files can be brought in. (A browser has to be asked for them.)
-const CAN_IMPORT: bool = cfg!(not(target_arch = "wasm32"));
 
 /// A frame of it: the rectangles, the pictures over them, and which plans
 /// they're of, for them to be made.
@@ -338,7 +335,7 @@ impl Shelf {
             (Press::Copy, "Copy aimed at", Look::Plain),
             (Press::Import, "Import", Look::Plain),
         ];
-        s.row(foot, &buttons[..if CAN_IMPORT { 3 } else { 2 }]);
+        s.row(foot, &buttons);
         let mut bottom = foot.min.y - 3.0 * px;
         // What's wrong, over that.
         let unread = &all.unread;
@@ -457,17 +454,19 @@ impl Shelf {
             }
         }
         row.push((Press::Export, "Export", Look::Plain));
-        if self.asking {
-            s.row(
-                strip(bottom, s.high),
-                &[
-                    (Press::Really, "Delete for good", Look::Bad),
-                    (Press::No, "No", Look::Plain),
-                ],
-            );
-        } else {
-            s.row(strip(bottom, s.high), &row);
-        }
+        let row = match self.asking {
+            Asking::Nothing => row,
+            Asking::Delete => vec![
+                (Press::Really, "Delete for good", Look::Bad),
+                (Press::No, "No", Look::Plain),
+            ],
+            Asking::Export => vec![
+                (Press::As(Form::Plan), "Plan", Look::Plain),
+                (Press::As(Form::Ldraw), "LDraw", Look::Plain),
+                (Press::No, "No", Look::Plain),
+            ],
+        };
+        s.row(strip(bottom, s.high), &row);
         bottom -= s.high + gap;
         let place = match bag {
             Some(_) => "Build this",
@@ -543,6 +542,25 @@ impl Shelf {
             Tab::Stuff => self.stuff(reg, e, bag),
             Tab::Pieces => pieces(reg, e),
         };
+        // What's only words goes on in the next line.
+        let letter = ui::text_width("aa", px) - ui::text_width("a", px);
+        let wide = ((room.size.x - 9.0 * px) / letter).max(8.0) as usize;
+        let lines: Vec<Line> = (lines.into_iter())
+            .flat_map(|l| {
+                let words = l.swatch.is_none() && l.right.is_empty();
+                let lefts = match words {
+                    true => crate::ui::chat::wrap(&l.left, wide),
+                    false => vec![l.left],
+                };
+                let (swatch, right, rgb) = (l.swatch, l.right, l.rgb);
+                lefts.into_iter().map(move |left| Line {
+                    swatch,
+                    left,
+                    right: right.clone(),
+                    rgb,
+                })
+            })
+            .collect();
         let lacks = bag.is_some_and(|b| {
             let (stuff, found) = self.short(reg, e, b);
             let trowel = crate::plans::trowel_for(b, e.plan.bricks.len());

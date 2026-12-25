@@ -138,6 +138,75 @@ fn switches_toggle_in_place() {
     assert!(edits(&drain(&a)).is_empty());
 }
 
+/// A door opens and shuts in its frame, unless something or somebody's in
+/// its way.
+#[test]
+fn doors_open_and_shut_unless_something_is_in_the_way() {
+    use superbrick_common::shape::DOORS;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -300);
+    let a = join(&mut server, at.as_dvec3());
+    for _ in 0..5 {
+        server.tick();
+    }
+    drain(&a);
+    let piece = |server: &Server, name: &str, pos: I64Vec3| Brick {
+        kind: superbrick_common::shape::BrickKind {
+            shape: server.reg.by_name(name).unwrap(),
+            colour: superbrick_common::colour::RED,
+        },
+        pos,
+        orient: Default::default(),
+        flags: Default::default(),
+        state: 0,
+    };
+    // Turned every way about the vertical, the frame stays where it is.
+    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    for quarter in 0..4 {
+        let shut = Brick {
+            orient: superbrick_common::orientation::Orientation::yaw(quarter),
+            ..piece(&server, DOORS[0], at)
+        };
+        let open = superbrick_common::power::flipped(&reg, &shut).unwrap();
+        let studs = |b: &Brick| {
+            let mut all: Vec<_> = (superbrick_common::connect::connectors(&reg, b).iter())
+                .map(|c| (c.pos.to_array(), c.dir as u8))
+                .collect();
+            all.sort_unstable();
+            all
+        };
+        assert_eq!(studs(&open), studs(&shut));
+        let again = superbrick_common::power::flipped(&reg, &open).unwrap();
+        assert_eq!(again.key(), shut.key());
+    }
+    let shut = piece(&server, DOORS[0], at);
+    let open = superbrick_common::power::flipped(&reg, &shut).unwrap();
+    server.load_around(server.reach(&open));
+    server.world.place(&reg, shut).unwrap();
+    let is_open = |s: &Server| s.world.find(&s.reg, open.key()).is_some();
+    let toggle = |server: &mut Server, b: &Brick| {
+        a.send(ClientMsg::Toggle(WireBrick::new(b))).unwrap();
+        server.tick();
+        edits(&drain(&a)).len()
+    };
+    assert_eq!(toggle(&mut server, &shut), 2);
+    assert!(is_open(&server));
+    assert_eq!(toggle(&mut server, &open), 2);
+    assert!(!is_open(&server));
+    // Somebody stands in front of it, by the hinge.
+    let feet = (at + I64Vec3::new(4, 2, 25)).as_dvec3();
+    let eye = superbrick_common::protocol::Posture::Standing.eye();
+    server.clients[0].pos = Some(feet + DVec3::Y * eye);
+    assert_eq!(toggle(&mut server, &shut), 0);
+    server.clients[0].pos = Some(feet + DVec3::new(0.0, eye, 60.0));
+    // Or a brick does.
+    let brick = piece(&server, "brick_1x1", at + I64Vec3::new(0, 0, 30));
+    let there = server.world.place(&reg, brick).unwrap();
+    assert_eq!(toggle(&mut server, &shut), 0);
+    server.world.remove(&reg, there).unwrap();
+    assert_eq!(toggle(&mut server, &shut), 2);
+}
+
 /// Using a key sensor sets the key it reads: everyone is told, it's
 /// kept, and an edit made from what it was before someone else's change
 /// is refused.

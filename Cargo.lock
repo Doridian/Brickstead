@@ -4788,6 +4788,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.4",
  "glam 0.34.4",
+ "miniz_oxide 0.9.1",
  "ruzstd",
  "serde",
  "serde_json",

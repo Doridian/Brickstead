@@ -3,8 +3,9 @@
 
 use std::time::Duration;
 
+use superbrick_common::power;
 use superbrick_common::protocol::{EditOp, WireBrick};
-use superbrick_common::shape::{BrickKind, Colour, TORCH};
+use superbrick_common::shape::{BrickKind, Colour, ShapeId, TORCH};
 use web_time::Instant;
 use winit::event::MouseButton;
 
@@ -141,6 +142,22 @@ impl App {
             && let EditOp::Place(w) = op
         {
             self.shaping.put = Some(w);
+            self.tell_of_door(op);
+        }
+    }
+
+    /// Say how a door's opened, as the first one's put up.
+    fn tell_of_door(&mut self, op: EditOp) {
+        let reg = self.session.terrain().map(|t| t.registry());
+        let shape = match (op, reg) {
+            (EditOp::Place(w), Some(reg)) => reg.get(ShapeId(w.shape)),
+            _ => None,
+        };
+        if !self.told_of_doors && shape.is_some_and(|s| s.is_door()) {
+            self.told_of_doors = true;
+            let key = self.keys().name(Act::Use);
+            self.chat
+                .push(format!("{key} on the door opens it, and shuts it"));
         }
     }
 
@@ -218,6 +235,15 @@ impl App {
                 return;
             }
             None => return,
+        };
+        // (A door may be open since, or a switch thrown.)
+        let op = match (op, self.session.terrain()) {
+            (EditOp::Remove(w), Some(t)) => {
+                let there = w.brick(t.registry());
+                let there = there.and_then(|b| power::there(t.registry(), t.world(), &b));
+                EditOp::Remove(there.map_or(w, |b| WireBrick::new(&b)))
+            }
+            _ => op,
         };
         if !self.can_do(op) {
             // Once there's what it takes, it can be done after all.

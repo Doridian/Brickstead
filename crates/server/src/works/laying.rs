@@ -10,10 +10,9 @@ use superbrick_common::lattice::{UNITS_PER_STUD, WorldBox};
 use superbrick_common::power;
 use superbrick_common::protocol::EditOp;
 use superbrick_common::section::BrickFlags;
-use superbrick_common::shape::ShapeId;
 use superbrick_common::survival::bag::{Cost, ROOM, cost};
 use superbrick_common::survival::material::bulk;
-use superbrick_common::world::{Brick, BrickKey};
+use superbrick_common::world::Brick;
 
 use super::{CHANGE, Deed, Did, MAKE, Run, SECTION, Site, Step, Way, Why};
 use crate::{Server, TICK_HZ};
@@ -22,9 +21,15 @@ impl Server {
     /// Do `step` of `run`, if it can be done now.
     pub(super) fn try_step(&mut self, step: &Step, run: &mut Run, site: &mut Site) -> Did {
         if let Some(b) = step.brick() {
-            let round = self.reach(b);
+            let mut round = self.reach(b);
             if !site.reaches(round) {
                 return Did::Later(Why::Nearer);
+            }
+            // (A door may be open, and reaches further then.)
+            if let Some(other) = power::flipped(&self.reg, b) {
+                let more = self.reach(&other);
+                round.min = round.min.min(more.min);
+                round.max = round.max.max(more.max);
             }
             if self.ahead.is_some() {
                 if !self.make_ahead(round) {
@@ -60,7 +65,18 @@ impl Server {
                 }
             }
             Step::Back(new, old) => match self.there(&new) {
-                Some(there) if there.kind == new.kind => self.swap_step(there, old, run, site),
+                Some(there) if there.kind.colour == new.kind.colour => {
+                    // What was only painted stays thrown, or open.
+                    let old = (there.kind.shape != new.kind.shape)
+                        .then_some(old)
+                        .and_then(|old| power::flipped(&self.reg, &old))
+                        .unwrap_or(old);
+                    let way = self.world.overlapping(&self.reg, &old);
+                    match way.iter().all(|o| *o == there) {
+                        true => self.swap_step(there, old, run, site),
+                        false => Did::LeftOut,
+                    }
+                }
                 _ => Did::LeftOut,
             },
             Step::String(c) => {
@@ -97,14 +113,10 @@ impl Server {
         }
     }
 
-    /// The piece at `b`'s place, turned as it is and of its shape (a switch
-    /// may be thrown since).
+    /// The piece at `b`'s place, turned as it is and of its shape, though a
+    /// switch may be thrown or a door opened since.
     fn there(&self, b: &Brick) -> Option<Brick> {
-        let find = |shape: ShapeId| {
-            let key = BrickKey { shape, ..b.key() };
-            self.world.get(self.world.find(&self.reg, key)?)
-        };
-        find(b.kind.shape).or_else(|| power::toggled(&self.reg, b.kind.shape).and_then(find))
+        power::there(&self.reg, &self.world, b)
     }
 
     fn lay_step(&mut self, b: Brick, run: &mut Run, site: &mut Site) -> Did {
@@ -114,6 +126,10 @@ impl Server {
             && there.key() == b.key()
             && there.kind == b.kind
         {
+            return Did::Done;
+        }
+        // (Or it's there but thrown, or open.)
+        if way.len() == 1 && (self.there(&b)).is_some_and(|t| t.kind.colour == b.kind.colour) {
             return Did::Done;
         }
         if clear {

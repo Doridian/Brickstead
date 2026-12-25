@@ -136,3 +136,20 @@ fn it_is_searched_and_named_by_typing() {
     let shut = shelf.key(KeyCode::KeyP, Some("p"), true, &all);
     assert_eq!(shut, Some(Ask::Close));
 }
+
+#[test]
+fn a_plan_is_saved_as_ours_or_as_other_programs_read_it() {
+    let all = library(2);
+    let id = all.all()[1].id;
+    for size in SIZES.map(Vec2::from_array) {
+        for form in [Form::Plan, Form::Ldraw] {
+            let mut shelf = Shelf::default();
+            shelf.open(Some(id));
+            shelf.draw(shapes(), &all, None, size);
+            assert_eq!(press(&mut shelf, &all, Hit::Press(Press::Export)), None);
+            shelf.draw(shapes(), &all, None, size);
+            let ask = press(&mut shelf, &all, Hit::Press(Press::As(form)));
+            assert_eq!(ask, Some(Ask::Export(id, form)));
+        }
+    }
+}

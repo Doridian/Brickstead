@@ -12,6 +12,7 @@ mod cables;
 mod camera;
 mod clouds;
 mod far_lights;
+mod files;
 mod flocks;
 mod gi;
 mod gpu_times;

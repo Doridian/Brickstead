@@ -50,8 +50,11 @@ pub fn start(main: &str) -> Result<(), JsValue> {
     let options = web_sys::WorkerOptions::new();
     options.set_type(web_sys::WorkerType::Module);
     let worker = web_sys::Worker::new_with_options(&super::files::worker_at(), &options)?;
-    let on_error = Closure::<dyn FnMut(_)>::new(|e: web_sys::ErrorEvent| {
-        log::error!("a worker failed: {}", e.message());
+    let on_error = Closure::<dyn FnMut(_)>::new(|e: JsValue| {
+        // (One whose script didn't come has nothing more to say.)
+        let why = js_sys::Reflect::get(&e, &"message".into()).ok();
+        let why = why.and_then(|w| w.as_string());
+        log::error!("a worker failed: {}", why.unwrap_or_default());
     });
     worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
     // For as long as there's a page.

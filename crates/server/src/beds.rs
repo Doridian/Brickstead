@@ -84,11 +84,7 @@ impl Server {
 
     /// Whether nothing solid is where someone would stand at `feet`.
     fn room_to_stand(&mut self, feet: DVec3) -> bool {
-        let tall = Posture::Standing.height();
-        let body = WorldBox {
-            min: (feet - DVec3::new(HALF, 0.0, HALF)).ceil().as_i64vec3(),
-            max: (feet + DVec3::new(HALF, tall, HALF)).floor().as_i64vec3(),
-        };
+        let body = body(feet, Posture::Standing.height());
         self.load_around(body);
         let mut free = true;
         self.world.query(&self.reg, body, |_, b| {
@@ -98,5 +94,13 @@ impl Server {
             free &= !(shape.placed_boxes(b.orient)).any(|o| o.to_world(b.pos).intersects(body));
         });
         free
+    }
+}
+
+/// The room somebody `tall` takes with their feet at `feet`.
+pub(crate) fn body(feet: DVec3, tall: f64) -> WorldBox {
+    WorldBox {
+        min: (feet - DVec3::new(HALF, 0.0, HALF)).ceil().as_i64vec3(),
+        max: (feet + DVec3::new(HALF, tall, HALF)).floor().as_i64vec3(),
     }
 }

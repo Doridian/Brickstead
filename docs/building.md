@@ -39,4 +39,15 @@ What they make is worked out by the client from the first piece and where one lo
 
 ## 4. Real models
 
-LDraw is the open format that programs for real brick models share (`.ldr`, `.mpd`; BrickLink Studio's `.io` is a zip with one in it). A stud is 20 of its units and a plate 8, just twice ours, so what's on the grid comes in exactly. `common/src/ldraw.rs` reads and writes it: pieces by their part numbers, turned by any of the 24 orientations, colours by the nearest we have. What we've no piece for is made of plain ones where it's a box, else left out, and the player's told how many and which. Only part numbers and sizes are ours to have: no files of the LDraw library are in here.
+LDraw is the open format that programs for real brick models share (`.ldr`, `.mpd`; BrickLink Studio's `.io` is a zip with one in it). A stud is 20 of its units and a plate 8, just twice ours, so what's on the grid comes in exactly. `common/src/ldraw/` reads it into a plan and writes a plan as it. Only part numbers and sizes are ours to have: no files of the LDraw library are in here.
+
+- **Parts** (`parts.rs`) is one table for both ways: a part's number, our shape, how that's turned against theirs and where their origin is in it. A few parts that aren't quite ours are *near*: they come in as the closest shape and go out as it. What isn't in the table is made of plain pieces if its number is that of a plain box, else left out.
+- **Places** (`place.rs`): all 24 orientations; an angle or a place a little off is put right, more than that is left out. A mirrored part becomes its mirror image, if there is one. Parts inside each other are left out too, and all of it is counted, by part number, for the player.
+- **Colours** (`colours.rs`) are the nearest of ours. See-through ones are glass, which has fewer.
+- **A file is nobody's friend**: its size, how deep models are in models, how often they're used and how many pieces come out are limited, and one that's locked (Studio can) is told to be exported as LDraw. Cables and what LDraw has no part for aren't in what's written, and the player's told.
+- **Files** (`client/src/files.rs`) are picked with the system's dialog: another program (`zenity` or `kdialog`, PowerShell, `osascript`), as a library would bring GTK or D-Bus along for this one thing. Without one, a file can be dropped on the window (not under Wayland, where the window isn't told), and what's saved goes to a folder `models` beside `saves`. In the browser it's the page's own picker, and a download.
+
+## 5. Pieces that do something
+
+- **Doors** (`shape.rs`, `DOORS`) are two shapes, shut and open, one for the other when used. The frame stays where it is. One doesn't move if a brick or somebody is where it would go, and they're only used in the world, not aboard what's loose.
+- **Studs on the side**, and those of jumper plates, aren't where the grid of whole studs has them. A piece is put on such studs if it fits nowhere as it is (`client/src/build.rs`, `onto_studs`).

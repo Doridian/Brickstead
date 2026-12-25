@@ -75,6 +75,7 @@ fn seen(shape: &BrickShape, to: impl Fn(IVec3) -> IVec3) -> Vec<[i32; 14]> {
         }
         out.push(row);
     };
+    let mut corners: BTreeMap<(i32, [i32; 3], i32), i32> = BTreeMap::new();
     for (kind, boxes) in [(0, &shape.boxes), (1, &shape.solid)] {
         for (i, b) in boxes.iter().enumerate() {
             let (a, b) = moved(b);
@@ -100,9 +101,22 @@ fn seen(shape: &BrickShape, to: impl Fn(IVec3) -> IVec3) -> Vec<[i32; 14]> {
                 }
                 _ => 0,
             };
-            put(kind, &[a - low, b - low], more);
+            // As its corners, each in or out: where two boxes lie against each
+            // other theirs cancel out, so it's one however it's made of them.
+            for k in 0..8 {
+                let far = IVec3::new(k & 1, k >> 1 & 1, k >> 2);
+                let sign = 1 - 2 * (far.element_sum() & 1);
+                let at = a + (b - a) * far - low;
+                *corners.entry((kind, at.to_array(), more)).or_default() += sign;
+            }
         }
     }
+    for ((kind, at, more), n) in corners {
+        if n != 0 {
+            put(kind, &[at.into(), IVec3::splat(n)], more);
+        }
+    }
+    let mut edges: BTreeMap<([[i32; 3]; 3], i32), i32> = BTreeMap::new();
     for (i, f) in shape.faces.iter().enumerate() {
         let corners = f.corners.map(|c| to(c) - low);
         let paint = shape.face_paint.get(i).map_or(-1, |&p| p as i32);
@@ -117,8 +131,13 @@ fn seen(shape: &BrickShape, to: impl Fn(IVec3) -> IVec3) -> Vec<[i32; 14]> {
             let mut ends = [corners[k], corners[(k + 1) % 4]].map(|p| p.to_array());
             ends.sort_unstable();
             if ends[0] != ends[1] {
-                let [a, b] = ends.map(IVec3::from_array);
-                put(2, &[a, b, across / part], more);
+                // By its ends, too: strips that go on from each other are one.
+                let along = IVec3::from_array(ends[1]) - IVec3::from_array(ends[0]);
+                let along = along / along.to_array().into_iter().fold(0, gcd).max(1);
+                for (end, n) in ends.into_iter().zip([1, -1]) {
+                    let key = [end, along.to_array(), (across / part).to_array()];
+                    *edges.entry((key, more)).or_default() += n;
+                }
             }
         }
         if f.edges == 0 {
@@ -128,6 +147,12 @@ fn seen(shape: &BrickShape, to: impl Fn(IVec3) -> IVec3) -> Vec<[i32; 14]> {
             corners.dedup();
             let corners: Vec<_> = corners.into_iter().map(IVec3::from_array).collect();
             put(8, &corners, more);
+        }
+    }
+    for ((key, more), n) in edges {
+        if n != 0 {
+            let [end, along, across] = key.map(IVec3::from_array);
+            put(2, &[end, along, across, IVec3::splat(n)], more);
         }
     }
     // Which way something points, as a point.

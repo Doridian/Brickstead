@@ -27,6 +27,8 @@ pub struct Colour(pub u16);
 /// always the first.
 pub const TORCH: &str = "torch";
 pub const TORCH_ON_WALL: &str = "torch_on_wall";
+/// The shapes a door has: shut, and open.
+pub const DOORS: [&str; 2] = ["door_1x4x6", "door_1x4x6_open"];
 /// What hangs from the ceilings of wet caves, and may drip.
 pub const STALACTITES: [&str; 2] = ["stalactite_1x1", "stalactite_2x2"];
 
@@ -501,6 +503,11 @@ impl BrickShape {
         let base = self.placed_boxes(b.orient).next()?.to_world(b.pos);
         let (lo, hi) = (base.min.as_dvec3(), base.max.as_dvec3());
         self.is_seat().then(|| ((lo + hi) / 2.0).with_y(hi.y))
+    }
+
+    /// Whether it's a door, open or shut.
+    pub fn is_door(&self) -> bool {
+        DOORS.contains(&self.name.as_str())
     }
 
     /// Whether whoever uses this gets up by it after dying.

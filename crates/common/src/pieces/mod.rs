@@ -15,7 +15,9 @@ use crate::shape::{
     BrickShape, Colour, Connector, ConnectorKind, Cue, Look, Paint, ShapeFace, Signal, Sway,
 };
 
+mod building;
 mod electric;
+mod formed;
 pub mod gear;
 mod machines;
 mod plants;
@@ -146,5 +148,7 @@ pub fn all() -> Vec<BrickShape> {
         trowel("steel_trowel", c::DARK_GREY, c::RED),
         trowel("golden_trowel", c::GOLD, c::DARK_BLUE),
     ]);
+    all.extend(building::all());
+    // (Newer ones go here.)
     all
 }

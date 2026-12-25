@@ -592,8 +592,8 @@ fn pieces(line: &[char], width: usize) -> Vec<Range<usize>> {
     out
 }
 
-/// `line` in lines of at most `wide` for over the hotbar.
-fn wrap(line: &str, wide: usize) -> Vec<String> {
+/// `line` in lines of at most `wide` characters.
+pub fn wrap(line: &str, wide: usize) -> Vec<String> {
     let chars: Vec<char> = line.chars().collect();
     pieces(&chars, wide)
         .into_iter()

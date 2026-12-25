@@ -8,7 +8,8 @@ use superbrick_common::orientation::{Dir, Orientation};
 use superbrick_common::protocol::{EditOp, Hotbar, WireBrick};
 use superbrick_common::section::BrickFlags;
 use superbrick_common::shape::{
-    BrickKind, Colour, ConnectorKind, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL,
+    BrickKind, BrickShape, Colour, ConnectorKind, DOORS, ShapeId, ShapeRegistry, TORCH,
+    TORCH_ON_WALL,
 };
 use superbrick_common::world::Brick;
 
@@ -430,6 +431,12 @@ impl Builder {
         let on_wall = reg.get(brick.kind.shape).filter(|s| s.clips());
         let shape = on_wall
             .and_then(|_| reg.by_name(TORCH))
+            .or_else(|| {
+                // (And one that's open a door.)
+                let is_open = |s: &&BrickShape| s.name == DOORS[1];
+                reg.get(brick.kind.shape).filter(is_open)?;
+                reg.by_name(DOORS[0])
+            })
             .unwrap_or(brick.kind.shape);
         let slot = (shape, colour);
         let at = self
@@ -570,9 +577,42 @@ impl Builder {
             });
         if let Some((t, m)) = best {
             brick.pos += t.pos - m.pos;
+        } else {
+            brick.pos += onto_studs(reg, &target, &brick, face, hit);
         }
         Some(brick)
     }
+}
+
+/// How far to move `brick` so that it goes on the studs `target` has on
+/// `face`, where those are off the grid: on a jumper plate, on a brick's side
+/// or on what's on one of those. Not at all if it's on one as it is.
+fn onto_studs(
+    reg: &ShapeRegistry,
+    target: &Brick,
+    brick: &Brick,
+    face: Dir,
+    hit: DVec3,
+) -> I64Vec3 {
+    use ConnectorKind::{AntiStud, Stud};
+    let is = |c: &connect::WorldConnector| matches!(c.kind, Stud | AntiStud);
+    let mut theirs = connect::connectors(reg, target);
+    theirs.retain(|c| is(c) && c.dir == face);
+    let mut mine = connect::connectors(reg, brick);
+    mine.retain(|c| is(c) && c.dir.vec() == -face.vec());
+    let far = |c: &connect::WorldConnector| c.pos.as_dvec3().distance_squared(hit);
+    let Some(to) = (theirs.iter()).min_by(|a, b| far(a).total_cmp(&far(b))) else {
+        return I64Vec3::ZERO;
+    };
+    let fits = |t: &connect::WorldConnector, m: &connect::WorldConnector| t.kind != m.kind;
+    let pairs = |t: &connect::WorldConnector| mine.iter().any(|m| fits(t, m) && m.pos == t.pos);
+    if theirs.iter().any(pairs) {
+        return I64Vec3::ZERO;
+    }
+    (mine.iter().filter(|m| fits(to, m)))
+        .map(|m| to.pos - m.pos)
+        .min_by_key(|d| d.length_squared())
+        .unwrap_or_default()
 }
 
 /// A torch on the wall facing `face`, about where it's `hit`: its clip a
@@ -689,7 +729,7 @@ fn opposite(step: Step) -> Step {
 /// placed against a face that faces `face`: studs line up with studs, so a
 /// piece whose anti-studs aren't half a stud in from its corner (a light
 /// pipe lying between the studs) goes that much over, along the face.
-fn phase(shape: &superbrick_common::shape::BrickShape, orient: Orientation, face: Dir) -> I64Vec3 {
+fn phase(shape: &BrickShape, orient: Orientation, face: Dir) -> I64Vec3 {
     let stud = UNITS_PER_STUD as i64;
     shape
         .connectors
@@ -763,6 +803,60 @@ mod tests {
             let flame = shape.placed_solid(torch.orient).last().unwrap();
             let flame = (torch.pos.as_ivec3() + (flame.min + flame.max) / 2).as_dvec3();
             assert!((flame - hit).dot(n) > 2.0 && flame.y > hit.y, "{flame}");
+        }
+    }
+
+    /// Studs that are off the grid take a piece as well: a jumper's, those on
+    /// a side, and whatever's on one of those.
+    #[test]
+    fn pieces_go_on_studs_wherever_they_are() {
+        use superbrick_common::colour::RED;
+        let reg = ShapeRegistry::builtin();
+        // Where `name` goes when `target` is hit at `hit`, on `face`.
+        let put = |target: &Brick, name: &str, face: Dir, hit: DVec3, o: Orientation| {
+            let b = brick_of(&reg, name, RED, 0);
+            let shape = reg.get(b.kind.shape).unwrap();
+            let size = shape.placed_bounds(o).size().as_i64vec3();
+            let phase = phase(shape, o, face);
+            let pos = placement(hit - phase.as_dvec3(), face, size, target.pos.y) + phase;
+            let mut b = Brick {
+                pos,
+                orient: o,
+                ..b
+            };
+            let by = onto_studs(&reg, target, &b, face, hit);
+            b.pos += by;
+            let mut world = superbrick_common::world::World::new();
+            world.place(&reg, *target).unwrap();
+            (connect::placeable(&reg, &world, &b), by, b)
+        };
+        let up = Orientation::IDENTITY;
+        let at = |b: Brick| Brick {
+            pos: I64Vec3::new(20, 40, 60),
+            ..b
+        };
+        let jumper = at(brick_of(&reg, "plate_jumper_1x2", RED, 0));
+        let hit = DVec3::new(25.0, 44.0, 71.0);
+        let (holds, by, on) = put(&jumper, "brick_1x1", Dir::PosY, hit, up);
+        assert!(holds && by != I64Vec3::ZERO);
+        // And one on that, which is off the grid too.
+        let (holds, _, _) = put(&on, "plate_2x2", Dir::PosY, hit + DVec3::Y * 12.0, up);
+        assert!(holds);
+        // Sideways: a plate whose underside is to the stud.
+        let side = at(brick_of(&reg, "brick_side_studs_1x2", RED, 0));
+        let hit = DVec3::new(33.0, 45.0, 70.0);
+        let faces = |o: &Orientation| o.apply_dir(Dir::NegY) == Dir::NegZ;
+        for o in Orientation::all().filter(faces) {
+            assert!(put(&side, "plate_1x2", Dir::PosZ, hit, o).0, "{o:?}");
+        }
+        // Where the grid does, nothing's moved.
+        let plain = at(brick_of(&reg, "brick_2x4", RED, 0));
+        for (face, hit) in [
+            (Dir::PosY, DVec3::new(27.0, 52.0, 83.0)),
+            (Dir::PosX, DVec3::new(40.0, 45.0, 83.0)),
+            (Dir::NegY, DVec3::new(27.0, 40.0, 83.0)),
+        ] {
+            assert_eq!(put(&plain, "brick_2x4", face, hit, up).1, I64Vec3::ZERO);
         }
     }
 

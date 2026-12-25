@@ -1,12 +1,14 @@
 //! The library of plans in the game (docs/building.md §2): its screen
 //! (`ui/library.rs`), and how plans come into it and go out.
 //!
-//! Whoever has a plan from elsewhere gives it to [`App::keep_plan`], or its
-//! file to [`App::open_plan_file`].
+//! Files come by the system's dialog or are dropped on the game
+//! (`files.rs`), and are ours or LDraw models.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use glam::Vec2;
+use superbrick_common::ldraw;
 use superbrick_common::plan::Plan;
 use winit::event::TouchPhase;
 use winit::keyboard::KeyCode;
@@ -15,16 +17,38 @@ use super::App;
 use super::marking::Marking;
 use super::placing::Placing;
 use super::works::Job;
+use crate::files::{Came, Files, plain_name};
 use crate::input::bindings::Act;
 use crate::plans::later::Later;
 use crate::plans::pictures::Pictures;
 use crate::plans::{Library, News, shapes};
 use crate::ui::inventory::{Inventory, Rect};
-use crate::ui::library::{Ask, Shelf};
+use crate::ui::library::{Ask, Form, Shelf};
+use crate::ui::menu::Screen;
 use crate::ui::{self, UiRect};
 
 /// A plan's file as it's read, and what of it there's nothing of here.
 type Opened = Result<(Plan, Vec<String>), String>;
+
+/// The plan in the file `name`, ours or an LDraw model. Not for the main
+/// thread: a big one takes a while.
+fn read_file(name: &str, bytes: &[u8]) -> Opened {
+    if Plan::is_file(bytes) {
+        let (plan, missing) = Plan::read(bytes, shapes()).map_err(|e| e.to_string())?;
+        return Ok((plan, missing.say()));
+    }
+    let (plan, report) = ldraw::read(name, bytes, shapes()).map_err(|e| e.to_string())?;
+    Ok((plan, report.say()))
+}
+
+/// What to say of pieces, by name, that an LDraw file can't have.
+fn left_out(left: &BTreeMap<String, u32>) -> Option<String> {
+    let n: u32 = left.values().sum();
+    let names: Vec<_> = (left.keys().take(4)).map(|s| s.replace('_', " ")).collect();
+    let more = if left.len() > 4 { " and more" } else { "" };
+    let what = names.join(", ");
+    (n > 0).then(|| format!("Not in it, as LDraw has none like them ({n}): {what}{more}"))
+}
 
 /// What's to be set down once it's there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +74,12 @@ pub(super) struct Plans {
     pub copying: Option<Later<Result<Plan, String>>>,
     /// Files being read.
     opening: Vec<Later<Opened>>,
+    /// Files picked, dropped on the game, and being saved; and what of the
+    /// one being saved can't be in it.
+    pub files: Files,
+    left: Option<String>,
+    /// Whether the next one kept is to be shown, as it's from a file.
+    show: bool,
     /// Whether the next one kept is to be given a name.
     naming: bool,
     /// Buttons of the bar over the world, for fingers.
@@ -216,49 +246,64 @@ impl App {
         self.plans.library.keep(plan, Vec::new());
     }
 
-    /// A plan's file from elsewhere: what's in it is what `contents` gives, on
-    /// another thread. It goes in the library. (`Plan::is_file` says whether
-    /// something is one.)
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(super) fn open_plan_file(
-        &mut self,
-        contents: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
-    ) {
-        self.plans.opening.push(Later::of("open plan", move || {
-            let read = Plan::read(&contents()?, shapes());
-            read.map(|(plan, missing)| (plan, missing.say()))
-                .map_err(|e| e.to_string())
-        }));
+    /// A file from elsewhere, called `name`: the plan in it, or the LDraw
+    /// model, goes in the library once it's read, on another thread.
+    fn open_file(&mut self, name: String, bytes: Vec<u8>) {
+        self.plans.naming = false;
+        (self.plans.opening).push(Later::of("open plan", move || read_file(&name, &bytes)));
     }
 
-    /// The player wants plans from files elsewhere.
-    fn import_plans(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        let say = {
-            let at = crate::plans::store::root();
-            let at = std::path::absolute(&at).unwrap_or(at);
-            format!(
-                "Drop a plan's file on the window, or put it in {} for next time",
-                at.display()
-            )
+    /// The player wants `plan` as a file to give to others.
+    fn export_plan(&mut self, plan: Arc<Plan>, form: Form) {
+        let name = plain_name(&plan.name);
+        let (name, bytes) = match form {
+            Form::Plan => {
+                let end = superbrick_common::plan::file::EXTENSION;
+                (format!("{name}.{end}"), plan.write(shapes()))
+            }
+            Form::Ldraw => {
+                let (text, left) = ldraw::write(&plan, shapes());
+                self.plans.left = left_out(&left);
+                (format!("{name}.ldr"), text.into_bytes())
+            }
         };
-        #[cfg(target_arch = "wasm32")]
-        let say = "This browser can't open files here".to_string();
-        self.plans.shelf.said = Some(say);
+        self.plans.files.save(&name, bytes);
     }
 
-    /// The player wants `plan` as a file, called `name`, to give to others.
-    fn export_plan(&mut self, name: &str, plan: &Arc<Plan>) {
-        let _ = plan;
-        #[cfg(not(target_arch = "wasm32"))]
-        let say = {
-            let at = crate::plans::store::root();
-            let at = std::path::absolute(&at).unwrap_or(at).join(name);
-            format!("It's here: {}", at.display())
-        };
-        #[cfg(target_arch = "wasm32")]
-        let say = format!("This browser can't save {name}");
-        self.plans.shelf.said = Some(say);
+    /// See what's come of files that were asked for, dropped on the game or
+    /// saved.
+    fn see_to_files(&mut self) {
+        for came in self.plans.files.take() {
+            let mut line = match came {
+                Came::File { name, bytes } => {
+                    self.open_file(name, bytes);
+                    continue;
+                }
+                Came::Saved(None) => "It's saved".into(),
+                Came::Saved(Some(path)) => format!("It's saved: {}", path.display()),
+                Came::Not(why) => why,
+            };
+            if let Some(left) = self.plans.left.take() {
+                line = format!("{line}. {left}");
+            }
+            self.tell_of_plans(line);
+        }
+    }
+
+    /// Say something about plans where it's seen: the chat isn't behind the
+    /// library, nor in the menu.
+    fn tell_of_plans(&mut self, line: String) {
+        if self.plans.shelf.is_open() {
+            self.plans.shelf.said = Some(line);
+        } else if let Some(screen) = self.menu.screen().cloned() {
+            let then = match screen {
+                Screen::Message(_, then) => then,
+                other => Box::new(other),
+            };
+            self.menu.show(Screen::Message(line, then));
+        } else {
+            self.chat.push(line);
+        }
     }
 
     /// Open the library, or shut it: the pointer goes free, and back to
@@ -331,18 +376,14 @@ impl App {
             }
             Ask::Rename(id, name) => library.rename(id, &name),
             Ask::Delete(id) => library.delete(id),
-            Ask::Export(id) => {
+            Ask::Export(id, form) => {
                 let Some(entry) = library.get(id) else {
                     return;
                 };
-                let name = entry.file.clone().unwrap_or_else(|| {
-                    let slug = crate::plans::store::slug(&entry.plan.name);
-                    format!("{slug}.{}", superbrick_common::plan::file::EXTENSION)
-                });
                 let plan = entry.plan.clone();
-                self.export_plan(&name, &plan);
+                self.export_plan(plan, form);
             }
-            Ask::Import => self.import_plans(),
+            Ask::Import => self.plans.files.ask(),
             Ask::Copy => {
                 self.set_library(false);
                 self.copy(false);
@@ -368,11 +409,16 @@ impl App {
     pub(super) fn see_to_plans(&mut self, dt: f32) {
         self.hear_works();
         self.update_pull();
+        self.see_to_files();
+        let playing = self.session.is_playing() && !self.session.looks_on();
         let plans = &mut self.plans;
         let mut said = Vec::new();
         plans.opening.retain(|later| {
             match later.take() {
-                Some(Ok((plan, missing))) => plans.library.keep(plan, missing),
+                Some(Ok((plan, missing))) => {
+                    plans.library.keep(plan, missing);
+                    plans.show = playing;
+                }
                 Some(Err(why)) => said.push(why),
                 None => return !later.is_over(),
             }
@@ -395,6 +441,7 @@ impl App {
                 None => {}
             }
         }
+        let mut show = None;
         for news in plans.library.update() {
             match news {
                 News::Added(id) => {
@@ -403,6 +450,8 @@ impl App {
                     };
                     if std::mem::take(&mut plans.naming) {
                         plans.shelf.name(entry);
+                    } else if std::mem::take(&mut plans.show) {
+                        show = Some(id);
                     } else if plans.shelf.is_open() {
                         plans.shelf.open(Some(id));
                     } else {
@@ -412,13 +461,14 @@ impl App {
                 News::Failed(why) => said.push(why),
             }
         }
+        if let Some(id) = show {
+            self.menu.close();
+            self.panel = None;
+            self.set_library(true);
+            self.plans.shelf.open(Some(id));
+        }
         for line in said {
-            // (The chat isn't seen behind the library.)
-            if self.plans.shelf.is_open() {
-                self.plans.shelf.said = Some(line);
-            } else {
-                self.chat.push(line);
-            }
+            self.tell_of_plans(line);
         }
         if self.plans.copying.is_none()
             && !self.plans.library.is_coming()
@@ -457,5 +507,22 @@ impl App {
         }
         r.set_pictures(drawn.pictures);
         plans.pictured = plans.pictures.has(&drawn.looked_at);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_read_as_what_it_is_whatever_its_name() {
+        let line =
+            b"1 4 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat\n1 4 0 0 0 1 0 0 0 1 0 0 0 1 nosuch.dat\n";
+        let (plan, missing) = read_file("a hut.ldr", line).unwrap();
+        assert_eq!((plan.name.as_str(), plan.bricks.len()), ("a hut", 1));
+        assert!(missing[0].contains("nosuch"), "{missing:?}");
+        let (again, missing) = read_file("a.ldr", &plan.write(shapes())).unwrap();
+        assert_eq!((again.name.as_str(), missing.len()), ("a hut", 0));
+        assert!(read_file("a.txt", b"hello").is_err());
     }
 }

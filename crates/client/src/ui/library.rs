@@ -19,6 +19,26 @@ mod tests;
 
 pub use draw::{count, pieces_of};
 
+/// What a plan's file can be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// The game's own.
+    Plan,
+    /// What other programs for bricks read.
+    Ldraw,
+}
+
+/// What's asked about the one chosen, instead of what can be done with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Asking {
+    #[default]
+    Nothing,
+    /// Whether it's really to be deleted.
+    Delete,
+    /// As what it's to be saved.
+    Export,
+}
+
 /// What the player wants done.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
@@ -28,7 +48,8 @@ pub enum Ask {
     Keep(u64),
     Rename(u64, String),
     Delete(u64),
-    Export(u64),
+    /// Save it as a file of this form.
+    Export(u64, Form),
     Import,
     /// Mark a box in the world to make a plan of.
     Mark,
@@ -47,6 +68,7 @@ enum Press {
     Really,
     No,
     Export,
+    As(Form),
     Import,
     Mark,
     Copy,
@@ -101,8 +123,7 @@ pub struct Shelf {
     fresh: bool,
     typing: Typing,
     tab: Tab,
-    /// Whether it's asked if it's really to be deleted.
-    asking: bool,
+    asking: Asking,
     /// Rows of pictures, and lines of the list, that are scrolled past; and
     /// how many of each there are, and are shown.
     row: usize,
@@ -141,7 +162,7 @@ impl Shelf {
     pub fn open(&mut self, at: Option<u64>) {
         self.open = true;
         self.typing = Typing::Nothing;
-        self.asking = false;
+        self.asking = Asking::Nothing;
         self.said = None;
         self.dragging = None;
         self.cursor = None;
@@ -170,7 +191,7 @@ impl Shelf {
             (self.turn, self.tilt) = (0.6, TILT);
             self.line = 0;
         }
-        self.asking = false;
+        self.asking = Asking::Nothing;
         self.chosen = id;
     }
 
@@ -295,16 +316,20 @@ impl Shelf {
             }
             Press::Place => Some(Ask::Place(chosen?.id)),
             Press::Keep => Some(Ask::Keep(chosen?.id)),
-            Press::Export => Some(Ask::Export(chosen?.id)),
+            Press::Export => {
+                self.asking = Asking::Export;
+                None
+            }
+            Press::As(form) => Some(Ask::Export(chosen?.id, form)),
             Press::Rename => {
                 self.name(chosen?);
                 None
             }
             Press::Delete => {
-                self.asking = true;
+                self.asking = Asking::Delete;
                 None
             }
-            Press::Really if asking => {
+            Press::Really if asking == Asking::Delete => {
                 let id = chosen?.id;
                 self.choose(None);
                 self.inside = false;
@@ -368,7 +393,7 @@ impl Shelf {
             return None;
         }
         match code {
-            KeyCode::Escape if self.asking => self.asking = false,
+            KeyCode::Escape if self.asking != Asking::Nothing => self.asking = Asking::Nothing,
             KeyCode::Escape => return Some(Ask::Close),
             _ if closes => return Some(Ask::Close),
             KeyCode::Enter | KeyCode::NumpadEnter => return self.pressed(Press::Place, all),

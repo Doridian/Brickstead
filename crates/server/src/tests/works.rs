@@ -878,3 +878,58 @@ fn what_a_job_builds_counts_once_however_often_it_is_undone() {
     finish(&mut server, &a, 3, 120);
     assert_eq!(goal(&mut server, "bricks_1").0, 11);
 }
+
+/// Its frame stays, but an open door reaches out, so it's kept elsewhere.
+#[test]
+fn a_door_opened_since_is_the_one_that_was_built() {
+    let (mut server, a) = world(Mode::Creative);
+    let door = brick(&server, "door_1x4x6", RED, [40, 4, 40]);
+    let open = superbrick_common::power::flipped(&server.reg, &door).unwrap();
+    let blue = |b: &Brick| WireBrick {
+        colour: BLUE.0,
+        ..WireBrick::new(b)
+    };
+    let (door, painted, painted_open) = (WireBrick::new(&door), blue(&door), blue(&open));
+    let open = WireBrick::new(&open);
+    let use_it = |server: &mut Server, w: &WireBrick| {
+        a.send(ClientMsg::Toggle(*w)).unwrap();
+        server.tick();
+    };
+    say(&a, 1, Task::Lay, &[door]);
+    finish(&mut server, &a, 1, 10);
+    use_it(&mut server, &door);
+    assert!(is_there(&mut server, &open));
+    // It needn't be built again.
+    say(&a, 2, Task::Lay, &[door]);
+    let (p, _, _) = finish(&mut server, &a, 2, 10);
+    assert_eq!((p.done, p.left_out), (1, 0));
+    // Painted, it stays open, and so it does when that's undone, also if it
+    // was painted shut.
+    say(&a, 3, Task::Paint, &[painted]);
+    finish(&mut server, &a, 3, 10);
+    assert!(is_there(&mut server, &painted_open));
+    undo(&a, 3);
+    finish(&mut server, &a, 3, 10);
+    assert!(is_there(&mut server, &open));
+    use_it(&mut server, &open);
+    say(&a, 4, Task::Paint, &[painted]);
+    finish(&mut server, &a, 4, 10);
+    use_it(&mut server, &painted);
+    undo(&a, 4);
+    finish(&mut server, &a, 4, 10);
+    assert!(is_there(&mut server, &open));
+    // Undone and taken down it's gone.
+    say(&a, 5, Task::Take, &[door]);
+    finish(&mut server, &a, 5, 10);
+    assert_eq!(count(&mut server, &[door, open]), 0);
+    say(&a, 6, Task::Lay, &[door]);
+    finish(&mut server, &a, 6, 10);
+    use_it(&mut server, &door);
+    undo(&a, 6);
+    finish(&mut server, &a, 6, 10);
+    assert_eq!(count(&mut server, &[door, open]), 0);
+    // And it's back as it was.
+    redo(&a, 6);
+    finish(&mut server, &a, 6, 10);
+    assert!(is_there(&mut server, &open));
+}

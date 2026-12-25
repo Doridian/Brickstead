@@ -481,7 +481,7 @@ impl App {
             // Sprinting, the wheel says how fast to fly. (Without a hotbar, the
             // wheel alone.)
             self.fly.scroll(delta);
-        } else {
+        } else if !(self.inventory.is_open() && self.inventory.wheel(by)) {
             self.wheel += by;
             let steps = self.wheel.trunc();
             self.wheel -= steps;
@@ -668,14 +668,15 @@ impl ApplicationHandler<UserEvent> for App {
                 self.mouse(state == ElementState::Pressed, button)
             }
             WindowEvent::Touch(touch) => self.touched(touch),
-            WindowEvent::MouseWheel { delta, .. } => {
-                self.wheel(delta);
-                false
-            }
-            // A plan's file let fall on the window is kept.
+            // (Not in Wayland, where the window isn't told. In a browser the
+            // page hears it: `files.rs`.)
             #[cfg(not(target_arch = "wasm32"))]
             WindowEvent::DroppedFile(path) => {
-                self.open_plan_file(move || crate::plans::store::read_file(&path));
+                self.plans.files.dropped(path);
+                false
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.wheel(delta);
                 false
             }
             WindowEvent::Focused(false) => {

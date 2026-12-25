@@ -52,7 +52,7 @@ fn rest(reg: &ShapeRegistry, world: &World, posed: &Posed, corner: I64Vec3) -> R
             pos: b.pos + corner,
             ..**b
         };
-        world.find(reg, there.key()).is_none()
+        superbrick_common::power::there(reg, world, &there).is_none()
     };
     let left: Vec<Brick> = posed.bricks.iter().filter(isnt).copied().collect();
     (left.len(), Model::of(reg, &left, &[], posed.size))

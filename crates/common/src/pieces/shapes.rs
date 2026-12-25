@@ -457,7 +457,7 @@ pub(super) fn bed(name: &str) -> BrickShape {
 }
 
 /// The six sides of a box.
-fn box_faces(b: UnitBox) -> impl Iterator<Item = ShapeFace> {
+pub(super) fn box_faces(b: UnitBox) -> impl Iterator<Item = ShapeFace> {
     (0..3).flat_map(move |a| {
         let (u, v) = (IVec3::AXES[(a + 1) % 3], IVec3::AXES[(a + 2) % 3]);
         let size = b.size();

@@ -31,7 +31,7 @@ pub enum Cost {
 
 /// Ordinary pieces, which any colour makes.
 fn plain(name: &str) -> bool {
-    const PLAIN: [&str; 17] = [
+    const PLAIN: [&str; 21] = [
         "brick_",
         "plate_",
         "tile_",
@@ -49,6 +49,10 @@ fn plain(name: &str) -> bool {
         "seat",
         "bed_",
         "rebar",
+        "arch_",
+        "window_",
+        "door_",
+        "panel_",
     ];
     const PLANTS: [&str; 10] = [
         "flower",
@@ -617,5 +621,22 @@ mod tests {
         assert_eq!((bag.has(SAND), bag.full(&reg)), (10, ROOM));
         let motor = kind(&reg, "motor", YELLOW);
         assert!(!bag.gather(&reg, motor) && bag.parts.is_empty());
+    }
+
+    /// They take their colour, as much as they're big, and aren't parts to
+    /// make by hand; and a door's as much open as shut.
+    #[test]
+    fn pieces_of_every_new_kind_cost_their_bulk() {
+        let reg = ShapeRegistry::builtin();
+        let from = reg.by_name("golden_trowel").unwrap().0 + 1;
+        let new: Vec<_> = (from..reg.len() as u16)
+            .map(|k| reg.get(crate::shape::ShapeId(k)).unwrap())
+            .collect();
+        assert!(new.len() > 100);
+        for s in new {
+            assert_eq!(cost(s), Cost::Own(bulk(s)), "{}", s.name);
+        }
+        let [shut, open] = crate::shape::DOORS.map(|d| reg.get(reg.by_name(d).unwrap()).unwrap());
+        assert_eq!(cost(shut), cost(open));
     }
 }
