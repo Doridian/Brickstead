@@ -2,7 +2,7 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
-## Next
+## 0.3.2 (2026-12-25)
 
 - **Updates in the browser**: when there's a new version the game says so, and Reload brings you back to the server or world you were in. In the main menu, or while a server restarts for the update, it reloads by itself.
 - **Reports go to us or nowhere**: the desktop game no longer saves them on your computer, where nobody read them. To send one, sign in to an account. If sending fails, what you wrote is still there when you open "Report a problem" again. Folders of old reports can be deleted.
