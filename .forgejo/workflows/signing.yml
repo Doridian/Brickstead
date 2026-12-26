@@ -1,24 +1,53 @@
-# Whether the release workflow could sign, without releasing anything. Start it
-# by hand on main, after tools/release/azure-setup.sh or a change to signing.
+# Whether the release workflow could sign, without building or releasing
+# anything: the last release's files go the way a new one's would, and are thrown
+# away. Start it by hand on main, after tools/release/azure-setup.sh or a change
+# to signing.
 name: Try signing
 
 on:
   workflow_dispatch:
 
 jobs:
-  sign:
+  # In two jobs as release.yml is, to try the handing over too.
+  files:
     runs-on: nix
-    enable-openid-connect: true
     env:
       NIX_CONFIG: access-tokens = github.com=${{ secrets.EXT_GITHUB_TOKEN }}
-      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      AZURE_VAULT: ${{ vars.AZURE_VAULT }}
-      AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-      AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
     steps:
       - uses: https://data.forgejo.org/actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Sign something
+      - name: The last release's files
         run: nix develop .#finish -c tools/release/try-signing.sh
+      - name: Pack
+        run: tar -cf built.tar -C target release-files release-work/web
+      - uses: https://data.forgejo.org/forgejo/upload-artifact@v5
+        with:
+          name: built
+          path: built.tar
+          retention-days: 1
+
+  sign:
+    needs: files
+    runs-on: nix
+    enable-openid-connect: true
+    env:
+      NIX_CONFIG: access-tokens = github.com=${{ secrets.EXT_GITHUB_TOKEN }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: https://data.forgejo.org/forgejo/download-artifact@v7
+        with:
+          name: built
+      - name: Sign
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_VAULT: ${{ vars.AZURE_VAULT }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          mkdir -p target
+          tar -xf built.tar -C target
+          nix develop .#finish -c tools/release/finish.sh

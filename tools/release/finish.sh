@@ -17,6 +17,11 @@ out="$PWD/target/release-files" work="$PWD/target/release-work"
 # The same files make the same archive.
 pack() { tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$1" -cJf "$2" .; }
 
+if [ -n "${CI:-}" ] && [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+  echo "nothing to sign in to Azure with, and a release has to be signed" >&2
+  exit 1
+fi
+
 sign_update() {
   if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
     azure_sign_update
@@ -27,29 +32,10 @@ sign_update() {
   fi
 }
 
-# Whether a game takes the release $1 with the signature $2.
-is_ours() {
-  local at key keys
-  at=$(mktemp -d)
-  printf 'superbrick release\n%s' "$1" > "$at/text"
-  printf 'asn1=SEQUENCE:s\n[s]\nr=INTEGER:0x%s\ns=INTEGER:0x%s\n' "${2:0:64}" "${2:64}" |
-    openssl asn1parse -genconf /dev/stdin -noout -out "$at/signature"
-  keys=${SUPERBRICK_UPDATE_KEY:-$(grep -oE '"04[0-9a-f]{128}"' crates/client/src/update/release.rs | tr -d '"')}
-  for key in $keys; do
-    # (What comes before a P-256 point in a public key's file.)
-    printf %s "3059301306072a8648ce3d020106082a8648ce3d030107034200$key" | xxd -r -p > "$at/key"
-    if openssl dgst -sha256 -verify "$at/key" -keyform DER -signature "$at/signature" "$at/text" >/dev/null 2>&1; then
-      rm -r "$at"
-      return
-    fi
-  done
-  rm -r "$at"
-  return 1
-}
-
 if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
   echo "== signing for Windows"
   azure_sign_windows "$out/SuperBrick.exe"
+  check_windows "$out/SuperBrick.exe"
 fi
 
 echo "== what's newest"
@@ -63,12 +49,13 @@ release=$(jq -cn --arg version "$version" --argjson windows "$(file SuperBrick.e
 signature=$(printf 'superbrick release\n%s' "$release" | sign_update)
 if [ -n "$signature" ]; then
   [[ "$signature" =~ ^[0-9a-fA-F]{128}$ ]] || { echo "that's no signature: $signature" >&2; exit 1; }
-  is_ours "$release" "${signature,,}" || {
+  is_ours "$(printf 'superbrick release\n%s' "$release")" "${signature,,}" || {
     echo "no key in crates/client/src/update/release.rs made that: no game would take it" >&2
     exit 1
   }
   jq -n --arg release "$release" --arg signature "${signature,,}" \
     '{release: $release, signature: $signature}' > "$work/web/update.json"
+  echo "signed: $release"
 else
   echo "(not signed: no update.json)"
 fi

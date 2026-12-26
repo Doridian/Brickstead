@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Sign the last release's .exe and a few words, and throw both away: for
-# .forgejo/workflows/signing.yml.
+# Put the last release's files where tools/release/build.sh leaves a new one's,
+# so signing can be tried without building: for .forgejo/workflows/signing.yml.
+#   nix develop .#finish -c tools/release/try-signing.sh
 set -euo pipefail
-# shellcheck source=tools/release/azure.sh
-source "$(dirname "$0")/azure.sh"
-try=$(mktemp -d); trap 'rm -rf "$try"' EXIT
+cd "$(dirname "$0")/../.."
+out=target/release-files web=target/release-work/web
+rm -rf "$out" "$web"; mkdir -p "$out" "$web"
 api=https://git.foxden.network/api/v1/repos/FoxDen/SuperBrick/releases/latest
-curl -fsSL -o "$try/game.exe" "$(curl -fsS "$api" |
-  jq -er '[.assets[] | select(.name | endswith(".exe"))][0].browser_download_url')"
-azure_sign_windows "$try/game.exe"
-osslsigncode verify -in "$try/game.exe" 2>&1 | grep -E 'Subject:|Timestamp time|Issuer *:' | sort -u
-signature=$(printf 'superbrick try\n' | azure_sign_update)
-[[ "$signature" =~ ^[0-9a-f]{128}$ ]] || { echo "that's no signature: $signature" >&2; exit 1; }
-echo "Both keys sign."
+release=$(curl -fsS "$api")
+get() { # ENDING FILE
+  curl -fsSL -o "$2" "$(jq -er --arg ending "$1" \
+    '[.assets[] | select(.name | endswith($ending))][0].browser_download_url' <<<"$release")"
+}
+get .exe "$out/SuperBrick.exe"
+get .AppImage "$out/SuperBrick-x86_64.AppImage"
+echo '<!DOCTYPE html><title>Trying to sign</title>' > "$web/index.html"

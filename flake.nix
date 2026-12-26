@@ -240,6 +240,14 @@
             xxd
             xz
           ];
+          # What signatures for Windows come from in the end, to check ours.
+          MICROSOFT_ROOT = pkgs.runCommand "microsoft-identity-verification-root-2020.pem" {
+            src = pkgs.fetchurl {
+              name = "microsoft-identity-verification-root-2020.crt";
+              url = "https://www.microsoft.com/pkiops/certs/Microsoft%20Identity%20Verification%20Root%20Certificate%20Authority%202020.crt";
+              hash = "sha256-U2fyDHreDivKeQkVBW0Ia3IMM8H6KiZhrPeH4ykuEnA=";
+            };
+          } "${pkgs.openssl}/bin/openssl x509 -inform DER -in $src -out $out";
         };
         default = pkgs.mkShell {
           packages = with pkgs; [

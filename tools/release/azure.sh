@@ -56,3 +56,35 @@ azure_sign_update() {
       "$key/sign?api-version=7.4" |
     jq -er .value | tr -- '-_' '+/' | { read -r s; printf '%s==' "$s"; } | base64 -d | xxd -p -c 0
 }
+
+# Whether Windows would trust the program $1: signed and timestamped by who
+# Microsoft's own root ($MICROSOFT_ROOT, which Linux doesn't have) vouches for.
+check_windows() {
+  local said
+  if ! said=$(osslsigncode verify -in "$1" -CAfile "$MICROSOFT_ROOT" -TSA-CAfile "$MICROSOFT_ROOT" 2>&1); then
+    printf '%s\n' "$said" >&2
+    return 1
+  fi
+  grep -E 'Subject: ?CN=|Timestamp time|^Signature verification' <<<"$said" | sort -u
+}
+
+# Whether the game takes $2 as a signature (as azure_sign_update has it) of the
+# text $1: whether one of its keys made it.
+is_ours() {
+  local at key keys
+  at=$(mktemp -d)
+  printf %s "$1" > "$at/text"
+  printf 'asn1=SEQUENCE:s\n[s]\nr=INTEGER:0x%s\ns=INTEGER:0x%s\n' "${2:0:64}" "${2:64}" |
+    openssl asn1parse -genconf /dev/stdin -noout -out "$at/signature"
+  keys=${SUPERBRICK_UPDATE_KEY:-$(grep -oE '"04[0-9a-f]{128}"' crates/client/src/update/release.rs | tr -d '"')}
+  for key in $keys; do
+    # (What comes before a P-256 point in a public key's file.)
+    printf %s "3059301306072a8648ce3d020106082a8648ce3d030107034200$key" | xxd -r -p > "$at/key"
+    if openssl dgst -sha256 -verify "$at/key" -keyform DER -signature "$at/signature" "$at/text" >/dev/null 2>&1; then
+      rm -r "$at"
+      return
+    fi
+  done
+  rm -r "$at"
+  return 1
+}
