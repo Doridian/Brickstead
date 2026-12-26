@@ -1,0 +1,11 @@
+{
+  "url": "https://git.foxden.network/FoxDen/SuperBrick/releases/download/v0.3.2",
+  "files": {
+    "SuperBrick-macos.zip": "c7471e479be6ce57ff73de6601580d4d1aba63236b01c17b052fd304e3a13c89",
+    "SuperBrick-x86_64.AppImage": "46519d4ec058e2c629fb7759216f34b52d2c020561dc2b94e719b532c815c295",
+    "SuperBrick.exe": "b4d65576a1af051fbdab0e34af515f45d85d700fd97f40c1eece01ce8c0bb39f",
+    "superbrick-hub-0.3.2-x86_64-linux.tar.xz": "86d0bd4d3379767e84f8fe6221302ffd477b0ffdda6266a8d59948cf05c167ce",
+    "superbrick-server-0.3.2-x86_64-linux.tar.xz": "ebbb92ab6f50b86339541084949f1dfe3ee0804868817f31a63b76d3fa3e46bd",
+    "superbrick-web-0.3.2.tar.xz": "356cef5691bc169fccd29bd98df686fed6bbef28660aa5920c68c174e3788a77"
+  }
+}
