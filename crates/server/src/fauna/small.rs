@@ -1,8 +1,8 @@
 //! What the small ones do: fish in their shoals, crabs, squirrels, bees,
 //! butterflies and moths.
 
+use brickstead_common::fauna::{Act, Species};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Species};
 
 use super::mind::{act, face, go, halt, manner};
 use super::way::{ahead, towards, wrapped};

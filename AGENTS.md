@@ -1,4 +1,4 @@
-# Working on SuperBrick
+# Working on Brickstead
 
 What it is and how to run it is in [README.md](README.md); why it's built as it is, in [docs/tech-design.md](docs/tech-design.md). Keep both true when you change what they say.
 
@@ -20,7 +20,7 @@ What both sides must agree on goes in `common` or `worldgen`, once. What only on
 - **Saved and wire forms.** Worlds saved from 0.1.3 on must load for good. Changing a saved form, or a shape's or colour's name, needs its migration (`common/src/migrate.rs`, `encode.rs`) and a test that reads the old one. Changing a message needs `PROTOCOL` raised.
 - **Worldgen is the same everywhere.** No platform maths (`sin`, `powf` and the like differ), no iterating over hash maps into the result. If what it makes changes on purpose, raise `GEN_VERSION` and the golden hash together; if not on purpose, the golden test tells you.
 - **The server's tick has 33 ms** for everybody. Physics is shared out among threads and waited for (`server/src/crew.rs`), the rest is on one; work that can wait or be made ahead goes to threads of its own (`server/src/ahead.rs`). Nothing in a tick may look at every pair of things, or at all of the world.
-- **The client's frame** doesn't generate, mesh or decode on the main thread, and doesn't allocate or upload what hasn't changed. Measure with `SUPERBRICK_GPU_TIMES=1` before and after touching a shader.
+- **The client's frame** doesn't generate, mesh or decode on the main thread, and doesn't allocate or upload what hasn't changed. Measure with `BRICKSTEAD_GPU_TIMES=1` before and after touching a shader.
 - **Shaders are checked in the browser too**: Tint refuses WGSL that naga takes. `tools/check.sh` does.
 - **What players or server owners notice** gets a line under "Next" in `CHANGELOG.md`, in their words. Small fixes don't.
 - Measure before and after making something faster, in a release build, and write the numbers where the next one looks (the doc, or the comment that says why).

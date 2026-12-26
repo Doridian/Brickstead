@@ -302,12 +302,12 @@ impl Terrain {
         };
         if self.world.section(section).is_none() {
             self.world
-                .insert_section(section, superbrick_common::section::Section::new());
+                .insert_section(section, brickstead_common::section::Section::new());
         }
         let origin = section.origin();
         let (mut lo, mut hi) = (I64Vec3::MAX, I64Vec3::MIN);
-        let q = superbrick_common::water::Q as i32;
-        let stud = superbrick_common::lattice::UNITS_PER_STUD as i64;
+        let q = brickstead_common::water::Q as i32;
+        let stud = brickstead_common::lattice::UNITS_PER_STUD as i64;
         let base = section.origin().y * q as i64;
         for (x, z, spans) in cols {
             // Held steady against what we have (`water::steady`): if it's
@@ -317,18 +317,18 @@ impl Terrain {
                 .section(section)
                 .map(|s| s.water().column(x, z).to_vec())
                 .unwrap_or_default();
-            let spans = superbrick_common::water::steady(&old, &spans);
+            let spans = brickstead_common::water::steady(&old, &spans);
             if spans == old {
                 continue;
             }
             // Spread the water's new spans over whole sections: what this
             // section holds of each.
-            let world_spans: Vec<superbrick_common::world::FluidSpan> = spans
+            let world_spans: Vec<brickstead_common::world::FluidSpan> = spans
                 .iter()
                 .map(|s| (base + s.lo as i64, base + s.hi as i64, s.natural, s.fluid))
                 .collect();
             let (wx, wz) = (origin.x / stud + x as i64, origin.z / stud + z as i64);
-            let top = base + superbrick_common::water::HEIGHT as i64;
+            let top = base + brickstead_common::water::HEIGHT as i64;
             self.world.set_fluid(wx, wz, base, top, &world_spans);
             let at = I64Vec3::new(
                 origin.x + x as i64 * stud,

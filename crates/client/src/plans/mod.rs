@@ -7,13 +7,13 @@
 
 use std::sync::Arc;
 
+use brickstead_common::craft::{Craft, ready};
+use brickstead_common::plan::{Bill, Plan, clean_name};
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::survival::bag::Bag;
+use brickstead_common::survival::trowel;
+use brickstead_common::threads::OnceLock;
 use glam::I64Vec3;
-use superbrick_common::craft::{Craft, ready};
-use superbrick_common::plan::{Bill, Plan, clean_name};
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::survival::bag::Bag;
-use superbrick_common::survival::trowel;
-use superbrick_common::threads::OnceLock;
 
 pub mod frame;
 pub mod later;

@@ -1,12 +1,12 @@
 //! Plans to look at the library with, for pictures and measuring.
 
+use brickstead_common::colour::*;
+use brickstead_common::craft::ready::piece;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::plan::{MAX_BRICKS, Plan};
+use brickstead_common::shape::Colour;
+use brickstead_common::world::Brick;
 use glam::I64Vec3;
-use superbrick_common::colour::*;
-use superbrick_common::craft::ready::piece;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::plan::{MAX_BRICKS, Plan};
-use superbrick_common::shape::Colour;
-use superbrick_common::world::Brick;
 
 use super::shapes;
 
@@ -118,11 +118,11 @@ pub fn samples() -> Vec<Plan> {
     ]
 }
 
-/// Not a test: writes them to `$SUPERBRICK_PLANS`.
+/// Not a test: writes them to `$BRICKSTEAD_PLANS`.
 #[test]
 #[ignore]
 fn plans_to_look_at() {
-    assert!(std::env::var_os("SUPERBRICK_PLANS").is_some());
+    assert!(std::env::var_os("BRICKSTEAD_PLANS").is_some());
     for plan in samples() {
         println!("{}: {} pieces", plan.name, plan.bricks.len());
         let kept = super::store::keep(super::store::slug(&plan.name), plan.write(shapes()), None);
@@ -138,7 +138,7 @@ fn plans_to_look_at() {
 #[test]
 #[ignore]
 fn how_long_a_big_ghost_takes() {
-    use superbrick_common::plan::Pose;
+    use brickstead_common::plan::Pose;
     let plan = samples().pop().unwrap();
     let from = std::time::Instant::now();
     let posed = plan.posed(shapes(), Pose::default());

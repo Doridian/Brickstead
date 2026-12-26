@@ -1,19 +1,19 @@
 //! Dev timing: how long surface sections take to generate, over columns
 //! far from each other (every plan worked out anew, as where a player
 //! arrives) and next to each other (as they stream in while walking).
-//! `cargo run --release -p superbrick-worldgen --example worldgen_profile`
+//! `cargo run --release -p brickstead-worldgen --example worldgen_profile`
 //!
 //! With a number of threads, how long that many take together to load the
 //! columns round some places, as a player arrives there, and what a section
 //! costs each of them: more than one alone when they wait for each other or
 //! work out the same things.
 
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_worldgen::WorldGen;
 use glam::IVec3;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_worldgen::WorldGen;
 
 /// Load `SIDE`² columns round a few places with `threads` threads.
 fn load(reg: &ShapeRegistry, threads: usize) {

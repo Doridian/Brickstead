@@ -76,10 +76,10 @@ fn a_felled_tree_falls() {
     let mut feet = Vec::new();
     server.world.query(&server.reg, area, |_, b| {
         if b.kind.shape == trunk
-            && b.kind.colour == superbrick_common::colour::BARK
+            && b.kind.colour == brickstead_common::colour::BARK
             && !b
                 .flags
-                .contains(superbrick_common::section::BrickFlags::NATURAL)
+                .contains(brickstead_common::section::BrickFlags::NATURAL)
         {
             feet.push(b);
         }
@@ -91,7 +91,7 @@ fn a_felled_tree_falls() {
             .iter()
             .all(|d| {
                 let p = f.pos + d * 250;
-                server.wg.surface_height(p.x, p.z) > superbrick_worldgen::SEA_LEVEL + 40
+                server.wg.surface_height(p.x, p.z) > brickstead_worldgen::SEA_LEVEL + 40
             })
     };
     let foot = *feet
@@ -148,7 +148,7 @@ fn a_felled_tree_falls() {
         landed.len()
     );
     let lying = landed.iter().filter(|w| {
-        let o = superbrick_common::orientation::Orientation::new(w.orient).unwrap();
+        let o = brickstead_common::orientation::Orientation::new(w.orient).unwrap();
         o.apply(IVec3::Y) != IVec3::Y
     });
     assert_eq!(lying.count(), landed.len(), "the whole tree lies down");
@@ -251,7 +251,7 @@ fn settled_bricks_fall_again_when_their_support_goes() {
 /// with them, and are strung again where they're set back down.
 #[test]
 fn fibres_go_with_what_they_join() {
-    let dir = std::env::temp_dir().join(format!("superbrick-fibres-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("brickstead-fibres-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let saves = || -> Box<dyn Saves> { Box::new(RegionStore::new(FsBackend::new(&dir).unwrap())) };
     let mut server = Server::new(1, Some(saves()));
@@ -377,7 +377,7 @@ fn what_was_falling_when_saved_falls_on_after_loading() {
         let mut server = Server::new(1, Some(saves()));
         let at = server.spawn().as_i64vec3() + I64Vec3::Y * 400;
         let at = at / 20 * 20;
-        let red = superbrick_common::colour::RED;
+        let red = brickstead_common::colour::RED;
         let b = piece(&reg, "brick_2x4", red, Default::default(), at);
         server.lift_out(vec![b], None);
         for _ in 0..30 {
@@ -410,7 +410,7 @@ fn what_rested_on_something_that_is_gone_falls() {
     let held = put(
         &mut server,
         "brick_2x4",
-        superbrick_common::colour::RED,
+        brickstead_common::colour::RED,
         under,
     );
     let on = Brick {
@@ -435,7 +435,7 @@ fn what_rested_on_something_that_is_gone_falls() {
 /// A stack of `n` bricks set down on a smooth tile up in the air: held by
 /// nothing but lying there. The tile, and the stack from the bottom.
 fn set_down_on_a_tile(server: &mut Server, n: i64) -> (Brick, Vec<Brick>) {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let tile = put_with(server, "tile_2x2", c::ROCK, [0; 3], BrickFlags::NATURAL);
     let bricks: Vec<_> = (0..n)
         .map(|k| {
@@ -484,7 +484,7 @@ fn a_stack_saved_as_lying_on_itself_falls_too() {
 
 #[test]
 fn what_lies_on_something_that_falls_falls_as_well() {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let mut server = Server::new(1, None);
     // A post with a tile on top, on which a stack lies.
     let foot = put_with(
@@ -520,7 +520,7 @@ fn what_lies_on_something_that_falls_falls_as_well() {
 
 #[test]
 fn what_there_is_no_room_for_stays_whole_and_loose() {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let mut server = Server::new(1, None);
     let a = join(&mut server, DVec3::new(0.0, 3000.0, -300.0));
     server.tick();
@@ -557,7 +557,7 @@ fn what_there_is_no_room_for_stays_whole_and_loose() {
 
 #[test]
 fn what_is_set_down_a_little_over_the_ground_comes_down_on_it() {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let mut server = Server::new(1, None);
     let tile = put_with(
         &mut server,
@@ -585,7 +585,7 @@ fn what_is_set_down_a_little_over_the_ground_comes_down_on_it() {
 
 #[test]
 fn a_cable_built_over_is_still_there_when_it_is_set_down() {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let mut server = Server::new(1, None);
     let tile = put_with(
         &mut server,

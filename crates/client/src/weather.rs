@@ -1,5 +1,5 @@
 //! The weather as the client sees it: the server's weather field
-//! (`superbrick_worldgen::weather`) around the camera, eased so it changes
+//! (`brickstead_worldgen::weather`) around the camera, eased so it changes
 //! gently, whether it snows, and lightning and thunder.
 //!
 //! What it works out goes to the renderer as a [`View`]: the clouds
@@ -9,14 +9,14 @@
 
 use std::sync::Arc;
 
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::weather::{Forced, Weather};
+use brickstead_common::world::World;
+use brickstead_worldgen::noise::smoothstep;
+use brickstead_worldgen::realms;
+use brickstead_worldgen::weather::whirl::{self, Twister};
+use brickstead_worldgen::weather::{self, air, lift};
 use glam::DVec3;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::weather::{Forced, Weather};
-use superbrick_common::world::World;
-use superbrick_worldgen::noise::smoothstep;
-use superbrick_worldgen::realms;
-use superbrick_worldgen::weather::whirl::{self, Twister};
-use superbrick_worldgen::weather::{self, air, lift};
 
 use crate::airmap::{AirMap, Map as Airs};
 use crate::peaks::Plume;
@@ -139,7 +139,7 @@ pub struct WeatherState {
     /// to that; and seconds until the next look.
     shut: [f32; 2],
     /// What time of year it is.
-    pub year: superbrick_common::season::Year,
+    pub year: brickstead_common::season::Year,
     /// Whether tornadoes move nothing here, by the world's rules.
     pub still: bool,
     shut_in: f64,
@@ -161,10 +161,10 @@ fn blizzard([_, rain, snow, storm]: [f32; 4]) -> f32 {
     rain * storm * smoothstep(0.3, 0.8, snow as f64) as f32
 }
 
-/// Dev aids: `SUPERBRICK_WEATHER` forces a kind (as `/weather` names them;
+/// Dev aids: `BRICKSTEAD_WEATHER` forces a kind (as `/weather` names them;
 /// a tornado or hurricane a minute old, by where the camera starts), and
-/// `SUPERBRICK_WEATHER_SECS` stops the weather's clock at that.
-/// `SUPERBRICK_WEATHER_AT="x,z"` and `SUPERBRICK_WEATHER_AGE` say where and
+/// `BRICKSTEAD_WEATHER_SECS` stops the weather's clock at that.
+/// `BRICKSTEAD_WEATHER_AT="x,z"` and `BRICKSTEAD_WEATHER_AGE` say where and
 /// how old (seconds) a tornado or hurricane is instead.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn asked_for(clock: Option<Clock>, cam: DVec3) -> Option<Clock> {
@@ -173,11 +173,11 @@ pub fn asked_for(clock: Option<Clock>, cam: DVec3) -> Option<Clock> {
         std::env::var(name).ok()
     }
     static KIND: LazyLock<Option<Weather>> =
-        LazyLock::new(|| Weather::by_name(&var("SUPERBRICK_WEATHER")?));
+        LazyLock::new(|| Weather::by_name(&var("BRICKSTEAD_WEATHER")?));
     static SECS: LazyLock<Option<f64>> =
-        LazyLock::new(|| var("SUPERBRICK_WEATHER_SECS")?.parse().ok());
+        LazyLock::new(|| var("BRICKSTEAD_WEATHER_SECS")?.parse().ok());
     static AGE: LazyLock<f64> = LazyLock::new(|| {
-        let age = var("SUPERBRICK_WEATHER_AGE").and_then(|s| s.parse().ok());
+        let age = var("BRICKSTEAD_WEATHER_AGE").and_then(|s| s.parse().ok());
         age.unwrap_or(60.0)
     });
     static FROM: std::sync::OnceLock<(DVec3, f64)> = std::sync::OnceLock::new();
@@ -187,7 +187,7 @@ pub fn asked_for(clock: Option<Clock>, cam: DVec3) -> Option<Clock> {
         return Some((secs, forced));
     };
     let (at, since) = *FROM.get_or_init(|| {
-        let at = var("SUPERBRICK_WEATHER_AT").and_then(|at| {
+        let at = var("BRICKSTEAD_WEATHER_AT").and_then(|at| {
             let (x, z) = at.split_once(',')?;
             Some(DVec3::new(x.parse().ok()?, 0.0, z.parse().ok()?))
         });
@@ -226,10 +226,10 @@ fn murk(clock: f64, [_, rain, _, storm]: [f32; 4], wet: f32) -> f32 {
     spell * rain.max(0.6 * wet) * (1.0 - 0.75 * storm)
 }
 
-/// Dev aid: SUPERBRICK_MURK=0..1 sets how murky it is.
+/// Dev aid: BRICKSTEAD_MURK=0..1 sets how murky it is.
 #[cfg(not(target_arch = "wasm32"))]
 static FORCED_MURK: std::sync::LazyLock<Option<f32>> =
-    std::sync::LazyLock::new(|| std::env::var("SUPERBRICK_MURK").ok()?.parse().ok());
+    std::sync::LazyLock::new(|| std::env::var("BRICKSTEAD_MURK").ok()?.parse().ok());
 
 /// How hard a gust is on after `secs`, 0 to 1: mostly it's lighter, and now
 /// and then it's hard.
@@ -245,7 +245,7 @@ const WALLS: f64 = 700.0;
 /// How shut in one is at `at`, 0 to 1: by how many ways out there are.
 fn shut_in(reg: &ShapeRegistry, world: &World, at: DVec3) -> f32 {
     let firm =
-        |b: &superbrick_common::world::Brick| reg.get(b.kind.shape).is_some_and(|s| !s.is_soft());
+        |b: &brickstead_common::world::Brick| reg.get(b.kind.shape).is_some_and(|s| !s.is_soft());
     let mut hits = 0;
     for i in 0..16 {
         // Level all round, and up all round.
@@ -389,8 +389,8 @@ impl WeatherState {
         let twisters = (twisters.into_iter())
             .filter(|t| t.down > 0.0)
             .map(|t| {
-                let ground = superbrick_worldgen::biome::natural_height(self.seed, t.x, t.z);
-                let sea = superbrick_worldgen::SEA_LEVEL as f64;
+                let ground = brickstead_worldgen::biome::natural_height(self.seed, t.x, t.z);
+                let sea = brickstead_worldgen::SEA_LEVEL as f64;
                 (t, ground.max(sea), ground < sea)
             })
             .collect::<Vec<_>>();
@@ -558,8 +558,8 @@ impl WeatherState {
         let most = (here[3] * (1.0 - here[2])).max(self.airs.stormiest());
         let mut storm = std::mem::take(&mut self.storm);
         let ground = |x, z| {
-            superbrick_worldgen::biome::natural_height(self.seed, x, z)
-                .max(superbrick_worldgen::SEA_LEVEL as f64)
+            brickstead_worldgen::biome::natural_height(self.seed, x, z)
+                .max(brickstead_worldgen::SEA_LEVEL as f64)
         };
         let heard = storm.step(
             dt,

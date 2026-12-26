@@ -26,10 +26,10 @@ use capture::Taken;
 pub use meshes::DAYLIGHT;
 use std::sync::Arc;
 
+use brickstead_common::times::Steps;
+use brickstead_common::water::Fluid;
+use brickstead_worldgen::realms;
 use glam::{DVec3, Vec2, Vec3};
-use superbrick_common::times::Steps;
-use superbrick_common::water::Fluid;
-use superbrick_worldgen::realms;
 use winit::dpi::PhysicalSize;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
@@ -103,7 +103,7 @@ struct Sea {
     open: f32,
     buried: f32,
     /// The swell, as drawn (see `Globals::swell`).
-    swell: [[f32; 4]; superbrick_worldgen::swell::COUNT],
+    swell: [[f32; 4]; brickstead_worldgen::swell::COUNT],
     /// How warm the sea here looks, -1 to 1.
     warmth: f32,
     /// The wave patch's corner (world x and z), if there is one.
@@ -171,7 +171,7 @@ impl Renderer {
         log::info!("surface {:?} {:?}", config.format, config.color_space);
         // Wait for the display (which with variable refresh follows the
         // frame rate up to its maximum) rather than drawing thousands of
-        // frames nobody sees; SUPERBRICK_VSYNC=0 draws flat out.
+        // frames nobody sees; BRICKSTEAD_VSYNC=0 draws flat out.
         config.present_mode = present_mode(true);
         log::info!("present mode {:?}", config.present_mode);
         surface.configure(&device, &config);
@@ -314,7 +314,7 @@ impl Renderer {
     /// (`warmth`: how warm the water looks, `biome::water_warmth`.)
     pub fn set_swell(
         &mut self,
-        sea: &superbrick_worldgen::swell::Sea,
+        sea: &brickstead_worldgen::swell::Sea,
         (x, z): (f64, f64),
         secs: f64,
         warmth: f64,

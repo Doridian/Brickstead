@@ -6,16 +6,16 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use glam::{DVec3, I64Vec3, IVec2, IVec3};
-use superbrick_common::auth::Player;
-use superbrick_common::goals::Feat;
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::layer::{self, Layer, Mask, Slab};
-use superbrick_common::protocol::{
+use brickstead_common::auth::Player;
+use brickstead_common::goals::Feat;
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
+use brickstead_common::layer::{self, Layer, Mask, Slab};
+use brickstead_common::protocol::{
     self, ClientEnd, ClientMsg, EditOp, HandLight, Holding, PlayerId, PlayerState, Posture,
     ServerEnd, ServerMsg,
 };
-use superbrick_worldgen::GEN_VERSION;
+use brickstead_worldgen::GEN_VERSION;
+use glam::{DVec3, I64Vec3, IVec2, IVec3};
 
 use crate::post::{Letter, Post};
 use crate::roster::Line;
@@ -594,7 +594,7 @@ impl Server {
         self.tell_life(i);
         let weather = self.weather();
         self.clients[i].send(weather);
-        let all = |set: &superbrick_common::quick::Set<I64Vec3>| {
+        let all = |set: &brickstead_common::quick::Set<I64Vec3>| {
             set.iter().map(|p| p.to_array()).collect()
         };
         let lit = ServerMsg::Lit {

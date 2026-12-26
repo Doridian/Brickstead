@@ -19,7 +19,7 @@ fn seas_fill_low_ground() {
             for dx in -1..=1 {
                 let p = SectionPos(pos.0 + IVec3::new(dx, dy, dz));
                 for (_, b) in wg.generate(&reg, p).iter() {
-                    let brick = superbrick_common::world::Brick {
+                    let brick = brickstead_common::world::Brick {
                         kind: b.kind,
                         pos: p.origin() + b.pos.get().as_i64vec3(),
                         orient: b.orient,
@@ -42,7 +42,7 @@ fn seas_fill_low_ground() {
             }
         }
     }
-    let column = superbrick_common::lattice::WorldBox {
+    let column = brickstead_common::lattice::WorldBox {
         min: I64Vec3::new(x + 1, SEA_LEVEL - 400, z + 1),
         max: I64Vec3::new(x + 2, SEA_LEVEL + 400, z + 2),
     };
@@ -53,7 +53,7 @@ fn seas_fill_low_ground() {
         bed = bed.max(b.pos.y + h);
     });
     // Water fills the column from the lake bed up to the sea, with no gap.
-    let q = superbrick_common::water::Q;
+    let q = brickstead_common::water::Q;
     let spans = world.water_spans(
         x / STUD,
         z / STUD,
@@ -81,7 +81,7 @@ fn rivers_hold_their_water() {
                 .then_some((x, z, r))
         })
         .expect("a river");
-    let q = superbrick_common::water::Q;
+    let q = brickstead_common::water::Q;
     let pos = SectionPos::containing(I64Vec3::new(x, r.level - 1, z));
     let mut world = World::new();
     for dy in -1..=0 {
@@ -123,7 +123,7 @@ pub(crate) fn build_around(reg: &ShapeRegistry, wg: &WorldGen, x: i64, z: i64) -
             for y in lo - 3..=hi + 1 {
                 let pos = SectionPos(IVec3::new(col.x, y, col.z));
                 for (_, b) in wg.generate(reg, pos).iter() {
-                    let brick = superbrick_common::world::Brick {
+                    let brick = brickstead_common::world::Brick {
                         kind: b.kind,
                         pos: pos.origin() + b.pos.get().as_i64vec3(),
                         orient: b.orient,
@@ -132,13 +132,13 @@ pub(crate) fn build_around(reg: &ShapeRegistry, wg: &WorldGen, x: i64, z: i64) -
                     };
                     if let Err(e) = world.place(reg, brick) {
                         let name = &reg.get(brick.kind.shape).unwrap().name;
-                        let bounds = |b: &superbrick_common::world::Brick| {
+                        let bounds = |b: &brickstead_common::world::Brick| {
                             let pb = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient);
                             (b.pos + pb.min.as_i64vec3(), b.pos + pb.max.as_i64vec3())
                         };
                         eprintln!("new {name} {:?}", bounds(&brick));
                         let other = match e {
-                            superbrick_common::world::PlaceError::Overlap(r) => {
+                            brickstead_common::world::PlaceError::Overlap(r) => {
                                 world.get(r).map(|o| {
                                     (
                                         reg.get(o.kind.shape).unwrap().name.clone(),

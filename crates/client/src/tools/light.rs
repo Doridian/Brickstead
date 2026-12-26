@@ -6,9 +6,9 @@
 //! parts/hand_lights.wgsl), and for others' looks what's in between
 //! (`sight/`): whoever holds one sees nearly the same from where they are.
 
+use brickstead_common::colour as c;
+use brickstead_common::protocol::HandLight;
 use glam::{DQuat, DVec3, Vec3};
-use superbrick_common::colour as c;
-use superbrick_common::protocol::HandLight;
 
 use super::Gear;
 use super::show::{NEARER, arm, facing, placed};

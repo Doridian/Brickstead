@@ -34,7 +34,7 @@ const BLINKS: (f64, f64) = (6.0, 9.0);
 const CROUCHES: u64 = 18;
 const KINDLES: u64 = 24;
 const CASTS: u64 = 33;
-const RAISES: u64 = (superbrick_common::fauna::SMASH * TICK_HZ as f64) as u64;
+const RAISES: u64 = (brickstead_common::fauna::SMASH * TICK_HZ as f64) as u64;
 
 impl Fauna {
     /// Nobody to go for: up and down, together.

@@ -1,19 +1,19 @@
 //! What foes do to players and to the world (docs/survival.md §8), and
 //! players to them. How they come by it is in `fauna/foes/`.
 
-use glam::DVec3;
-use superbrick_common::colour::{
+use brickstead_common::colour::{
     BARK, COLOURS, COPPER, DARK_TAN, GLASS, GOLD, LAMP, METAL, PLANKS, ROCK, SNOW, TAN,
 };
-use superbrick_common::fauna::{GRADES, Species};
-use superbrick_common::goals::Feat;
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::protocol::{Crash, ServerMsg};
-use superbrick_common::rules::Crashes;
-use superbrick_common::shape::Colour;
-use superbrick_common::survival::bag::Bag;
-use superbrick_common::survival::health::Harm;
-use superbrick_worldgen::noise::mix;
+use brickstead_common::fauna::{GRADES, Species};
+use brickstead_common::goals::Feat;
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::protocol::{Crash, ServerMsg};
+use brickstead_common::rules::Crashes;
+use brickstead_common::shape::Colour;
+use brickstead_common::survival::bag::Bag;
+use brickstead_common::survival::health::Harm;
+use brickstead_worldgen::noise::mix;
+use glam::DVec3;
 
 use crate::fauna::foes::{Deed, Landing};
 use crate::{Server, TICK_HZ};

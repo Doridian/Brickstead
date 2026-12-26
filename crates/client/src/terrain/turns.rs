@@ -2,8 +2,8 @@
 //! there's always something to mesh again, and with few cores that's more
 //! than they can do: all else must get its turn all the same.
 
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::quick::Map;
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::quick::Map;
 
 use super::Terrain;
 
@@ -101,10 +101,10 @@ impl Terrain {
 mod tests {
     use std::time::Duration;
 
+    use brickstead_common::layer::Layer;
+    use brickstead_common::protocol::{SectionData, ServerMsg};
+    use brickstead_worldgen::GEN_VERSION;
     use glam::{DVec3, IVec3};
-    use superbrick_common::layer::Layer;
-    use superbrick_common::protocol::{SectionData, ServerMsg};
-    use superbrick_worldgen::GEN_VERSION;
     use web_time::Instant;
 
     use super::*;

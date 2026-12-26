@@ -21,16 +21,16 @@
 //! engaged (hidden) when the face under it is covered, which falls out of
 //! the same rasterisation, without asking what's connected.
 
+use brickstead_common::colour::{Finish, finish, is_clear, is_crystal, is_fluid, is_glass};
 use glam::IVec3;
-use superbrick_common::colour::{Finish, finish, is_clear, is_crystal, is_fluid, is_glass};
 
-use superbrick_common::lattice::{SectionPos, UnitBox};
-use superbrick_common::orientation::{Dir, Orientation};
-use superbrick_common::section::SectionBrick;
-use superbrick_common::shape::{
+use brickstead_common::lattice::{SectionPos, UnitBox};
+use brickstead_common::orientation::{Dir, Orientation};
+use brickstead_common::section::SectionBrick;
+use brickstead_common::shape::{
     BrickShape, Colour, ConnectorKind, PartLook, ShapeId, ShapeRegistry, Sway,
 };
-use superbrick_common::world::World;
+use brickstead_common::world::World;
 
 mod key;
 pub mod rock;
@@ -180,7 +180,7 @@ fn box_colours(sh: &BrickShape, colour: Colour, state: u32) -> Vec<Option<Colour
     let Some(p) = &sh.paint else {
         return vec![Some(colour); sh.solid.len()];
     };
-    let look = if colour == superbrick_common::colour::LOOKED {
+    let look = if colour == brickstead_common::colour::LOOKED {
         PartLook(state)
     } else {
         PartLook::default()
@@ -189,8 +189,8 @@ fn box_colours(sh: &BrickShape, colour: Colour, state: u32) -> Vec<Option<Colour
         .map(|i| match p.gauge.iter().position(|&g| g == i) {
             // A battery's gauge, lit as far as it's full.
             Some(k) => Some(
-                if superbrick_common::colour::gauge_level(colour).is_some_and(|l| (k as u8) < l) {
-                    superbrick_common::colour::GAUGE_ON
+                if brickstead_common::colour::gauge_level(colour).is_some_and(|l| (k as u8) < l) {
+                    brickstead_common::colour::GAUGE_ON
                 } else {
                     p.boxes[i]
                 },
@@ -207,7 +207,7 @@ fn grain_axis(sh: &BrickShape, colour: Colour, orient: Orientation) -> u8 {
         Finish::Bark | Finish::Birch | Finish::Cactus => Dir::PosY,
         Finish::Wood => {
             let size = sh.bounds.size();
-            if size.y > size.x.max(size.z) || colour == superbrick_common::colour::PALM_BARK {
+            if size.y > size.x.max(size.z) || colour == brickstead_common::colour::PALM_BARK {
                 Dir::PosY
             } else if size.x > size.z {
                 Dir::PosX
@@ -372,12 +372,12 @@ impl Collected {
     fn add_label(&mut self, brick: &SectionBrick, sh: &BrickShape, local: UnitBox, cap: Colour) {
         let up = face_of(brick.orient.apply_dir(Dir::PosY));
         let planes = &mut self.layers[layer(cap)];
-        let key = superbrick_common::power::Key::of_state(brick.state);
+        let key = brickstead_common::power::Key::of_state(brick.state);
         let placed = sh.placement_offset(brick.orient) + brick.pos.get();
         for (strip, legend) in label_strips(local, key) {
             let b = brick.orient.apply_box(strip).translate(placed);
             let colour = if legend {
-                superbrick_common::colour::BLACK
+                brickstead_common::colour::BLACK
             } else {
                 cap
             };
@@ -423,13 +423,13 @@ pub fn mesh_section_with(
         slopes = water_faces(reg, world, pos, &mut layers[1]);
         let all = UnitBox::new(
             IVec3::ZERO,
-            IVec3::splat(superbrick_common::lattice::SECTION_SIZE),
+            IVec3::splat(brickstead_common::lattice::SECTION_SIZE),
         );
         extent = Some(extent.map_or(all, |e| {
             UnitBox::new(e.min.min(all.min), e.max.max(all.max))
         }));
     }
-    use superbrick_worldgen::SEA_LEVEL;
+    use brickstead_worldgen::SEA_LEVEL;
     let wash = washed(reg, world, pos);
     if !wash.is_empty() {
         let plane = (SEA_LEVEL - pos.origin().y) as i32;
@@ -437,7 +437,7 @@ pub fn mesh_section_with(
         side.over = wash.len();
         side.emit.extend(wash.into_iter().map(|rect| Emitter {
             rect,
-            colour: superbrick_common::colour::WATER.0,
+            colour: brickstead_common::colour::WATER.0,
             under: None,
             grain: 0,
             fluid: 0,
@@ -503,7 +503,7 @@ pub fn mesh_section_with(
     out.glass_studs = glass.studs.len() as u32;
     out.clear_quads = (clear.quads.len() + glass.quads.len()) as u32;
     out.clear_studs = (clear.studs.len() + glass.studs.len()) as u32;
-    let lava = superbrick_common::colour::LAVA.0;
+    let lava = brickstead_common::colour::LAVA.0;
     out.lava = clear.quads.iter().any(|q| q.colour as u16 == lava);
     out.faces = Some(by_face(&mut out.quads));
     out.quads.append(&mut clear.quads);

@@ -142,7 +142,7 @@ fn switches_toggle_in_place() {
 /// its way.
 #[test]
 fn doors_open_and_shut_unless_something_is_in_the_way() {
-    use superbrick_common::shape::DOORS;
+    use brickstead_common::shape::DOORS;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -300);
     let a = join(&mut server, at.as_dvec3());
@@ -151,9 +151,9 @@ fn doors_open_and_shut_unless_something_is_in_the_way() {
     }
     drain(&a);
     let piece = |server: &Server, name: &str, pos: I64Vec3| Brick {
-        kind: superbrick_common::shape::BrickKind {
+        kind: brickstead_common::shape::BrickKind {
             shape: server.reg.by_name(name).unwrap(),
-            colour: superbrick_common::colour::RED,
+            colour: brickstead_common::colour::RED,
         },
         pos,
         orient: Default::default(),
@@ -161,26 +161,26 @@ fn doors_open_and_shut_unless_something_is_in_the_way() {
         state: 0,
     };
     // Turned every way about the vertical, the frame stays where it is.
-    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let reg = brickstead_common::shape::ShapeRegistry::builtin();
     for quarter in 0..4 {
         let shut = Brick {
-            orient: superbrick_common::orientation::Orientation::yaw(quarter),
+            orient: brickstead_common::orientation::Orientation::yaw(quarter),
             ..piece(&server, DOORS[0], at)
         };
-        let open = superbrick_common::power::flipped(&reg, &shut).unwrap();
+        let open = brickstead_common::power::flipped(&reg, &shut).unwrap();
         let studs = |b: &Brick| {
-            let mut all: Vec<_> = (superbrick_common::connect::connectors(&reg, b).iter())
+            let mut all: Vec<_> = (brickstead_common::connect::connectors(&reg, b).iter())
                 .map(|c| (c.pos.to_array(), c.dir as u8))
                 .collect();
             all.sort_unstable();
             all
         };
         assert_eq!(studs(&open), studs(&shut));
-        let again = superbrick_common::power::flipped(&reg, &open).unwrap();
+        let again = brickstead_common::power::flipped(&reg, &open).unwrap();
         assert_eq!(again.key(), shut.key());
     }
     let shut = piece(&server, DOORS[0], at);
-    let open = superbrick_common::power::flipped(&reg, &shut).unwrap();
+    let open = brickstead_common::power::flipped(&reg, &shut).unwrap();
     server.load_around(server.reach(&open));
     server.world.place(&reg, shut).unwrap();
     let is_open = |s: &Server| s.world.find(&s.reg, open.key()).is_some();
@@ -195,7 +195,7 @@ fn doors_open_and_shut_unless_something_is_in_the_way() {
     assert!(!is_open(&server));
     // Somebody stands in front of it, by the hinge.
     let feet = (at + I64Vec3::new(4, 2, 25)).as_dvec3();
-    let eye = superbrick_common::protocol::Posture::Standing.eye();
+    let eye = brickstead_common::protocol::Posture::Standing.eye();
     server.clients[0].pos = Some(feet + DVec3::Y * eye);
     assert_eq!(toggle(&mut server, &shut), 0);
     server.clients[0].pos = Some(feet + DVec3::new(0.0, eye, 60.0));
@@ -212,9 +212,9 @@ fn doors_open_and_shut_unless_something_is_in_the_way() {
 /// is refused.
 #[test]
 fn key_sensors_are_set_to_a_key() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
-    use superbrick_common::power::Key;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
+    use brickstead_common::power::Key;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -300);
     let a = join(&mut server, at.as_dvec3());
@@ -291,8 +291,8 @@ fn key_sensors_are_set_to_a_key() {
 /// kept two sections from where its first stud is.
 #[test]
 fn ropes_come_down_with_a_brick_that_reaches_over_a_border() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::{Dir, Orientation};
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::{Dir, Orientation};
     let mut server = Server::new(1, None);
     let id = Orientation::IDENTITY;
     // (Below the origin too, where sections are counted down.)

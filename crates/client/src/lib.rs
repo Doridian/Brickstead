@@ -1,4 +1,4 @@
-//! SuperBrick client: windowing, input and rendering.
+//! Brickstead client: windowing, input and rendering.
 //!
 //! Rendering goes through `wgpu`, which uses Vulkan natively (Metal on
 //! macOS) and WebGPU in the browser, so one renderer serves them all.
@@ -55,13 +55,13 @@ mod web;
 mod whales;
 mod worlds;
 
-use superbrick_common::sky;
+use brickstead_common::sky;
 
 pub use app::run;
 
 /// The version, if this is one of the builds people download or the
 /// browser build beside them (tools/release/build.sh).
-const RELEASE: Option<&str> = option_env!("SUPERBRICK_RELEASE");
+const RELEASE: Option<&str> = option_env!("BRICKSTEAD_RELEASE");
 
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]

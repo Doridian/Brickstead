@@ -1,7 +1,7 @@
 //! What a frame draws, sorted, culled and each put in its place.
 
+use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
 use glam::{DQuat, DVec3, Mat4, Vec3, Vec3Swizzles};
-use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
 
 use super::globals::GRASS_FADE;
 use super::meshes::{GpuSection, draw_faces};
@@ -314,7 +314,7 @@ impl<'a> Drawn<'a> {
     /// Whether nothing of far terrain's node in place `i` is.
     fn far_whole(&self, i: u32, key: &LodKey, far: &Far) -> bool {
         // (There's aether up there, with gaps in it.)
-        if key.layer == superbrick_common::layer::Layer::Sky {
+        if key.layer == brickstead_common::layer::Layer::Sky {
             return false;
         }
         let min = self.at(i);

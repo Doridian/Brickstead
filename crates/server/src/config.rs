@@ -4,9 +4,9 @@
 use std::path::Path;
 
 use anyhow::{Context, ensure};
+use brickstead_common::hub::{self, one_line};
+use brickstead_common::rules::Rules;
 use serde::Deserialize;
-use superbrick_common::hub::{self, one_line};
-use superbrick_common::rules::Rules;
 
 use crate::upkeep::Upkeep;
 
@@ -34,7 +34,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            name: format!("A {} server", superbrick_common::GAME_NAME),
+            name: format!("A {} server", brickstead_common::GAME_NAME),
             description: String::new(),
             port: 4433,
             max_players: 16,
@@ -50,7 +50,7 @@ impl Default for Config {
 
 const TEMPLATE: &str = r#"# Settings of the server for this world; restart it after changing them.
 
-name = "A SuperBrick server"
+name = "A Brickstead server"
 description = ""
 port = 4433
 max_players = 16

@@ -1,8 +1,8 @@
 //! How the screens for running a game look (`menu/running.rs`).
 
+use brickstead_common::protocol::running::{Listed, Person, Show};
+use brickstead_common::rules::Mode;
 use glam::Vec2;
-use superbrick_common::protocol::running::{Listed, Person, Show};
-use superbrick_common::rules::Mode;
 
 use super::{Entry, HEADING, Page};
 use crate::ui;

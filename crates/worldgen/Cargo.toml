@@ -1,5 +1,5 @@
 [package]
-name = "superbrick-worldgen"
+name = "brickstead-worldgen"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 glam = "0.34.3"
-superbrick-common = { workspace = true }
+brickstead-common = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3.80"

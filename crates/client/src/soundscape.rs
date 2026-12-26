@@ -4,11 +4,11 @@
 //! woodpecker, a drop falling somewhere in the dark. (Weather's own sounds
 //! are in `weather`.)
 
+use brickstead_common::colour;
+use brickstead_common::water::Fluid;
+use brickstead_worldgen::biome::{self, Biome};
+use brickstead_worldgen::{SEA_LEVEL, realms};
 use glam::DVec3;
-use superbrick_common::colour;
-use superbrick_common::water::Fluid;
-use superbrick_worldgen::biome::{self, Biome};
-use superbrick_worldgen::{SEA_LEVEL, realms};
 
 use crate::sound::{Ambience, Mix, Rng, Sound};
 use crate::terrain::Terrain;
@@ -78,7 +78,7 @@ fn daylight(hour: f64) -> f32 {
 /// Whether it's bare rock or snow at (x, z), as high in the mountains:
 /// whatever grows round them, nothing there does.
 fn bare(terrain: &Terrain, x: f64, z: f64) -> bool {
-    use superbrick_worldgen::relief::ROCK_LINE;
+    use brickstead_worldgen::relief::ROCK_LINE;
     let h = terrain.ground(x, z) as i64;
     let what = biome::top_colour(terrain.seed(), x as i64, z as i64, h, h >= ROCK_LINE);
     matches!(

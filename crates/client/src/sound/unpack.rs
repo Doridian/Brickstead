@@ -5,8 +5,8 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use brickstead_common::threads::{self, Mutex};
 use lewton::inside_ogg::OggStreamReader;
-use superbrick_common::threads::{self, Mutex};
 
 use super::*;
 

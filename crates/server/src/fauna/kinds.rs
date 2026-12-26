@@ -5,7 +5,7 @@
 //! hunts whom and who avoids whom are about two kinds: `mind::hunts` and
 //! `manners::avoids`. Where it lives is in `coming.rs`.)
 
-use superbrick_common::fauna::Species;
+use brickstead_common::fauna::Species;
 
 /// What decides for one of a kind what it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

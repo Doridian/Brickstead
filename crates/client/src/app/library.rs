@@ -7,9 +7,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use brickstead_common::ldraw;
+use brickstead_common::plan::Plan;
 use glam::Vec2;
-use superbrick_common::ldraw;
-use superbrick_common::plan::Plan;
 use winit::event::TouchPhase;
 use winit::keyboard::KeyCode;
 
@@ -258,7 +258,7 @@ impl App {
         let name = plain_name(&plan.name);
         let (name, bytes) = match form {
             Form::Plan => {
-                let end = superbrick_common::plan::file::EXTENSION;
+                let end = brickstead_common::plan::file::EXTENSION;
                 (format!("{name}.{end}"), plan.write(shapes()))
             }
             Form::Ldraw => {

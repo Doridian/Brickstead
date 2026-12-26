@@ -1,14 +1,14 @@
 //! What foes do to players and to what stands in the world, by the rules.
 
-use superbrick_common::colour::{self, METAL};
-use superbrick_common::rules::{Crashes, Mode, Rules};
-use superbrick_common::section::BrickFlags;
-use superbrick_common::survival::health::{Harm, MOST};
+use brickstead_common::colour::{self, METAL};
+use brickstead_common::rules::{Crashes, Mode, Rules};
+use brickstead_common::section::BrickFlags;
+use brickstead_common::survival::health::{Harm, MOST};
 
 use super::*;
 use crate::fauna::Fauna;
 use crate::fauna::foes::Deed;
-use superbrick_common::fauna::Species;
+use brickstead_common::fauna::Species;
 
 fn rules(ravages: Crashes) -> Rules {
     Rules {
@@ -296,7 +296,7 @@ fn hut_after(ravages: Crashes) -> usize {
     server.all_changed(at_once);
     let a = join(&mut server, feet + DVec3::Y * 50.0);
     let start = std::time::Instant::now();
-    let wide = superbrick_common::layer::slab(SectionPos::containing(feet.as_i64vec3()));
+    let wide = brickstead_common::layer::slab(SectionPos::containing(feet.as_i64vec3()));
     while !server.fauna.map.tiles.contains_key(&wide) && start.elapsed().as_secs() < 60 {
         server.tick();
         drain(&a);

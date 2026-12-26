@@ -19,8 +19,8 @@ use super::kept::{Kept, Latest};
 use super::noise::{hash2, pick, range, rnd};
 use super::underground::Hollow;
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
-use superbrick_common::colour;
-use superbrick_common::shape::Colour;
+use brickstead_common::colour;
+use brickstead_common::shape::Colour;
 
 mod airstrip;
 mod castle;
@@ -205,7 +205,7 @@ pub fn for_each(
 /// The boats tied up at the harbours that reach into an area (units).
 pub fn berths(
     wg: &WorldGen,
-    reg: &superbrick_common::shape::ShapeRegistry,
+    reg: &brickstead_common::shape::ShapeRegistry,
     x: (i64, i64),
     z: (i64, i64),
 ) -> Vec<harbour::Berth> {

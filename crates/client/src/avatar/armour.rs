@@ -1,8 +1,8 @@
 //! Armour, worn over a figure: a helmet, a breastplate, and plates on its
 //! shoulders, arms and legs, jointed as what they cover.
 
+use brickstead_common::shape::Colour;
 use glam::Vec3;
-use superbrick_common::shape::Colour;
 
 use super::{HEAD, JOINTS, Model, Part};
 

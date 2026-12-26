@@ -1,10 +1,10 @@
 //! Running the server from the menus (`running.rs`).
 
-use superbrick_common::auth::{self, Player};
-use superbrick_common::protocol::running::{
+use brickstead_common::auth::{self, Player};
+use brickstead_common::protocol::running::{
     Admin, Deed, Listed, Look, PAGE, People, Person, Show, Standing,
 };
-use superbrick_common::rules::{Mode, Rules};
+use brickstead_common::rules::{Mode, Rules};
 
 use super::*;
 

@@ -13,11 +13,11 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos, UnitBox};
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::threads::Mutex;
+use brickstead_common::world::World;
 use glam::{DVec3, IVec3, Vec3};
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos, UnitBox};
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::threads::Mutex;
-use superbrick_common::world::World;
 use web_time::Instant;
 
 use crate::tools::light::Shines;

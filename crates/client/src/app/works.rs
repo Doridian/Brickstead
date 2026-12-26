@@ -5,13 +5,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use brickstead_common::colour::COLOURS;
+use brickstead_common::plan::Posed;
+use brickstead_common::protocol::works::{Progress, Stage, Want};
+use brickstead_common::shape::{ShapeId, ShapeRegistry};
+use brickstead_common::survival::bag::Bag;
+use brickstead_common::world::{Brick, World};
 use glam::I64Vec3;
-use superbrick_common::colour::COLOURS;
-use superbrick_common::plan::Posed;
-use superbrick_common::protocol::works::{Progress, Stage, Want};
-use superbrick_common::shape::{ShapeId, ShapeRegistry};
-use superbrick_common::survival::bag::Bag;
-use superbrick_common::world::{Brick, World};
 use web_time::Instant;
 
 use super::App;
@@ -56,7 +56,7 @@ fn rest(reg: &ShapeRegistry, world: &World, posed: &Posed, corner: I64Vec3) -> R
             pos: b.pos + corner,
             ..**b
         };
-        superbrick_common::power::there(reg, world, &there).is_none()
+        brickstead_common::power::there(reg, world, &there).is_none()
     };
     let left: Vec<Brick> = posed.bricks.iter().filter(isnt).copied().collect();
     (left.len(), Model::of(reg, &left, &[], posed.size))
@@ -262,10 +262,10 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::colour::RED;
-    use superbrick_common::craft::ready::piece;
-    use superbrick_common::orientation::Orientation;
-    use superbrick_common::plan::{Plan, Pose};
+    use brickstead_common::colour::RED;
+    use brickstead_common::craft::ready::piece;
+    use brickstead_common::orientation::Orientation;
+    use brickstead_common::plan::{Plan, Pose};
 
     use super::*;
 

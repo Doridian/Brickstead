@@ -1,9 +1,9 @@
 //! Survival: mining, the bag, harm and dying.
 
-use superbrick_common::colour::{IRON_ORE, METAL, ROCK};
-use superbrick_common::rules::{Death, Mode, Rules};
-use superbrick_common::survival::bag::Bag;
-use superbrick_common::survival::health::{Harm, MOST};
+use brickstead_common::colour::{IRON_ORE, METAL, ROCK};
+use brickstead_common::rules::{Death, Mode, Rules};
+use brickstead_common::survival::bag::Bag;
+use brickstead_common::survival::health::{Harm, MOST};
 
 use super::*;
 use crate::survival::SAFE_AT_MOST;
@@ -84,7 +84,7 @@ fn mining_takes_its_time_however_soon_one_asks() {
         [ServerMsg::Rejected { seq: 1 }, ServerMsg::Bag(_)]
     ));
     let shape = server.reg.get(b.kind.shape).unwrap();
-    let takes = superbrick_common::survival::material::seconds(shape, &b).unwrap();
+    let takes = brickstead_common::survival::material::seconds(shape, &b).unwrap();
     let (ticks, msgs) = mine(&mut server, &a, brick);
     let secs = ticks as f32 / TICK_HZ as f32;
     assert!(
@@ -380,7 +380,7 @@ fn what_another_took_down_and_built_again_is_not_just_built() {
     let b = join_as(&mut server, at, [7; 16]);
     server.tick();
     for i in 0..2 {
-        let red = superbrick_common::colour::RED;
+        let red = brickstead_common::colour::RED;
         server.life(i).unwrap().bag.stuff.insert(red.0, 100);
     }
     a.send(ClientMsg::Edit(1, EditOp::Place(brick))).unwrap();
@@ -494,7 +494,7 @@ fn minable(server: &mut Server, at: DVec3, reach: i64) -> Vec<Brick> {
     let mut all = Vec::new();
     server.world.query(&server.reg, round, |_, b| {
         let shape = server.reg.get(b.kind.shape).unwrap();
-        let takes = superbrick_common::survival::material::seconds(shape, &b);
+        let takes = brickstead_common::survival::material::seconds(shape, &b);
         if takes.is_some() && !shape.is_soft() {
             all.push(b);
         }
@@ -613,7 +613,7 @@ fn better_tools_mine_faster_and_no_faster_than_that() {
     let b = brick.brick(&server.reg).unwrap();
     server.world.place(&server.reg, b).unwrap();
     let shape = server.reg.get(b.kind.shape).unwrap();
-    let basic = superbrick_common::survival::material::seconds(shape, &b).unwrap();
+    let basic = brickstead_common::survival::material::seconds(shape, &b).unwrap();
     let (ticks, _) = mine(&mut server, &a, brick);
     let secs = ticks as f32 / TICK_HZ as f32;
     assert!((basic / 2.0 - secs).abs() < 0.3, "{secs} of {basic}");

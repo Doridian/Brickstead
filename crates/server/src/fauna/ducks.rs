@@ -1,8 +1,8 @@
 //! Ducks: pairs, their broods in a line behind them, and how those come to
 //! be and grow up.
 
+use brickstead_common::fauna::{Act, Species};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Species};
 
 use super::mind::{act, face, go, halt};
 use super::way::ahead;

@@ -5,8 +5,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
+use brickstead_common::region::{MemFiles, SharedFiles};
 use js_sys::{Array, Uint8Array};
-use superbrick_common::region::{MemFiles, SharedFiles};
 use wasm_bindgen::prelude::*;
 
 /// What's still to be written or sent, by the page or a worker.

@@ -1,9 +1,9 @@
 //! Stringing cables from one connector to another (§5.4).
 
+use brickstead_common::cable::{self, Cable, CableKind};
+use brickstead_common::orientation::Dir;
+use brickstead_common::protocol::EditOp;
 use glam::{DVec3, I64Vec3};
-use superbrick_common::cable::{self, Cable, CableKind};
-use superbrick_common::orientation::Dir;
-use superbrick_common::protocol::EditOp;
 
 use super::App;
 use crate::build::REACH;
@@ -54,7 +54,7 @@ impl App {
         let (reg, world) = (t.registry(), t.world());
         // Rope comes in the colour that's picked.
         let colour = match kind {
-            CableKind::Rope => superbrick_common::shape::Colour(self.builder.colour()),
+            CableKind::Rope => brickstead_common::shape::Colour(self.builder.colour()),
             _ => cable_colour(kind),
         };
         cable::string(from, to, kind, colour, |x, z, lo, hi| {
@@ -106,7 +106,7 @@ impl App {
                     }
                     cable::Refused::TooFar => format!(
                         "that's too far: cables reach {} studs",
-                        cable::MAX_LEN / superbrick_common::lattice::UNITS_PER_STUD as i64
+                        cable::MAX_LEN / brickstead_common::lattice::UNITS_PER_STUD as i64
                     ),
                     cable::Refused::InTheWay => {
                         "something's in the way: a cable can't be pulled up over it".into()
@@ -123,11 +123,11 @@ impl App {
 
 /// What colour a new cable is: wires black, fibres (drawn lit or dark)
 /// grey, belts dark grey rubber.
-pub(super) fn cable_colour(kind: CableKind) -> superbrick_common::shape::Colour {
+pub(super) fn cable_colour(kind: CableKind) -> brickstead_common::shape::Colour {
     match kind {
-        CableKind::Wire => superbrick_common::colour::BLACK,
-        CableKind::Fiber => superbrick_common::colour::LIGHT_GREY,
-        CableKind::Belt => superbrick_common::colour::DARK_GREY,
-        CableKind::Rope => superbrick_common::colour::TAN,
+        CableKind::Wire => brickstead_common::colour::BLACK,
+        CableKind::Fiber => brickstead_common::colour::LIGHT_GREY,
+        CableKind::Belt => brickstead_common::colour::DARK_GREY,
+        CableKind::Rope => brickstead_common::colour::TAN,
     }
 }

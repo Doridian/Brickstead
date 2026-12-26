@@ -67,8 +67,8 @@ impl Menu {
 
 #[cfg(test)]
 mod tests {
+    use brickstead_common::hub::{Account, User};
     use glam::Vec2;
-    use superbrick_common::hub::{Account, User};
     use winit::keyboard::{Key, NamedKey};
 
     use super::super::{Button, Hit};
@@ -163,7 +163,7 @@ mod tests {
         m.paste(&"long ".repeat(200));
         m.paste(&"\u{1f9f1}".repeat(2 * MOST));
         assert_eq!(typed(&m).chars().count(), MOST);
-        const { assert!(4 * MOST + 1500 < superbrick_common::hub::REPORT_TEXT) };
+        const { assert!(4 * MOST + 1500 < brickstead_common::hub::REPORT_TEXT) };
         for size in [Vec2::new(1280.0, 720.0), Vec2::new(390.0, 844.0)] {
             for r in m.draw(size, true) {
                 let [x, y, w, h] = r.rect;

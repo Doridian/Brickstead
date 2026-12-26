@@ -1,8 +1,8 @@
 //! What busy worlds cost a tick, to measure before and after a change:
 //!
-//! cargo test --release -p superbrick-server what_contraptions_cost -- --ignored --nocapture
-//! cargo test --release -p superbrick-server what_crowds_cost -- --ignored --nocapture
-//! cargo test --release -p superbrick-server what_networks_and_water_cost -- --ignored --nocapture
+//! cargo test --release -p brickstead-server what_contraptions_cost -- --ignored --nocapture
+//! cargo test --release -p brickstead-server what_crowds_cost -- --ignored --nocapture
+//! cargo test --release -p brickstead-server what_networks_and_water_cost -- --ignored --nocapture
 
 use super::showroom::vehicles;
 use super::*;
@@ -58,7 +58,7 @@ pub fn flat(server: &mut Server, at: I64Vec3, span: i64) {
             let mut b = piece(
                 &ShapeRegistry::builtin(),
                 "plate_6x6",
-                superbrick_common::colour::GREEN,
+                brickstead_common::colour::GREEN,
                 Default::default(),
                 at + I64Vec3::new(x * 60, 0, z * 60),
             );
@@ -116,7 +116,7 @@ fn builds(n: usize, bricks: usize, pitch: i64, ragged: bool) {
                 piece(
                     &reg,
                     name,
-                    superbrick_common::colour::RED,
+                    brickstead_common::colour::RED,
                     Default::default(),
                     at,
                 )
@@ -144,7 +144,7 @@ fn builds(n: usize, bricks: usize, pitch: i64, ragged: bool) {
 /// wheel, driving off every way over the hills round spawn, `pitch` units
 /// apart to begin with.
 fn traffic(n: usize, pitch: i64) {
-    use superbrick_common::power::{Input, Key};
+    use brickstead_common::power::{Input, Key};
     let mut server = Server::new(1, None);
     server.work_ahead();
     let reg = ShapeRegistry::builtin();
@@ -204,7 +204,7 @@ fn fleet(n: i64) {
     let mut server = Server::new(1, None);
     server.work_ahead();
     server.forced = Some((Weather::Storm.into(), u64::MAX));
-    let (x, z) = superbrick_worldgen::biome::Ocean::Any
+    let (x, z) = brickstead_worldgen::biome::Ocean::Any
         .nearest(1, 0.0, 0.0)
         .unwrap();
     let sea = (x as i64 / 10 * 10, z as i64 / 10 * 10);
@@ -230,7 +230,7 @@ fn crowd(n: usize) {
     server.work_ahead();
     let spawn = server.spawn() + DVec3::Y * 400.0;
     let ends: Vec<_> = (0..n).map(|_| join(&mut server, spawn)).collect();
-    let (reg, red) = (ShapeRegistry::builtin(), superbrick_common::colour::RED);
+    let (reg, red) = (ShapeRegistry::builtin(), brickstead_common::colour::RED);
     let name = format!("{n} players flying about and building");
     time(&name, &mut server, &ends, |server, t| {
         for (k, a) in ends.iter().enumerate() {
@@ -262,7 +262,7 @@ fn crowd(n: usize) {
 /// light pipes, a lamp on that, and a deck of copper under them all, lit by
 /// the sun.
 pub fn blinker(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Brick> {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let (flat, east) = (Default::default(), facing(Dir::PosX));
     let put = |name, colour, orient, (x, y, z)| {
         let mut b = piece(reg, name, colour, orient, at + I64Vec3::new(x, y, z));
@@ -331,7 +331,7 @@ fn springs(n: i64) {
         put_with(
             &mut server,
             "spring",
-            superbrick_common::colour::WHITE,
+            brickstead_common::colour::WHITE,
             [x, y - 3000, z + 300],
             BrickFlags::NATURAL,
         );

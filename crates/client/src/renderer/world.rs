@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
+use brickstead_common::cable::Mooring;
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
+use brickstead_common::quick::{Map, Set};
 use glam::{DQuat, DVec3, I64Vec3};
-use superbrick_common::cable::Mooring;
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
-use superbrick_common::quick::{Map, Set};
 
 use super::Renderer;
 use super::constructs::{Loose, RopeKey};
@@ -47,7 +47,7 @@ pub(super) struct World {
     pub(super) lods: Map<LodKey, Far>,
     /// The layers drawn in full detail (`Terrain::detail`).
     pub(super) detail: crate::terrain::Detail,
-    pub(super) whole: Set<superbrick_common::layer::Slab>,
+    pub(super) whole: Set<brickstead_common::layer::Slab>,
     /// Falling constructs and vehicles.
     pub(super) constructs: Map<u32, Loose>,
     /// The ropes they're tied up with, those near by as they hang this
@@ -209,7 +209,7 @@ impl Renderer {
 
     /// The columns whose bricks are all here: far terrain stands in for the
     /// others.
-    pub fn set_whole(&mut self, whole: &Set<superbrick_common::layer::Slab>) {
+    pub fn set_whole(&mut self, whole: &Set<brickstead_common::layer::Slab>) {
         self.world.whole.clone_from(whole);
     }
 
@@ -263,7 +263,7 @@ impl Renderer {
     pub fn upload_lod(&mut self, key: LodKey, lod: &LodMesh) {
         self.far_lights.upload(&self.device, key, &lod.lights);
         let mut gpu = self.meshes.take(&lod.mesh);
-        gpu.roofed = key.layer == superbrick_common::layer::Layer::Hell;
+        gpu.roofed = key.layer == brickstead_common::layer::Layer::Hell;
         // Its water (last, see `lod.rs`) is among the opaque quads, and
         // counted by itself to be drawn again.
         gpu.clear_quads = lod.water_quads();

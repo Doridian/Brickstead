@@ -97,7 +97,7 @@ impl Terrain {
             } else {
                 0.0
             };
-            l.distance(cam.y) < superbrick_server::STREAM_HEIGHT - DETAIL_MARGIN + slack
+            l.distance(cam.y) < brickstead_server::STREAM_HEIGHT - DETAIL_MARGIN + slack
         });
         let shown = Layer::ALL.map(|l| {
             l.seen_from(cam.y)

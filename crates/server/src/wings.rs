@@ -3,9 +3,9 @@
 
 use std::collections::HashMap;
 
-use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::world::Brick;
+use brickstead_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::world::Brick;
 
 /// The thickest a wing is (units): two plates.
 const THIN: i64 = 2 * UNITS_PER_PLATE as i64;

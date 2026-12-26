@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use superbrick_common::hub::{self, Report, civil};
+use brickstead_common::hub::{self, Report, civil};
 
 use super::App;
 use crate::net::{online, profile};
@@ -80,11 +80,11 @@ fn body(text: &str, f: &Facts, secs: u64, picture: bool) -> String {
          - Time of day: {hh:02}:{mm:02} ({day:.3}), weather {weather}\n\
          {shot}\n\
          To look again (a fresh copy of the world, or a new one with its seed):\n\n\
-         ```\nSUPERBRICK_SEED={seed} SUPERBRICK_DAY={day:.3} SUPERBRICK_CAMERA=\"@{ux:.0},{uy:.0},{uz:.0},{yaw:.1},{pitch:.1}\"\n```\n\n\
+         ```\nBRICKSTEAD_SEED={seed} BRICKSTEAD_DAY={day:.3} BRICKSTEAD_CAMERA=\"@{ux:.0},{uy:.0},{uz:.0},{yaw:.1},{pitch:.1}\"\n```\n\n\
          In game: `/tp {mx:.2} {my:.2} {mz:.2}`\n",
         shot = if picture { "- Screenshot: shot.png\n" } else { "" },
         world = f.world,
-        gen = superbrick_worldgen::GEN_VERSION,
+        gen = brickstead_worldgen::GEN_VERSION,
         version = env!("CARGO_PKG_VERSION"),
         mx = m.x,
         my = m.y,
@@ -96,7 +96,7 @@ fn body(text: &str, f: &Facts, secs: u64, picture: bool) -> String {
         hh = minutes / 60,
         mm = minutes % 60,
         // (The moon is as it was, too.)
-        day = f.day.rem_euclid(superbrick_common::season::YEAR),
+        day = f.day.rem_euclid(brickstead_common::season::YEAR),
         weather = f.weather,
     )
 }

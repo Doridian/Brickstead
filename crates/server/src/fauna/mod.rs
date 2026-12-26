@@ -13,11 +13,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+use brickstead_common::fauna::{Act, Species};
+use brickstead_common::layer::{Layer, Slab};
+use brickstead_common::protocol::{PlayerId, Posture};
+use brickstead_common::quick;
 use glam::{DVec3, IVec2};
-use superbrick_common::fauna::{Act, Species};
-use superbrick_common::layer::{Layer, Slab};
-use superbrick_common::protocol::{PlayerId, Posture};
-use superbrick_common::quick;
 
 use crate::ground::Tile;
 
@@ -115,7 +115,7 @@ pub struct Rng(u64);
 
 impl Rng {
     pub fn new(seed: u64) -> Self {
-        Self(superbrick_worldgen::noise::mix(seed) | 1)
+        Self(brickstead_worldgen::noise::mix(seed) | 1)
     }
 
     /// From 0 up to 1.
@@ -188,7 +188,7 @@ pub struct Now {
     /// Time of day, 0 midnight.
     pub day: f64,
     /// And of the year.
-    pub year: superbrick_common::season::Year,
+    pub year: brickstead_common::season::Year,
 }
 
 impl Now {

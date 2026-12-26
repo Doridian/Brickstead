@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
-use superbrick_common::colour::{BARK, LEAF, LEAF_DARK, LEAF_LIGHT, ROCK, SOIL};
-use superbrick_common::shape::ShapeRegistry;
+use brickstead_common::colour::{BARK, LEAF, LEAF_DARK, LEAF_LIGHT, ROCK, SOIL};
+use brickstead_common::shape::ShapeRegistry;
 
 use super::ground::raise_towns;
 use super::*;
-use superbrick_worldgen::towns;
+use brickstead_worldgen::towns;
 
 /// Area of the node's footprint, in columns², covered by `keys`.
 fn coverage(keys: &[LodKey]) -> HashSet<IVec2> {
@@ -41,7 +41,7 @@ fn selection_tiles_without_overlap() {
     }
     // By single columns as far as there's full detail, coarser further
     // out.
-    let reach = superbrick_server::STREAM_RADIUS as f64;
+    let reach = brickstead_server::STREAM_RADIUS as f64;
     let p = DVec2::new(cam.x, cam.z) / 640.0;
     assert!(
         keys.iter()
@@ -139,7 +139,7 @@ fn towns_stand_in_the_distance() {
 /// distance too much to draw.
 #[test]
 fn a_heavenly_city_is_seen_from_afar() {
-    use superbrick_worldgen::realms::{Isle, isles_round};
+    use brickstead_worldgen::realms::{Isle, isles_round};
     let wg = WorldGen::new(55, &ShapeRegistry::builtin());
     let isles = isles_round(55, (0.0, 0.0), 60_000.0);
     let of = |city: bool| {

@@ -3,9 +3,9 @@
 //! all of that took 70 ms of the tick a tower of 1000 bricks came loose in.
 //! So what's long is cut into limbs, and each asks for what's round itself.
 
+use brickstead_common::lattice::WorldBox;
 use glam::{DMat3, DQuat, DVec3, I64Vec3};
 use rapier3d::prelude::*;
-use superbrick_common::lattice::WorldBox;
 
 use super::GRAVITY;
 use super::rooms::{FURTHEST, at_rest};

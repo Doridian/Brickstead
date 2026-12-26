@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use superbrick_common::auth::{
+use brickstead_common::auth::{
     self, Accept, CertHash, Hello, Key, Knock, Player, Proof, ServerStatus, Verdict,
 };
-use superbrick_common::protocol::{self, ClientEnd, Endpoint};
+use brickstead_common::protocol::{self, ClientEnd, Endpoint};
 use tokio::sync::{Semaphore, oneshot};
 use wtransport::endpoint::IncomingSession;
 use wtransport::tls::Sha256Digest;
@@ -418,7 +418,7 @@ async fn meet(
     let accept = door.accept.read().expect("not poisoned").clone();
     let admitted = match accept {
         Some(accept) => knock
-            .admit(&hello, &proof, &accept, superbrick_common::hub::now())
+            .admit(&hello, &proof, &accept, brickstead_common::hub::now())
             .map_err(|err| err.to_string()),
         None => Err("the server can't confirm accounts yet: try again in a minute".into()),
     };
@@ -605,8 +605,8 @@ pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::protocol::{ClientMsg, EditOp, ServerMsg, WireBrick};
-    use superbrick_worldgen::GEN_VERSION;
+    use brickstead_common::protocol::{ClientMsg, EditOp, ServerMsg, WireBrick};
+    use brickstead_worldgen::GEN_VERSION;
 
     use std::time::Instant;
 
@@ -1002,7 +1002,7 @@ mod tests {
                 name: "Member".into(),
             },
             device: member.identity.public(),
-            expires: superbrick_common::hub::now() + 60,
+            expires: brickstead_common::hub::now() + 60,
         };
         member.account = Some(c.issue(&hub));
         let joined = h.join(h.target(), &member).unwrap();

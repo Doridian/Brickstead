@@ -3,11 +3,11 @@
 //! what they show is what it last said. (How they look is in
 //! `draw/running.rs`.)
 
-use superbrick_common::auth;
-use superbrick_common::protocol::running::{
+use brickstead_common::auth;
+use brickstead_common::protocol::running::{
     Admin, Deed, Listed, Look, People, Person, Show, Standing,
 };
-use superbrick_common::rules::{Mode, Rules};
+use brickstead_common::rules::{Mode, Rules};
 use winit::keyboard::{Key, NamedKey};
 
 use super::{Button, Menu, Screen};
@@ -266,7 +266,7 @@ fn number(step: &str) -> f32 {
 
 /// How many the server sends are asked for from every so many on: what's on
 /// the screen is always among them.
-const PAGES: usize = superbrick_common::protocol::running::PAGE / 2;
+const PAGES: usize = brickstead_common::protocol::running::PAGE / 2;
 
 /// What these screens go by.
 #[derive(Default)]

@@ -2,7 +2,7 @@
 //! heard of it. (How it's built is in `models/`, and how it lives, the
 //! server's business.)
 
-use superbrick_common::fauna::{Act, Species};
+use brickstead_common::fauna::{Act, Species};
 
 use crate::sound::{Ground, Sound};
 use crate::tools::Struck;

@@ -3,7 +3,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use superbrick_common::shape::Colour;
+use brickstead_common::shape::Colour;
 
 use super::*;
 use crate::avatar::Model;

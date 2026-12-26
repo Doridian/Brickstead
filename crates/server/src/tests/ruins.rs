@@ -2,10 +2,10 @@
 
 use std::time::{Duration, Instant};
 
-use superbrick_common::fauna::Species;
-use superbrick_common::rules::{Crashes, Mode, Rules};
-use superbrick_common::survival::health::Harm;
-use superbrick_worldgen::realms;
+use brickstead_common::fauna::Species;
+use brickstead_common::rules::{Crashes, Mode, Rules};
+use brickstead_common::survival::health::Harm;
+use brickstead_worldgen::realms;
 
 use super::*;
 
@@ -221,7 +221,7 @@ fn a_wrecker_gets_into_a_real_tower_or_leaves_it_as_the_rules_say() {
 }
 
 /// Which come near somebody who stands in a street, where, and how near they
-/// get. `cargo test --release -p superbrick-server -- --ignored --nocapture
+/// get. `cargo test --release -p brickstead-server -- --ignored --nocapture
 /// where_foes_come`
 #[test]
 #[ignore = "a measurement"]

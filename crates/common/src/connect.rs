@@ -515,7 +515,7 @@ mod tests {
     }
 
     /// What clips add to a look round (it has to look past its sides).
-    /// cargo test --release -p superbrick-common what_a_look_round_costs -- --ignored --nocapture
+    /// cargo test --release -p brickstead-common what_a_look_round_costs -- --ignored --nocapture
     #[test]
     #[ignore = "a measurement"]
     fn what_a_look_round_costs() {

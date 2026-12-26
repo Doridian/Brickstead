@@ -1,16 +1,16 @@
 //! Generate an area and report brick counts, blob sizes and timings.
 //!
-//! cargo run --release -p superbrick-worldgen --example worldgen_stats [radius]
+//! cargo run --release -p brickstead-worldgen --example worldgen_stats [radius]
 
 use std::time::{Duration, Instant};
 
+use brickstead_common::compress::compress;
+use brickstead_common::encode::{SectionMeta, encode};
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
+use brickstead_common::layer::Layer;
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_worldgen::WorldGen;
 use glam::{I64Vec3, IVec3};
-use superbrick_common::compress::compress;
-use superbrick_common::encode::{SectionMeta, encode};
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::layer::Layer;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_worldgen::WorldGen;
 
 #[derive(Default)]
 struct Stats {

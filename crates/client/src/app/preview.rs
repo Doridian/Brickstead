@@ -1,8 +1,8 @@
 //! The preview of what a right click would build, and round it which keys
 //! turn it.
 
-use superbrick_common::orientation::Orientation;
-use superbrick_common::world::World;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::world::World;
 
 use super::App;
 use crate::build::Builder;
@@ -117,13 +117,13 @@ impl App {
                         axis: Builder::TURN_AXIS,
                         step: Orientation::yaw(1),
                         key: self.menu.options.keys.name(Act::Turn),
-                        colour: superbrick_common::colour::YELLOW,
+                        colour: brickstead_common::colour::YELLOW,
                     },
                     Turn {
                         axis: tip,
                         step: crate::build::quarter_turn(tip),
                         key: self.menu.options.keys.name(Act::Tip),
-                        colour: superbrick_common::colour::MEDIUM_BLUE,
+                        colour: brickstead_common::colour::MEDIUM_BLUE,
                     },
                 ],
             )

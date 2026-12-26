@@ -1,8 +1,8 @@
 //! How the menu's screens look: each laid out on a `Page`, top to bottom.
 
+use brickstead_common::auth;
+use brickstead_common::rules::Mode;
 use glam::Vec2;
-use superbrick_common::auth;
-use superbrick_common::rules::Mode;
 
 mod keys;
 mod report;
@@ -30,7 +30,7 @@ const COLUMN: f32 = 36.0;
 /// they go.
 const NARROWEST: f32 = 34.0;
 
-const VERSION: &str = concat!("SuperBrick ", env!("CARGO_PKG_VERSION"));
+const VERSION: &str = concat!("Brickstead ", env!("CARGO_PKG_VERSION"));
 
 const HEADING: [f32; 3] = [1.0, 0.95, 0.75];
 
@@ -478,7 +478,7 @@ impl Menu {
     }
 
     fn main_page(&self, page: &mut Page) {
-        page.title(superbrick_common::GAME_NAME, 3.0);
+        page.title(brickstead_common::GAME_NAME, 3.0);
         let mut buttons = vec![
             (Button::Singleplayer, true),
             (Button::Multiplayer, true),
@@ -572,7 +572,7 @@ impl Menu {
         page.title("Singleplayer", 2.0);
         let list = self.worlds.list();
         self.scroll = self.scroll.min(list.len().saturating_sub(ROWS));
-        let now = superbrick_common::hub::now();
+        let now = brickstead_common::hub::now();
         let rows: Vec<Entry> = list
             .iter()
             .map(|w| {

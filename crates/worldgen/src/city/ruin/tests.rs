@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use super::*;
 use crate::SIZE;
 use crate::realms::hell_ground;
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::section::BrickFlags;
-use superbrick_common::world::{Brick, World};
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::section::BrickFlags;
+use brickstead_common::world::{Brick, World};
 
 const SEED: u64 = 55;
 
@@ -91,7 +91,7 @@ fn every_part_of_a_ruined_city_stands() {
                 }
             }
         }
-        let loose = superbrick_common::connect::unsupported(&reg, &world, &built);
+        let loose = brickstead_common::connect::unsupported(&reg, &world, &built);
         let what = |g: &Vec<Brick>| (reg.get(g[0].kind.shape).unwrap().name.clone(), g[0].pos);
         assert!(
             loose.is_empty(),

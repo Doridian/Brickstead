@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use superbrick_common::protocol::EditOp;
+use brickstead_common::protocol::EditOp;
 
 use crate::Server;
 

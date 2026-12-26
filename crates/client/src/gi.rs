@@ -21,8 +21,8 @@
 
 use std::sync::OnceLock;
 
+use brickstead_common::colour;
 use glam::{IVec3, Vec3, Vec4};
-use superbrick_common::colour;
 
 use crate::light::{DIM, LAVA_MAX, MAX, N};
 

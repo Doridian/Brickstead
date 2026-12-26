@@ -6,8 +6,8 @@
 
 use std::f64::consts::TAU;
 
+use brickstead_common::weather::Forced;
 use glam::DVec3;
-use superbrick_common::weather::Forced;
 
 use super::{Look, air, smoothstep};
 use crate::noise::{hash2, mix};

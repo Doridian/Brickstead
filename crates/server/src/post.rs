@@ -5,8 +5,8 @@
 
 use std::sync::mpsc::{Sender, channel};
 
-use superbrick_common::protocol::{ServerMsg, Tx, condensed};
-use superbrick_common::threads;
+use brickstead_common::protocol::{ServerMsg, Tx, condensed};
+use brickstead_common::threads;
 
 /// To whom, and what, in order.
 pub(crate) type Letter = (Tx<ServerMsg>, Vec<ServerMsg>);

@@ -2,9 +2,9 @@
 //! tests drive too.
 
 use super::*;
-use superbrick_common::colour as c;
+use brickstead_common::colour as c;
 
-pub use superbrick_common::craft::ready::vehicles;
+pub use brickstead_common::craft::ready::vehicles;
 
 /// Build the showroom in front of spawn: a flat floor of natural plates
 /// high over the hillside (clear of trees, so how the vehicles drive
@@ -42,7 +42,7 @@ fn showroom_on(server: &mut Server, floor: bool) -> Vec<(&'static str, u32, Bric
             let mut b = piece(
                 &reg,
                 "plate_6x6",
-                superbrick_common::colour::GREEN,
+                brickstead_common::colour::GREEN,
                 Default::default(),
                 I64Vec3::new(x, floor, z),
             );
@@ -249,8 +249,8 @@ fn the_showroom_machines_turn() {
 
 #[test]
 fn the_showroom_vehicles_drive() {
-    use superbrick_common::kinetic;
-    use superbrick_common::power::Key;
+    use brickstead_common::kinetic;
+    use brickstead_common::power::Key;
     let reg = ShapeRegistry::builtin();
     // Each whole: one connected piece, its fibres strung clear, its wheels
     // driven.
@@ -305,7 +305,7 @@ fn the_showroom_vehicles_drive() {
     }
     drain(&a);
     let keys = |keys: &[Key]| {
-        ClientMsg::Drive(superbrick_common::power::Input::keys(
+        ClientMsg::Drive(brickstead_common::power::Input::keys(
             keys.iter().fold(0, |k, key| k | key.bit()),
         ))
     };
@@ -424,13 +424,13 @@ fn the_showroom_vehicles_drive() {
 }
 
 /// Writes a world with the showroom's vehicles parked on the ground near
-/// spawn to `$SUPERBRICK_SAVES/seed-<SUPERBRICK_SEED>` (default 2): run with
+/// spawn to `$BRICKSTEAD_SAVES/seed-<BRICKSTEAD_SEED>` (default 2): run with
 /// `--ignored`. It won't touch a world that's already there.
 #[test]
 #[ignore]
 fn showroom_world() {
-    let root = std::path::PathBuf::from(std::env::var("SUPERBRICK_SAVES").unwrap());
-    let seed: u64 = std::env::var("SUPERBRICK_SEED")
+    let root = std::path::PathBuf::from(std::env::var("BRICKSTEAD_SAVES").unwrap());
+    let seed: u64 = std::env::var("BRICKSTEAD_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(2);

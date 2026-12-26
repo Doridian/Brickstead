@@ -1,16 +1,16 @@
 //! What piles up on a server that runs for months: measurements, run by
 //! hand, in a release build:
 //!
-//! cargo test --release -p superbrick-server --lib -- --ignored
+//! cargo test --release -p brickstead-server --lib -- --ignored
 //! --nocapture --test-threads 1 months
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use superbrick_common::colour as c;
-use superbrick_common::rules::{Crashes, Death, Mode, Rules, Storms};
-use superbrick_common::survival::bag::Bag;
-use superbrick_common::weather::Forced;
+use brickstead_common::colour as c;
+use brickstead_common::rules::{Crashes, Death, Mode, Rules, Storms};
+use brickstead_common::survival::bag::Bag;
+use brickstead_common::weather::Forced;
 
 use super::*;
 use crate::behind::Behind;
@@ -105,7 +105,7 @@ fn takes_stock(what: &str, server: Server, dir: &Path, off: i64) -> Server {
         server.tick();
         ends.iter().for_each(|e| drop(drain(e)));
     }
-    server.times = superbrick_common::times::Steps::new(true, Duration::MAX);
+    server.times = brickstead_common::times::Steps::new(true, Duration::MAX);
     let (median, longest, save) = paces(&mut server, &ends, 300);
     let steps = server.times.sum_up();
     ends.push(comes(&mut server, 10, off));
@@ -207,9 +207,9 @@ fn what_visitors_cost() {
             for colour in 0..20 {
                 bag.gather(
                     &reg,
-                    superbrick_common::shape::BrickKind {
+                    brickstead_common::shape::BrickKind {
                         shape: reg.by_name("brick_2x4").unwrap(),
-                        colour: superbrick_common::shape::Colour(colour),
+                        colour: brickstead_common::shape::Colour(colour),
                     },
                 );
             }
@@ -260,7 +260,7 @@ fn send(server: &mut Server, n: usize, (x, z): (i64, i64), up: i64, speed: glam:
 /// Fell up to `n` trees within a few sections of (x, z): the lowest wood of
 /// each goes.
 fn fell(server: &mut Server, (x, z): (i64, i64), n: usize) -> usize {
-    use superbrick_common::survival::material::Material;
+    use brickstead_common::survival::material::Material;
     let y = server.wg.surface_height(x, z);
     let round = WorldBox {
         min: I64Vec3::new(x - 1000, y - 300, z - 1000),
@@ -360,7 +360,7 @@ fn what_days_leave_behind() {
         so_far(&server, "3 buildings");
         let mut forced = Forced::from(Weather::Tornado);
         forced.since = server.weather_secs() - 100.0;
-        use superbrick_worldgen::weather::whirl::twisters;
+        use brickstead_worldgen::weather::whirl::twisters;
         let there = twisters(1, 0.0, 0.0, server.weather_secs() + 30.0, Some(forced));
         (forced.x, forced.z) = (x as f64 - there[0].x, z as f64 - there[0].z);
         server.forced = Some((forced, server.ticks + 60 * TICK_HZ as u64));

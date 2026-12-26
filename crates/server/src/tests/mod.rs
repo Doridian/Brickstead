@@ -3,20 +3,20 @@
 
 use std::collections::{HashMap, HashSet};
 
+use brickstead_common::cable::{self, Cable};
+pub(crate) use brickstead_common::craft::ready::piece;
+use brickstead_common::craft::ready::{exit_of, facing, fiber};
+use brickstead_common::lattice::*;
+use brickstead_common::orientation::{Dir, Orientation};
+use brickstead_common::protocol::{self, *};
+use brickstead_common::region::*;
+use brickstead_common::section::BrickFlags;
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::weather::Weather;
+use brickstead_common::world::{Brick, World};
+use brickstead_common::{compress, connect, encode};
+use brickstead_worldgen::*;
 use glam::{DVec2, DVec3, I64Vec3, IVec3};
-use superbrick_common::cable::{self, Cable};
-pub(crate) use superbrick_common::craft::ready::piece;
-use superbrick_common::craft::ready::{exit_of, facing, fiber};
-use superbrick_common::lattice::*;
-use superbrick_common::orientation::{Dir, Orientation};
-use superbrick_common::protocol::{self, *};
-use superbrick_common::region::*;
-use superbrick_common::section::BrickFlags;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::weather::Weather;
-use superbrick_common::world::{Brick, World};
-use superbrick_common::{compress, connect, encode};
-use superbrick_worldgen::*;
 
 use super::*;
 
@@ -119,7 +119,7 @@ fn ground_top(server: &mut Server) -> i64 {
     server.world.query(reg, probe, |_, b| {
         if !b
             .flags
-            .contains(superbrick_common::section::BrickFlags::NATURAL)
+            .contains(brickstead_common::section::BrickFlags::NATURAL)
         {
             return;
         }
@@ -139,12 +139,12 @@ fn tower_brick(server: &mut Server, n: i64) -> WireBrick {
 fn brick_at(server: &Server, y: i64) -> WireBrick {
     let reg = &server.reg;
     WireBrick::new(&Brick {
-        kind: superbrick_common::shape::BrickKind {
+        kind: brickstead_common::shape::BrickKind {
             shape: reg.by_name("brick_1x1").unwrap(),
-            colour: superbrick_common::colour::RED,
+            colour: brickstead_common::colour::RED,
         },
         pos: I64Vec3::new(0, y, 0),
-        orient: superbrick_common::orientation::Orientation::IDENTITY,
+        orient: brickstead_common::orientation::Orientation::IDENTITY,
         flags: Default::default(),
         state: 0,
     })
@@ -192,7 +192,7 @@ fn temp_saves(name: &str) -> (std::path::PathBuf, impl Fn() -> Box<dyn Saves>) {
     // (Tests run side by side, and two may ask for one name.)
     static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = format!("superbrick-server-{name}-{}-{n}", std::process::id());
+    let name = format!("brickstead-server-{name}-{}-{n}", std::process::id());
     let dir = std::env::temp_dir().join(name);
     let _ = std::fs::remove_dir_all(&dir);
     let d = dir.clone();
@@ -319,7 +319,7 @@ fn lit(msgs: &[ServerMsg], lamps: &mut HashSet<[i64; 3]>, pipes: &mut HashSet<[i
 fn put(
     server: &mut Server,
     name: &str,
-    colour: superbrick_common::shape::Colour,
+    colour: brickstead_common::shape::Colour,
     p: [i64; 3],
 ) -> Brick {
     put_with(server, name, colour, p, Default::default())
@@ -329,17 +329,17 @@ fn put(
 fn put_with(
     server: &mut Server,
     name: &str,
-    colour: superbrick_common::shape::Colour,
+    colour: brickstead_common::shape::Colour,
     p: [i64; 3],
     flags: BrickFlags,
 ) -> Brick {
     let b = Brick {
-        kind: superbrick_common::shape::BrickKind {
+        kind: brickstead_common::shape::BrickKind {
             shape: server.reg.by_name(name).unwrap(),
             colour,
         },
         pos: I64Vec3::new(p[0], 3000 + p[1], p[2] - 300),
-        orient: superbrick_common::orientation::Orientation::IDENTITY,
+        orient: brickstead_common::orientation::Orientation::IDENTITY,
         flags,
         state: 0,
     };
@@ -355,9 +355,9 @@ fn put_with(
 /// A raft like the one above (a deck, a seat, a windscreen) with its
 /// corner at (x, z), lifted out over the sea to fall in.
 fn raft(server: &mut Server, x: i64, z: i64) -> (u32, crate::physics::BodyId) {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::{Dir, Orientation};
-    use superbrick_worldgen::SEA_LEVEL;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::{Dir, Orientation};
+    use brickstead_worldgen::SEA_LEVEL;
     let reg = ShapeRegistry::builtin();
     let v = |dx: i64, dy: i64, dz: i64| I64Vec3::new(x + dx, SEA_LEVEL + 30 + dy, z + dz);
     let id = Orientation::IDENTITY;
@@ -380,7 +380,7 @@ fn raft(server: &mut Server, x: i64, z: i64) -> (u32, crate::physics::BodyId) {
 }
 
 fn waves_most() -> f64 {
-    superbrick_worldgen::waves::MOST
+    brickstead_worldgen::waves::MOST
 }
 
 /// Place `name` with its lowest corner at `min`, straight into the world
@@ -388,8 +388,8 @@ fn waves_most() -> f64 {
 fn put_piece(
     server: &mut Server,
     name: &str,
-    colour: superbrick_common::shape::Colour,
-    orient: superbrick_common::orientation::Orientation,
+    colour: brickstead_common::shape::Colour,
+    orient: brickstead_common::orientation::Orientation,
     min: I64Vec3,
     natural: bool,
 ) -> Brick {
@@ -415,12 +415,12 @@ fn put_at(server: &mut Server, at: I64Vec3) -> SectionPos {
     let pos = SectionPos::containing(at);
     server.load(pos);
     let brick = Brick {
-        kind: superbrick_common::shape::BrickKind {
+        kind: brickstead_common::shape::BrickKind {
             shape: server.reg.by_name("brick_1x1").unwrap(),
-            colour: superbrick_common::colour::RED,
+            colour: brickstead_common::colour::RED,
         },
         pos: at,
-        orient: superbrick_common::orientation::Orientation::IDENTITY,
+        orient: brickstead_common::orientation::Orientation::IDENTITY,
         flags: Default::default(),
         state: 0,
     };

@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::auth::{self, Identity, Key};
 
 /// The hub used unless told otherwise: set by whoever builds the
-/// game (`SUPERBRICK_HUB`), if there is one.
-pub const DEFAULT_URL: Option<&str> = option_env!("SUPERBRICK_HUB");
+/// game (`BRICKSTEAD_HUB`), if there is one.
+pub const DEFAULT_URL: Option<&str> = option_env!("BRICKSTEAD_HUB");
 
 /// How far apart the clocks of whoever signs and the hub may
 /// be, in seconds.
@@ -85,7 +85,7 @@ pub struct Signed {
     pub body: String,
 }
 
-const REQUEST: &str = "superbrick request";
+const REQUEST: &str = "brickstead request";
 
 impl Signed {
     /// `body` for `path` at the hub `hub` (its URL).

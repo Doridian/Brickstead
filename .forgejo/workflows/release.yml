@@ -91,6 +91,6 @@ jobs:
       - name: The flake takes it
         run: |
           built() { nix build --no-link --print-out-paths ".#$1"; }
-          test -f "$(built superbrick-web)/play.html"
-          test -x "$(built superbrick-server)/bin/superbrick-server"
-          test -x "$(built superbrick-hub)/bin/superbrick-hub"
+          test -f "$(built brickstead-web)/play.html"
+          test -x "$(built brickstead-server)/bin/brickstead-server"
+          test -x "$(built brickstead-hub)/bin/brickstead-hub"

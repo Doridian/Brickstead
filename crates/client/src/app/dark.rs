@@ -1,9 +1,9 @@
 //! How much daylight there is about the eye: what the fog, the sky under a
 //! cave and the bits in the air go by.
 
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::layer::Layer;
 use glam::DVec3;
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::layer::Layer;
 
 use super::App;
 use crate::camera::Camera;

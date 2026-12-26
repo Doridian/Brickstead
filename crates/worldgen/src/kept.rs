@@ -5,8 +5,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::thread::LocalKey;
 
-use superbrick_common::quick::{Map, Quick};
-use superbrick_common::threads::{Mutex, OnceLock};
+use brickstead_common::quick::{Map, Quick};
+use brickstead_common::threads::{Mutex, OnceLock};
 
 /// A seed and a cell of some grid.
 pub type Key = (u64, i64, i64);

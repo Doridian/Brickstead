@@ -2,9 +2,9 @@
 //! ready-made ones in the inventory. What's copied is a plan like any other
 //! (`library.rs`), and pasting sets it down like one (`placing.rs`).
 
-use superbrick_common::craft::{Craft, ready};
-use superbrick_common::plan::{MAX_BRICKS, Plan};
-use superbrick_common::section::BrickFlags;
+use brickstead_common::craft::{Craft, ready};
+use brickstead_common::plan::{MAX_BRICKS, Plan};
+use brickstead_common::section::BrickFlags;
 
 use super::App;
 use super::library::Wish;

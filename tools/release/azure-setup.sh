@@ -17,7 +17,7 @@ group=$1 account=$2 profile=$3 spare=$4
 issuer=https://git.foxden.network/api/actions
 # (Forgejo's numbers for the owner and the repository, so no other that's ever
 # called the same will do.)
-subject=repo:FoxDen-5/SuperBrick-80:ref:refs/heads/main
+subject=repo:FoxDen-5/Brickstead-80:ref:refs/heads/main
 
 subscription=$(az account show --query id -o tsv)
 tenant=$(az account show --query tenantId -o tsv)

@@ -15,7 +15,7 @@ fn things(saves: Option<Box<dyn Saves>>) -> (Server, ClientEnd, u32) {
     showroom(&mut server);
     let up = server.wg.surface_height(400, 0).div_euclid(4) * 4 + 340;
     let floor = I64Vec3::new(400, up, 0);
-    let (id, red) = (Orientation::IDENTITY, superbrick_common::colour::RED);
+    let (id, red) = (Orientation::IDENTITY, brickstead_common::colour::RED);
     put_piece(&mut server, "plate_8x8", red, id, floor, true);
     for k in 0..4 {
         let at = floor + I64Vec3::new(20, 5 + 13 * k, 20);
@@ -136,7 +136,7 @@ fn after(hours: u64, near: bool, debris: &str) -> (usize, usize) {
     let (mut server, a, top) = things(None);
     // (A pillar of more than a few bricks, that isn't a vehicle.)
     let up = server.wg.surface_height(-600, 0) + 200;
-    let (id, red) = (Orientation::IDENTITY, superbrick_common::colour::RED);
+    let (id, red) = (Orientation::IDENTITY, brickstead_common::colour::RED);
     let at = |k: i64| I64Vec3::new(-600, up + 12 * k, 0);
     let bricks = (0..13).map(|k| piece(&server.reg, "brick_2x4", red, id, at(k)));
     server.add_construct(bricks.collect(), Vec::new(), HashMap::new(), None);
@@ -258,7 +258,7 @@ fn big_things_are_seen_from_further_off_than_small_ones() {
     let up = server.wg.surface_height(0, 0) + 300;
     let reg = server.physics.reg.clone();
     let mut make = |n: i64, z: i64| {
-        let red = superbrick_common::colour::RED;
+        let red = brickstead_common::colour::RED;
         let at = |k| I64Vec3::new(0, up + 12 * k, z);
         let bricks = (0..n).map(|k| piece(&reg, "brick_2x4", red, Orientation::IDENTITY, at(k)));
         let k = server.add_construct(bricks.collect(), Vec::new(), HashMap::new(), None);
@@ -358,7 +358,7 @@ fn stacks(saves: Option<Box<dyn Saves>>) -> (Server, ClientEnd) {
     let spawn = server.spawn();
     let a = join(&mut server, spawn);
     let up = server.wg.surface_height(0, 0).div_euclid(4) * 4 + 1000;
-    let (id, red) = (Orientation::IDENTITY, superbrick_common::colour::RED);
+    let (id, red) = (Orientation::IDENTITY, brickstead_common::colour::RED);
     for k in 0..STACKS {
         let floor = I64Vec3::new(k % 10 * 100, up, k / 10 * 100);
         put_piece(&mut server, "plate_8x8", red, id, floor, true);

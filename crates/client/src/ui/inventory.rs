@@ -6,12 +6,12 @@
 //! flat rectangles (see [`crate::ui`]), with each shape's icon a small
 //! 3D brick drawn over its cell the way the hotbar draws its bricks.
 
+use brickstead_common::colour::{self, COLOURS};
+use brickstead_common::craft::ready;
+use brickstead_common::shape::{Colour, DOORS, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL};
+use brickstead_common::survival::bag::HEARTSTONE;
+use brickstead_common::survival::gear;
 use glam::Vec2;
-use superbrick_common::colour::{self, COLOURS};
-use superbrick_common::craft::ready;
-use superbrick_common::shape::{Colour, DOORS, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL};
-use superbrick_common::survival::bag::HEARTSTONE;
-use superbrick_common::survival::gear;
 
 use crate::ui::{self, UiRect, book};
 

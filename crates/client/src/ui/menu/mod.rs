@@ -5,9 +5,9 @@
 //! between them, Enter does the main thing, Escape goes back). How they
 //! look is in `draw.rs`.
 
+use brickstead_common::auth::{self, CertHash, Key as ServerKey};
+use brickstead_common::rules::Mode;
 use glam::Vec2;
-use superbrick_common::auth::{self, CertHash, Key as ServerKey};
-use superbrick_common::rules::Mode;
 use winit::keyboard::{Key, NamedKey};
 
 mod draw;

@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use brickstead_common::colour;
+use brickstead_common::lattice::SECTION_SIZE;
+use brickstead_common::orientation::Dir;
 use glam::{DVec3, I64Vec3};
-use superbrick_common::colour;
-use superbrick_common::lattice::SECTION_SIZE;
-use superbrick_common::orientation::Dir;
 
 use super::model::Model;
 use crate::mesh::{FreeQuad, SectionMesh, pack_pos};

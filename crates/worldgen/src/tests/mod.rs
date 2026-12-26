@@ -2,9 +2,9 @@ use glam::IVec3;
 
 use super::columns::Heights;
 use super::*;
-use superbrick_common::encode::{SectionMeta, encode};
-use superbrick_common::section::{BrickFlags, Section};
-use superbrick_common::world::World;
+use brickstead_common::encode::{SectionMeta, encode};
+use brickstead_common::section::{BrickFlags, Section};
+use brickstead_common::world::World;
 
 mod built;
 mod land;
@@ -117,7 +117,7 @@ fn sections_tile_without_overlap() {
                 let section = wg.generate(&reg, pos);
                 total += section.len();
                 for (_, b) in section.iter() {
-                    let brick = superbrick_common::world::Brick {
+                    let brick = brickstead_common::world::Brick {
                         kind: b.kind,
                         pos: pos.origin() + b.pos.get().as_i64vec3(),
                         orient: b.orient,
@@ -195,7 +195,7 @@ fn surface_follows_height_field() {
             if h < lo + COURSE || h >= hi - COURSE || carver.open(x, top - PLATE, z) {
                 continue;
             }
-            let column = superbrick_common::lattice::WorldBox {
+            let column = brickstead_common::lattice::WorldBox {
                 min: I64Vec3::new(x + 1, lo, z + 1),
                 max: I64Vec3::new(x + 2, hi, z + 2),
             };
@@ -234,7 +234,7 @@ fn structures_stand_on_the_terrain() {
             for y in lo - 1..=hi {
                 let pos = SectionPos(IVec3::new(col.x, y, col.z));
                 for (_, b) in wg.generate(&reg, pos).iter() {
-                    let brick = superbrick_common::world::Brick {
+                    let brick = brickstead_common::world::Brick {
                         kind: b.kind,
                         pos: pos.origin() + b.pos.get().as_i64vec3(),
                         orient: b.orient,
@@ -250,7 +250,7 @@ fn structures_stand_on_the_terrain() {
     for (pos, section) in world.sections() {
         for (_, b) in section.iter() {
             if !b.flags.contains(BrickFlags::NATURAL) {
-                tree_bricks.push(superbrick_common::world::Brick {
+                tree_bricks.push(brickstead_common::world::Brick {
                     kind: b.kind,
                     pos: pos.origin() + b.pos.get().as_i64vec3(),
                     orient: b.orient,
@@ -261,7 +261,7 @@ fn structures_stand_on_the_terrain() {
         }
     }
     // Only judge trees well inside the generated area.
-    let inner = |b: &superbrick_common::world::Brick| {
+    let inner = |b: &brickstead_common::world::Brick| {
         let o = surface.origin();
         (b.pos.x - o.x).abs() < 600 && (b.pos.z - o.z).abs() < 600
     };
@@ -270,7 +270,7 @@ fn structures_stand_on_the_terrain() {
     assert!(inner.len() >= 6, "only {} tree bricks", inner.len());
     let grey = tree_bricks_all
         .iter()
-        .filter(|b| b.kind.colour == superbrick_common::colour::ROCK_LIGHT)
+        .filter(|b| b.kind.colour == brickstead_common::colour::ROCK_LIGHT)
         .count();
     assert!(grey > 0, "no rocks");
     let kinds = |names: &[&str]| {
@@ -289,7 +289,7 @@ fn structures_stand_on_the_terrain() {
         (columns / 200..columns / 6).contains(&grass),
         "{grass} tufts of grass on {columns} columns"
     );
-    let falling = superbrick_common::connect::unsupported(&reg, &world, &inner);
+    let falling = brickstead_common::connect::unsupported(&reg, &world, &inner);
     assert!(falling.is_empty(), "{} unsupported groups", falling.len());
 }
 

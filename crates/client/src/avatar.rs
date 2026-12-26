@@ -8,11 +8,11 @@
 
 use std::f64::consts::{PI, TAU};
 
+use brickstead_common::colour as c;
+use brickstead_common::protocol::{HandLight, Holding, Posture};
+use brickstead_common::shape::Colour;
+use brickstead_common::survival::gear::Kit;
 use glam::{DQuat, DVec3, Vec3};
-use superbrick_common::colour as c;
-use superbrick_common::protocol::{HandLight, Holding, Posture};
-use superbrick_common::shape::Colour;
-use superbrick_common::survival::gear::Kit;
 
 use crate::mesh::{FreeQuad, SectionMesh};
 use crate::tools::light;

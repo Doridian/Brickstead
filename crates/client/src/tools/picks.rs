@@ -7,9 +7,9 @@
 //! lip before their head is under it, and go in again above. The bricks'
 //! steps are ridden over smoothly, not felt one by one.
 
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::shape::Colour;
 use glam::DVec3;
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::shape::Colour;
 
 use super::{Body, Gear, Mantle, Struck, Tool, WALKED, Wants, axes, before, ease, made_of, units};
 use crate::physics::{self, Aabb};

@@ -1,6 +1,6 @@
 use super::*;
 use crate::realms::tests::wg;
-use superbrick_common::layer::{DEEP_FROM, DEEP_TO, STOREYS};
+use brickstead_common::layer::{DEEP_FROM, DEEP_TO, STOREYS};
 
 /// Every chimney of a wide square, by its cell.
 fn some(wg: &WorldGen) -> Vec<Arc<Chimney>> {
@@ -113,11 +113,11 @@ fn what_is_not_shown_is_solid() {
         .chain(heights.iter().map(|&y| through(y)));
     for middle in places {
         let (at, first) = (middle - IVec3::new(1, 0, 1), middle.y - 1);
-        let mut world = superbrick_common::world::World::new();
+        let mut world = brickstead_common::world::World::new();
         for (dx, dy, dz) in (0..27).map(|k| (k % 3, k / 3 % 3, k / 9)) {
             let pos = SectionPos(IVec3::new(at.x + dx, first + dy, at.z + dz));
             for (_, b) in wg.generate(&reg, pos).iter() {
-                let brick = superbrick_common::world::Brick {
+                let brick = brickstead_common::world::Brick {
                     kind: b.kind,
                     pos: pos.origin() + b.pos.get().as_i64vec3(),
                     orient: b.orient,
@@ -136,7 +136,7 @@ fn what_is_not_shown_is_solid() {
         let shown = wg.deep_shown(layer, pos.0.x, pos.0.z) >> (pos.0.y - layer.span().0) & 1 != 0;
         let pocket = pocket(wg.seed, pos.origin());
         let mut volume = 0;
-        let whole = superbrick_common::lattice::WorldBox {
+        let whole = brickstead_common::lattice::WorldBox {
             min: pos.origin(),
             max: pos.origin() + SIZE,
         };

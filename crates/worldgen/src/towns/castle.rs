@@ -1,6 +1,6 @@
 //! Castles.
 
-use superbrick_common::shape::TORCH;
+use brickstead_common::shape::TORCH;
 
 use super::*;
 

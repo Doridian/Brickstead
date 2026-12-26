@@ -1,8 +1,8 @@
 //! Fingers on the screen: in a menu they're the mouse, else they play
 //! (`input/touch.rs`).
 
+use brickstead_common::power::Input;
 use glam::Vec2;
-use superbrick_common::power::Input;
 use web_time::Instant;
 use winit::event::{MouseButton, TouchPhase};
 

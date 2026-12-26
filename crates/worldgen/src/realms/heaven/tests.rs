@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use superbrick_common::connect::unsupported;
-use superbrick_common::world::{Brick, World};
+use brickstead_common::connect::unsupported;
+use brickstead_common::world::{Brick, World};
 
 use super::super::tests::wg;
 use super::*;

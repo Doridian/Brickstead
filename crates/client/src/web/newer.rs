@@ -9,7 +9,7 @@ use wasm_bindgen::prelude::*;
 // How often it's looked for, and how soon again when the tab's come back to.
 const EVERY = 5 * 60e3, AGAIN = 60e3;
 // In the tab's own storage: where to go on, and the version last loaded for.
-const WAY = "superbrick-way-back", TRIED = "superbrick-updated-to";
+const WAY = "brickstead-way-back", TRIED = "brickstead-updated-to";
 
 let found = null, asking = false, last = 0, wanted = false, later = false;
 

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use superbrick_common::plan::{Plan, Pose};
+use brickstead_common::plan::{Plan, Pose};
 
 use super::later::Later;
 use super::model::Model;
@@ -102,7 +102,7 @@ impl Pictures {
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::craft::{Craft, ready};
+    use brickstead_common::craft::{Craft, ready};
 
     use super::*;
 

@@ -295,7 +295,7 @@ pub(super) fn lit_from(lo: I64Vec3, hi: I64Vec3) -> impl Iterator<Item = Section
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
 
     use super::*;
     use crate::lit::Light;

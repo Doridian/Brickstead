@@ -1,5 +1,5 @@
 //! Servers on the local network (§7.7), found with mDNS service discovery
-//! (`_superbrick._udp`). What's announced is only a hint of whom to ask:
+//! (`_brickstead._udp`). What's announced is only a hint of whom to ask:
 //! anyone on the network can announce anything, so a server found this way
 //! still proves its key when asked (`net::probe`).
 
@@ -8,11 +8,11 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
+use brickstead_common::auth::{self, Key};
+use brickstead_common::hub::one_line;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
-use superbrick_common::auth::{self, Key};
-use superbrick_common::hub::one_line;
 
-const SERVICE: &str = "_superbrick._udp.local.";
+const SERVICE: &str = "_brickstead._udp.local.";
 
 /// A server on the local network, as announced.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub fn announce(key: &Key, name: &str, port: u16) -> anyhow::Result<Announced> {
     let info = ServiceInfo::new(
         SERVICE,
         id,
-        &format!("superbrick-{id}.local."),
+        &format!("brickstead-{id}.local."),
         "",
         port,
         &txt[..],

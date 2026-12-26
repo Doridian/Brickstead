@@ -1,9 +1,9 @@
 //! What's drawn over the world: the hotbar, the inventory, the chat, open
 //! settings, the menus and the debug overlay.
 
-use superbrick_common::shape::{BrickKind, Colour, ShapeRegistry};
-use superbrick_common::survival::bag::ROOM;
-use superbrick_common::world::{Brick, World};
+use brickstead_common::shape::{BrickKind, Colour, ShapeRegistry};
+use brickstead_common::survival::bag::ROOM;
+use brickstead_common::world::{Brick, World};
 use web_time::Instant;
 
 use super::App;
@@ -17,7 +17,7 @@ use crate::ui::inventory::Carried;
 /// the middle and size of its bounds in the mesh's frame.
 pub(super) fn hotbar_brick(
     reg: &ShapeRegistry,
-    shape: superbrick_common::shape::ShapeId,
+    shape: brickstead_common::shape::ShapeId,
     colour: u16,
 ) -> Option<(crate::mesh::SectionMesh, glam::Vec3, glam::Vec3)> {
     let bounds = reg.get(shape)?.bounds;
@@ -27,9 +27,9 @@ pub(super) fn hotbar_brick(
         .place(
             reg,
             Brick {
-                kind: superbrick_common::shape::BrickKind {
+                kind: brickstead_common::shape::BrickKind {
                     shape,
-                    colour: superbrick_common::shape::Colour(colour),
+                    colour: brickstead_common::shape::Colour(colour),
                 },
                 pos,
                 orient: Default::default(),
@@ -41,7 +41,7 @@ pub(super) fn hotbar_brick(
     let mesh = mesh_section(
         reg,
         &world,
-        superbrick_common::lattice::SectionPos(Default::default()),
+        brickstead_common::lattice::SectionPos(Default::default()),
     );
     let (min, max) = (bounds.min.as_vec3(), bounds.max.as_vec3());
     Some((mesh, pos.as_vec3() + (min + max) / 2.0, max - min))
@@ -300,12 +300,12 @@ impl App {
         let (sections, quads, studs) = self.renderer.as_ref().map_or((0, 0, 0), |r| r.stats());
         // (As many lines as the overlay's shader has room for.)
         let danger = self.wilds.here.map_or_else(String::new, |d| {
-            format!(", danger {d} of {}", superbrick_worldgen::danger::MOST)
+            format!(", danger {d} of {}", brickstead_worldgen::danger::MOST)
         });
         vec![
             format!(
                 "{} - {:.0} fps",
-                superbrick_common::GAME_NAME,
+                brickstead_common::GAME_NAME,
                 self.title.fps
             ),
             format!("x {:.1}  y {:.1}  z {:.1} m", p.x, p.y, p.z),

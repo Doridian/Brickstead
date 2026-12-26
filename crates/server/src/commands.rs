@@ -1,11 +1,11 @@
 //! What players ask for in the chat: `/help` and the rest. (Ops' commands
 //! are in `admin.rs`.)
 
-use superbrick_common::protocol::ServerMsg;
-use superbrick_common::season::{SEASON, Season};
-use superbrick_common::weather::{Forced, Weather};
-use superbrick_worldgen::realms;
-use superbrick_worldgen::weather;
+use brickstead_common::protocol::ServerMsg;
+use brickstead_common::season::{SEASON, Season};
+use brickstead_common::weather::{Forced, Weather};
+use brickstead_worldgen::realms;
+use brickstead_worldgen::weather;
 
 use crate::admin::By;
 use crate::{FORCED_SECS, Server, TICK_HZ};
@@ -151,7 +151,7 @@ impl Server {
     /// Where the nearest land of the kind called `what` is from client
     /// `i`; or what there is to ask for.
     pub(crate) fn find(&self, i: usize, what: Option<&str>) -> String {
-        use superbrick_worldgen::{Biome, biome, realms};
+        use brickstead_worldgen::{Biome, biome, realms};
         /// The burnt cities, down in the depths.
         const RUINS: &str = "ruins";
         /// The cities up on the islands.

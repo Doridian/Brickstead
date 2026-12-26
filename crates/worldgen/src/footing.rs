@@ -6,7 +6,7 @@
 use super::features::{Build, FILL, Piece};
 use super::structures::column_top;
 use super::{COURSE, PLATE, STUD, WorldGen, biome};
-use superbrick_common::shape::Colour;
+use brickstead_common::shape::Colour;
 
 /// Nothing stands with some of its foot further than this over the ground:
 /// not on the brink of a cliff.
@@ -109,8 +109,8 @@ mod tests {
 
     use super::super::realms;
     use super::super::*;
-    use superbrick_common::layer::Layer;
-    use superbrick_common::section::BrickFlags;
+    use brickstead_common::layer::Layer;
+    use brickstead_common::section::BrickFlags;
 
     /// What's in each plate cell of a block of columns: 0 nothing, 1
     /// something built, 2 natural ground.

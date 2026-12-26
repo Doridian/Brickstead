@@ -4,13 +4,13 @@
 
 use std::net::IpAddr;
 
-use superbrick_common::auth;
-use superbrick_common::hub::one_line;
-use superbrick_common::protocol::running::{
+use brickstead_common::auth;
+use brickstead_common::hub::one_line;
+use brickstead_common::protocol::running::{
     Admin, Ban, Listed, Look, PAGE, People, Person, Show, Standing, WHO_MAX, WHY_MAX,
 };
-use superbrick_common::protocol::{PlayerId, ServerMsg};
-use superbrick_common::rules::Mode;
+use brickstead_common::protocol::{PlayerId, ServerMsg};
+use brickstead_common::rules::Mode;
 
 use crate::access::network_of;
 use crate::admin::By;

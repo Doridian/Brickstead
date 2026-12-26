@@ -1,12 +1,12 @@
 //! Building much at once.
 
-use superbrick_common::colour::{BLUE, METAL, PLANKS, RED, ROCK, TURF, WHITE};
-use superbrick_common::goals;
-use superbrick_common::plan::{MAX_BRICKS, MAX_SIZE};
-use superbrick_common::protocol::works::{PART, Progress, Stage, Task, Want, Work};
-use superbrick_common::rules::{Mode, Rules};
-use superbrick_common::shape::Colour;
-use superbrick_common::survival::bag::{Bag, ROOM};
+use brickstead_common::colour::{BLUE, METAL, PLANKS, RED, ROCK, TURF, WHITE};
+use brickstead_common::goals;
+use brickstead_common::plan::{MAX_BRICKS, MAX_SIZE};
+use brickstead_common::protocol::works::{PART, Progress, Stage, Task, Want, Work};
+use brickstead_common::rules::{Mode, Rules};
+use brickstead_common::shape::Colour;
+use brickstead_common::survival::bag::{Bag, ROOM};
 
 use super::*;
 
@@ -677,7 +677,7 @@ fn ore_and_rock_are_not_painted_out_of_the_ground() {
     let shape = server.brick_there(&ground).unwrap();
     let reg = ShapeRegistry::builtin();
     let takes =
-        superbrick_common::survival::material::seconds(reg.get(shape.kind.shape).unwrap(), &shape);
+        brickstead_common::survival::material::seconds(reg.get(shape.kind.shape).unwrap(), &shape);
     say(&a, 1, Task::Paint, &[ground]);
     let (p, ticks, _) = finish(&mut server, &a, 1, 100);
     assert_eq!(p.done, 1);
@@ -723,7 +723,7 @@ fn senseless_jobs_come_to_nothing() {
     };
     work(more(1, vec![w, far]));
     stopped(&mut server, "too far apart");
-    let edge = superbrick_common::lattice::FURTHEST;
+    let edge = brickstead_common::lattice::FURTHEST;
     let out = WireBrick {
         pos: [edge, -edge, edge],
         ..w
@@ -786,7 +786,7 @@ fn the_dead_leave_their_work() {
     }
     let done = count(&mut server, &row);
     a.send(ClientMsg::Hurt(
-        superbrick_common::survival::health::Harm::Fall,
+        brickstead_common::survival::health::Harm::Fall,
         200,
     ))
     .unwrap();
@@ -890,7 +890,7 @@ fn what_a_job_builds_counts_once_however_often_it_is_undone() {
 fn a_door_opened_since_is_the_one_that_was_built() {
     let (mut server, a) = world(Mode::Creative);
     let door = brick(&server, "door_1x4x6", RED, [40, 4, 40]);
-    let open = superbrick_common::power::flipped(&server.reg, &door).unwrap();
+    let open = brickstead_common::power::flipped(&server.reg, &door).unwrap();
     let blue = |b: &Brick| WireBrick {
         colour: BLUE.0,
         ..WireBrick::new(b)

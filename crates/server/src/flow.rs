@@ -39,15 +39,15 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use glam::{I64Vec3, IVec3};
-use superbrick_common::lattice::{
+use brickstead_common::lattice::{
     SECTION_SIZE, SectionPos, UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox,
 };
-use superbrick_common::power::Tap;
-use superbrick_common::protocol::{ServerMsg, WaterColumn};
-use superbrick_common::quick::{Map, Set};
-use superbrick_common::water::{CELL, COLS, Fluid, Q, RISE};
-use superbrick_common::world::Brick;
+use brickstead_common::power::Tap;
+use brickstead_common::protocol::{ServerMsg, WaterColumn};
+use brickstead_common::quick::{Map, Set};
+use brickstead_common::water::{CELL, COLS, Fluid, Q, RISE};
+use brickstead_common::world::Brick;
+use glam::{I64Vec3, IVec3};
 
 use crate::Server;
 use crate::physics::{Change, soft, world_boxes};
@@ -502,7 +502,7 @@ impl Server {
                 .note_change(pos, from_version, Change::Water(wet));
             self.modified.insert(pos);
             self.unsaved.insert(pos);
-            let col = superbrick_common::layer::slab(pos);
+            let col = brickstead_common::layer::slab(pos);
             self.note_built(pos);
             for c in self.clients.iter_mut() {
                 if c.sent.contains_key(&col) {

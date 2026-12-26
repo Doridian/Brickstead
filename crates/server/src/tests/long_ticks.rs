@@ -1,19 +1,19 @@
 //! What makes single ticks long: measurements, run by hand, in a release
 //! build:
 //!
-//! cargo test --release -p superbrick-server --lib -- --ignored
+//! cargo test --release -p brickstead-server --lib -- --ignored
 //! --nocapture --test-threads 1 long_ticks
 
 use std::time::{Duration, Instant};
 
-use superbrick_common::colour as c;
-use superbrick_common::craft::Craft;
-use superbrick_common::plan::MAX_CABLES;
-use superbrick_common::protocol::works::{PART, Task, Work};
-use superbrick_common::rules::{Crashes, Mode, Rules, Storms};
-use superbrick_common::shape::Colour;
-use superbrick_common::times::Steps;
-use superbrick_common::weather::Forced;
+use brickstead_common::colour as c;
+use brickstead_common::craft::Craft;
+use brickstead_common::plan::MAX_CABLES;
+use brickstead_common::protocol::works::{PART, Task, Work};
+use brickstead_common::rules::{Crashes, Mode, Rules, Storms};
+use brickstead_common::shape::Colour;
+use brickstead_common::times::Steps;
+use brickstead_common::weather::Forced;
 
 use super::*;
 
@@ -277,7 +277,7 @@ fn storms_tear_at_a_town() {
         let mut forced = Forced::from(kind);
         forced.since = server.weather_secs() - 100.0;
         if kind == Weather::Tornado {
-            use superbrick_worldgen::weather::whirl::twisters;
+            use brickstead_worldgen::weather::whirl::twisters;
             let there = twisters(1, 0.0, 0.0, server.weather_secs() + 15.0, Some(forced));
             (forced.x, forced.z) = (-there[0].x, -there[0].z);
         }
@@ -557,7 +557,7 @@ fn the_biggest_things_are_set_down_loose() {
         };
         assert!(craft.sound(&server.reg).is_some());
         took("is it one thing");
-        superbrick_common::plan::Bill::of(&server.reg, &craft.bricks);
+        brickstead_common::plan::Bill::of(&server.reg, &craft.bricks);
         took("what it takes");
         server.clear_over(&bricks);
         took("is there room");

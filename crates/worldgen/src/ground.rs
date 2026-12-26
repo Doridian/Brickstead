@@ -2,11 +2,11 @@
 //! the surface near it, coloured by what's there, less what's hollowed out;
 //! and the water in and over it.
 
+use brickstead_common::colour;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::shape::{Colour, ShapeId, ShapeRegistry};
+use brickstead_common::water::{Fluid, Q, Span, Water};
 use glam::I64Vec3;
-use superbrick_common::colour;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry};
-use superbrick_common::water::{Fluid, Q, Span, Water};
 
 use super::biome::{self, Biome};
 use super::cells::{Bits, Cells};

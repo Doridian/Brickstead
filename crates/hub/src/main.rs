@@ -3,7 +3,7 @@
 //! serve the game too.
 //!
 //! ```text
-//! superbrick-hub --origin https://HOST [--listen 127.0.0.1:8080]
+//! brickstead-hub --origin https://HOST [--listen 127.0.0.1:8080]
 //!     [--data DIR] [--behind-proxy] [--private-servers]
 //!     [--own-server HOST:PORT] [--game DIR] [--cdn URL] [--reports DIR]
 //!     [--issues URL --issues-token FILE] [--no-registration] [--invite]
@@ -46,8 +46,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use superbrick_common::auth::Identity;
-use superbrick_common::hub;
+use brickstead_common::auth::Identity;
+use brickstead_common::hub;
 
 mod app;
 mod db;
@@ -65,7 +65,7 @@ use db::Db;
 use files::Files;
 use issues::Forge;
 
-const USAGE: &str = "superbrick-hub --origin https://HOST [--listen 127.0.0.1:8080] \
+const USAGE: &str = "brickstead-hub --origin https://HOST [--listen 127.0.0.1:8080] \
     [--data DIR] [--behind-proxy] [--private-servers] [--own-server HOST:PORT] \
     [--game DIR] [--cdn URL] [--reports DIR] [--issues URL --issues-token FILE] \
     [--no-registration] [--invite]";

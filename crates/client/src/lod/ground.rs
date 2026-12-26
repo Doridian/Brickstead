@@ -1,7 +1,7 @@
 //! The land from afar: a height field, with towns, trees and rocks on it.
 
-use superbrick_common::colour::{BARK, ROCK, SOIL, WATER};
-use superbrick_worldgen::{Tree, biome, city, rocks_in, towns, trees_in};
+use brickstead_common::colour::{BARK, ROCK, SOIL, WATER};
+use brickstead_worldgen::{Tree, biome, city, rocks_in, towns, trees_in};
 
 use super::*;
 

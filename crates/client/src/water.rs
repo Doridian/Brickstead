@@ -5,10 +5,10 @@
 //! patch of simulated waves round the camera (`waves.rs`), stirred as the
 //! server says boats and falling things stir it, and by our own splashes.
 
+use brickstead_common::lattice::UNITS_PER_STUD;
+use brickstead_common::water::Fluid;
+use brickstead_worldgen::realms;
 use glam::{DVec3, IVec3};
-use superbrick_common::lattice::UNITS_PER_STUD;
-use superbrick_common::water::Fluid;
-use superbrick_worldgen::realms;
 
 use crate::physics::{self, Aabb};
 use crate::renderer::MAX_RIPPLES;
@@ -71,7 +71,7 @@ pub type WaveDraw<'a> = ((f64, f64), Option<&'a [[f32; 4]]>);
 /// The patch of wakes and splashes round the camera, run at the server's
 /// tick rate.
 pub struct Wakes {
-    patch: Option<superbrick_worldgen::waves::Patch>,
+    patch: Option<brickstead_worldgen::waves::Patch>,
     /// Seconds of waves not run yet.
     behind: f64,
     /// What to draw, per cell (`Patch::texels`), and whether it changed
@@ -92,7 +92,7 @@ impl Default for Wakes {
 }
 
 /// Seconds a step of the waves (the server's tick).
-const WAVE_STEP: f64 = 1.0 / superbrick_server::TICK_HZ as f64;
+const WAVE_STEP: f64 = 1.0 / brickstead_server::TICK_HZ as f64;
 
 impl Wakes {
     /// Keep up with the camera at `at` in `terrain`, `dt` seconds on: take
@@ -102,13 +102,13 @@ impl Wakes {
         terrain: &Terrain,
         at: DVec3,
         dt: f64,
-        pushes: &[superbrick_common::protocol::Push],
+        pushes: &[brickstead_common::protocol::Push],
     ) {
         let patch = self
             .patch
-            .get_or_insert_with(|| superbrick_worldgen::waves::Patch::new(at.x, at.y, at.z));
-        patch.strength = superbrick_worldgen::waves::strength(
-            superbrick_worldgen::swell::roughness(terrain.seed(), at.x, at.z),
+            .get_or_insert_with(|| brickstead_worldgen::waves::Patch::new(at.x, at.y, at.z));
+        patch.strength = brickstead_worldgen::waves::strength(
+            brickstead_worldgen::swell::roughness(terrain.seed(), at.x, at.z),
         );
         for p in pushes {
             patch.push(p.x as i64, p.z as i64, p.height());
@@ -286,9 +286,9 @@ impl Default for Currents {
 
 impl Currents {
     /// Where lava at `level` is and where rock, at the next `looks` points.
-    fn look_at_lava(&mut self, world: &superbrick_common::world::World, level: i64, looks: usize) {
-        use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-        use superbrick_common::water::Q;
+    fn look_at_lava(&mut self, world: &brickstead_common::world::World, level: i64, looks: usize) {
+        use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
+        use brickstead_common::water::Q;
         let (size, stud) = (SECTION_SIZE as i64, UNITS_PER_STUD as i64);
         for _ in 0..looks {
             let k = self.sea_next;
@@ -322,11 +322,11 @@ impl Currents {
     }
 
     /// Where the sea is and where land, at the next `looks` points.
-    fn look_at_sea(&mut self, world: &superbrick_common::world::World, looks: usize) {
-        use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-        use superbrick_common::water::Q;
-        use superbrick_worldgen::SEA_LEVEL;
-        let stud = superbrick_common::lattice::UNITS_PER_STUD as f64;
+    fn look_at_sea(&mut self, world: &brickstead_common::world::World, looks: usize) {
+        use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
+        use brickstead_common::water::Q;
+        use brickstead_worldgen::SEA_LEVEL;
+        let stud = brickstead_common::lattice::UNITS_PER_STUD as f64;
         for _ in 0..looks {
             let k = self.sea_next;
             self.sea_next = (k + 1) % self.sea.len();
@@ -349,7 +349,7 @@ impl Currents {
             let land = !sea && world.section(section).is_some();
             if self.ice[k].is_none() {
                 let (ux, uz) = (x * stud, z * stud);
-                let ice = superbrick_worldgen::biome::icebound(self.seed, ux, uz);
+                let ice = brickstead_worldgen::biome::icebound(self.seed, ux, uz);
                 self.ice[k] = Some(ice);
                 self.stale |= ice;
             }
@@ -366,11 +366,11 @@ impl Currents {
     pub fn update(
         &mut self,
         seed: u64,
-        world: &superbrick_common::world::World,
+        world: &brickstead_common::world::World,
         at: DVec3,
         dt: f64,
     ) {
-        use superbrick_worldgen::rivers;
+        use brickstead_worldgen::rivers;
         const N: i64 = CURRENT_SIDE as i64;
         let want = (
             (at.x / CURRENT_CELL).floor() as i64 - N / 2,
@@ -629,7 +629,7 @@ mod tests {
     #[test]
     fn currents_fill_in_and_run_with_rivers() {
         let mut c = Currents::default();
-        let world = superbrick_common::world::World::default();
+        let world = brickstead_common::world::World::default();
         let seed = 1;
         // By a running river.
         let (x, z) = (0..100 * 100)
@@ -640,7 +640,7 @@ mod tests {
                 )
             })
             .find(|&(x, z)| {
-                superbrick_worldgen::rivers::at(seed, x, z)
+                brickstead_worldgen::rivers::at(seed, x, z)
                     .is_some_and(|r| r.wet() && r.speed > 20.0)
             })
             .expect("a river");

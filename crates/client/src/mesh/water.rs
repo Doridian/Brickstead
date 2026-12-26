@@ -3,13 +3,13 @@
 
 use std::collections::HashMap;
 
+use brickstead_common::colour::is_clear;
+use brickstead_common::lattice::{SectionPos, UNITS_PER_STUD};
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::water::{CELL, COLS, Fluid, HEIGHT, Q, Water};
+use brickstead_common::world::World;
+use brickstead_worldgen::{SEA_LEVEL, swell};
 use glam::I64Vec3;
-use superbrick_common::colour::is_clear;
-use superbrick_common::lattice::{SectionPos, UNITS_PER_STUD};
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::water::{CELL, COLS, Fluid, HEIGHT, Q, Water};
-use superbrick_common::world::World;
-use superbrick_worldgen::{SEA_LEVEL, swell};
 
 use super::side::{Emitter, Planes, Rect};
 use super::{Quad, pack_pos};
@@ -28,7 +28,7 @@ const LEAP: i64 = 60;
 const FALLS: i64 = 16;
 /// How far up and down (units) the water meeting at a corner is looked at.
 const SLOPE_SEEN: i64 = 3 * SLOPE;
-const SECTION_TOP: i32 = superbrick_common::lattice::SECTION_SIZE;
+const SECTION_TOP: i32 = brickstead_common::lattice::SECTION_SIZE;
 
 impl Quad {
     /// A stud of water's top with its corner at `p`, each of its corners
@@ -42,7 +42,7 @@ impl Quad {
         Quad {
             pos: pack_pos(p),
             size: r[0] | r[1] << 8 | (r[2] & 15) << 16 | 2 << 20 | 1 << 27 | falls << 28,
-            colour: superbrick_common::colour::WATER.0 as u32
+            colour: brickstead_common::colour::WATER.0 as u32
                 | (r[2] >> 4) << 16
                 | r[3] << 20
                 | (river as u32) << 31,
@@ -186,14 +186,14 @@ impl WaterFaces<'_> {
     /// over the section's bottom (units), and a bit to say so.
     fn fade(&self, x: i64, z: i64, hi: i64) -> u16 {
         let stud = UNITS_PER_STUD;
-        let reach = superbrick_common::water::RISE * Q;
+        let reach = brickstead_common::water::RISE * Q;
         let top = match self.runs(Fluid::Aether, x, z, hi - 1, hi + reach).first() {
             Some(&(a, b)) if a < hi => b,
             _ => hi,
         };
         let y = (self.base + top).div_euclid(Q);
         let (wx, wz) = ((self.sx + x) * stud as i64, (self.sz + z) * stud as i64);
-        let over = superbrick_common::lattice::WorldBox {
+        let over = brickstead_common::lattice::WorldBox {
             min: I64Vec3::new(wx, y, wz),
             max: I64Vec3::new(wx + stud as i64, y + 4, wz + stud as i64),
         };
@@ -237,7 +237,7 @@ impl WaterFaces<'_> {
         let stud = UNITS_PER_STUD;
         let (wx, wz) = ((self.sx + x) * stud as i64, (self.sz + z) * stud as i64);
         let y = self.origin.y + y;
-        let over = superbrick_common::lattice::WorldBox {
+        let over = brickstead_common::lattice::WorldBox {
             min: I64Vec3::new(wx, y, wz),
             max: I64Vec3::new(wx + stud as i64, y + 1, wz + stud as i64),
         };
@@ -368,7 +368,7 @@ impl WaterFaces<'_> {
             let (wx, wz) = (at.x as f64 + 5.0, at.z as f64 + 5.0);
             let seed = RIVER_SEED.load(std::sync::atomic::Ordering::Relaxed);
             let river = seed != u64::MAX
-                && superbrick_worldgen::rivers::at(seed, wx, wz).is_some_and(|r| r.stands_at(at.y));
+                && brickstead_worldgen::rivers::at(seed, wx, wz).is_some_and(|r| r.stands_at(at.y));
             self.slopes.push(Quad::slope(
                 [x0, uh, z0],
                 c.map(|h| h.map_or((0, true), |(h, falls)| ((h - uh as i64) as i32, falls))),
@@ -546,7 +546,7 @@ pub(super) fn top_bits(
     y: i64,
     c: [(i32, i32); 4],
 ) -> u32 {
-    use superbrick_worldgen::{SEA_LEVEL, rivers};
+    use brickstead_worldgen::{SEA_LEVEL, rivers};
     if y == SEA_LEVEL {
         return c
             .iter()
@@ -580,8 +580,8 @@ pub(super) fn top_bits(
 /// under each of its stud columns is, or how high what isn't water stands
 /// out of it.
 pub(crate) fn cell_share(reg: &ShapeRegistry, world: &World, cx: i64, cz: i64) -> f64 {
-    use superbrick_common::water::Q;
-    use superbrick_worldgen::SEA_LEVEL as Y;
+    use brickstead_common::water::Q;
+    use brickstead_worldgen::SEA_LEVEL as Y;
     let n = swell::CELL / UNITS_PER_STUD as i64;
     let full = swell::FULL_DEPTH as i64;
     let (x0, z0) = (cx * n, cz * n);
@@ -619,8 +619,8 @@ pub(super) fn shore_of(seed: u64, cx: i64, cz: i64) -> swell::Shore {
 /// inside the ground, and comes out over it as a wave does: the water's edge
 /// is wherever that is.
 pub(super) fn washed(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Rect> {
-    use superbrick_common::lattice::{SECTION_SIZE, WorldBox};
-    use superbrick_worldgen::SEA_LEVEL;
+    use brickstead_common::lattice::{SECTION_SIZE, WorldBox};
+    use brickstead_worldgen::SEA_LEVEL;
     let seed = RIVER_SEED.load(std::sync::atomic::Ordering::Relaxed);
     let (at, side) = (pos.origin(), SECTION_SIZE as i64);
     if seed == u64::MAX

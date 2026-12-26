@@ -17,12 +17,12 @@ use super::kept::Kept;
 use super::noise::{chance, pick, rnd};
 use super::structures::column_top;
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen, biome, roads, towns};
-use superbrick_common::cable::{self, Cable, CableKind, Mooring};
-use superbrick_common::colour;
-use superbrick_common::lattice::UnitBox;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::shape::{BrickKind, Colour, ShapeRegistry};
-use superbrick_common::world::Brick;
+use brickstead_common::cable::{self, Cable, CableKind, Mooring};
+use brickstead_common::colour;
+use brickstead_common::lattice::UnitBox;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::shape::{BrickKind, Colour, ShapeRegistry};
+use brickstead_common::world::Brick;
 
 /// How high a quay stands over the sea: on a sheltered shore, and by a
 /// great ocean, whose waves run higher.

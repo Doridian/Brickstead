@@ -1,7 +1,7 @@
 //! Goals at work here: notes of those reached, the next one in view, and
 //! what's pressed on their page (`ui/goals.rs`).
 
-use superbrick_common::goals::GOALS;
+use brickstead_common::goals::GOALS;
 
 use super::App;
 use crate::input::bindings::Act;

@@ -1,8 +1,8 @@
 //! Where plans are kept: a file each, called after the plan, natively in
-//! `plans/` beside the saves (or `$SUPERBRICK_PLANS`), and in the browser in
+//! `plans/` beside the saves (or `$BRICKSTEAD_PLANS`), and in the browser in
 //! the origin-private file system, where the worlds are too.
 
-use superbrick_common::plan::file::EXTENSION;
+use brickstead_common::plan::file::EXTENSION;
 
 /// More of them than this aren't read.
 const MOST: usize = 500;
@@ -46,13 +46,13 @@ mod place {
     use std::io::{Error, ErrorKind};
     use std::path::{Path, PathBuf};
 
-    use superbrick_common::plan::file::MAX_FILE;
+    use brickstead_common::plan::file::MAX_FILE;
 
     use super::*;
     use crate::plans::later::Later;
 
     pub fn root() -> PathBuf {
-        crate::worlds::kept("plans", "SUPERBRICK_PLANS")
+        crate::worlds::kept("plans", "BRICKSTEAD_PLANS")
     }
 
     /// All there are, by file name, worked through by `f` as they're read.
@@ -130,9 +130,9 @@ mod place {
 
 #[cfg(target_arch = "wasm32")]
 mod place {
+    use brickstead_common::plan::file::MAX_FILE;
+    use brickstead_common::threads;
     use js_sys::{Array, Uint8Array};
-    use superbrick_common::plan::file::MAX_FILE;
-    use superbrick_common::threads;
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::spawn_local;
 

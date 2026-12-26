@@ -3,12 +3,12 @@
 
 use std::collections::HashSet;
 
+use brickstead_common::lattice::UNITS_PER_STUD;
+use brickstead_common::protocol::{self, ServerMsg, WireBrick};
+use brickstead_common::section::BrickFlags;
+use brickstead_common::world::Brick;
+use brickstead_common::{connect, kinetic};
 use glam::{DVec3, I64Vec3, IVec3};
-use superbrick_common::lattice::UNITS_PER_STUD;
-use superbrick_common::protocol::{self, ServerMsg, WireBrick};
-use superbrick_common::section::BrickFlags;
-use superbrick_common::world::Brick;
-use superbrick_common::{connect, kinetic};
 
 use crate::Server;
 use crate::physics::{self};
@@ -22,7 +22,7 @@ pub(crate) struct Driving {
 
 /// How far from a seat a player may board it (units).
 pub(crate) const BOARD_REACH: f64 = 800.0;
-pub(crate) use superbrick_common::craft::MAX_VEHICLE_BRICKS;
+pub(crate) use brickstead_common::craft::MAX_VEHICLE_BRICKS;
 
 /// How a vehicle's `machine` drives its wheels and propellers now, from
 /// its `centre`, facing `forward` (both in its own frame). A propeller
@@ -30,7 +30,7 @@ pub(crate) use superbrick_common::craft::MAX_VEHICLE_BRICKS;
 /// the way its seat faces, if it lies along that; backwards, the other
 /// way; and stopped, it holds still along its axis.
 pub(crate) fn drives(
-    machine: &superbrick_common::machine::Machine,
+    machine: &brickstead_common::machine::Machine,
     centre: DVec3,
     forward: DVec3,
 ) -> physics::Drive {
@@ -96,8 +96,8 @@ pub(crate) fn drives(
 
 /// Which way `input` moves the stick between a pilot's knees: Space pulls
 /// up, Shift pushes down.
-fn stick(input: &superbrick_common::power::Input) -> f32 {
-    use superbrick_common::power::Key;
+fn stick(input: &brickstead_common::power::Input) -> f32 {
+    use brickstead_common::power::Key;
     let held = |k: Key| (input.keys & k.bit() != 0) as u8 as f32;
     held(Key::SPACE) - held(Key::SHIFT)
 }
@@ -257,7 +257,7 @@ impl Server {
         // pilot's keys, motors run as they're wired, and its wheels and
         // propellers drive it (§5.5).
         let machine =
-            superbrick_common::machine::Machine::new(&self.reg, &c.bricks, &c.cables, &c.fills);
+            brickstead_common::machine::Machine::new(&self.reg, &c.bricks, &c.cables, &c.fills);
         let driven = drives(&machine, centre, forward);
         let lift: f32 = driven
             .propellers

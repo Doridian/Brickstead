@@ -1,8 +1,8 @@
 //! How animals get on, tick by tick, with where they're going: on foot, in
 //! the water, in the air and up trunks.
 
+use brickstead_common::fauna::{Act, Body, Species, grown};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Body, Species, grown};
 
 use super::body::{self, Fit};
 use super::way::{self, Look, Map, Medium};

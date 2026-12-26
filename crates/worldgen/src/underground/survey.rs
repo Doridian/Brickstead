@@ -1,15 +1,15 @@
 //! How well caves hang together: how much of them can be got at from outside,
 //! how far in one can go, and how many tunnels just miss each other.
 //!
-//! `cargo test --release -p superbrick-worldgen cave_survey -- --ignored
+//! `cargo test --release -p brickstead-worldgen cave_survey -- --ignored
 //! --nocapture` prints it for a few places, and where to look from.
 
 use std::collections::VecDeque;
 
-use superbrick_common::quick::Map;
+use brickstead_common::quick::Map;
 
 use super::*;
-use superbrick_common::shape::ShapeRegistry;
+use brickstead_common::shape::ShapeRegistry;
 
 /// Someone fits through a gap this high, crouched, and gets up a step of up to
 /// this much, or down one.
@@ -346,7 +346,7 @@ impl Survey {
                 && (s.lo as f64) < mid.y + r
                 && (s.hi as f64) > mid.y - r
         };
-        let mut seen: superbrick_common::quick::Set<usize> = Default::default();
+        let mut seen: brickstead_common::quick::Set<usize> = Default::default();
         let mut todo = VecDeque::from([from]);
         while let Some(i) = todo.pop_front() {
             if i == to {

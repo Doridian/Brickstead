@@ -4,10 +4,10 @@
 //!
 //! All face -Z and stand on y 0. A part is modelled about its joint.
 
+use brickstead_common::colour as c;
+use brickstead_common::fauna::{GRADES, Species};
+use brickstead_common::shape::Colour;
 use glam::{DVec3, Vec3};
-use superbrick_common::colour as c;
-use superbrick_common::fauna::{GRADES, Species};
-use superbrick_common::shape::Colour;
 
 use crate::avatar::Model;
 

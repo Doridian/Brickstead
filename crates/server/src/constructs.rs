@@ -3,14 +3,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+use brickstead_common::cable::{self, Cable, Mooring};
+use brickstead_common::lattice::UNITS_PER_STUD;
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
+use brickstead_common::protocol::{EditOp, FAR_MOVES, ServerMsg, WireBrick};
+use brickstead_common::quick::Set;
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::world::Brick;
 use glam::{DVec3, I64Vec3};
-use superbrick_common::cable::{self, Cable, Mooring};
-use superbrick_common::lattice::UNITS_PER_STUD;
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
-use superbrick_common::protocol::{EditOp, FAR_MOVES, ServerMsg, WireBrick};
-use superbrick_common::quick::Set;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::world::Brick;
 
 use crate::driving::Driving;
 use crate::physics::{BodyId, Physics};
@@ -51,8 +51,8 @@ pub(crate) struct Construct {
     /// The tick a player last did something with it, or it came to be.
     pub tended: u64,
     /// Its machinery, run while it's driven, and what its pilot holds.
-    pub machine: Option<superbrick_common::machine::Machine>,
-    pub input: superbrick_common::power::Input,
+    pub machine: Option<brickstead_common::machine::Machine>,
+    pub input: brickstead_common::power::Input,
     /// Its pipes and fibres lit, as players were last told.
     pub lit: Vec<([i64; 3], i8)>,
     /// How full its batteries are, 0 to 1, by brick position (as in
@@ -85,7 +85,7 @@ impl Construct {
                 .fills
                 .iter()
                 .map(|(p, &f)| {
-                    let g = superbrick_common::power::GAUGE as f32;
+                    let g = brickstead_common::power::GAUGE as f32;
                     (p.to_array(), (f * g).round().clamp(0.0, g) as u8)
                 })
                 .collect(),
@@ -442,8 +442,8 @@ impl Server {
         if !self.physics.pushes.is_empty() {
             // To each client whose own patch they could be in.
             let reach =
-                (superbrick_worldgen::waves::SIDE as i64 * superbrick_worldgen::waves::CELL) as f64;
-            let cell = superbrick_worldgen::waves::CELL as f64;
+                (brickstead_worldgen::waves::SIDE as i64 * brickstead_worldgen::waves::CELL) as f64;
+            let cell = brickstead_worldgen::waves::CELL as f64;
             for client in &mut self.clients {
                 let Some(at) = client.pos else {
                     continue;

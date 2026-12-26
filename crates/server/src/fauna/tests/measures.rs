@@ -1,12 +1,12 @@
 //! What they cost and where they live: measurements, run by hand.
 
-use superbrick_common::protocol::ClientMsg;
-use superbrick_worldgen::{Biome, GEN_VERSION, biome};
+use brickstead_common::protocol::ClientMsg;
+use brickstead_worldgen::{Biome, GEN_VERSION, biome};
 
 use super::*;
 
 /// What a tick costs with animals about, on real land, and which come
-/// where. `cargo test --release -p superbrick-server -- --ignored
+/// where. `cargo test --release -p brickstead-server -- --ignored
 /// --nocapture what_animals_cost`
 #[test]
 #[ignore = "a measurement"]
@@ -24,8 +24,8 @@ fn what_animals_cost() {
     spots.truncate(16);
     // `AREA=sky`: large islands, and the cities among them, instead.
     if std::env::var("AREA").is_ok_and(|a| a == "sky") {
-        let isles = superbrick_worldgen::realms::isles_round(seed, (0.0, 0.0), 60_000.0);
-        let mut seen: Vec<(superbrick_worldgen::realms::Isle, usize)> = Vec::new();
+        let isles = brickstead_worldgen::realms::isles_round(seed, (0.0, 0.0), 60_000.0);
+        let mut seen: Vec<(brickstead_worldgen::realms::Isle, usize)> = Vec::new();
         spots.clear();
         for (kind, at, _) in isles.into_iter().filter(|i| i.2 > 700.0) {
             let n = seen.iter().filter(|s| s.0 == kind).count();
@@ -56,11 +56,11 @@ fn what_animals_cost() {
             ends.push(end);
         }
         let mut bytes = 0;
-        let mut drain = |ends: &[superbrick_common::protocol::ClientEnd]| {
+        let mut drain = |ends: &[brickstead_common::protocol::ClientEnd]| {
             for e in ends {
                 while let Ok(Some(m)) = e.try_recv() {
                     if matches!(m, ServerMsg::Animals(..)) {
-                        bytes += superbrick_common::protocol::to_wire(&m).len();
+                        bytes += brickstead_common::protocol::to_wire(&m).len();
                     }
                 }
             }
@@ -156,7 +156,7 @@ fn what_animals_cost() {
 }
 
 /// How many gulls there are at a harbour and elsewhere, a day and a night
-/// after somebody's come: `cargo test --release -p superbrick-server --lib
+/// after somebody's come: `cargo test --release -p brickstead-server --lib
 /// -- --ignored --nocapture where_gulls`
 #[test]
 #[ignore = "a measurement"]
@@ -223,7 +223,7 @@ fn where_gulls_live() {
 
 /// A giant petting zoo: how long a tick takes with so many animals round
 /// four players, and how much each of them is sent. `cargo test --release
-/// -p superbrick-server --lib -- --ignored --nocapture what_a_zoo_costs`
+/// -p brickstead-server --lib -- --ignored --nocapture what_a_zoo_costs`
 /// (`ZOO=4000` for only that many.)
 #[test]
 #[ignore = "a measurement"]
@@ -262,7 +262,7 @@ fn what_a_zoo_costs() {
             for e in &ends {
                 while let Ok(Some(m)) = e.try_recv() {
                     if matches!(m, ServerMsg::Animals(..)) {
-                        bytes += superbrick_common::protocol::to_wire(&m).len();
+                        bytes += brickstead_common::protocol::to_wire(&m).len();
                     }
                 }
             }
@@ -321,14 +321,14 @@ fn what_a_zoo_costs() {
 
 /// What a tick costs with as many foes as there may be, all after somebody,
 /// and 40 players in hell with everything to be broken, or far out on the
-/// land with `AREA=land`: `cargo test --release -p superbrick-server --lib
+/// land with `AREA=land`: `cargo test --release -p brickstead-server --lib
 /// -- --ignored --nocapture what_foes_cost`
 #[test]
 #[ignore = "a measurement"]
 fn what_foes_cost() {
+    use brickstead_common::rules::{Crashes, Mode, Rules};
+    use brickstead_worldgen::realms;
     use std::time::{Duration, Instant};
-    use superbrick_common::rules::{Crashes, Mode, Rules};
-    use superbrick_worldgen::realms;
 
     let seed = 55;
     let land = std::env::var("AREA").is_ok_and(|a| a == "land");
@@ -340,8 +340,8 @@ fn what_foes_cost() {
         let (x, z) = (rng.range(-3e4, 3e4), rng.range(-3e4, 3e4));
         if land {
             let p = DVec3::new(x + 1.3e6, 0.0, z);
-            let up = superbrick_worldgen::biome::land_height(seed, p.x, p.z);
-            if up > 100.0 && superbrick_worldgen::danger::danger(seed, p) == 5 {
+            let up = brickstead_worldgen::biome::land_height(seed, p.x, p.z);
+            if up > 100.0 && brickstead_worldgen::danger::danger(seed, p) == 5 {
                 spots.push(p.with_y(up + 60.0));
             }
             continue;
@@ -405,7 +405,7 @@ fn what_foes_cost() {
             server.ticks += 1;
             server.animals();
         }
-        use superbrick_common::layer::Layer;
+        use brickstead_common::layer::Layer;
         let place = if land { Layer::Ground } else { Layer::Hell };
         let there = |w: &&Watcher| way::tile_of(w.feet).0 == place;
         let there = server.fauna.watchers.iter().filter(there).count();
@@ -426,14 +426,14 @@ fn what_foes_cost() {
 
 /// Whom somebody meets who stands about for ten minutes, in six places of
 /// each danger, by day and by night (docs/survival.md §8 has the table):
-/// `cargo test --release -p superbrick-server --lib -- --ignored
+/// `cargo test --release -p brickstead-server --lib -- --ignored
 /// --nocapture whom_one_meets`, with `FROM=4` only from that danger on
 #[test]
 #[ignore = "a measurement"]
 fn whom_one_meets() {
+    use brickstead_common::rules::{Mode, Rules};
+    use brickstead_worldgen::danger;
     use std::collections::{BTreeMap, HashSet};
-    use superbrick_common::rules::{Mode, Rules};
-    use superbrick_worldgen::danger;
 
     const PLACES: usize = 6;
     let seed = 2;
@@ -496,7 +496,7 @@ fn whom_one_meets() {
                 for i in 0..server.clients.len() {
                     if let Some(l) = server.life(i) {
                         hurt +=
-                            (superbrick_common::survival::health::MOST - l.health.halves) as u32;
+                            (brickstead_common::survival::health::MOST - l.health.halves) as u32;
                         l.health = Default::default();
                     }
                 }

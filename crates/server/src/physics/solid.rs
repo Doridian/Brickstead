@@ -4,10 +4,10 @@
 
 use std::ops::Range;
 
+use brickstead_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox};
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::world::Brick;
 use glam::{DVec3, I64Vec3, Vec3};
-use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox};
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::world::Brick;
 
 use super::units::extents;
 

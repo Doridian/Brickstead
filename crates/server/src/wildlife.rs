@@ -1,12 +1,12 @@
 //! The animals' tick (`fauna/`): what they're told of players, the land and
 //! the weather, and what players are told of them.
 
+use brickstead_common::layer::Slab;
+use brickstead_common::protocol::{self, ServerMsg};
+use brickstead_common::survival::health::Harm;
+use brickstead_worldgen::realms;
+use brickstead_worldgen::weather;
 use glam::DVec3;
-use superbrick_common::layer::Slab;
-use superbrick_common::protocol::{self, ServerMsg};
-use superbrick_common::survival::health::Harm;
-use superbrick_worldgen::realms;
-use superbrick_worldgen::weather;
 
 use crate::constructs::Construct;
 use crate::{PLAYERS_INTERVAL, Server, TICK_HZ};

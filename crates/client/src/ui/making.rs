@@ -1,14 +1,14 @@
 //! The page of what can be made by hand: gear, what's held, and parts, with
 //! what each takes, what of that there is, and where to look for the rest.
 
-use glam::Vec2;
-use superbrick_common::colour::{self, COLOURS, *};
-use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry, TORCH_ON_WALL};
-use superbrick_common::survival::bag::{
+use brickstead_common::colour::{self, COLOURS, *};
+use brickstead_common::shape::{Colour, ShapeId, ShapeRegistry, TORCH_ON_WALL};
+use brickstead_common::survival::bag::{
     Bag, Cost, HEARTSTONE, cost, makes_once, parts_for, wanted,
 };
-use superbrick_common::survival::gear;
-use superbrick_common::survival::material::Material;
+use brickstead_common::survival::gear;
+use brickstead_common::survival::material::Material;
+use glam::Vec2;
 
 use super::UiRect;
 use super::book::{self, Book, Cell, DIM, Frame, GREEN, Laid, Pen, RED, WHITE};

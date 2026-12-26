@@ -10,16 +10,16 @@
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
-use glam::{DQuat, DVec3};
-use superbrick_common::fauna::{
+use brickstead_common::fauna::{
     Act, Bond, GRADES, Info, News, Place, REACH, SMASH, STOMP, Species, grown, told_every,
 };
-use superbrick_worldgen::SEA_LEVEL;
+use brickstead_worldgen::SEA_LEVEL;
+use glam::{DQuat, DVec3};
 
 use crate::camera::Camera;
 use crate::mesh::SectionMesh;
 use crate::physics::Surface;
-use superbrick_common::shape::Colour;
+use brickstead_common::shape::Colour;
 
 use crate::renderer::Placed;
 use crate::sound::Sound;
@@ -49,14 +49,14 @@ const SNAPS: f64 = 400.0;
 /// What flies off a foe of that kind.
 fn bits_of(species: Species) -> u16 {
     match species {
-        Species::RustHound => superbrick_common::colour::REDDISH_BROWN.0,
-        Species::Cinder => superbrick_common::colour::MAGMA.0,
-        Species::Witch => superbrick_common::colour::CRYSTAL_PINK.0,
-        Species::Bramble => superbrick_common::colour::LEAF_DARK.0,
-        Species::Scarecrow => superbrick_common::colour::YELLOW.0,
-        Species::Snowman => superbrick_common::colour::SNOW.0,
-        Species::Colossus => superbrick_common::colour::ROCK.0,
-        _ => superbrick_common::colour::ASH.0,
+        Species::RustHound => brickstead_common::colour::REDDISH_BROWN.0,
+        Species::Cinder => brickstead_common::colour::MAGMA.0,
+        Species::Witch => brickstead_common::colour::CRYSTAL_PINK.0,
+        Species::Bramble => brickstead_common::colour::LEAF_DARK.0,
+        Species::Scarecrow => brickstead_common::colour::YELLOW.0,
+        Species::Snowman => brickstead_common::colour::SNOW.0,
+        Species::Colossus => brickstead_common::colour::ROCK.0,
+        _ => brickstead_common::colour::ASH.0,
     }
 }
 
@@ -253,7 +253,7 @@ impl Animals {
     }
 
     /// Dev aid: one of every look of the `kinds` (of `Species::ALL`), in rows
-    /// from `at` on, all at `act` (SUPERBRICK_ZOO=act, from 0).
+    /// from `at` on, all at `act` (BRICKSTEAD_ZOO=act, from 0).
     pub fn zoo(&mut self, at: DVec3, act: u8, kinds: std::ops::Range<usize>, lean: f64) {
         let (mut here, mut moves) = (Vec::new(), Vec::new());
         let mut p = DVec3::ZERO;

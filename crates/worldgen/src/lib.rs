@@ -46,16 +46,16 @@ pub mod waves;
 pub mod weather;
 
 pub use biome::Biome;
+pub use brickstead_common::layer::FLOOR;
 pub use structures::{Rock, Tree, rocks_in, trees_in};
-pub use superbrick_common::layer::FLOOR;
 
 use glam::I64Vec3;
 
-use superbrick_common::colour;
-use superbrick_common::lattice::{
+use brickstead_common::colour;
+use brickstead_common::lattice::{
     SECTION_SIZE, SectionPos, UNITS_PER_BRICK, UNITS_PER_PLATE, UNITS_PER_STUD,
 };
-use superbrick_common::shape::{Colour, ShapeRegistry};
+use brickstead_common::shape::{Colour, ShapeRegistry};
 
 use ground::{Pattern, Pieces};
 
@@ -285,7 +285,7 @@ impl WorldGen {
         (
             (lo - 4 * COURSE)
                 .min(deepest - COURSE)
-                .max(superbrick_common::layer::GROUND_FROM as i64 * SIZE)
+                .max(brickstead_common::layer::GROUND_FROM as i64 * SIZE)
                 .div_euclid(SIZE) as i32,
             top.div_euclid(SIZE) as i32,
         )

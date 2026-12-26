@@ -21,9 +21,9 @@ use glam::{DVec3, I64Vec3};
 use crate::SEA_LEVEL;
 use crate::noise::smoothstep;
 use crate::weather::{Look, WIND};
-use superbrick_common::lattice::{UNITS_PER_STUD, WorldBox};
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::world::World;
+use brickstead_common::lattice::{UNITS_PER_STUD, WorldBox};
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::world::World;
 
 /// Units per second² (the player's 11 m/s²).
 pub const GRAVITY: f64 = 1100.0;
@@ -582,7 +582,7 @@ mod tests {
         }
     }
 
-    use superbrick_common::weather::Weather;
+    use brickstead_common::weather::Weather;
 
     /// The water moves as its surface does: up as fast as it rises, and
     /// forward on a crest.

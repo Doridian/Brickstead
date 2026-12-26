@@ -1,11 +1,11 @@
 //! Tests of `camera.rs`.
 
+use brickstead_common::colour;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::protocol::{ServerMsg, WireBrick};
+use brickstead_common::shape::BrickKind;
+use brickstead_common::world::Brick;
 use glam::I64Vec3;
-use superbrick_common::colour;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::protocol::{ServerMsg, WireBrick};
-use superbrick_common::shape::BrickKind;
-use superbrick_common::world::Brick;
 
 use super::*;
 

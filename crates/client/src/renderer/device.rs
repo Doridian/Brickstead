@@ -22,7 +22,7 @@ fn backends() -> wgpu::Backends {
 
 pub(super) fn present_mode(vsync: bool) -> wgpu::PresentMode {
     #[cfg(not(target_arch = "wasm32"))]
-    let vsync = vsync && std::env::var("SUPERBRICK_VSYNC").map_or(true, |v| v != "0");
+    let vsync = vsync && std::env::var("BRICKSTEAD_VSYNC").map_or(true, |v| v != "0");
     if vsync {
         wgpu::PresentMode::AutoVsync
     } else {

@@ -4,8 +4,8 @@
 //! is the one read. On foot it walks and works tools
 //! (`FlyController::set_pad`).
 
+use brickstead_common::power::{Input, Key};
 use gilrs::{Axis, Button, GamepadId, Gilrs, MappingSource};
-use superbrick_common::power::{Input, Key};
 
 /// How far from the middle a stick (or trigger) must go before it reads
 /// as pushed at all; past that it reads from 0 again.

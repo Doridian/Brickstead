@@ -1,7 +1,7 @@
 //! Load for a dedicated server: players that join, fly about, look round
 //! and build, to see how many it keeps up with (it warns when it can't).
 //!
-//! cargo run --release -p superbrick-server --example bots -- URL [players] [seconds] [deep|far|meek]
+//! cargo run --release -p brickstead-server --example bots -- URL [players] [seconds] [deep|far|meek]
 //!
 //! With `deep` they're spread through the hard rock over hell instead, each
 //! digging its own shaft down, two bricks a second (the world has to be a
@@ -20,14 +20,14 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use brickstead_common::auth::Identity;
+use brickstead_common::lattice::{SectionPos, WorldBox};
+use brickstead_common::protocol::{ClientMsg, EditOp, ServerMsg, WireBrick};
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::world::{Brick, World};
+use brickstead_server::net::{self, Joined, Login, Target};
+use brickstead_worldgen::{GEN_VERSION, WorldGen};
 use glam::{DVec3, I64Vec3};
-use superbrick_common::auth::Identity;
-use superbrick_common::lattice::{SectionPos, WorldBox};
-use superbrick_common::protocol::{ClientMsg, EditOp, ServerMsg, WireBrick};
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::world::{Brick, World};
-use superbrick_server::net::{self, Joined, Login, Target};
-use superbrick_worldgen::{GEN_VERSION, WorldGen};
 
 /// Units a second: a brisk flight.
 const SPEED: f64 = 600.0;
@@ -53,8 +53,8 @@ impl Stander {
         let ahead = DVec3::new(heading.cos(), 0.0, heading.sin());
         for k in 1..4000 {
             let p = ahead * 500.0 * k as f64;
-            let up = superbrick_worldgen::biome::land_height(seed, p.x, p.z);
-            if up > 80.0 && superbrick_worldgen::danger::danger(seed, p) == danger {
+            let up = brickstead_worldgen::biome::land_height(seed, p.x, p.z);
+            if up > 80.0 && brickstead_worldgen::danger::danger(seed, p) == danger {
                 let at = p + DVec3::new(60.0 * n as f64, 0.0, 0.0);
                 let up = wg.surface_height(at.x as i64, at.z as i64);
                 return at.with_y(up as f64 + 60.0);
@@ -223,7 +223,7 @@ fn main() -> anyhow::Result<()> {
                         b.from = Stander::place(seed, &reg, heading, danger, i % 5);
                         b.stander = Some(Stander {
                             danger,
-                            halves: superbrick_common::survival::health::MOST,
+                            halves: brickstead_common::survival::health::MOST,
                             ..Default::default()
                         });
                     }
@@ -288,7 +288,7 @@ fn main() -> anyhow::Result<()> {
             if (beat + i as u64).is_multiple_of(5) && asked[i].is_none() {
                 b.edits += 1;
                 let p = at.floor().as_i64vec3();
-                let stud = superbrick_common::lattice::UNITS_PER_STUD as i64;
+                let stud = brickstead_common::lattice::UNITS_PER_STUD as i64;
                 asked[i] = Some(Instant::now());
                 b.joined.end.send(ClientMsg::Edit(
                     b.edits,
@@ -309,7 +309,7 @@ fn main() -> anyhow::Result<()> {
         beat += 1;
         std::thread::sleep(Duration::from_millis(100));
     }
-    for danger in 1..=superbrick_worldgen::danger::MOST {
+    for danger in 1..=brickstead_worldgen::danger::MOST {
         let there =
             || (bots.iter().filter_map(|b| b.stander.as_ref())).filter(|s| s.danger == danger);
         let (n, sum) = (there().count(), |f: fn(&Stander) -> u32| {

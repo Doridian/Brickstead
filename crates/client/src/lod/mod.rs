@@ -14,14 +14,14 @@ mod sky;
 
 use std::sync::atomic::{AtomicI32, Ordering};
 
+use brickstead_common::lattice::SECTION_SIZE;
+use brickstead_common::layer::Layer;
+use brickstead_common::shape::Colour;
+use brickstead_worldgen::SEA_LEVEL;
+use brickstead_worldgen::WorldGen;
+use brickstead_worldgen::realms;
+use brickstead_worldgen::swell;
 use glam::{DVec2, DVec3, IVec2, IVec3};
-use superbrick_common::lattice::SECTION_SIZE;
-use superbrick_common::layer::Layer;
-use superbrick_common::shape::Colour;
-use superbrick_worldgen::SEA_LEVEL;
-use superbrick_worldgen::WorldGen;
-use superbrick_worldgen::realms;
-use superbrick_worldgen::swell;
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
@@ -40,7 +40,7 @@ const SPLIT: f64 = 4.0;
 const VIEW: f64 = 6.0;
 /// How many columns off there's full detail: as the server sends them, or
 /// fewer if that's asked for (`Graphics::distance`).
-static REACH: AtomicI32 = AtomicI32::new(superbrick_server::STREAM_RADIUS);
+static REACH: AtomicI32 = AtomicI32::new(brickstead_server::STREAM_RADIUS);
 
 pub fn reach() -> i32 {
     REACH.load(Ordering::Relaxed)
@@ -148,7 +148,7 @@ pub struct LodMesh {
 const SEA_TOP: u32 = 1 << 12;
 
 fn is_water_top(q: &Quad) -> bool {
-    (q.size >> 20) & 7 == 2 && q.colour & 0xffff == superbrick_common::colour::WATER.0 as u32
+    (q.size >> 20) & 7 == 2 && q.colour & 0xffff == brickstead_common::colour::WATER.0 as u32
 }
 
 impl LodMesh {

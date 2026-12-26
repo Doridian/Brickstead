@@ -1,9 +1,9 @@
 //! Where the view is from, and what's under the crosshair.
 
+use brickstead_common::cable::Cable;
+use brickstead_common::orientation::Dir;
+use brickstead_common::world::Brick;
 use glam::DVec3;
-use superbrick_common::cable::Cable;
-use superbrick_common::orientation::Dir;
-use superbrick_common::world::Brick;
 
 use super::App;
 use crate::build::REACH;
@@ -167,14 +167,14 @@ impl App {
     pub(super) fn aimed_configurable(&self) -> Option<Brick> {
         let reg = self.session.terrain()?.registry();
         self.aimed_brick()
-            .filter(|b| superbrick_common::power::configurable(reg, b.kind.shape))
+            .filter(|b| brickstead_common::power::configurable(reg, b.kind.shape))
     }
 
     /// The switch at the crosshair, if that's what it is.
     pub(super) fn aimed_switch(&self) -> Option<Brick> {
         let reg = self.session.terrain()?.registry();
         self.aimed_brick()
-            .filter(|b| superbrick_common::power::toggled(reg, b.kind.shape).is_some())
+            .filter(|b| brickstead_common::power::toggled(reg, b.kind.shape).is_some())
     }
 
     /// The bed at the crosshair, one that stands in the world.
@@ -203,7 +203,7 @@ impl App {
         }
         let terrain = self.session.terrain()?;
         let (eye, dir) = self.aim();
-        let far = superbrick_common::fauna::REACH;
+        let far = brickstead_common::fauna::REACH;
         let within = terrain.raycast(eye, dir, far).map_or(far, |h| h.2);
         self.animals.aimed(eye, dir, within)
     }

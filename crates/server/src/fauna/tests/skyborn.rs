@@ -167,19 +167,19 @@ fn moths_fly_by_night() {
 #[test]
 fn islands_have_animals_of_their_own() {
     let mut server = crate::Server::new(55, None);
-    let isles = superbrick_worldgen::realms::isles_round(55, (0.0, 0.0), 20_000.0);
+    let isles = brickstead_worldgen::realms::isles_round(55, (0.0, 0.0), 20_000.0);
     let large = isles.into_iter().find(|i| i.2 > 900.0);
     let (_, feet, _) = large.expect("a large island");
     server.work_ahead();
     server.fauna.on = true;
     server.set_day(0.45);
     let end = server.connect();
-    let hello = superbrick_common::protocol::ClientMsg::Hello {
-        gen_version: superbrick_worldgen::GEN_VERSION,
+    let hello = brickstead_common::protocol::ClientMsg::Hello {
+        gen_version: brickstead_worldgen::GEN_VERSION,
         player: ME,
     };
     end.send(hello).unwrap();
-    let at = superbrick_common::protocol::ClientMsg::Position(feet + DVec3::Y * 50.0);
+    let at = brickstead_common::protocol::ClientMsg::Position(feet + DVec3::Y * 50.0);
     end.send(at).unwrap();
     let mut n = 0;
     let begun = std::time::Instant::now();

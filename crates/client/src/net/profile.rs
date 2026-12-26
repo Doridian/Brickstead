@@ -6,9 +6,9 @@
 #[cfg(not(test))]
 use std::sync::{Mutex, OnceLock};
 
+use brickstead_common::auth::{self, Identity};
+use brickstead_common::hub::{self, Account};
 use serde::{Deserialize, Serialize};
-use superbrick_common::auth::{self, Identity};
-use superbrick_common::hub::{self, Account};
 
 /// Kept as `profile.json`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

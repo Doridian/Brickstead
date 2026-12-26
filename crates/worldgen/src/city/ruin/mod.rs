@@ -26,8 +26,8 @@ use crate::kept::Kept;
 use crate::noise::{chance, gradient2, gradient3, hash2, hash3, pick, range, rnd, smoothstep};
 use crate::towns::STOREY;
 use crate::{COURSE, PLATE, STUD, WorldGen};
-use superbrick_common::colour;
-use superbrick_common::shape::{Colour, ShapeRegistry};
+use brickstead_common::colour;
+use brickstead_common::shape::{Colour, ShapeRegistry};
 
 use fate::{Fate, burnt};
 pub(crate) use roots::{Limb, roots};

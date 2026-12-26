@@ -2,10 +2,10 @@
 //! reached, and the next one in a corner. (What they are is in
 //! `common/src/goals.rs`.)
 
+use brickstead_common::colour::COLOURS;
+use brickstead_common::goals::{BRANCHES, Branch, GOALS, Goal, Progress, by_name};
+use brickstead_common::shape::{Colour, ShapeId, ShapeRegistry};
 use glam::Vec2;
-use superbrick_common::colour::COLOURS;
-use superbrick_common::goals::{BRANCHES, Branch, GOALS, Goal, Progress, by_name};
-use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry};
 
 use super::book::{self, Book, Cell, DIM, Frame, GOLD, GREEN, Laid, Page, Pen, WHITE};
 use super::hearts::short;
@@ -436,7 +436,7 @@ mod tests {
             .next()
         };
         assert_eq!(next(&progress), bed);
-        progress.did(&superbrick_common::goals::Feat::Rested);
+        progress.did(&brickstead_common::goals::Feat::Rested);
         assert_eq!(next(&progress), by_name("wood"));
     }
 }

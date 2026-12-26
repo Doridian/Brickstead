@@ -7,8 +7,8 @@ use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn worlds_open_to_the_local_network() {
-    use superbrick_common::auth::Identity;
-    use superbrick_server::net;
+    use brickstead_common::auth::Identity;
+    use brickstead_server::net;
 
     let id = format!("test-lan-{}", std::process::id());
     let world = crate::worlds::WorldInfo {
@@ -80,7 +80,7 @@ fn angles_turn_the_short_way() {
 /// A server takes the first place it's told for where they are.
 #[test]
 fn where_we_are_is_not_said_before_the_server_has_put_us_there() {
-    let (end, server) = superbrick_common::protocol::in_process();
+    let (end, server) = brickstead_common::protocol::in_process();
     let mut session = Session::blank(Some(end));
     let as_we_are = (Holding::Nothing, HandLight::None, Posture::Standing);
     let at = DVec3::Y * 2000.0;
@@ -95,18 +95,18 @@ fn where_we_are_is_not_said_before_the_server_has_put_us_there() {
 /// got out.
 #[test]
 fn drivers_are_drawn_in_their_seats() {
-    use superbrick_common::protocol::{PlayerState, WireBrick};
-    use superbrick_common::shape::BrickKind;
-    let (end, server) = superbrick_common::protocol::in_process();
+    use brickstead_common::protocol::{PlayerState, WireBrick};
+    use brickstead_common::shape::BrickKind;
+    let (end, server) = brickstead_common::protocol::in_process();
     let mut session = Session::blank(Some(end));
     let terrain = Terrain::new(1);
     let shape = terrain.registry().by_name("seat_2x2").unwrap();
     session.terrain = Some(terrain);
     let seat = |x: i64| {
-        let brick = superbrick_common::world::Brick {
+        let brick = brickstead_common::world::Brick {
             kind: BrickKind {
                 shape,
-                colour: superbrick_common::colour::RED,
+                colour: brickstead_common::colour::RED,
             },
             pos: glam::I64Vec3::new(x, 40_000, 0),
             orient: Default::default(),

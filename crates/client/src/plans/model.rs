@@ -1,10 +1,10 @@
 //! A plan as it looks: its meshes, for its picture and its ghost.
 
+use brickstead_common::cable::Cable;
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::shape::{Colour, ShapeRegistry};
+use brickstead_common::world::{Brick, World};
 use glam::{DVec3, I64Vec3};
-use superbrick_common::cable::Cable;
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::shape::{Colour, ShapeRegistry};
-use superbrick_common::world::{Brick, World};
 
 use crate::mesh::{SectionMesh, mesh_section};
 

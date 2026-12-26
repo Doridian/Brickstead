@@ -380,7 +380,7 @@ fn whats_aimed_at_is_found_and_says_what_e_does() {
 
 /// What a frame's share of them costs, up to a zoo of thousands within
 /// 24 m, all round whoever looks: `cargo test --release
-/// -p superbrick-client --lib -- --ignored --nocapture what_animals`
+/// -p brickstead-client --lib -- --ignored --nocapture what_animals`
 #[test]
 #[ignore = "a measurement"]
 fn what_animals_cost_a_frame() {
@@ -483,7 +483,7 @@ fn grades_are_told_apart_by_looking() {
             "{species:?}: {same} of {}",
             plain.len()
         );
-        let gold = superbrick_common::colour::GOLD.0 as u32;
+        let gold = brickstead_common::colour::GOLD.0 as u32;
         assert!(dread.contains(&gold), "{species:?} has its crown");
     }
 }

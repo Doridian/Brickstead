@@ -9,42 +9,42 @@ fn every_biome_has_its_features() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
     let wanted = [
-        ("cone_2x2", superbrick_common::colour::SNOW, "a pine"),
+        ("cone_2x2", brickstead_common::colour::SNOW, "a pine"),
         (
             "round_brick_2x2",
-            superbrick_common::colour::SNOW,
+            brickstead_common::colour::SNOW,
             "a snowman",
         ),
-        ("cactus_2x2", superbrick_common::colour::CACTUS, "a cactus"),
-        ("palm_leaf", superbrick_common::colour::LEAF, "a palm"),
-        ("dome_4x4", superbrick_common::colour::RED, "a mushroom"),
-        ("coral_fan", superbrick_common::colour::CORAL, "a reef"),
-        ("seaweed", superbrick_common::colour::GREEN, "seaweed"),
+        ("cactus_2x2", brickstead_common::colour::CACTUS, "a cactus"),
+        ("palm_leaf", brickstead_common::colour::LEAF, "a palm"),
+        ("dome_4x4", brickstead_common::colour::RED, "a mushroom"),
+        ("coral_fan", brickstead_common::colour::CORAL, "a reef"),
+        ("seaweed", brickstead_common::colour::GREEN, "seaweed"),
         (
             "solar_panel_2x2",
-            superbrick_common::colour::DARK_BLUE,
+            brickstead_common::colour::DARK_BLUE,
             "a lighthouse",
         ),
         (
             "round_brick_2x2",
-            superbrick_common::colour::BIRCH,
+            brickstead_common::colour::BIRCH,
             "a birch",
         ),
-        ("cone_2x2", superbrick_common::colour::LEAF_DARK, "a spruce"),
-        ("vine", superbrick_common::colour::GREEN, "a vine"),
+        ("cone_2x2", brickstead_common::colour::LEAF_DARK, "a spruce"),
+        ("vine", brickstead_common::colour::GREEN, "a vine"),
         (
             "fern",
-            superbrick_common::colour::DARK_GREEN,
+            brickstead_common::colour::DARK_GREEN,
             "a rainforest fern",
         ),
         (
             "brick_8x8",
-            superbrick_common::colour::LEAF_DARK,
+            brickstead_common::colour::LEAF_DARK,
             "a rainforest giant",
         ),
         (
             "slope_2x2",
-            superbrick_common::colour::BARK_DARK,
+            brickstead_common::colour::BARK_DARK,
             "a buttress root",
         ),
     ];
@@ -101,7 +101,7 @@ fn every_biome_has_its_features() {
                 // rest on ones not generated).
                 let near = (p.x - x).abs() < 400 && (p.z - z).abs() < 400 && p.y >= bottom + SIZE;
                 if near && !b.flags.contains(BrickFlags::NATURAL) {
-                    built.push(superbrick_common::world::Brick {
+                    built.push(brickstead_common::world::Brick {
                         kind: b.kind,
                         pos: p,
                         orient: b.orient,
@@ -112,7 +112,7 @@ fn every_biome_has_its_features() {
             }
         }
         assert!(!built.is_empty(), "{} is not there", wanted[i].2);
-        let falling = superbrick_common::connect::unsupported(&reg, &world, &built);
+        let falling = brickstead_common::connect::unsupported(&reg, &world, &built);
         assert!(
             falling.is_empty(),
             "{}: {} loose groups: {:?}",
@@ -203,7 +203,7 @@ fn deep_caverns_hold_lava_lakes() {
         let mut c = world.fluid_at(mid).map(|f| f.colour());
         world.query(
             &reg,
-            superbrick_common::lattice::WorldBox {
+            brickstead_common::lattice::WorldBox {
                 min: I64Vec3::new(x, y, z),
                 max: I64Vec3::new(x + 1, y + 1, z + 1),
             },
@@ -367,7 +367,7 @@ fn cliffs_overhang_and_arches_stand() {
         let (x, z, lo, hi) = carved(&wg, lip);
         let (world, _) = build_around(&reg, &wg, x, z);
         let at = |y: i64| {
-            let cell = superbrick_common::lattice::WorldBox {
+            let cell = brickstead_common::lattice::WorldBox {
                 min: I64Vec3::new(x + 1, y + 1, z + 1),
                 max: I64Vec3::new(x + 2, y + 2, z + 2),
             };

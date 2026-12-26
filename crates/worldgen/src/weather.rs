@@ -19,10 +19,10 @@
 use std::cell::RefCell;
 use std::f64::consts::TAU;
 
+use brickstead_common::protocol::{DAY_SECONDS, START_OF_DAY};
+use brickstead_common::season::{self, Year};
+use brickstead_common::weather::{Forced, Weather};
 use glam::DVec3;
-use superbrick_common::protocol::{DAY_SECONDS, START_OF_DAY};
-use superbrick_common::season::{self, Year};
-use superbrick_common::weather::{Forced, Weather};
 
 use crate::biome::climate;
 use crate::noise::{fbm2, gradient2, mix, smoothstep};

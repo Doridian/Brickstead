@@ -4,9 +4,9 @@
 
 use std::collections::HashMap;
 
+use brickstead_worldgen::biome::natural_height;
+use brickstead_worldgen::volcano::{self, fury, lot};
 use glam::DVec3;
-use superbrick_worldgen::biome::natural_height;
-use superbrick_worldgen::volcano::{self, fury, lot};
 
 /// Peaks are looked for one in each cell this wide (units).
 const CELL: f64 = 4800.0;
@@ -98,7 +98,7 @@ pub fn quake(plumes: &[Plume], cam: DVec3, secs: f64) -> f32 {
 /// clock, nearest first.
 pub fn plumes(seed: u64, cam: DVec3, secs: f64) -> Vec<Plume> {
     let (x, z, r) = (cam.x as i64, cam.z as i64, FAR as i64);
-    let way = superbrick_worldgen::weather::air::way(seed, secs);
+    let way = brickstead_worldgen::weather::air::way(seed, secs);
     let mut out: Vec<(f64, Plume)> = volcano::near(seed, (x - r, x + r), (z - r, z + r), 0)
         .filter(|v| !v.underwater)
         .map(|v| {
@@ -228,7 +228,7 @@ fn peak(seed: u64, c: (i64, i64)) -> Option<DVec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use superbrick_worldgen::volcano::MOOD;
+    use brickstead_worldgen::volcano::MOOD;
 
     #[test]
     fn volcanoes_mostly_steam_and_seldom_rage() {

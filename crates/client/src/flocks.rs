@@ -9,10 +9,10 @@
 use crate::weather::{Clock, WeatherState};
 use std::f64::consts::TAU;
 
+use brickstead_common::colour as c;
+use brickstead_common::shape::Colour;
+use brickstead_worldgen::SEA_LEVEL;
 use glam::{DQuat, DVec3, Vec3};
-use superbrick_common::colour as c;
-use superbrick_common::shape::Colour;
-use superbrick_worldgen::SEA_LEVEL;
 
 mod bats;
 
@@ -385,7 +385,7 @@ impl Flocks {
 
     /// Dev aid: flocks of all kinds ahead, again and again, and bats in all
     /// caves
-    /// (SUPERBRICK_FLOCKS=1).
+    /// (BRICKSTEAD_FLOCKS=1).
     pub fn all_come(&mut self, eye: DVec3, yaw: f64, terrain: &Terrain) {
         self.bats.everywhere = true;
         self.all.retain(|f| f.age < 3.5);

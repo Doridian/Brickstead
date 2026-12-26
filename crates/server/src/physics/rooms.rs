@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::quick::Map;
 use glam::{DVec3, I64Vec3};
 use rapier3d::prelude::RigidBody;
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::quick::Map;
 
 use super::BodyId;
 use super::units::{Origin, from_r, gv};

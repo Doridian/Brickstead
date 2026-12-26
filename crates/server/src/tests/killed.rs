@@ -8,10 +8,10 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use superbrick_common::colour::PINK as OURS;
-use superbrick_common::rules::{Death, Mode, Rules};
-use superbrick_common::survival::health::Harm;
-use superbrick_common::survival::material;
+use brickstead_common::colour::PINK as OURS;
+use brickstead_common::rules::{Death, Mode, Rules};
+use brickstead_common::survival::health::Harm;
+use brickstead_common::survival::material;
 
 use super::*;
 use crate::behind::Behind;
@@ -20,7 +20,7 @@ const PLAYERS: i64 = 4;
 /// How much of it each has at first.
 const EACH: u32 = 2000;
 /// Which world the process that's killed runs.
-const WORLD: &str = "SUPERBRICK_TEST_KILLED";
+const WORLD: &str = "BRICKSTEAD_TEST_KILLED";
 const FLOOR: i64 = 6000;
 
 fn place_of(k: i64) -> DVec3 {
@@ -59,7 +59,7 @@ fn begin(dir: &Path) {
     });
     for (x, z) in (-8..8).flat_map(|x| (-8..8).map(move |z| (x * 80, z * 80))) {
         let at = I64Vec3::new(x, FLOOR, z);
-        let white = superbrick_common::colour::WHITE;
+        let white = brickstead_common::colour::WHITE;
         put_piece(
             &mut server,
             "plate_8x8",
@@ -121,7 +121,7 @@ fn all_there_is(server: &mut Server) -> [u32; 3] {
 /// What players do in a tick.
 fn do_something(server: &mut Server, ends: &[ClientEnd], rng: &mut u64) {
     let mut below = |n: u64| {
-        *rng = superbrick_worldgen::noise::mix(*rng);
+        *rng = brickstead_worldgen::noise::mix(*rng);
         *rng % n
     };
     let k = below(PLAYERS as u64) as usize;
@@ -237,7 +237,7 @@ fn a_server_killed_at_any_moment_loses_nothing_and_has_nothing_twice() {
             let read = data.strip_prefix(CLOCK_MAGIC).map(bitcode::decode);
             read.and_then(|c| c.ok()).map_or(0, |c: SavedClock| c.ticks)
         };
-        let random = superbrick_worldgen::noise::mix(k);
+        let random = brickstead_worldgen::noise::mix(k);
         let (until, since) = (last + 60 + random % 200, Instant::now());
         while clock() < until && since.elapsed() < Duration::from_secs(50) {
             std::thread::sleep(Duration::from_millis(1));

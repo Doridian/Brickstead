@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
+use brickstead_common::threads::OnceLock;
 use glam::I64Vec3;
-use superbrick_common::threads::OnceLock;
 
 use super::biome::{self, Biome};
 use super::kept::Kept;

@@ -10,7 +10,7 @@ mkdir -p "$1"
 to=$(cd "$1" && pwd)
 cd "$(dirname "$0")"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
-url="https://git.foxden.network/FoxDen/SuperBrick/releases/download/v$version"
+url="https://git.foxden.network/FoxDen/Brickstead/releases/download/v$version"
 # What's in the files of the folder $1, and what they're called.
 hash() {
   (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) |

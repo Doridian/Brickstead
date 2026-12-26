@@ -8,16 +8,16 @@
 use crate::sound::{Ground, Sound};
 use std::f32::consts::FRAC_PI_2;
 
+use brickstead_common::lattice::UNITS_PER_STUD;
+use brickstead_common::water::Fluid;
 use glam::camera::rh::{proj::directx, view};
 use glam::{DVec3, Mat4, Quat, Vec3, Vec4};
-use superbrick_common::lattice::UNITS_PER_STUD;
-use superbrick_common::water::Fluid;
 
 use crate::physics::{self, Aabb};
 use crate::terrain::Terrain;
 use crate::tools::{Body, Gear, Wants};
-use superbrick_common::power::{Input, Key};
-use superbrick_common::protocol::Posture;
+use brickstead_common::power::{Input, Key};
+use brickstead_common::protocol::Posture;
 use winit::event::MouseScrollDelta;
 
 use crate::input::bindings::Act;
@@ -968,7 +968,7 @@ fn step_up(t: &Terrain, body: Aabb, step: DVec3, moved: DVec3) -> Option<DVec3> 
 
 /// What's under feet at `feet`, by what it's made of.
 fn ground_at(terrain: &Terrain, feet: DVec3) -> Ground {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let under = terrain.raycast_firm(feet, DVec3::NEG_Y, 12.0);
     match under.map(|(b, ..)| b.kind.colour) {
         Some(c::TURF | c::TURF_DARK | c::TURF_PALE | c::TURF_DRY | c::SOIL) => Ground::Grass,

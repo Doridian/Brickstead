@@ -1,5 +1,5 @@
 [package]
-name = "superbrick-common"
+name = "brickstead-common"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

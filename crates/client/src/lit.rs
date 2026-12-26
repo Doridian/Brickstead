@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
 use glam::Vec3;
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
 
 use crate::light::{CELL, DIM};
 use crate::lit_air::Levels;

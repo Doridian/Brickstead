@@ -4,12 +4,12 @@
 use std::collections::VecDeque;
 
 use super::*;
-use superbrick_common::connect::connected;
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::quick::Set;
-use superbrick_common::section::BrickFlags;
-use superbrick_common::shape::{BrickKind, ShapeId};
-use superbrick_common::world::{Brick, World};
+use brickstead_common::connect::connected;
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::quick::Set;
+use brickstead_common::section::BrickFlags;
+use brickstead_common::shape::{BrickKind, ShapeId};
+use brickstead_common::world::{Brick, World};
 
 /// What's left standing on a block.
 pub(super) fn build(wg: &WorldGen, reg: &ShapeRegistry, b: &Block) -> Vec<Piece> {
@@ -151,7 +151,7 @@ fn halves(
         };
         let (a, b, yaw) = if w <= d { (w, d, 0) } else { (d, w, 1) };
         let shape = wg.structures.get(&format!("{kind}_{a}x{b}"));
-        let o = superbrick_common::orientation::Orientation::yaw(yaw);
+        let o = brickstead_common::orientation::Orientation::yaw(yaw);
         (p + at * STUD, shape, o, c)
     };
     Some([part(0, first), part(first, w.max(d) - first)])
@@ -231,9 +231,9 @@ fn bars(
             "rebar"
         };
         let shape = wg.structures.get(name);
-        let o = superbrick_common::orientation::Orientation::yaw((h >> 50) as u8 % 4);
+        let o = brickstead_common::orientation::Orientation::yaw((h >> 50) as u8 % 4);
         // (Its foot on that stud, whichever way it leans.)
-        let foot = superbrick_common::lattice::UnitBox::new(
+        let foot = brickstead_common::lattice::UnitBox::new(
             glam::IVec3::ZERO,
             glam::IVec3::new(STUD as i32, PLATE as i32, STUD as i32),
         );

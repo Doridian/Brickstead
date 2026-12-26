@@ -1,11 +1,11 @@
 //! Loose constructs as they're drawn: gliding between the server's updates,
 //! their wheels, propellers and gears turning, and the ropes that moor them.
 
+use brickstead_common::cable::Mooring;
+use brickstead_common::lattice::{SectionPos, WorldBox};
+use brickstead_common::protocol::FAR_MOVES;
+use brickstead_common::quick::Map;
 use glam::{DQuat, DVec3, I64Vec3};
-use superbrick_common::cable::Mooring;
-use superbrick_common::lattice::{SectionPos, WorldBox};
-use superbrick_common::protocol::FAR_MOVES;
-use superbrick_common::quick::Map;
 
 use super::Renderer;
 use super::meshes::GpuSection;

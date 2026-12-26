@@ -1,9 +1,9 @@
 //! The deep: what of it is sent, and what becomes of what was built there
 //! while it was empty.
 
-use superbrick_common::colour;
-use superbrick_common::layer::{self, FLOOR, GROUND_FROM, HELL_TOP, Layer};
-use superbrick_common::shape::BrickKind;
+use brickstead_common::colour;
+use brickstead_common::layer::{self, FLOOR, GROUND_FROM, HELL_TOP, Layer};
+use brickstead_common::shape::BrickKind;
 
 use super::*;
 
@@ -19,7 +19,7 @@ fn in_solid_rock(wg: &WorldGen, y: i32) -> DVec3 {
     let round = |x: i32| (0..125).all(|k| !shown(x + k % 5 - 2, y + k / 5 % 5 - 2, k / 25 - 2));
     let whole = |x: i32| {
         let origin = SectionPos(IVec3::new(x, y, 0)).origin();
-        superbrick_worldgen::realms::pocket(wg.seed(), origin).is_none()
+        brickstead_worldgen::realms::pocket(wg.seed(), origin).is_none()
     };
     let x = (0..400).find(|&x| round(x) && whole(x)).expect("some");
     SectionPos(IVec3::new(x, y, 0)).origin().as_dvec3() + SIZE as f64 / 2.0
@@ -236,7 +236,7 @@ fn old_bedrock_turns_to_rock() {
             }
             b
         });
-        world.insert_section(pos, superbrick_common::section::Section::of(&reg, bricks));
+        world.insert_section(pos, brickstead_common::section::Section::of(&reg, bricks));
         let lamp = Brick {
             kind: BrickKind {
                 shape: reg.by_name("brick_2x2").unwrap(),

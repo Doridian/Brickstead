@@ -3,10 +3,10 @@
 
 use std::path::Path;
 
+use brickstead_common::auth::{self, Key};
+use brickstead_common::protocol::PlayerId;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
-use superbrick_common::auth::{self, Key};
-use superbrick_common::protocol::PlayerId;
 use webauthn_rs::prelude::Passkey;
 
 /// How long a sign-in on the website lasts, in seconds.

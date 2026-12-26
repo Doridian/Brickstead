@@ -3,8 +3,8 @@
 //! gamepad's stick and buttons do, so walking, flying and driving all go by
 //! it. Menus and panels take the first finger as the mouse (`app/fingers.rs`).
 
+use brickstead_common::power::{Input, Key};
 use glam::Vec2;
-use superbrick_common::power::{Input, Key};
 
 use crate::input::bindings::Act;
 use crate::ui::inventory::Rect;

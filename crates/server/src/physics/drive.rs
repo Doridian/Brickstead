@@ -1,9 +1,9 @@
 //! Driving (§5.5): the springs, wheels and propellers of driven bodies.
 
+use brickstead_common::water::Fluid;
+use brickstead_worldgen::swell::Sea;
 use glam::{DVec3, Vec3};
 use rapier3d::prelude::*;
-use superbrick_common::water::Fluid;
-use superbrick_worldgen::swell::Sea;
 
 use super::units::{UNITS_PER_METRE, gv, rv, to_r};
 use super::yard::{Around, Yard};

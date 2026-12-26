@@ -4,12 +4,12 @@
 
 use std::collections::BTreeSet;
 
-use superbrick_common::cable;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::power;
-use superbrick_common::protocol::ClientEnd;
-use superbrick_common::rules::{Crashes, Rules};
-use superbrick_server::Server;
+use brickstead_common::cable;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::power;
+use brickstead_common::protocol::ClientEnd;
+use brickstead_common::rules::{Crashes, Rules};
+use brickstead_server::Server;
 use web_time::Instant;
 
 use super::*;
@@ -114,7 +114,7 @@ impl Player {
         self.t.world.query(&self.t.ctx.reg, round, |_, b| {
             if !b
                 .flags
-                .contains(superbrick_common::section::BrickFlags::NATURAL)
+                .contains(brickstead_common::section::BrickFlags::NATURAL)
             {
                 out.push(b);
             }
@@ -185,7 +185,7 @@ impl Player {
                     let (Some(a), Some(b)) = (dice.of(&ends), dice.of(&ends)) else {
                         return;
                     };
-                    let c = cable::Cable::new(a.0, b.0, a.1, superbrick_common::colour::RED);
+                    let c = cable::Cable::new(a.0, b.0, a.1, brickstead_common::colour::RED);
                     if a.1 == b.1 && c.valid() && self.edit(at, EditOp::Cable(c)) {
                         self.done.push(EditOp::Cable(c));
                         return;
@@ -338,7 +338,7 @@ fn build_together(seed: u64, at: (i64, i64), rounds: u32, besides: Besides) {
         });
     }
     let ground =
-        superbrick_worldgen::WorldGen::new(1, &ShapeRegistry::builtin()).surface_height(at.0, at.1);
+        brickstead_worldgen::WorldGen::new(1, &ShapeRegistry::builtin()).surface_height(at.0, at.1);
     let mid = I64Vec3::new(at.0, ground, at.1);
     let round = WorldBox {
         min: mid - I64Vec3::new(150, 100, 150),

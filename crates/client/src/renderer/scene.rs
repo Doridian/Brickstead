@@ -1,8 +1,8 @@
 //! The opaque scene: everything one can't see through, the sky behind it, and
 //! the darker corners ambient occlusion finds in it.
 
+use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
 use glam::Vec3;
-use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
 use wgpu::{LoadOp, StoreOp};
 
 use super::Renderer;

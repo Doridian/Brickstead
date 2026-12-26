@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use superbrick_common::region::{MemBackend, MemFiles, SharedFiles};
+use brickstead_common::region::{MemBackend, MemFiles, SharedFiles};
 
 use super::*;
 use crate::saving::{CONSTRUCTS_FILE, away_file, read_away, read_constructs};
@@ -92,7 +92,7 @@ impl Play {
     }
 
     fn below(&mut self, n: u64) -> u64 {
-        self.random = superbrick_worldgen::noise::mix(self.random);
+        self.random = brickstead_worldgen::noise::mix(self.random);
         self.random % n
     }
 
@@ -147,7 +147,7 @@ impl Play {
                 self.server.constructs_unsaved = true;
             }
             _ if there(&self.server).len() < 8 => {
-                let red = superbrick_common::colour::RED;
+                let red = brickstead_common::colour::RED;
                 let id = Orientation::IDENTITY;
                 let b = piece(&self.server.reg, "brick_2x4", red, id, at.as_i64vec3());
                 let k = (self.server).add_construct(vec![b], Vec::new(), HashMap::new(), None);

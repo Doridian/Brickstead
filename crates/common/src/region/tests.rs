@@ -235,7 +235,7 @@ fn garbage_is_not_a_region() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn file_store_round_trip() {
-    let dir = std::env::temp_dir().join(format!("superbrick-region-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("brickstead-region-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let a = SectionPos(IVec3::new(3, -2, 17));
     let b = SectionPos(IVec3::new(-100, 5, 0));

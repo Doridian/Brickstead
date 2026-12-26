@@ -1,6 +1,6 @@
 //! The hub's requests: the website's, with a cookie and passkeys;
 //! and those of the game and dedicated servers, signed with their keys
-//! (`superbrick_common::hub`).
+//! (`brickstead_common::hub`).
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::mpsc::Sender;
@@ -13,13 +13,13 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
-use superbrick_common::auth::{self, CERTIFICATE_SECS, Certificate, Identity, Key, Player};
-use superbrick_common::hub::{
+use brickstead_common::auth::{self, CERTIFICATE_SECS, Certificate, Identity, Key, Player};
+use brickstead_common::hub::{
     self, Account, Failure, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Report,
     Signed, one_line, paths,
 };
-use superbrick_common::protocol::PlayerId;
+use brickstead_common::protocol::PlayerId;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use webauthn_rs::prelude::*;
 
@@ -171,7 +171,7 @@ impl App {
             .host_str()
             .ok_or_else(|| anyhow::anyhow!("the origin has no host"))?;
         let webauthn = WebauthnBuilder::new(host, &origin)?
-            .rp_name(superbrick_common::GAME_NAME)
+            .rp_name(brickstead_common::GAME_NAME)
             .build()?;
         let to_file = (settings.issues.take())
             .map(|forge| forge.start(settings.reports.clone()))

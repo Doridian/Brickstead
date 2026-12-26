@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
-use superbrick_common::colour::GREEN;
-use superbrick_common::craft::ready::piece;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::plan::Plan;
-use superbrick_common::protocol::works::{Progress, Stage, Task, Want, Work};
-use superbrick_common::section::BrickFlags;
+use brickstead_common::colour::GREEN;
+use brickstead_common::craft::ready::piece;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::plan::Plan;
+use brickstead_common::protocol::works::{Progress, Stage, Task, Want, Work};
+use brickstead_common::section::BrickFlags;
 
 use super::*;
 use crate::plans::shapes;

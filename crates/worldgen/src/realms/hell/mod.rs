@@ -13,7 +13,7 @@
 
 use super::*;
 use crate::city;
-use superbrick_common::threads::OnceLock;
+use brickstead_common::threads::OnceLock;
 
 mod parts;
 mod rock;

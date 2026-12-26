@@ -4,15 +4,15 @@
 
 use std::collections::BTreeMap;
 
+use brickstead_common::auth::{unhex, unhex_all};
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use serde::Deserialize;
-use superbrick_common::auth::{unhex, unhex_all};
 
 /// The keys a release may be signed with, as uncompressed points in hex: the
 /// one in use, and a spare that's kept offline, should that one be lost or
 /// not ours alone any more. (`tools/release/azure-setup.sh` makes both.)
-const KEYS: &[&str] = match option_env!("SUPERBRICK_UPDATE_KEY") {
+const KEYS: &[&str] = match option_env!("BRICKSTEAD_UPDATE_KEY") {
     // For trying it out, with a build that takes no others.
     Some(key) => &[key],
     None => &[
@@ -22,7 +22,7 @@ const KEYS: &[&str] = match option_env!("SUPERBRICK_UPDATE_KEY") {
 };
 
 /// What's signed starts with this, so no other signature will do.
-const PURPOSE: &str = "superbrick release\n";
+const PURPOSE: &str = "brickstead release\n";
 
 /// `/update.json`.
 #[derive(Deserialize)]
@@ -88,9 +88,9 @@ pub fn is_newer(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use brickstead_common::auth::hex;
     use p256::ecdsa::SigningKey;
     use p256::ecdsa::signature::Signer;
-    use superbrick_common::auth::hex;
 
     use super::*;
 

@@ -5,8 +5,8 @@
 //! (it doesn't bend round what's between them). On the ground it pays out
 //! by itself; off it, it keeps its length.
 
+use brickstead_common::protocol::Holding;
 use glam::DVec3;
-use superbrick_common::protocol::Holding;
 
 use super::{Body, Gear, Mantle, Tool, Wants, axes, before, ease};
 use crate::physics::{self, Aabb};

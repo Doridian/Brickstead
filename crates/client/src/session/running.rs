@@ -1,9 +1,9 @@
 //! What the server's told us of running it, and what we ask of that kind
 //! (`protocol/running.rs`), for the menus to show and do.
 
-use superbrick_common::hub::one_line;
-use superbrick_common::protocol::running::{Admin, Listed, Look, People, Standing, WHY_MAX};
-use superbrick_common::protocol::{ClientMsg, Present, ServerMsg};
+use brickstead_common::hub::one_line;
+use brickstead_common::protocol::running::{Admin, Listed, Look, People, Standing, WHY_MAX};
+use brickstead_common::protocol::{ClientMsg, Present, ServerMsg};
 
 use super::Session;
 use crate::ui::who::Row;

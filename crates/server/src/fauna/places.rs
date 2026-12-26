@@ -1,8 +1,8 @@
 //! Places to go: somewhere that suits, a tree to sit in, a flower, a bank to
 //! drink from.
 
+use brickstead_common::fauna::{Act, Species};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Species};
 
 use super::way::{ahead, towards};
 use super::{Fauna, medium};

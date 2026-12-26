@@ -1,6 +1,6 @@
 //! The world's rules.
 
-use superbrick_common::rules::{Mode, Rules};
+use brickstead_common::rules::{Mode, Rules};
 
 use super::*;
 
@@ -75,7 +75,7 @@ fn one_player_can_be_in_creative_in_a_survival_world() {
     say(&mut server, "/gamemode creative");
     assert_eq!((mode(&a), mode(&b)), (Some(Mode::Creative), None));
     assert!(!server.survives(0) && server.survives(1));
-    server.hurt(0, superbrick_common::survival::health::Harm::Fall, 4);
+    server.hurt(0, brickstead_common::survival::health::Harm::Fall, 4);
     server.tick();
     let hurt = |m: &ServerMsg| matches!(m, ServerMsg::Health(..));
     assert!(!drain(&a).iter().any(hurt), "nothing hurts in creative");

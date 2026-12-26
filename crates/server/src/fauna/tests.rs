@@ -2,8 +2,8 @@ use glam::I64Vec3;
 
 use super::way::tests::land;
 use super::*;
-use superbrick_common::fauna::{Known, News};
-use superbrick_common::protocol::ServerMsg;
+use brickstead_common::fauna::{Known, News};
+use brickstead_common::protocol::ServerMsg;
 
 mod beasts;
 mod birds;
@@ -152,7 +152,7 @@ fn everyone_is_told_of_the_same_animals() {
         for (k, eye) in eyes.iter().enumerate() {
             let msg = s.f.tell(k as u32 + 1, [k as u8; 16], *eye, s.now.tick);
             let Some(msg) = msg else { continue };
-            bytes += superbrick_common::protocol::to_wire(&msg).len();
+            bytes += brickstead_common::protocol::to_wire(&msg).len();
             let ServerMsg::Animals(news) = msg else {
                 unreachable!()
             };
@@ -194,7 +194,7 @@ fn everyone_is_told_of_the_same_animals() {
 fn there_are_never_too_many() {
     let mut map = lake();
     for t in map.tiles.values_mut() {
-        t.base = superbrick_worldgen::SEA_LEVEL + 20;
+        t.base = brickstead_worldgen::SEA_LEVEL + 20;
     }
     // Trees and flowers all over.
     for (s, t) in map.tiles.iter_mut() {

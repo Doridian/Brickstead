@@ -1,8 +1,8 @@
 //! Copying: what's set down and what's cut away.
 
-use superbrick_common::craft::{Craft, around, ready};
-use superbrick_common::protocol::works::{Task, Work};
-use superbrick_common::rules::Mode;
+use brickstead_common::craft::{Craft, around, ready};
+use brickstead_common::protocol::works::{Task, Work};
+use brickstead_common::rules::Mode;
 
 use super::*;
 

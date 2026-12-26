@@ -1,8 +1,8 @@
 //! What each does of those on four legs, as its group has it: run, look,
 //! follow, feed. (`doings.rs` has what they do about their needs.)
 
+use brickstead_common::fauna::{Act, Species};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Species};
 
 use super::mind::{act, face, go, halt};
 use super::way::ahead;

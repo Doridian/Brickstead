@@ -145,7 +145,7 @@ fn lava_falls_from_the_roof_into_lava() {
     for y in (lo + 6..hi - 6).step_by(60) {
         let p = I64Vec3::new(x, y, z);
         let pos = SectionPos::containing(p);
-        let mut w = superbrick_common::world::World::new();
+        let mut w = brickstead_common::world::World::new();
         w.insert_section(pos, wg.generate(&reg, pos));
         assert_eq!(w.fluid_at(p.as_dvec3()), Some(Fluid::Lava), "{p}");
     }

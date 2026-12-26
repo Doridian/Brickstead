@@ -1,10 +1,10 @@
 //! Loose things set down as a job, and taken back.
 
-use superbrick_common::colour::{COPPER, METAL, RED};
-use superbrick_common::protocol::works::{Progress, Stage, Task, Want, Work};
-use superbrick_common::rules::Mode;
-use superbrick_common::survival::bag::{Bag, ROOM};
-use superbrick_common::survival::health::Harm;
+use brickstead_common::colour::{COPPER, METAL, RED};
+use brickstead_common::protocol::works::{Progress, Stage, Task, Want, Work};
+use brickstead_common::rules::Mode;
+use brickstead_common::survival::bag::{Bag, ROOM};
+use brickstead_common::survival::health::Harm;
 
 use super::works::{
     FLOOR, all_goals_done, bag, brick, finish, goal, progress, redo, undo, wire, world,
@@ -322,7 +322,7 @@ fn what_is_no_longer_as_it_was_set_down_is_not_undone() {
     let turned = (0..4).find_map(|k| {
         let mut b = door[1].brick(&server.reg)?;
         b.orient = Orientation::yaw(k);
-        let open = superbrick_common::power::flipped(&server.reg, &b)?;
+        let open = brickstead_common::power::flipped(&server.reg, &b)?;
         (open.pos != b.pos).then(|| WireBrick::new(&b))
     });
     let door = [door[0], turned.unwrap()];
@@ -332,7 +332,7 @@ fn what_is_no_longer_as_it_was_set_down_is_not_undone() {
     let is_door = |b: &&mut Brick| server.reg.get(b.kind.shape).unwrap().is_door();
     let door = c.bricks.iter_mut().find(is_door).unwrap();
     let was = door.pos;
-    *door = superbrick_common::power::flipped(&server.reg, door).unwrap();
+    *door = brickstead_common::power::flipped(&server.reg, door).unwrap();
     assert_ne!(door.pos, was);
     undo(&a, 1);
     finish(&mut server, &a, 1, 60);

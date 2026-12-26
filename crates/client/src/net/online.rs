@@ -5,9 +5,9 @@
 
 use std::sync::{Arc, Mutex};
 
+use brickstead_common::auth::{AuthError, CertHash, Key};
+use brickstead_common::hub::{Account, Link, LinkStart, Listed, Report, Signed, paths};
 use serde::de::DeserializeOwned;
-use superbrick_common::auth::{AuthError, CertHash, Key};
-use superbrick_common::hub::{Account, Link, LinkStart, Listed, Report, Signed, paths};
 use web_time::{Duration, Instant};
 
 use crate::net::profile::{self, Asking};
@@ -114,7 +114,7 @@ pub struct Online {
     /// When we last asked whether we're let in.
     asked: Option<Instant>,
     #[cfg(not(target_arch = "wasm32"))]
-    lan: Option<superbrick_server::lan::Browser>,
+    lan: Option<brickstead_server::lan::Browser>,
     #[cfg(not(target_arch = "wasm32"))]
     lan_failed: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -126,7 +126,7 @@ impl Online {
     pub fn look_near(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.lan.is_none() && !self.lan_failed {
-            match superbrick_server::lan::Browser::new() {
+            match brickstead_server::lan::Browser::new() {
                 Ok(b) => self.lan = Some(b),
                 Err(err) => {
                     log::warn!("can't look for servers on the local network: {err:#}");
@@ -396,7 +396,7 @@ fn took_account(asked: &Asking, account: Option<Account>) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_account_now() -> Result<bool, String> {
     let (asking, path, signed) = account_request().ok_or("no hub is set")?;
-    let account = superbrick_server::http::post(&asking.hub, path, &signed)?;
+    let account = brickstead_server::http::post(&asking.hub, path, &signed)?;
     Ok(took_account(&asking, account))
 }
 
@@ -418,7 +418,7 @@ fn get<T: DeserializeOwned + 'static>(
     path: &'static str,
     done: impl FnOnce(Result<T, String>) + Send + 'static,
 ) {
-    std::thread::spawn(move || done(superbrick_server::http::get(&hub, path)));
+    std::thread::spawn(move || done(brickstead_server::http::get(&hub, path)));
 }
 
 /// Post `body`, signed.
@@ -430,7 +430,7 @@ fn post<T: DeserializeOwned + 'static>(
     done: impl FnOnce(Result<T, String>) + Send + 'static,
 ) {
     let signed = profile::with(|p| Signed::new(&p.identity, &hub, path, body));
-    std::thread::spawn(move || done(superbrick_server::http::post(&hub, path, &signed)));
+    std::thread::spawn(move || done(brickstead_server::http::post(&hub, path, &signed)));
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -485,9 +485,9 @@ pub async fn fetch_public(hub: &str) -> Result<Vec<Listed>, String> {
 
 #[cfg(target_arch = "wasm32")]
 mod web {
+    use brickstead_common::hub::Failure;
     use serde::Serialize;
     use serde::de::DeserializeOwned;
-    use superbrick_common::hub::Failure;
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen(inline_js = r#"
@@ -621,7 +621,7 @@ impl Probes {
             .clone();
         let mut asked = shared.lock().expect("not poisoned");
         if asked.due(PROBE_EVERY) {
-            let target = superbrick_server::net::Target {
+            let target = brickstead_server::net::Target {
                 url: crate::worlds::server_url(address),
                 key,
                 cert: None,
@@ -629,7 +629,7 @@ impl Probes {
             let shared = shared.clone();
             self.runtime.as_ref()?.spawn(async move {
                 let limit = Duration::from_secs(5);
-                let answer = tokio::time::timeout(limit, superbrick_server::net::probe(&target));
+                let answer = tokio::time::timeout(limit, brickstead_server::net::probe(&target));
                 let health = match answer.await {
                     Ok(Ok((_, s, rtt))) => Health::Up {
                         name: s.name,
@@ -643,7 +643,7 @@ impl Probes {
                     // That it isn't who it was matters; how it can't be
                     // reached doesn't.
                     Ok(Err(err)) => Health::Down(
-                        err.downcast_ref::<superbrick_common::auth::AuthError>()
+                        err.downcast_ref::<brickstead_common::auth::AuthError>()
                             .map_or("not answering".into(), |e| e.to_string()),
                     ),
                     Err(_) => Health::Down("not answering".into()),

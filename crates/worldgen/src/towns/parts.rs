@@ -1,7 +1,7 @@
 //! What towns are put together from: walls, roofs, lamps, trees, fountains and
 //! banks.
 
-use superbrick_common::shape::TORCH;
+use brickstead_common::shape::TORCH;
 
 use super::*;
 

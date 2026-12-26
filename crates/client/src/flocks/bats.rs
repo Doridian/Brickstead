@@ -6,9 +6,9 @@
 
 use std::f64::consts::TAU;
 
+use brickstead_common::layer::Layer;
+use brickstead_common::orientation::Dir;
 use glam::{DQuat, DVec3};
-use superbrick_common::layer::Layer;
-use superbrick_common::orientation::Dir;
 
 use super::Random;
 use crate::lit_air::LitAir;
@@ -96,7 +96,7 @@ impl Bats {
         self.next -= dt;
         if self.next < 0.0 {
             self.next = 0.4;
-            let layer = Layer::of((eye.y / superbrick_common::lattice::SECTION_SIZE as f64) as i32);
+            let layer = Layer::of((eye.y / brickstead_common::lattice::SECTION_SIZE as f64) as i32);
             let air = LitAir::new(terrain);
             let dark = |p: DVec3| air.at(p).is_some_and(|l| l.iter().all(|&l| l < 0.1));
             let most = if self.everywhere { 12 } else { ROOSTS };
@@ -134,7 +134,7 @@ impl Bats {
         let at = under + DVec3::Y * (up - 2.0);
         // Only some places have any.
         let of = (at / PLACE).floor().as_i64vec3();
-        let some = superbrick_worldgen::noise::hash3(0xba7, of.x, of.y, of.z).is_multiple_of(2)
+        let some = brickstead_worldgen::noise::hash3(0xba7, of.x, of.y, of.z).is_multiple_of(2)
             || self.everywhere;
         let apart = if self.everywhere { 150.0 } else { PLACE / 2.0 };
         let taken = self.all.iter().any(|r| r.bats[0].spot.distance(at) < apart);

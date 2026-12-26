@@ -5,10 +5,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use brickstead_common::cable::{Cable, CableKind};
+use brickstead_common::orientation::Dir;
+use brickstead_common::world::Brick;
 use glam::DVec3;
-use superbrick_common::cable::{Cable, CableKind};
-use superbrick_common::orientation::Dir;
-use superbrick_common::world::Brick;
 use web_time::Instant;
 use winit::event::MouseButton;
 use winit::event_loop::EventLoopProxy;
@@ -165,7 +165,7 @@ struct App {
     makes: Option<crate::ui::making::Makes>,
     goals: goals::Goals,
     /// What the pilot holds, as the server was last told.
-    driven: superbrick_common::power::Input,
+    driven: brickstead_common::power::Input,
     /// Whether the debug overlay (F3) shows.
     debug: bool,
     view: View,
@@ -190,9 +190,9 @@ struct App {
     /// Whether the pointer is locked for mouse look.
     grabbed: bool,
     /// What the server was last told the player keeps (`Kept`), and when.
-    kept_sent: Option<(superbrick_common::protocol::Kept, Instant)>,
+    kept_sent: Option<(brickstead_common::protocol::Kept, Instant)>,
     dev: dev::Dev,
-    times: superbrick_common::times::Steps,
+    times: brickstead_common::times::Steps,
     report_said: report::Said,
     /// What the report being written is of.
     reporting: Option<report::Seen>,

@@ -35,7 +35,7 @@ pub fn write(plan: &Plan, reg: &ShapeRegistry) -> (String, BTreeMap<String, u32>
     let title: String = (plan.name.chars())
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let mut out = format!("0 {title}\n0 Name: {title}.ldr\n0 Author: SuperBrick\n");
+    let mut out = format!("0 {title}\n0 Name: {title}.ldr\n0 Author: Brickstead\n");
     let mut bricks: Vec<_> = plan.bricks.iter().filter_map(|b| b.brick(reg)).collect();
     // From the bottom up, a step for each layer.
     bricks.sort_by_key(|b| (b.pos.y, b.pos.z, b.pos.x));

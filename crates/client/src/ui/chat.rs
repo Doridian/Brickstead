@@ -6,8 +6,8 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
+use brickstead_common::protocol::CHAT_MAX;
 use glam::Vec2;
-use superbrick_common::protocol::CHAT_MAX;
 use web_time::{Duration, Instant};
 use winit::keyboard::KeyCode;
 

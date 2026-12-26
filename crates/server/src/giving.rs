@@ -1,7 +1,7 @@
 //! `/give`: ops put material or parts in a bag, in survival.
 
-use superbrick_common::colour::COLOURS;
-use superbrick_common::survival::bag::{Bag, ROOM};
+use brickstead_common::colour::COLOURS;
+use brickstead_common::survival::bag::{Bag, ROOM};
 
 use crate::Server;
 use crate::admin::By;

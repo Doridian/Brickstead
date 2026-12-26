@@ -4,15 +4,15 @@
 # tells flake.nix what they are.
 #   nix develop .#finish -c tools/release/finish.sh
 # In the release workflow it's signed through Azure (azure.sh). Elsewhere it
-# isn't, and then the game takes no such update, unless SUPERBRICK_SIGN_WITH is
-# a private key's file, for a game built to trust that (SUPERBRICK_UPDATE_KEY).
+# isn't, and then the game takes no such update, unless BRICKSTEAD_SIGN_WITH is
+# a private key's file, for a game built to trust that (BRICKSTEAD_UPDATE_KEY).
 # The files are to be at URL (or else in the version's release):
 #   tools/release/finish.sh [URL]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source tools/release/azure.sh
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-url="${1:-https://git.foxden.network/FoxDen/SuperBrick/releases/download/v$version}"
+url="${1:-https://git.foxden.network/FoxDen/Brickstead/releases/download/v$version}"
 out="$PWD/target/release-files" work="$PWD/target/release-work"
 # The same files make the same archive.
 pack() { tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$1" -cJf "$2" .; }
@@ -25,17 +25,17 @@ fi
 sign_update() {
   if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
     azure_sign_update
-  elif [ -n "${SUPERBRICK_SIGN_WITH:-}" ]; then
+  elif [ -n "${BRICKSTEAD_SIGN_WITH:-}" ]; then
     # (OpenSSL has r and s in a form of its own.)
-    openssl dgst -sha256 -sign "$SUPERBRICK_SIGN_WITH" | openssl asn1parse -inform DER |
+    openssl dgst -sha256 -sign "$BRICKSTEAD_SIGN_WITH" | openssl asn1parse -inform DER |
       sed -n 's/.*INTEGER *://p' | while read -r n; do printf '%064s' "$n" | tr ' ' 0; done
   fi
 }
 
 if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
   echo "== signing for Windows"
-  azure_sign_windows "$out/SuperBrick.exe"
-  check_windows "$out/SuperBrick.exe"
+  azure_sign_windows "$out/Brickstead.exe"
+  check_windows "$out/Brickstead.exe"
 fi
 
 echo "== what's newest"
@@ -43,13 +43,13 @@ file() {
   jq -n --arg url "$url/$1" --arg sha256 "$(sha256sum "$out/$1" | cut -d' ' -f1)" \
     --argjson size "$(stat -c %s "$out/$1")" '{url: $url, size: $size, sha256: $sha256}'
 }
-release=$(jq -cn --arg version "$version" --argjson windows "$(file SuperBrick.exe)" \
-  --argjson linux "$(file SuperBrick-x86_64.AppImage)" \
+release=$(jq -cn --arg version "$version" --argjson windows "$(file Brickstead.exe)" \
+  --argjson linux "$(file Brickstead-x86_64.AppImage)" \
   '{version: $version, files: {windows: $windows, linux: $linux}}')
-signature=$(printf 'superbrick release\n%s' "$release" | sign_update)
+signature=$(printf 'brickstead release\n%s' "$release" | sign_update)
 if [ -n "$signature" ]; then
   [[ "$signature" =~ ^[0-9a-fA-F]{128}$ ]] || { echo "that's no signature: $signature" >&2; exit 1; }
-  is_ours "$(printf 'superbrick release\n%s' "$release")" "${signature,,}" || {
+  is_ours "$(printf 'brickstead release\n%s' "$release")" "${signature,,}" || {
     echo "no key in crates/client/src/update/release.rs made that: no game would take it" >&2
     exit 1
   }
@@ -64,7 +64,7 @@ echo "== website"
 # Beside each file, for the server to send instead.
 find "$work/web" -type f ! -name '*.webp' ! -name '*.ogg' ! -name '*.br' -size +1k \
   -exec brotli --best --keep --force {} +
-pack "$work/web" "$out/superbrick-web-$version.tar.xz"
+pack "$work/web" "$out/brickstead-web-$version.tar.xz"
 
 (cd "$out" && rm -f release.json && sha256sum -- *) | jq -Rn --arg url "$url" \
   '{url: $url, files: [inputs | split("  ") | {(.[1]): .[0]}] | add}' > "$work/release.json"

@@ -3,8 +3,8 @@
 //! for it, so that nothing of the two sides between them is drawn and no
 //! light gets through; and what's under one is in the dark.
 
-use superbrick_common::layer::{DEEP_TO, Mask, storey};
-use superbrick_common::section::Section;
+use brickstead_common::layer::{DEEP_TO, Mask, storey};
+use brickstead_common::section::Section;
 
 use super::*;
 use crate::mesh::rock::block;
@@ -117,12 +117,12 @@ impl Terrain {
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::colour;
-    use superbrick_common::protocol::{ClientEnd, ClientMsg, EditOp, WireBrick};
-    use superbrick_common::section::SectionBrick;
-    use superbrick_common::world::Brick;
-    use superbrick_server::Server;
-    use superbrick_worldgen::realms;
+    use brickstead_common::colour;
+    use brickstead_common::protocol::{ClientEnd, ClientMsg, EditOp, WireBrick};
+    use brickstead_common::section::SectionBrick;
+    use brickstead_common::world::Brick;
+    use brickstead_server::Server;
+    use brickstead_worldgen::realms;
     use web_time::Instant;
 
     use super::*;

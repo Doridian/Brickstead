@@ -1,9 +1,9 @@
 //! Animals that are somebody's: feeding one until it is, what it does then,
 //! and how they're saved.
 
+use brickstead_common::fauna::{Act, REACH, Species};
+use brickstead_common::protocol::PlayerId;
 use glam::DVec3;
-use superbrick_common::fauna::{Act, REACH, Species};
-use superbrick_common::protocol::PlayerId;
 
 use super::mind::{act, face, go, halt};
 use super::way::{self, Map, ahead};

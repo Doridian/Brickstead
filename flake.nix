@@ -1,5 +1,5 @@
 {
-  description = "SuperBrick development environment";
+  description = "Brickstead development environment";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -88,19 +88,19 @@
           # (Named in full, as FoxDen/core adds these to its own packages.)
           # A world to join, and the hub (accounts and the public
           # list).
-          superbrick-server = released-server "superbrick-server";
-          superbrick-hub = released-server "superbrick-hub";
+          brickstead-server = released-server "brickstead-server";
+          brickstead-hub = released-server "brickstead-hub";
           # The game for browsers, for the hub's `--game`. It uses
           # the hub at `hub`.
-          superbrick-web =
+          brickstead-web =
             if release != null then
-              released "superbrick-web" "superbrick-web-${version}.tar.xz"
+              released "brickstead-web" "brickstead-web-${version}.tar.xz"
             else
-              superbrick-web-source;
-          superbrick-web-source = pkgs.lib.makeOverridable (
+              brickstead-web-source;
+          brickstead-web-source = pkgs.lib.makeOverridable (
             { hub }:
             pkgs.stdenv.mkDerivation {
-              pname = "superbrick-web";
+              pname = "brickstead-web";
               inherit version;
               src = ./.;
               cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
@@ -114,7 +114,7 @@
                 wasm-bindgen-cli
               ];
               env = {
-                SUPERBRICK_HUB = hub;
+                BRICKSTEAD_HUB = hub;
                 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER = "lld";
                 # Building the standard library anew isn't for stable Rust,
                 # unless told so.
@@ -156,15 +156,15 @@
             }
           ) { hub = "https://bricks.doridian.net"; };
           # The game (client with its server built in), native.
-          default = superbrick;
-          superbrick = pkgs.rustPlatform.buildRustPackage {
-            pname = "superbrick";
+          default = brickstead;
+          brickstead = pkgs.rustPlatform.buildRustPackage {
+            pname = "brickstead";
             inherit version;
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
             cargoBuildFlags = [
               "--package"
-              "superbrick-client"
+              "brickstead-client"
             ];
             # cpal (sound) links ALSA, gilrs (gamepads) libudev; saves are
             # compressed with zstd; HTTPS (to the hub) uses AWS-LC,
@@ -182,10 +182,10 @@
             # Tested by the Rust check.
             doCheck = false;
             meta = meta // {
-              mainProgram = "superbrick";
+              mainProgram = "brickstead";
             };
             postFixup = ''
-              wrapProgram $out/bin/superbrick \
+              wrapProgram $out/bin/brickstead \
                 --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (runtimeLibs pkgs)}
             '';
           };

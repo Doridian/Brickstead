@@ -185,7 +185,7 @@ impl Terrain {
             return;
         };
         let reg = &self.ctx.reg;
-        let full = superbrick_common::power::GAUGE;
+        let full = brickstead_common::power::GAUGE;
         let said = crate::power::Said {
             roles: self.power.roles(),
             lamp: &|_| true,
@@ -209,7 +209,7 @@ impl Terrain {
             .iter()
             .filter_map(|&pos| c.world.section(pos).map(|s| (pos, s)))
             .flat_map(|(pos, s)| {
-                s.iter().map(move |(_, b)| superbrick_common::world::Brick {
+                s.iter().map(move |(_, b)| brickstead_common::world::Brick {
                     kind: b.kind,
                     pos: pos.origin() + b.pos.get().as_i64vec3(),
                     orient: b.orient,
@@ -224,12 +224,12 @@ impl Terrain {
         let fills = (c.levels.iter())
             .map(|(&p, &l)| (p, (l as f32 / full as f32).max(0.01)))
             .collect();
-        let mut machine = superbrick_common::machine::Machine::new(reg, &all, &c.cables, &fills);
+        let mut machine = brickstead_common::machine::Machine::new(reg, &all, &c.cables, &fills);
         machine.carry(|p| c.lit.get(&p).copied().unwrap_or(0));
-        let props = superbrick_common::kinetic::propellers_of(&machine.turning());
+        let props = brickstead_common::kinetic::propellers_of(&machine.turning());
         // (Of a parked vehicle nothing's lit, and its jets are off, though
         // one that isn't wired would run.)
-        let jets = superbrick_common::kinetic::jets_of(&machine.turning())
+        let jets = brickstead_common::kinetic::jets_of(&machine.turning())
             .into_iter()
             .filter(|j| j.level != 0.0 && !c.lit.is_empty())
             .map(|j| {
@@ -240,19 +240,19 @@ impl Terrain {
             })
             .collect();
         let belts: Vec<_> = (c.cables.iter())
-            .filter(|c| c.kind() == superbrick_common::cable::CableKind::Belt)
+            .filter(|c| c.kind() == brickstead_common::cable::CableKind::Belt)
             .map(|c| (c.a(), c.b()))
             .collect();
         // Which train each turning part turns in, and how fast against
         // its first part: gears and axles turn with the wheels they're
         // geared to.
-        let parts: Vec<(I64Vec3, superbrick_common::kinetic::Turning)> = all
+        let parts: Vec<(I64Vec3, brickstead_common::kinetic::Turning)> = all
             .iter()
-            .filter_map(|b| superbrick_common::kinetic::turning(reg, b).map(|t| (b.pos, t)))
+            .filter_map(|b| brickstead_common::kinetic::turning(reg, b).map(|t| (b.pos, t)))
             .collect();
         let only: Vec<_> = parts.iter().map(|p| p.1).collect();
         let trains: Map<I64Vec3, (I64Vec3, f32)> =
-            superbrick_common::kinetic::train_ratios(&only, &belts)
+            brickstead_common::kinetic::train_ratios(&only, &belts)
                 .into_iter()
                 .zip(&parts)
                 .map(|((root, ratio), (at, _))| (*at, (parts[root].0, ratio)))
@@ -352,7 +352,7 @@ impl Terrain {
     }
 
     /// A copy of construct `id`, as it was built.
-    pub fn craft(&self, id: u32) -> Option<superbrick_common::craft::Craft> {
+    pub fn craft(&self, id: u32) -> Option<brickstead_common::craft::Craft> {
         let c = self.constructs.get(&id)?;
         let bricks: Vec<Brick> = (c.world.sections())
             .flat_map(|(pos, s)| {
@@ -365,7 +365,7 @@ impl Terrain {
                 })
             })
             .collect();
-        Some(superbrick_common::craft::Craft::new(&bricks, &c.cables))
+        Some(brickstead_common::craft::Craft::new(&bricks, &c.cables))
     }
 
     /// Every running jet's nozzle, where it is now, and which way what comes
@@ -478,7 +478,7 @@ impl Terrain {
                 max: hi.ceil().as_i64vec3() + I64Vec3::ONE,
             };
             c.world.query(reg, region, |_, b| {
-                if superbrick_common::colour::is_water(b.kind.colour) {
+                if brickstead_common::colour::is_water(b.kind.colour) {
                     return;
                 }
                 let Some(shape) = reg.get(b.kind.shape).filter(|s| !s.is_soft()) else {

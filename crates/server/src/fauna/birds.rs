@@ -1,8 +1,8 @@
 //! Parrots, songbirds and crows: up and down between trees and the ground.
 //! (Gulls and ducks have their own ways.)
 
+use brickstead_common::fauna::{Act, Species};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Species};
 
 use super::mind::{act, go, halt};
 use super::{Fauna, Group, Mode, Mood, Now};

@@ -1,9 +1,9 @@
 //! The turning parts of a section, meshed on their own (§5.5).
 
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::world::World;
 use glam::{DVec3, I64Vec3};
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::world::World;
 
 use super::{SectionMesh, mesh_section};
 
@@ -31,7 +31,7 @@ pub fn turning(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Turne
         return Vec::new();
     };
     // Hardly any section has any.
-    let spins = |kind: superbrick_common::shape::BrickKind| {
+    let spins = |kind: brickstead_common::shape::BrickKind| {
         let shape = reg.get(kind.shape);
         shape.is_some_and(|s| s.kinetic.is_some_and(|k| k.spins))
     };
@@ -42,18 +42,18 @@ pub fn turning(reg: &ShapeRegistry, world: &World, pos: SectionPos) -> Vec<Turne
     section
         .iter()
         .filter_map(|(_, b)| {
-            let brick = superbrick_common::world::Brick {
+            let brick = brickstead_common::world::Brick {
                 kind: b.kind,
                 pos: origin + b.pos.get().as_i64vec3(),
                 orient: b.orient,
                 flags: b.flags,
                 state: b.state,
             };
-            let (pivot, axis) = superbrick_common::kinetic::pivot(reg, &brick)?;
+            let (pivot, axis) = brickstead_common::kinetic::pivot(reg, &brick)?;
             let mut alone = World::new();
             alone.place(reg, brick).ok()?;
             let wheel = match reg.get(brick.kind.shape)?.kinetic?.kind {
-                superbrick_common::kinetic::KineticKind::Wheel(r) => Some(r as f64),
+                brickstead_common::kinetic::KineticKind::Wheel(r) => Some(r as f64),
                 _ => None,
             };
             Some(Turner {

@@ -3,8 +3,8 @@
 //! the snow have no autumn. Leaves, turf and snow follow from that where
 //! they're drawn, so no mesh changes with the year.
 
-use superbrick_common::season::Year;
-use superbrick_worldgen::biome;
+use brickstead_common::season::Year;
+use brickstead_worldgen::biome;
 
 /// Cells of the grid along a side, and units between its points: finer than
 /// the climate changes, and as far as land is made out.

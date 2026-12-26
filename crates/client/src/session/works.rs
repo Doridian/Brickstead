@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use superbrick_common::cable::Cable;
-use superbrick_common::protocol::works::{PART, Progress, Stage, Task, Work};
-use superbrick_common::protocol::{ClientMsg, WireBrick};
+use brickstead_common::cable::Cable;
+use brickstead_common::protocol::works::{PART, Progress, Stage, Task, Work};
+use brickstead_common::protocol::{ClientMsg, WireBrick};
 
 use super::Session;
 

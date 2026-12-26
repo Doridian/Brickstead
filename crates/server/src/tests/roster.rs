@@ -3,9 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use superbrick_common::auth::Player;
-use superbrick_common::protocol::Present;
-use superbrick_common::rules::{Mode, Rules};
+use brickstead_common::auth::Player;
+use brickstead_common::protocol::Present;
+use brickstead_common::rules::{Mode, Rules};
 
 use super::*;
 use crate::roster::Line;

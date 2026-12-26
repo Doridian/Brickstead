@@ -40,4 +40,4 @@ pub mod weather;
 pub mod world;
 
 /// Name shown in window titles and logs.
-pub const GAME_NAME: &str = "SuperBrick";
+pub const GAME_NAME: &str = "Brickstead";

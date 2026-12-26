@@ -8,13 +8,13 @@
 use std::collections::HashSet;
 use std::f64::consts::FRAC_PI_2;
 
+use brickstead_common::connect;
+use brickstead_common::kinetic::{KineticKind, SERVO_TURNS, TURNTABLE_RATIO, Turning};
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::protocol::ServerMsg;
+use brickstead_common::world::Brick;
 use glam::{DQuat, DVec3, I64Vec3, IVec3};
-use superbrick_common::connect;
-use superbrick_common::kinetic::{KineticKind, SERVO_TURNS, TURNTABLE_RATIO, Turning};
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::protocol::ServerMsg;
-use superbrick_common::world::Brick;
 
 use crate::Server;
 use crate::TICK_HZ;
@@ -175,7 +175,7 @@ impl Server {
         pivot[a] = front;
         pivot[(a + 1) % 3] = t.line[0];
         pivot[(a + 2) % 3] = t.line[1];
-        let half = superbrick_common::kinetic::MODULE as i64 / 2;
+        let half = brickstead_common::kinetic::MODULE as i64 / 2;
         let mut slab = WorldBox {
             min: pivot - half,
             max: pivot + half,
@@ -299,7 +299,7 @@ impl Server {
         }
         let c = self.constructs.remove(k);
         self.physics.remove_body(c.body);
-        let cables: Vec<superbrick_common::cable::Cable> = c
+        let cables: Vec<brickstead_common::cable::Cable> = c
             .cables
             .iter()
             .map(|k| {

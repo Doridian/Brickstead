@@ -9,10 +9,10 @@
 //! back to: it's no way to travel. Ops may always; with the rule
 //! `spectating` everybody may, for themselves.
 
+use brickstead_common::auth;
+use brickstead_common::protocol::{PlayerId, ServerMsg};
+use brickstead_common::rules::{Mode, Rules};
 use glam::DVec3;
-use superbrick_common::auth;
-use superbrick_common::protocol::{PlayerId, ServerMsg};
-use superbrick_common::rules::{Mode, Rules};
 
 use crate::Server;
 use crate::admin::By;

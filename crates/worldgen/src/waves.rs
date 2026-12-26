@@ -23,10 +23,10 @@
 use std::collections::VecDeque;
 
 use crate::swell::GRAVITY;
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD};
+use brickstead_common::water::{COLS, Fluid, Q};
+use brickstead_common::world::World;
 use glam::IVec3;
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD};
-use superbrick_common::water::{COLS, Fluid, Q};
-use superbrick_common::world::World;
 
 /// A cell, in units (2 × 2 studs).
 pub const CELL: i64 = 20;
@@ -450,7 +450,7 @@ fn survey(world: &World, x: i64, z: i64, y: i64) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::protocol::Push;
+    use brickstead_common::protocol::Push;
 
     use super::*;
 

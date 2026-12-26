@@ -5,8 +5,8 @@
 //! As ever the group makes up its mind (`visits`) and each then does its part
 //! (`visit`; fairies' is in `fairies.rs`).
 
+use brickstead_common::fauna::{Act, Species};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Species};
 
 use super::mind::{act, face, go};
 use super::way::{ahead, towards};

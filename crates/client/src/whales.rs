@@ -1,13 +1,13 @@
 //! Sky whales, far off between the islands: where they are follows from the
-//! seed and the world's clock (`superbrick_worldgen::realms::whales`), so
+//! seed and the world's clock (`brickstead_worldgen::realms::whales`), so
 //! everybody sees the same ones. Drawn as figures' parts, only larger.
 
 use std::f64::consts::TAU;
 
+use brickstead_common::colour as c;
+use brickstead_common::layer::SKY_NEAR;
+use brickstead_worldgen::realms::{self, Swims, Whale};
 use glam::{DQuat, DVec3, Vec3};
-use superbrick_common::colour as c;
-use superbrick_common::layer::SKY_NEAR;
-use superbrick_worldgen::realms::{self, Swims, Whale};
 
 use crate::avatar::{MIDDLE_AT, Model};
 use crate::mesh::SectionMesh;

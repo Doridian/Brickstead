@@ -3,7 +3,7 @@
 //! section took. To see that a change to the generator made it quicker, and
 //! changed nothing: `tests::golden` looks at far fewer.
 //!
-//! `cargo run --release -p superbrick-worldgen --example worldgen_check [threads] [each]`
+//! `cargo run --release -p brickstead-worldgen --example worldgen_check [threads] [each]`
 //!
 //! Hashes don't depend on the number of threads. For timings use one thread
 //! of an idle machine; with more, each place still counts what its own
@@ -14,15 +14,15 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use glam::IVec3;
-use superbrick_common::encode::{SectionMeta, decode, encode};
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::layer::Layer;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_worldgen::biome::{Ocean, nearest};
-use superbrick_worldgen::{
+use brickstead_common::encode::{SectionMeta, decode, encode};
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
+use brickstead_common::layer::Layer;
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_worldgen::biome::{Ocean, nearest};
+use brickstead_worldgen::{
     Biome, SEA_LEVEL, WorldGen, city, noise, realms, rivers, towns, trees_in, underground, volcano,
 };
+use glam::IVec3;
 
 const SIZE: i64 = SECTION_SIZE as i64;
 const SEEDS: [u64; 4] = [1, 7, 55, 0x5eed];

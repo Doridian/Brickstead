@@ -1,5 +1,5 @@
 [package]
-name = "superbrick-client"
+name = "brickstead-client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,12 +9,12 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [[bin]]
-name = "superbrick"
+name = "brickstead"
 path = "src/main.rs"
 
 [dependencies]
-superbrick-common.workspace = true
-superbrick-worldgen.workspace = true
+brickstead-common.workspace = true
+brickstead-worldgen.workspace = true
 anyhow = "1.0.105"
 log = "0.4.35"
 wgpu = "31.0.1"
@@ -28,7 +28,7 @@ web-time = "1.1.0"
 gilrs = "0.11.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-superbrick-server = { path = "../server" }
+brickstead-server = { path = "../server" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }

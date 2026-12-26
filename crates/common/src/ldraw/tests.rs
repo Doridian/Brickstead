@@ -435,7 +435,7 @@ fn a_mirrored_way_is_no_turn() {
 /// to have here: `LDRAW_FACTS` is a file of them as JSON, by number: `lo`
 /// and `hi` of its box without studs, and `studs`, each a place and which way
 /// it points. Run it after changing the table:
-/// `LDRAW_FACTS=facts.json cargo test -p superbrick-common ldraw -- --ignored`
+/// `LDRAW_FACTS=facts.json cargo test -p brickstead-common ldraw -- --ignored`
 #[test]
 #[ignore = "needs measures of the LDraw library"]
 fn every_row_is_as_the_library_has_it() {

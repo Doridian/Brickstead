@@ -7,11 +7,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use superbrick_common::protocol::{self, ClientEnd, ServerEnd};
-use superbrick_common::region::{MemBackend, RegionStore, SharedFiles};
-use superbrick_common::rules::{Mode, Rules};
-use superbrick_common::threads::{self, Mutex};
-use superbrick_server::{Server, TICK_HZ};
+use brickstead_common::protocol::{self, ClientEnd, ServerEnd};
+use brickstead_common::region::{MemBackend, RegionStore, SharedFiles};
+use brickstead_common::rules::{Mode, Rules};
+use brickstead_common::threads::{self, Mutex};
+use brickstead_server::{Server, TICK_HZ};
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
 
@@ -115,6 +115,6 @@ async fn serve(world: World) {
     }
 }
 
-fn saves(files: SharedFiles) -> Box<dyn superbrick_server::Saves> {
+fn saves(files: SharedFiles) -> Box<dyn brickstead_server::Saves> {
     Box::new(RegionStore::new(MemBackend { files }))
 }

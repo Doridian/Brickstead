@@ -1,7 +1,7 @@
 //! Hard blows: machines coming apart, the world breaking, people hurt.
 
-use superbrick_common::rules::{Crashes, Mode, Rules};
-use superbrick_common::survival::health::Harm;
+use brickstead_common::rules::{Crashes, Mode, Rules};
+use brickstead_common::survival::health::Harm;
 
 use super::showroom::showroom;
 use super::*;
@@ -185,7 +185,7 @@ fn crashed(crashes: Crashes) -> (usize, usize) {
             let brick = piece(
                 &ShapeRegistry::builtin(),
                 "brick_2x2",
-                superbrick_common::colour::RED,
+                brickstead_common::colour::RED,
                 Default::default(),
                 at,
             );
@@ -277,7 +277,7 @@ fn how_long_a_big_crash_takes() {
                 bricks.push(piece(
                     &reg,
                     "brick_2x2",
-                    superbrick_common::colour::RED,
+                    brickstead_common::colour::RED,
                     Default::default(),
                     I64Vec3::new(x * 20 + odd, up + y * 12, z * 20 + odd),
                 ));
@@ -327,7 +327,7 @@ fn ropes_hold_on_to_the_part_they_are_tied_to() {
         (at + I64Vec3::Y * 100, Dir::ALL[0]),
         (at, dir),
         cable::CableKind::Rope,
-        superbrick_common::colour::TAN,
+        brickstead_common::colour::TAN,
     );
     let ropes = vec![cable::Mooring {
         rope,

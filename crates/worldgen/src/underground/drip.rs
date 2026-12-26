@@ -5,7 +5,7 @@
 //! It's planned for the ground under a cave cell's square, whichever cell's
 //! caves run through that, so no two cells put any in the same place.
 
-use superbrick_common::shape::STALACTITES;
+use brickstead_common::shape::STALACTITES;
 
 use super::*;
 use crate::noise::hash3;
@@ -187,8 +187,8 @@ fn spot(carver: &Carver, (x, z): (i64, i64), gap: &Gap, out: &mut Vec<Piece>) {
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::connect::unsupported;
-    use superbrick_common::shape::ShapeRegistry;
+    use brickstead_common::connect::unsupported;
+    use brickstead_common::shape::ShapeRegistry;
 
     use super::*;
     use crate::tests::build_around;
@@ -230,7 +230,7 @@ mod tests {
                 let name = &reg.get(b.kind.shape).unwrap().name;
                 name.starts_with("stala") || name.starts_with("round_")
             })
-            .map(|(at, b)| superbrick_common::world::Brick {
+            .map(|(at, b)| brickstead_common::world::Brick {
                 kind: b.kind,
                 pos: at + b.pos.get().as_i64vec3(),
                 orient: b.orient,

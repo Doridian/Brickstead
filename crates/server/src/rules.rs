@@ -2,7 +2,7 @@
 //! and changed by `/rule`. With them those only the server goes by
 //! (`upkeep.rs`).
 
-use superbrick_common::rules::Rules;
+use brickstead_common::rules::Rules;
 
 use crate::Server;
 use crate::saving::{RULES_FILE, Saves};

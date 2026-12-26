@@ -1,7 +1,7 @@
 //! Overturned vehicles, and setting them upright.
 
+use brickstead_common::power::Key;
 use glam::DQuat;
-use superbrick_common::power::Key;
 
 use super::showroom::vehicles;
 use super::*;
@@ -19,7 +19,7 @@ struct Scene {
 }
 
 fn natural(server: &mut Server, name: &str, at: I64Vec3) {
-    let green = superbrick_common::colour::GREEN;
+    let green = brickstead_common::colour::GREEN;
     put_piece(server, name, green, Default::default(), at, true);
 }
 
@@ -179,7 +179,7 @@ fn an_overturned_buggy_is_set_upright_and_then_driven() {
         assert!(s.up() > 0.99, "{on}");
         // Nobody's in it till they press again; then it goes.
         assert!(s.press().0, "{on}: in");
-        let input = superbrick_common::power::Input::keys(Key::W.bit());
+        let input = brickstead_common::power::Input::keys(Key::W.bit());
         s.a.send(ClientMsg::Drive(input)).unwrap();
         s.run(60);
         assert!(s.pose().0.distance(rests) > 200.0, "{on}: it drives");
@@ -246,7 +246,7 @@ fn whats_only_a_seat_and_bricks_is_boarded_as_ever() {
     let reg = ShapeRegistry::builtin();
     let id = Orientation::IDENTITY;
     let at = I64Vec3::new(120, s.top + 40, 120);
-    let red = superbrick_common::colour::RED;
+    let red = brickstead_common::colour::RED;
     s.seat = piece(&reg, "seat_2x2", red, id, at + I64Vec3::Y * 12);
     let bricks = vec![piece(&reg, "brick_2x2", red, id, at), s.seat];
     let k = s.server.lift_out(bricks, None);
@@ -265,7 +265,7 @@ fn it_isnt_put_through_a_roof() {
     let reg = ShapeRegistry::builtin();
     let old = s.server.constructs.remove(0);
     s.server.physics.remove_body(old.body);
-    let red = superbrick_common::colour::RED;
+    let red = brickstead_common::colour::RED;
     let at = |y: i64| I64Vec3::new(0, s.top + 400 + y, 0);
     let mut bricks: Vec<Brick> = (0..10)
         .map(|k| piece(&reg, "brick_2x2", red, Orientation::IDENTITY, at(12 * k)))
@@ -392,7 +392,7 @@ fn one_still_tumbling_isnt_caught() {
 /// Tied up, it stays within its ropes.
 #[test]
 fn ropes_dont_throw_it() {
-    use superbrick_common::cable::{CableKind, Mooring};
+    use brickstead_common::cable::{CableKind, Mooring};
     let mut s = scene(1, DQuat::from_rotation_z(SIDE));
     let k = s.server.constructs.iter().position(|c| c.id == s.id);
     let k = k.unwrap();
@@ -403,7 +403,7 @@ fn ropes_dont_throw_it() {
     let (at, rot) = s.server.physics.pose(c.body);
     let end = at + rot * (stud.0 - c.centre).as_dvec3();
     let post = (I64Vec3::new(200, s.top, 0), Dir::PosY);
-    let rope = Cable::new(post, stud, CableKind::Rope, superbrick_common::colour::RED);
+    let rope = Cable::new(post, stud, CableKind::Rope, brickstead_common::colour::RED);
     let taut = post.0.as_dvec3().distance(end);
     for (length, goes) in [(taut * 0.5, false), (taut + 200.0, true)] {
         // (Only what `moor` keeps counts here: the rope is let go of by the
@@ -449,7 +449,7 @@ fn one_set_down_on_its_side_is_set_upright_too() {
     assert!(s.up() > 0.99);
     let from = s.pose().0;
     assert!(s.press().0, "in");
-    let input = superbrick_common::power::Input::keys(Key::W.bit());
+    let input = brickstead_common::power::Input::keys(Key::W.bit());
     s.a.send(ClientMsg::Drive(input)).unwrap();
     s.run(60);
     assert!(s.pose().0.distance(from) > 200.0, "its wires came too");
@@ -473,7 +473,7 @@ fn on_steps_it_stands_on_the_highest_under_it() {
 /// A capsized boat is set on the water, where it lies.
 #[test]
 fn a_capsized_boat_floats_the_right_way_up() {
-    use superbrick_worldgen::SEA_LEVEL;
+    use brickstead_worldgen::SEA_LEVEL;
     let mut server = Server::new(1, None);
     let (x, z) = (-1900, -600);
     let a = join(&mut server, DVec3::new(x as f64, 100.0, z as f64 + 300.0));
@@ -510,7 +510,7 @@ fn a_capsized_boat_floats_the_right_way_up() {
 #[test]
 fn a_place_is_looked_for_once_however_often_its_asked_for() {
     let mut s = scene(1, DQuat::from_rotation_z(SIDE));
-    let red = superbrick_common::colour::RED;
+    let red = brickstead_common::colour::RED;
     let ends = [I64Vec3::Y * (s.top + 9000), s.seat.pos].map(|p| (p, Dir::PosY));
     let rope = Cable::new(ends[0], ends[1], cable::CableKind::Rope, red);
     let k = s.server.constructs.iter().position(|c| c.id == s.id);
@@ -530,7 +530,7 @@ fn how_long_setting_upright_takes() {
         let mut s = scene(1, DQuat::from_rotation_z(SIDE));
         if big {
             let reg = ShapeRegistry::builtin();
-            let red = superbrick_common::colour::RED;
+            let red = brickstead_common::colour::RED;
             let at = I64Vec3::new(0, s.top + 900, 0);
             let mut bricks: Vec<Brick> = (0..crate::driving::MAX_VEHICLE_BRICKS as i64 - 2)
                 .map(|k| I64Vec3::new(k % 13 * 40, k / 169 * 24, k / 13 % 13 * 40))
@@ -562,7 +562,7 @@ fn how_long_setting_upright_takes() {
             }
         }
         // Tied far too short, so every place is tried and none will do.
-        let red = superbrick_common::colour::RED;
+        let red = brickstead_common::colour::RED;
         let ends = [I64Vec3::Y * (s.top + 9000), s.seat.pos].map(|p| (p, Dir::PosY));
         let rope = Cable::new(ends[0], ends[1], cable::CableKind::Rope, red);
         for _ in 0..5 {

@@ -3,12 +3,12 @@
 
 use std::f64::consts::PI;
 
+use brickstead_common::colour as c;
+use brickstead_common::protocol::HandLight;
+use brickstead_common::shape::Colour;
+use brickstead_common::survival::gear::Kit;
+use brickstead_common::survival::material;
 use glam::{DQuat, DVec3, Vec3};
-use superbrick_common::colour as c;
-use superbrick_common::protocol::HandLight;
-use superbrick_common::shape::Colour;
-use superbrick_common::survival::gear::Kit;
-use superbrick_common::survival::material;
 
 use super::hook::hand;
 use super::{Gear, Tool, compass, ease, kit, light, smooth, turned_aside};
@@ -452,13 +452,13 @@ fn strung(first: usize, a: DVec3, b: DVec3, length: f64) -> Vec<Placed> {
 /// facing `yaw`, banked so far to the left under a glider: the meshes' numbers start at `first`.
 pub fn in_hands(
     first: usize,
-    holding: superbrick_common::protocol::Holding,
+    holding: brickstead_common::protocol::Holding,
     hands: [(DVec3, DQuat); 2],
     (yaw, bank): (f64, f64),
     climbing: f64,
     kit: Kit,
 ) -> Vec<Placed> {
-    use superbrick_common::protocol::Holding;
+    use brickstead_common::protocol::Holding;
     let ahead = DQuat::from_rotation_y(yaw);
     // Hanging down, they point ahead; in a wall, they're upright.
     let carried = |turned: DQuat| turned * DQuat::from_rotation_x(-1.3);

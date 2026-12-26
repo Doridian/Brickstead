@@ -2,9 +2,9 @@
 //! once someone comes back. Without this a server on which people get about
 //! keeps the wires of all the land there is, and works them out for nobody.
 
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::power::Role;
-use superbrick_common::quick::Set;
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::power::Role;
+use brickstead_common::quick::Set;
 
 use super::Grid;
 

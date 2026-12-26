@@ -130,9 +130,9 @@ impl Storm {
         self.next -= dt * stormy as f64;
         if self.next <= 0.0 && stormy > 0.0 {
             self.next = 1.2 + 6.5 * self.chance();
-            // Dev aid: `SUPERBRICK_LIGHTNING` has it strike all the time.
+            // Dev aid: `BRICKSTEAD_LIGHTNING` has it strike all the time.
             #[cfg(not(target_arch = "wasm32"))]
-            if std::env::var_os("SUPERBRICK_LIGHTNING").is_some() {
+            if std::env::var_os("BRICKSTEAD_LIGHTNING").is_some() {
                 self.next = 0.12;
             }
             // Somewhere stormy: try a few places and take the first. (More

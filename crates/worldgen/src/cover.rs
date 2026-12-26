@@ -14,9 +14,9 @@ use super::columns::Heights;
 use super::noise::{fbm2, hash2};
 use super::structures::CELL;
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, SIZE, STUD, WorldGen};
-use superbrick_common::colour;
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::shape::{Colour, ShapeId};
+use brickstead_common::colour;
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::shape::{Colour, ShapeId};
 
 const SALT: u64 = 0x67a5_5000_0000_0077;
 /// How high the highest of it stands, in units.

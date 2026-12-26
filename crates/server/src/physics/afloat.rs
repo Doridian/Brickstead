@@ -1,11 +1,11 @@
 //! What water does to bodies: holds them up, drags on them and rocks them;
 //! and what they do to it.
 
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::water::Fluid;
+use brickstead_worldgen::swell::There;
+use brickstead_worldgen::waves;
 use glam::{DQuat, DVec3};
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::water::Fluid;
-use superbrick_worldgen::swell::There;
-use superbrick_worldgen::waves;
 
 use super::GRAVITY;
 use super::cells::{Cells, Steps};

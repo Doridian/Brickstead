@@ -1,8 +1,8 @@
 //! What opens over the world with the pointer free: the inventory, and
 //! the settings of a brick.
 
-use superbrick_common::protocol::{EditOp, WireBrick};
-use superbrick_common::world::Brick;
+use brickstead_common::protocol::{EditOp, WireBrick};
+use brickstead_common::world::Brick;
 use winit::keyboard::KeyCode;
 
 use super::App;

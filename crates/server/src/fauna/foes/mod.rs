@@ -21,8 +21,8 @@
 
 use std::collections::HashMap;
 
+use brickstead_common::fauna::{Act, Bolt, BoltKind, GRADES, Species, grown};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Bolt, BoltKind, GRADES, Species, grown};
 
 use super::mind::{act, face, go, halt};
 use super::way::{self, Look};
@@ -319,7 +319,7 @@ impl Fauna {
     /// Whether it's harder further out. Once it isn't, those on the land go.
     pub fn have_wilds(&mut self, on: bool) {
         if self.foes.wilds && !on {
-            let ground = superbrick_common::layer::Layer::Ground;
+            let ground = brickstead_common::layer::Layer::Ground;
             self.remove(|a| a.fight.is_some() && way::tile_of(a.at).0 == ground);
         }
         self.foes.wilds = on;
@@ -520,7 +520,7 @@ impl Fauna {
         }
         // (On the land they've no place of their own, and drift towards
         // people: or whoever stands still would never meet those who come.)
-        let on_land = way::tile_of(at).0 == superbrick_common::layer::Layer::Ground;
+        let on_land = way::tile_of(at).0 == brickstead_common::layer::Layer::Ground;
         if on_land {
             g.home = at;
         }

@@ -1,13 +1,13 @@
 //! What of a world is saved, and how: where it goes ([`Saves`]), the forms
 //! of its files, and reading and writing them.
 
+use brickstead_common::cable::{Cable, Mooring};
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::protocol::{Kept, PlayerId, WireBrick};
+use brickstead_common::region::{Backend, RegionError, RegionStore};
+use brickstead_common::shape::{ShapeId, ShapeRegistry};
+use brickstead_common::weather::Weather;
 use glam::I64Vec3;
-use superbrick_common::cable::{Cable, Mooring};
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::protocol::{Kept, PlayerId, WireBrick};
-use superbrick_common::region::{Backend, RegionError, RegionStore};
-use superbrick_common::shape::{ShapeId, ShapeRegistry};
-use superbrick_common::weather::Weather;
 
 use crate::Server;
 use crate::away::{Away, FILES};
@@ -454,10 +454,10 @@ pub(crate) struct SavedSignals {
 /// `shapes`: what's since been retired comes back as what took its place, and
 /// what's gone gets none.
 pub(crate) fn migrate(list: &mut [SavedConstruct], shapes: &[String], reg: &ShapeRegistry) {
-    use superbrick_common::migrate::{Became, brick};
+    use brickstead_common::migrate::{Became, brick};
     for b in list.iter_mut().flat_map(|c| &mut c.bricks) {
         let name = shapes.get(b.shape as usize).map_or("", |s| s.as_str());
-        match brick(reg, name, superbrick_common::shape::Colour(b.colour)) {
+        match brick(reg, name, brickstead_common::shape::Colour(b.colour)) {
             Some(Became::Brick {
                 shape,
                 colour,

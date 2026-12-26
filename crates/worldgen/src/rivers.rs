@@ -34,10 +34,10 @@ use std::collections::BinaryHeap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use brickstead_common::threads::OnceLock;
 use glam::DVec2;
-use superbrick_common::threads::OnceLock;
 
-use superbrick_common::quick::Map;
+use brickstead_common::quick::Map;
 
 pub use course::Sink;
 use course::{Course, LAKE_RADIUS, LOOSE, STRAY, from_line};

@@ -9,8 +9,8 @@ use anyhow::Context;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use brickstead_common::auth;
 use sha2::{Digest, Sha256};
-use superbrick_common::auth;
 
 /// The game runs wasm, in workers too, and talks to servers anywhere.
 const POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \

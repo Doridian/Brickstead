@@ -4,8 +4,8 @@
 //! This looks at the map some twenty times, so it's done only for those that
 //! move, turn or take up another pose, once or twice each tick.
 
+use brickstead_common::fauna::Body;
 use glam::DVec3;
-use superbrick_common::fauna::Body;
 
 use super::way::{Look, Medium, ahead};
 

@@ -1,6 +1,6 @@
 //! Vehicles and who drives them.
 
-use superbrick_common::power::Key;
+use brickstead_common::power::Key;
 
 use super::showroom::{showroom, vehicles};
 use super::*;
@@ -56,8 +56,8 @@ fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
     );
 
     // Nothing drives it: W does nothing.
-    a.send(ClientMsg::Drive(superbrick_common::power::Input::keys(
-        superbrick_common::power::Key::W.bit(),
+    a.send(ClientMsg::Drive(brickstead_common::power::Input::keys(
+        brickstead_common::power::Key::W.bit(),
     )))
     .unwrap();
     for _ in 0..45 {
@@ -100,7 +100,7 @@ fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
 
 #[test]
 fn a_car_rolls_on_wheels_its_motor_turns() {
-    use superbrick_common::orientation::Orientation;
+    use brickstead_common::orientation::Orientation;
     let mut server = Server::new(1, None);
     // On a flat floor of its own high over the hillside (clear of trees),
     // where a round wheel
@@ -111,7 +111,7 @@ fn a_car_rolls_on_wheels_its_motor_turns() {
             put_piece(
                 &mut server,
                 "plate_6x6",
-                superbrick_common::colour::GREEN,
+                brickstead_common::colour::GREEN,
                 Orientation::IDENTITY,
                 I64Vec3::new(i * 60, floor, j * 60),
                 true,
@@ -135,14 +135,14 @@ fn a_car_rolls_on_wheels_its_motor_turns() {
         let shape = reg.by_name(name).unwrap();
         let lo = reg.get(shape).unwrap().placed_bounds(orient).min;
         WireBrick::new(&Brick {
-            kind: superbrick_common::shape::BrickKind { shape, colour },
+            kind: brickstead_common::shape::BrickKind { shape, colour },
             pos: I64Vec3::from_array(min) - lo.as_i64vec3(),
             orient,
             flags: Default::default(),
             state: 0,
         })
     };
-    use superbrick_common::colour::{BLACK, COPPER};
+    use brickstead_common::colour::{BLACK, COPPER};
     let id = Orientation::IDENTITY;
     let seat_orient = Orientation::yaw(1);
     let car = [
@@ -207,7 +207,7 @@ fn a_car_rolls_on_wheels_its_motor_turns() {
 /// its wheels' grip and drives, not resting on its frictionless tyres.
 #[test]
 fn a_buggy_astride_steps_still_drives() {
-    use superbrick_common::kinetic::KineticKind;
+    use brickstead_common::kinetic::KineticKind;
     let mut server = Server::new(1, None);
     let spawn = server.spawn().as_i64vec3();
     let reg = ShapeRegistry::builtin();
@@ -227,7 +227,7 @@ fn a_buggy_astride_steps_still_drives() {
         let mut b = piece(
             &reg,
             name,
-            superbrick_common::colour::GREEN,
+            brickstead_common::colour::GREEN,
             Default::default(),
             pos,
         );
@@ -314,8 +314,8 @@ fn a_buggy_astride_steps_still_drives() {
     for _ in 0..30 {
         server.tick();
     }
-    a.send(ClientMsg::Drive(superbrick_common::power::Input::keys(
-        superbrick_common::power::Key::W.bit(),
+    a.send(ClientMsg::Drive(brickstead_common::power::Input::keys(
+        brickstead_common::power::Key::W.bit(),
     )))
     .unwrap();
     for _ in 0..60 {
@@ -385,7 +385,7 @@ fn on_a_floor(
     k: usize,
     more: &[(&str, Orientation, I64Vec3)],
 ) -> (ClientEnd, u32, Brick) {
-    let green = superbrick_common::colour::GREEN;
+    let green = brickstead_common::colour::GREEN;
     for x in -4..4 {
         for z in -12..4 {
             let at = floor + I64Vec3::new(x * 60, 0, z * 60);
@@ -396,7 +396,7 @@ fn on_a_floor(
     let reg = ShapeRegistry::builtin();
     let corner = floor + I64Vec3::Y * 28;
     let (_, mut bricks, cables, seat) = vehicles(&reg, corner).swap_remove(k);
-    let black = superbrick_common::colour::BLACK;
+    let black = brickstead_common::colour::BLACK;
     let more = more.iter();
     bricks.extend(more.map(|&(name, orient, at)| piece(&reg, name, black, orient, corner + at)));
     for b in &bricks {
@@ -420,7 +420,7 @@ fn driven(
     server: &mut Server,
     a: &ClientEnd,
     (id, seat): (u32, Brick),
-    key: superbrick_common::power::Key,
+    key: brickstead_common::power::Key,
     ticks: usize,
 ) -> Vec<DVec3> {
     let c = server.constructs.iter().find(|c| c.id == id).unwrap();
@@ -428,7 +428,7 @@ fn driven(
     let start = server.physics.pose(body).0;
     let seat = WireBrick::new(&seat);
     a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
-    let input = superbrick_common::power::Input::keys(key.bit());
+    let input = brickstead_common::power::Input::keys(key.bit());
     a.send(ClientMsg::Drive(input)).unwrap();
     let mut track = Vec::new();
     for _ in 0..ticks {
@@ -493,7 +493,7 @@ fn a_jet_takes_off_and_lands() {
     // goes (units a second) and which way it faces, at the end.
     let mut fly = |keys: &[Key], ticks: usize| {
         let bits = keys.iter().fold(0, |k, key| k | key.bit());
-        let input = superbrick_common::power::Input::keys(bits);
+        let input = brickstead_common::power::Input::keys(bits);
         a.send(ClientMsg::Drive(input)).unwrap();
         let mut at = server.physics.pose(body).0;
         let mut v = DVec3::ZERO;
@@ -529,7 +529,7 @@ fn a_jet_takes_off_and_lands() {
 fn a_jet_lands_on_an_airstrip() {
     let mut server = Server::new(1, None);
     let floor = I64Vec3::Y * (server.wg.surface_height(0, 0) + 3000);
-    let grey = superbrick_common::colour::DARK_GREY;
+    let grey = brickstead_common::colour::DARK_GREY;
     for x in -4..4 {
         for z in -180..-12 {
             let at = floor + I64Vec3::new(x * 60, 0, z * 60);
@@ -549,7 +549,7 @@ fn a_jet_lands_on_an_airstrip() {
         (&[Key::SHIFT], 60),
     ] {
         let bits = keys.iter().fold(0, |k, key| k | key.bit());
-        let input = superbrick_common::power::Input::keys(bits);
+        let input = brickstead_common::power::Input::keys(bits);
         a.send(ClientMsg::Drive(input)).unwrap();
         for _ in 0..ticks {
             server.tick();

@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use superbrick_common::protocol::{Present, ServerMsg};
+use brickstead_common::protocol::{Present, ServerMsg};
 
 use crate::{Server, TICK_HZ};
 

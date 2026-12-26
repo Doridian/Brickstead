@@ -1,17 +1,17 @@
 //! Building: what the player has selected and where a new brick goes.
 
-use glam::{DVec3, I64Vec3};
-use superbrick_common::colour::COLOURS;
-use superbrick_common::connect;
-use superbrick_common::lattice::UNITS_PER_STUD;
-use superbrick_common::orientation::{Dir, Orientation};
-use superbrick_common::protocol::{EditOp, Hotbar, WireBrick};
-use superbrick_common::section::BrickFlags;
-use superbrick_common::shape::{
+use brickstead_common::colour::COLOURS;
+use brickstead_common::connect;
+use brickstead_common::lattice::UNITS_PER_STUD;
+use brickstead_common::orientation::{Dir, Orientation};
+use brickstead_common::protocol::{EditOp, Hotbar, WireBrick};
+use brickstead_common::section::BrickFlags;
+use brickstead_common::shape::{
     BrickKind, BrickShape, Colour, ConnectorKind, DOORS, ShapeId, ShapeRegistry, TORCH,
     TORCH_ON_WALL,
 };
-use superbrick_common::world::Brick;
+use brickstead_common::world::Brick;
+use glam::{DVec3, I64Vec3};
 
 use crate::input::bindings::Act;
 
@@ -19,12 +19,12 @@ use crate::terrain::Terrain;
 use crate::tools::Tool;
 
 /// How far the player can reach, in units (about 14 m).
-pub use superbrick_common::protocol::REACH;
+pub use brickstead_common::protocol::REACH;
 
 /// Shapes on the number keys, in pages (`Act::NextPage`), each
 /// slot in its own colour to begin with.
 const PAGES: [[(&str, Colour); 8]; 10] = {
-    use superbrick_common::colour::*;
+    use brickstead_common::colour::*;
     [
         [
             ("brick_2x4", RED),
@@ -149,7 +149,7 @@ const PAGES: [[(&str, Colour); 8]; 10] = {
 /// The page of tools (the last) as it was handed out before: whoever still
 /// has it so gets it as it is now, with what's come since.
 const TOOLS_BEFORE: [[(&str, Colour); 8]; 3] = {
-    use superbrick_common::colour::*;
+    use brickstead_common::colour::*;
     [
         [
             ("ice_picks", DARK_GREY),
@@ -257,13 +257,13 @@ impl Builder {
                 *slot = (
                     (size.x / stud) as u8,
                     (size.z / stud) as u8,
-                    size.y < superbrick_common::lattice::UNITS_PER_BRICK,
+                    size.y < brickstead_common::lattice::UNITS_PER_BRICK,
                     // Drawn as a slope when its studs don't cover it.
                     !shape.faces.is_empty()
                         && shape
                             .connectors
                             .iter()
-                            .filter(|c| c.kind == superbrick_common::shape::ConnectorKind::Stud)
+                            .filter(|c| c.kind == brickstead_common::shape::ConnectorKind::Stud)
                             .count()
                             < (size.x / stud * size.z / stud) as usize,
                 );
@@ -328,7 +328,7 @@ impl Builder {
                             .and_then(|k| k.get(i))
                             .and_then(|(name, colour)| {
                                 let shape = reg.by_name(name)?;
-                                superbrick_common::colour::is_buildable(Colour(*colour))
+                                brickstead_common::colour::is_buildable(Colour(*colour))
                                     .then_some((shape, *colour))
                             })
                             .unwrap_or(slot)
@@ -377,7 +377,7 @@ impl Builder {
                 let n = COLOURS.len() as u16;
                 let step = if act == Act::NextColour { 1 } else { n - 1 };
                 let mut colour = (self.colour() + step) % n;
-                while !superbrick_common::colour::is_buildable(Colour(colour)) {
+                while !brickstead_common::colour::is_buildable(Colour(colour)) {
                     colour = (colour + step) % n;
                 }
                 self.set_colour(colour);
@@ -422,10 +422,10 @@ impl Builder {
     /// Take `brick`'s shape, colour and turn, as [`Self::pick`] does.
     pub fn pick_brick(&mut self, reg: &ShapeRegistry, brick: &Brick) {
         // An unlit lamp is still a lamp to build with.
-        let colour = if superbrick_common::colour::is_buildable(brick.kind.colour) {
+        let colour = if brickstead_common::colour::is_buildable(brick.kind.colour) {
             brick.kind.colour.0
         } else {
-            superbrick_common::colour::LAMP.0
+            brickstead_common::colour::LAMP.0
         };
         // (And a torch on a wall a torch.)
         let on_wall = reg.get(brick.kind.shape).filter(|s| s.clips());
@@ -475,7 +475,7 @@ impl Builder {
     /// `useless` says is that.
     pub fn offer(&mut self, c: u16, useless: impl Fn(ShapeId, u16) -> bool) {
         if self.hotbar.iter().any(|s| s.1 == c)
-            || !superbrick_common::colour::is_buildable(Colour(c))
+            || !brickstead_common::colour::is_buildable(Colour(c))
         {
             return;
         }
@@ -625,7 +625,7 @@ fn torch_on(reg: &ShapeRegistry, face: Dir, hit: DVec3, colour: Colour) -> Optio
         .map(Orientation::yaw)
         .find(|o| o.apply_dir(Dir::PosZ) == face)?;
     let size = shape.placed_bounds(orient).size().as_i64vec3();
-    let plate = superbrick_common::lattice::UNITS_PER_PLATE as i64;
+    let plate = brickstead_common::lattice::UNITS_PER_PLATE as i64;
     let low = (hit.y.floor() as i64 - 2 * plate).div_euclid(plate) * plate;
     Some(Brick {
         kind: BrickKind { shape: id, colour },
@@ -782,13 +782,13 @@ mod tests {
     #[test]
     fn a_torch_goes_on_a_wall_as_well() {
         let reg = ShapeRegistry::builtin();
-        let wall = brick_of(&reg, "brick_2x4", superbrick_common::colour::ROCK, 0);
+        let wall = brick_of(&reg, "brick_2x4", brickstead_common::colour::ROCK, 0);
         let b = reg.get(wall.kind.shape).unwrap().placed_bounds(wall.orient);
         let (lo, hi) = (
             wall.pos.as_dvec3(),
             (wall.pos + b.max.as_i64vec3()).as_dvec3(),
         );
-        let mut world = superbrick_common::world::World::new();
+        let mut world = brickstead_common::world::World::new();
         world.place(&reg, wall).unwrap();
         for face in [Dir::PosX, Dir::NegX, Dir::PosZ, Dir::NegZ] {
             let n = face.vec().as_dvec3();
@@ -810,7 +810,7 @@ mod tests {
     /// a side, and whatever's on one of those.
     #[test]
     fn pieces_go_on_studs_wherever_they_are() {
-        use superbrick_common::colour::RED;
+        use brickstead_common::colour::RED;
         let reg = ShapeRegistry::builtin();
         // Where `name` goes when `target` is hit at `hit`, on `face`.
         let put = |target: &Brick, name: &str, face: Dir, hit: DVec3, o: Orientation| {
@@ -826,7 +826,7 @@ mod tests {
             };
             let by = onto_studs(&reg, target, &b, face, hit);
             b.pos += by;
-            let mut world = superbrick_common::world::World::new();
+            let mut world = brickstead_common::world::World::new();
             world.place(&reg, *target).unwrap();
             (connect::placeable(&reg, &world, &b), by, b)
         };
@@ -918,12 +918,12 @@ mod tests {
         b.act(Act::Slot(2));
         b.pick_brick(
             &reg,
-            &brick_of(&reg, "flower", superbrick_common::colour::LAMP_OFF, 0),
+            &brick_of(&reg, "flower", brickstead_common::colour::LAMP_OFF, 0),
         );
         assert_eq!(b.selected, 2);
         assert_eq!(b.shape(), reg.by_name("flower").unwrap());
         // Picking an unlit lamp builds lit ones.
-        assert_eq!(b.colour(), superbrick_common::colour::LAMP.0);
+        assert_eq!(b.colour(), brickstead_common::colour::LAMP.0);
         // The pick stays on its page.
         for _ in 0..PAGES.len() {
             b.act(Act::NextPage);
@@ -938,10 +938,10 @@ mod tests {
         b.act(Act::Slot(1));
         let second = b.colour();
         b.act(Act::Slot(0));
-        b.set_colour(superbrick_common::colour::PURPLE.0);
+        b.set_colour(brickstead_common::colour::PURPLE.0);
         b.act(Act::NextColour);
         let first = b.colour();
-        assert_ne!(first, superbrick_common::colour::PURPLE.0);
+        assert_ne!(first, brickstead_common::colour::PURPLE.0);
         b.act(Act::Slot(1));
         assert_eq!(b.colour(), second, "the second slot didn't change");
         b.act(Act::Slot(0));
@@ -959,7 +959,7 @@ mod tests {
     fn picking_a_shape_in_another_colour_recolours_its_slot() {
         let reg = ShapeRegistry::builtin();
         let mut b = Builder::new(&reg);
-        let blue = superbrick_common::colour::BLUE;
+        let blue = brickstead_common::colour::BLUE;
         // brick_2x2 (slot 2) starts blue, brick_2x4 (slot 1) red.
         b.pick_brick(&reg, &brick_of(&reg, "brick_2x2", blue, 0));
         assert_eq!(b.selected, 1);
@@ -1054,7 +1054,7 @@ mod tests {
         b.act(Act::NextPage);
         b.act(Act::Slot(2));
         b.set_shape(reg.by_name("brick_1x1").unwrap());
-        b.set_colour(superbrick_common::colour::RED.0);
+        b.set_colour(brickstead_common::colour::RED.0);
         b.act(Act::Turn);
         let kept = b.kept(&reg);
         let mut back = Builder::new(&reg);

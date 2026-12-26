@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use superbrick_common::threads::{self, Mutex};
+use brickstead_common::threads::{self, Mutex};
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
 

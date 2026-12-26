@@ -4,8 +4,8 @@ use super::lots::What;
 use super::*;
 use crate::tests::build_around;
 use crate::{Biome, biome};
-use superbrick_common::section::BrickFlags;
-use superbrick_common::shape::ShapeRegistry;
+use brickstead_common::section::BrickFlags;
+use brickstead_common::shape::ShapeRegistry;
 
 const SEED: u64 = 1;
 
@@ -73,7 +73,7 @@ pub(crate) fn hangs_together(reg: &ShapeRegistry, wg: &WorldGen, what: &str, x: 
             let p = pos.origin() + b.pos.get().as_i64vec3();
             let near = (p.x - x).abs() < 500 && (p.z - z).abs() < 500 && p.y >= bottom + SIZE;
             if near && !b.flags.contains(BrickFlags::NATURAL) {
-                built.push(superbrick_common::world::Brick {
+                built.push(brickstead_common::world::Brick {
                     kind: b.kind,
                     pos: p,
                     orient: b.orient,
@@ -84,7 +84,7 @@ pub(crate) fn hangs_together(reg: &ShapeRegistry, wg: &WorldGen, what: &str, x: 
         }
     }
     assert!(built.len() > 50, "{what}: only {} pieces", built.len());
-    let falling = superbrick_common::connect::unsupported(reg, &world, &built);
+    let falling = brickstead_common::connect::unsupported(reg, &world, &built);
     assert!(
         falling.is_empty(),
         "{what} at {x},{z}: {} loose: {:?}",
@@ -179,13 +179,13 @@ fn banks_have_gold_in_their_vaults() {
     let (x, z) = (at.x + 10 * STUD, at.z + 10 * STUD);
     hangs_together(&reg, &wg, "a bank", x, z);
     let (world, _) = build_around(&reg, &wg, x, z);
-    let vault = superbrick_common::lattice::WorldBox {
+    let vault = brickstead_common::lattice::WorldBox {
         min: I64Vec3::new(at.x, at.y - 10 * COURSE, at.z),
         max: I64Vec3::new(at.x + 20 * STUD, at.y, at.z + 20 * STUD),
     };
     let mut gold = 0;
     world.query(&reg, vault, |_, b| {
-        gold += (b.kind.colour == superbrick_common::colour::GOLD) as usize;
+        gold += (b.kind.colour == brickstead_common::colour::GOLD) as usize;
     });
     assert!(gold > 10, "only {gold} gold under the bank");
 }
@@ -394,7 +394,7 @@ fn a_clock_towers_door_can_be_walked_through() {
         );
         for dz in 0..4 {
             let (x, z) = (x + 5, z + dz * STUD + 5);
-            let floor = |b: &superbrick_common::lattice::WorldBox| {
+            let floor = |b: &brickstead_common::lattice::WorldBox| {
                 b.min.y == 0
                     && b.max.y <= 6
                     && (b.min.x..b.max.x).contains(&x)

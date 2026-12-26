@@ -12,8 +12,8 @@ use super::biome;
 use super::kept::{Kept, Latest};
 use super::noise::{fbm2, gradient2, hash2, mix, smoothstep};
 use super::{COURSE, DIRT_DEPTH, PLATE, SEA_LEVEL};
-use superbrick_common::colour;
-use superbrick_common::shape::Colour;
+use brickstead_common::colour;
+use brickstead_common::shape::Colour;
 
 /// Volcanoes are planned on cells this wide, one at most in each, kept
 /// this far inside it.
@@ -154,7 +154,7 @@ pub fn lot(x: i64, z: i64, k: i64) -> f64 {
 /// How angry the volcano at (x, z) is at `secs` on the weather's clock, the
 /// same for all players: mostly it only steams (up to 0.3), at times it
 /// smokes (0.4 to 0.65), and now and then it rages (0.85 on).
-/// Dev aid: `SUPERBRICK_FURY` sets it for all of them.
+/// Dev aid: `BRICKSTEAD_FURY` sets it for all of them.
 pub fn fury(x: i64, z: i64, secs: f64) -> f32 {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(f) = *FORCED_FURY {
@@ -175,7 +175,7 @@ pub fn fury(x: i64, z: i64, secs: f64) -> f32 {
 
 #[cfg(not(target_arch = "wasm32"))]
 static FORCED_FURY: std::sync::LazyLock<Option<f32>> =
-    std::sync::LazyLock::new(|| std::env::var("SUPERBRICK_FURY").ok()?.parse().ok());
+    std::sync::LazyLock::new(|| std::env::var("BRICKSTEAD_FURY").ok()?.parse().ok());
 
 /// How tall (units) the smoke over a volcano so angry stands.
 pub fn plume_tall(fury: f64) -> f64 {

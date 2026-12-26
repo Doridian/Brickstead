@@ -4,8 +4,8 @@ use super::super::tests::{ME, NOON};
 use super::super::way::Map;
 use super::super::way::tests::land;
 use super::*;
-use superbrick_common::lattice::SECTION_SIZE;
-use superbrick_common::layer::Layer;
+use brickstead_common::lattice::SECTION_SIZE;
+use brickstead_common::layer::Layer;
 
 mod land;
 
@@ -323,7 +323,7 @@ fn in_hell() -> (Map, DVec3) {
 fn in_layer(layer: Layer) -> (Map, DVec3) {
     let base = match layer {
         Layer::Sky => Layer::Sky.span().0 as i64 * SECTION_SIZE as i64 + 1000,
-        _ => superbrick_worldgen::realms::LAVA_LEVEL + 100,
+        _ => brickstead_worldgen::realms::LAVA_LEVEL + 100,
     };
     let mut map = Map::default();
     for ((_, at), mut tile) in plain().tiles {
@@ -443,8 +443,8 @@ fn a_sleeping_town_is_left_alone() {
 /// Over the sky islands they come, but never where there's a heavenly city.
 #[test]
 fn no_foe_comes_to_a_heavenly_city() {
-    use superbrick_worldgen::realms::Isle;
-    const SKY: i64 = superbrick_common::layer::SKY_FROM as i64 * 640;
+    use brickstead_worldgen::realms::Isle;
+    const SKY: i64 = brickstead_common::layer::SKY_FROM as i64 * 640;
     let come = |isle: Isle| {
         let made = land(|_, _| (0, None));
         let mut map = Map::default();

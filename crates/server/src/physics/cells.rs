@@ -1,9 +1,9 @@
 //! Bodies cut into cells about a stud across, for floating, and going over
 //! those with the sea there.
 
+use brickstead_worldgen::swell::{Sea, There, Turn};
 use glam::{DQuat, DVec3, UVec3};
 use rapier3d::prelude::*;
-use superbrick_worldgen::swell::{Sea, There, Turn};
 
 use super::units::{STUD, UNITS_PER_METRE, from_r};
 

@@ -6,19 +6,19 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use glam::DVec3;
-use superbrick_common::auth::{CertHash, Key};
-use superbrick_common::goals::{GOALS, Progress};
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::protocol::{
+use brickstead_common::auth::{CertHash, Key};
+use brickstead_common::goals::{GOALS, Progress};
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::protocol::{
     ClientEnd, ClientMsg, Crash, Disconnected, EditOp, HandLight, Holding, Kept, PlayerState,
     Posture, Ride, ServerMsg,
 };
-use superbrick_common::rules::Rules;
-use superbrick_common::shape::{BrickKind, ShapeRegistry};
-use superbrick_common::survival::bag::Bag;
-use superbrick_common::survival::health::{self, Harm};
-use superbrick_worldgen::GEN_VERSION;
+use brickstead_common::rules::Rules;
+use brickstead_common::shape::{BrickKind, ShapeRegistry};
+use brickstead_common::survival::bag::Bag;
+use brickstead_common::survival::health::{self, Harm};
+use brickstead_worldgen::GEN_VERSION;
+use glam::DVec3;
 use web_time::Instant;
 
 use crate::avatar::Stance;
@@ -56,8 +56,8 @@ const SEAT_THERE: f64 = 15.0;
 
 /// Of the animals, from the server, and where those that moved are now.
 pub type AnimalNews = (
-    superbrick_common::fauna::News,
-    Vec<(u16, superbrick_common::fauna::Place)>,
+    brickstead_common::fauna::News,
+    Vec<(u16, brickstead_common::fauna::Place)>,
 );
 
 pub struct Session {
@@ -123,16 +123,16 @@ pub struct Session {
     day: Option<(f64, Instant)>,
     /// The weather clock and forced weather from the server, and when it
     /// said so.
-    weather: Option<(f64, Option<superbrick_common::weather::Forced>, Instant)>,
+    weather: Option<(f64, Option<brickstead_common::weather::Forced>, Instant)>,
     /// Chat lines from the server, until the app takes them.
     chat: Vec<String>,
     /// Disturbances of the water from the server, until the app takes
     /// them (`waves.rs`).
-    waves: Vec<superbrick_common::protocol::Push>,
+    waves: Vec<brickstead_common::protocol::Push>,
     /// What the server's said of the animals, till it's taken.
     animals: Vec<AnimalNews>,
     /// Where it said they were (what it says next goes by that).
-    animals_known: superbrick_common::fauna::Known,
+    animals_known: brickstead_common::fauna::Known,
     /// How an animal's just shoved us, till it's taken.
     shove: Option<DVec3>,
     /// The world's rules, and in survival what we carry, how many half
@@ -147,7 +147,7 @@ pub struct Session {
     reached: Vec<usize>,
     harms: Vec<Harm>,
     crashes: Vec<Crash>,
-    bolts: Vec<superbrick_common::fauna::Bolt>,
+    bolts: Vec<brickstead_common::fauna::Bolt>,
     /// Where the server's put us, till it's taken.
     put: Option<DVec3>,
     /// Bags lying about where somebody died.
@@ -305,7 +305,7 @@ impl Session {
     /// its TLS certificate must have that SHA-256. Blocks until joined.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn connect(url: &str, key: Option<Key>, cert: Option<CertHash>) -> anyhow::Result<Self> {
-        use superbrick_server::net;
+        use brickstead_server::net;
         let target = net::Target {
             url: url.to_owned(),
             key: key.or(crate::net::servers::known(url).0),
@@ -345,7 +345,7 @@ impl Session {
                 None => err,
             })?;
         crate::net::servers::remember(crate::net::servers::Saved::new(
-            &superbrick_common::hub::one_line(&joined.status.name, 48),
+            &brickstead_common::hub::one_line(&joined.status.name, 48),
             url.trim_start_matches("https://"),
             Some(joined.server),
             None,
@@ -721,7 +721,7 @@ impl Session {
     }
 
     /// What foes have thrown since last asked.
-    pub fn take_bolts(&mut self) -> Vec<superbrick_common::fauna::Bolt> {
+    pub fn take_bolts(&mut self) -> Vec<brickstead_common::fauna::Bolt> {
         std::mem::take(&mut self.bolts)
     }
 
@@ -866,7 +866,7 @@ impl Session {
     }
 
     /// Disturbances of the water that arrived since the last call.
-    pub fn take_waves(&mut self) -> Vec<superbrick_common::protocol::Push> {
+    pub fn take_waves(&mut self) -> Vec<brickstead_common::protocol::Push> {
         std::mem::take(&mut self.waves)
     }
 
@@ -902,7 +902,7 @@ impl Session {
     /// Time of day as a fraction (0 midnight, 0.5 noon), once joined.
     pub fn day(&self) -> Option<f64> {
         self.day.map(|(day, at)| {
-            day + at.elapsed().as_secs_f64() / superbrick_common::protocol::DAY_SECONDS
+            day + at.elapsed().as_secs_f64() / brickstead_common::protocol::DAY_SECONDS
         })
     }
 

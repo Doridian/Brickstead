@@ -1,11 +1,11 @@
-use superbrick_common::protocol::ClientMsg;
-use superbrick_server::Server;
+use brickstead_common::protocol::ClientMsg;
+use brickstead_server::Server;
 use web_time::Instant;
 
 use super::*;
 
 /// What each kind of job costs, on one thread, round the start of a few
-/// worlds. Run with `cargo test --release -p superbrick-client --
+/// worlds. Run with `cargo test --release -p brickstead-client --
 /// --ignored --nocapture job_costs`.
 #[test]
 #[ignore]
@@ -158,7 +158,7 @@ enum Shown {
 /// its section shows them back in. So its bricks never flicker.
 #[test]
 fn bricks_are_never_drawn_twice_or_not_at_all() {
-    use superbrick_common::protocol::WireBrick;
+    use brickstead_common::protocol::WireBrick;
     let mut server = Server::new(1, None);
     let end = server.connect();
     let mut t = Terrain::new(1);
@@ -213,9 +213,9 @@ fn bricks_are_never_drawn_twice_or_not_at_all() {
     let reg = &t.ctx.reg;
     let brick = |k: i64| {
         WireBrick::new(&Brick {
-            kind: superbrick_common::shape::BrickKind {
+            kind: brickstead_common::shape::BrickKind {
                 shape: reg.by_name("brick_1x1").unwrap(),
-                colour: superbrick_common::colour::RED,
+                colour: brickstead_common::colour::RED,
             },
             pos: I64Vec3::new(0, top + 12 * k, 0),
             orient: Default::default(),
@@ -327,7 +327,7 @@ fn streams_from_server_to_idle() {
         std::thread::sleep(Duration::from_millis(2));
     }
     // Every column whose whole neighbourhood was streamed is meshed.
-    let r = superbrick_server::STREAM_RADIUS;
+    let r = brickstead_server::STREAM_RADIUS;
     let streamed = |x: i32, z: i32| x * x + z * z <= r * r;
     let shown_cols: Set<_> = shown.borrow().iter().map(|&p| column(p).1).collect();
     let mut expected = 0;
@@ -420,10 +420,10 @@ fn flying_keeps_meshes_consistent() {
 
     let c = SectionPos::containing(cam.as_i64vec3()).0;
     let centre = IVec2::new(c.x, c.z);
-    let r = superbrick_server::STREAM_RADIUS;
+    let r = brickstead_server::STREAM_RADIUS;
     let streamed = |p: IVec2| (p - centre).length_squared() <= r * r;
     // The server only forgets columns past a larger radius.
-    let f = superbrick_server::FORGET_RADIUS;
+    let f = brickstead_server::FORGET_RADIUS;
     let kept = |p: IVec2| (p - centre).length_squared() <= f * f;
     let meshable =
         |p: IVec2| (-1..=1).all(|dz| (-1..=1).all(|dx| streamed(p + IVec2::new(dx, dz))));
@@ -479,9 +479,9 @@ fn changes_waiting_for_one_section_are_shown_together() {
 /// that to show it.
 #[test]
 fn what_breaks_up_goes_as_its_pieces_come() {
-    use superbrick_common::colour::RED;
+    use brickstead_common::colour::RED;
     let mut t = Terrain::new(1);
-    let kind = superbrick_common::shape::BrickKind {
+    let kind = brickstead_common::shape::BrickKind {
         shape: t.ctx.reg.by_name("brick_1x1").unwrap(),
         colour: RED,
     };
@@ -495,7 +495,7 @@ fn what_breaks_up_goes_as_its_pieces_come() {
     };
     let spawn = |id| ServerMsg::ConstructSpawn {
         id,
-        bricks: vec![superbrick_common::protocol::WireBrick::new(&brick)],
+        bricks: vec![brickstead_common::protocol::WireBrick::new(&brick)],
         centre: at.to_array(),
         cables: Vec::new(),
     };
@@ -565,7 +565,7 @@ fn nothing_held_back_is_shown_of_land_left_behind() {
 /// changes what a section roofs over, the sections below that.
 #[test]
 fn edits_relight_what_their_light_reaches() {
-    use superbrick_common::shape::{BrickKind, Colour};
+    use brickstead_common::shape::{BrickKind, Colour};
     let mut t = Terrain::new(1);
     let ctx = t.ctx.clone();
     let reg = &ctx.reg;
@@ -587,8 +587,8 @@ fn edits_relight_what_their_light_reaches() {
             colour: Colour(0),
         },
         pos: I64Vec3::new(600, 300, 300),
-        orient: superbrick_common::orientation::Orientation::yaw(0),
-        flags: superbrick_common::section::BrickFlags::default(),
+        orient: brickstead_common::orientation::Orientation::yaw(0),
+        flags: brickstead_common::section::BrickFlags::default(),
         state: 0,
     };
     t.world.place(reg, brick).unwrap();
@@ -650,7 +650,7 @@ fn a_layers_edge_meshes_without_the_next() {
 /// next one down.
 #[test]
 fn roofs_shade_across_a_layers_edge() {
-    use superbrick_common::shape::{BrickKind, Colour};
+    use brickstead_common::shape::{BrickKind, Colour};
     let mut t = Terrain::new(1);
     let ctx = t.ctx.clone();
     let first = Layer::Air.span().0;
@@ -668,8 +668,8 @@ fn roofs_shade_across_a_layers_edge() {
             colour: Colour(0),
         },
         pos: I64Vec3::new(300, first as i64 * SECTION_SIZE as i64 + 300, 300),
-        orient: superbrick_common::orientation::Orientation::yaw(0),
-        flags: superbrick_common::section::BrickFlags::default(),
+        orient: brickstead_common::orientation::Orientation::yaw(0),
+        flags: brickstead_common::section::BrickFlags::default(),
         state: 0,
     };
     t.world.place(&ctx.reg, brick).unwrap();
@@ -683,7 +683,7 @@ fn roofs_shade_across_a_layers_edge() {
 /// they touch are meshed again, including above the generated surface.
 #[test]
 fn edits_apply_and_remesh() {
-    use superbrick_common::protocol::{EditOp, WireBrick};
+    use brickstead_common::protocol::{EditOp, WireBrick};
 
     let mut server = Server::new(1, None);
     let end = server.connect();
@@ -759,7 +759,7 @@ fn edits_apply_and_remesh() {
 
 #[test]
 fn predicted_edits_show_at_once_and_settle() {
-    use superbrick_common::protocol::{EditOp, WireBrick};
+    use brickstead_common::protocol::{EditOp, WireBrick};
 
     let mut server = Server::new(1, None);
     let end = server.connect();
@@ -892,7 +892,7 @@ fn ground_top(t: &Terrain, x: i64, z: i64) -> i64 {
     let mut top = i64::MIN;
     t.world.query(reg, probe, |_, b| {
         if b.flags
-            .contains(superbrick_common::section::BrickFlags::NATURAL)
+            .contains(brickstead_common::section::BrickFlags::NATURAL)
         {
             let size = reg.get(b.kind.shape).unwrap().placed_bounds(b.orient).max;
             top = top.max(b.pos.y + size.y as i64);
@@ -903,15 +903,15 @@ fn ground_top(t: &Terrain, x: i64, z: i64) -> i64 {
 }
 
 /// A red 1×1 brick with its minimum corner at `pos`.
-fn one_by_one(pos: [i64; 3]) -> superbrick_common::protocol::WireBrick {
+fn one_by_one(pos: [i64; 3]) -> brickstead_common::protocol::WireBrick {
     let reg = ShapeRegistry::builtin();
-    superbrick_common::protocol::WireBrick::new(&Brick {
-        kind: superbrick_common::shape::BrickKind {
+    brickstead_common::protocol::WireBrick::new(&Brick {
+        kind: brickstead_common::shape::BrickKind {
             shape: reg.by_name("brick_1x1").unwrap(),
-            colour: superbrick_common::shape::Colour(2),
+            colour: brickstead_common::shape::Colour(2),
         },
         pos: I64Vec3::from_array(pos),
-        orient: superbrick_common::orientation::Orientation::IDENTITY,
+        orient: brickstead_common::orientation::Orientation::IDENTITY,
         flags: Default::default(),
         state: 0,
     })
@@ -927,13 +927,13 @@ fn walking_lands_steps_up_ledges_and_stops_at_walls() {
     let reg = ShapeRegistry::builtin();
     let place = |t: &mut Terrain, name: &str, pos: [i64; 3]| {
         let b = Brick {
-            kind: superbrick_common::shape::BrickKind {
+            kind: brickstead_common::shape::BrickKind {
                 shape: reg.by_name(name).unwrap(),
-                colour: superbrick_common::shape::Colour(5),
+                colour: brickstead_common::shape::Colour(5),
             },
             pos: I64Vec3::from_array(pos),
             orient: Default::default(),
-            flags: superbrick_common::section::BrickFlags::NATURAL,
+            flags: brickstead_common::section::BrickFlags::NATURAL,
             state: 0,
         };
         t.world.place(&reg, b).unwrap();
@@ -1009,8 +1009,8 @@ fn walking_lands_steps_up_ledges_and_stops_at_walls() {
 /// The sea wets what its waves reach as they stand, and carries it.
 #[test]
 fn the_sea_is_as_high_as_its_waves() {
-    use superbrick_worldgen::SEA_LEVEL;
-    use superbrick_worldgen::swell::{Sea, strength};
+    use brickstead_worldgen::SEA_LEVEL;
+    use brickstead_worldgen::swell::{Sea, strength};
 
     use crate::physics::{Surface, carried};
     use crate::water::under;
@@ -1026,7 +1026,7 @@ fn the_sea_is_as_high_as_its_waves() {
     assert_eq!(under(&t, over), None);
     assert_eq!(under(&t, below), Some(Fluid::Water));
     let sea = Sea::new(strength(
-        superbrick_worldgen::weather::Look::forced(superbrick_common::weather::Weather::Storm),
+        brickstead_worldgen::weather::Look::forced(brickstead_common::weather::Weather::Storm),
         1.0,
     ));
     let (mut crests, mut troughs) = (0, 0);
@@ -1073,19 +1073,19 @@ fn walkers_sink_slowly_in_water_and_swim_up() {
     let reg = ShapeRegistry::builtin();
     let place = |t: &mut Terrain, pos: [i64; 3], colour| {
         let b = Brick {
-            kind: superbrick_common::shape::BrickKind {
+            kind: brickstead_common::shape::BrickKind {
                 shape: reg.by_name("brick_8x8").unwrap(),
                 colour,
             },
             pos: I64Vec3::from_array(pos),
             orient: Default::default(),
-            flags: superbrick_common::section::BrickFlags::NATURAL,
+            flags: brickstead_common::section::BrickFlags::NATURAL,
             state: 0,
         };
         t.world.place(&reg, b).unwrap();
     };
     // A floor topped at y = 100 with 120 units of water on it.
-    place(&mut t, [0, 88, 0], superbrick_common::colour::GREEN);
+    place(&mut t, [0, 88, 0], brickstead_common::colour::GREEN);
     t.world.flood(WorldBox {
         min: I64Vec3::new(0, 100, 0),
         max: I64Vec3::new(80, 220, 80),
@@ -1122,10 +1122,10 @@ fn walkers_sink_slowly_in_water_and_swim_up() {
 
 impl Terrain {
     /// Put a brick of `shape` at `pos`, as if the server had sent it.
-    pub fn put(&mut self, shape: &str, colour: superbrick_common::shape::Colour, pos: I64Vec3) {
+    pub fn put(&mut self, shape: &str, colour: brickstead_common::shape::Colour, pos: I64Vec3) {
         let ctx = self.ctx.clone();
         let brick = Brick {
-            kind: superbrick_common::shape::BrickKind {
+            kind: brickstead_common::shape::BrickKind {
                 shape: ctx.reg.by_name(shape).expect("a shape there is"),
                 colour,
             },
@@ -1203,12 +1203,12 @@ impl Terrain {
 /// along doesn't turn it. (Power comes to its motor by a wire.)
 #[test]
 fn propellers_turn_as_their_fibres_say() {
-    use superbrick_common::cable::{self, Cable, CableKind};
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::{Dir, Orientation};
-    use superbrick_common::shape::BrickKind;
+    use brickstead_common::cable::{self, Cable, CableKind};
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::{Dir, Orientation};
+    use brickstead_common::shape::BrickKind;
     let mut t = Terrain::new(1);
-    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let reg = brickstead_common::shape::ShapeRegistry::builtin();
     let piece = |name: &str, colour, min: [i64; 3]| {
         let shape = reg.by_name(name).unwrap();
         let orient = Orientation::IDENTITY;

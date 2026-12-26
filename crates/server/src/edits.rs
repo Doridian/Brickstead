@@ -3,16 +3,16 @@
 
 use std::collections::HashSet;
 
+use brickstead_common::cable::{self, Cable};
+use brickstead_common::connect;
+use brickstead_common::lattice::{MAX_BRICK_EXTENT, SectionPos, UNITS_PER_PLATE, WorldBox, split};
+use brickstead_common::layer::slab;
+use brickstead_common::orientation::Dir;
+use brickstead_common::protocol::{EditOp, ServerMsg, WireBrick};
+use brickstead_common::quick::Map;
+use brickstead_common::section::BrickFlags;
+use brickstead_common::world::{Brick, PlaceError};
 use glam::{DVec3, I64Vec3, IVec3};
-use superbrick_common::cable::{self, Cable};
-use superbrick_common::connect;
-use superbrick_common::lattice::{MAX_BRICK_EXTENT, SectionPos, UNITS_PER_PLATE, WorldBox, split};
-use superbrick_common::layer::slab;
-use superbrick_common::orientation::Dir;
-use superbrick_common::protocol::{EditOp, ServerMsg, WireBrick};
-use superbrick_common::quick::Map;
-use superbrick_common::section::BrickFlags;
-use superbrick_common::world::{Brick, PlaceError};
 
 use crate::Server;
 use crate::physics::Change;
@@ -126,7 +126,7 @@ impl Server {
             EditOp::Configure { brick: w, from } => {
                 let brick = w.brick(&self.reg)?;
                 if brick.state != w.state
-                    || !superbrick_common::power::configurable(&self.reg, brick.kind.shape)
+                    || !brickstead_common::power::configurable(&self.reg, brick.kind.shape)
                 {
                     return None;
                 }
@@ -249,10 +249,10 @@ impl Server {
         let Some(old) = self.world.get(r) else {
             return false;
         };
-        let Some(new) = superbrick_common::power::flipped(&self.reg, &old) else {
+        let Some(new) = brickstead_common::power::flipped(&self.reg, &old) else {
             return false;
         };
-        if !superbrick_common::lattice::exists(new.pos) {
+        if !brickstead_common::lattice::exists(new.pos) {
             return false;
         }
         self.load_around(self.reach(&new));

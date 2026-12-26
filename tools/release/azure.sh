@@ -38,7 +38,7 @@ azure_sign_windows() {
   token=$(azure_token https://codesigning.azure.net)
   SIGNING_TOKEN="$token" jsign --storetype TRUSTEDSIGNING --keystore "$AZURE_SIGNING_ENDPOINT" \
     --storepass env:SIGNING_TOKEN --alias "$AZURE_SIGNING_PROFILE" \
-    --name SuperBrick --url https://bricks.doridian.net "$@"
+    --name Brickstead --url https://bricks.doridian.net "$@"
 }
 
 # What's on stdin, signed with the update key: r and s, in hex. The key itself
@@ -76,7 +76,7 @@ is_ours() {
   printf %s "$1" > "$at/text"
   printf 'asn1=SEQUENCE:s\n[s]\nr=INTEGER:0x%s\ns=INTEGER:0x%s\n' "${2:0:64}" "${2:64}" |
     openssl asn1parse -genconf /dev/stdin -noout -out "$at/signature"
-  keys=${SUPERBRICK_UPDATE_KEY:-$(grep -oE '"04[0-9a-f]{128}"' crates/client/src/update/release.rs | tr -d '"')}
+  keys=${BRICKSTEAD_UPDATE_KEY:-$(grep -oE '"04[0-9a-f]{128}"' crates/client/src/update/release.rs | tr -d '"')}
   for key in $keys; do
     # (What comes before a P-256 point in a public key's file.)
     printf %s "3059301306072a8648ce3d020106082a8648ce3d030107034200$key" | xxd -r -p > "$at/key"

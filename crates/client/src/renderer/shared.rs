@@ -2,14 +2,14 @@
 //! where each draw's mesh goes and the water's grids. The bricks drawn over
 //! the frame have globals of their own, and share the rest.
 
-use superbrick_common::colour::COLOURS;
+use brickstead_common::colour::COLOURS;
 use wgpu::util::DeviceExt;
 
 use super::globals::Globals;
 use crate::sight;
 
 /// Texels of the wave patch, at the start of `wave_cells`.
-const WAVE_TEXELS: usize = superbrick_worldgen::waves::SIDE * superbrick_worldgen::waves::SIDE;
+const WAVE_TEXELS: usize = brickstead_worldgen::waves::SIDE * brickstead_worldgen::waves::SIDE;
 /// Where in `wave_cells` what moving lights see begins (bytes): after the
 /// currents.
 const SIGHTS_AT: u64 =
@@ -162,13 +162,13 @@ fn palette() -> Vec<[f32; 4]> {
         .map(|([r, g, b, _], i)| {
             // Alpha 2 marks a glowing colour, 3 crystal.
             // One below nothing, the finish it's moulded with.
-            let c = superbrick_common::shape::Colour(i);
-            let glow = superbrick_common::colour::glows(c);
-            let finish = match superbrick_common::colour::finish(c) {
-                superbrick_common::colour::Finish::Gloss => 1.0,
+            let c = brickstead_common::shape::Colour(i);
+            let glow = brickstead_common::colour::glows(c);
+            let finish = match brickstead_common::colour::finish(c) {
+                brickstead_common::colour::Finish::Gloss => 1.0,
                 f => -(f as u8 as f32),
             };
-            let mark = if superbrick_common::colour::is_crystal(c) {
+            let mark = if brickstead_common::colour::is_crystal(c) {
                 3.0
             } else if glow {
                 2.0

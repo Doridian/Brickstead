@@ -26,8 +26,8 @@
 use super::biome::Biome;
 use super::noise::{fbm2, gradient2, gradient2_slope, hash2, mix, smoothstep};
 use super::{COURSE, PLATE, SEA_LEVEL, STUD};
-use superbrick_common::colour;
-use superbrick_common::shape::Colour;
+use brickstead_common::colour;
+use brickstead_common::shape::Colour;
 
 const RANGE_SALT: u64 = 0x2a96_0000_0000_0061;
 const RIDGE_SALT: u64 = 0x21d6_0000_0000_0062;

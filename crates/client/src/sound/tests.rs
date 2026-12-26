@@ -1,6 +1,6 @@
 use std::sync::mpsc::channel;
 
-use superbrick_common::threads::Mutex;
+use brickstead_common::threads::Mutex;
 
 use super::unpack::{Asked, Unpacking, Wanted, unpack_all};
 use super::*;

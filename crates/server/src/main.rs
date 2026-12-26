@@ -1,7 +1,7 @@
 //! Dedicated server: a world served over WebTransport (§7.2).
 //!
 //! ```text
-//! superbrick-server [--world DIR] [--seed 1] [--port 4433] [--name NAME]
+//! brickstead-server [--world DIR] [--seed 1] [--port 4433] [--name NAME]
 //!     [--public|--no-public] [--lan|--no-lan] [--hub URL]
 //!     [--accounts|--offline]
 //! ```
@@ -21,13 +21,13 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use superbrick_common::auth::{self, Accept, ServerStatus};
-use superbrick_server::access::Access;
-use superbrick_server::behind::Behind;
-use superbrick_server::config::Config;
-use superbrick_server::listing::{self, Listed};
-use superbrick_server::net::{self, ConnectRequest, Door, Listener};
-use superbrick_server::{Server, TICK_HZ, lan};
+use brickstead_common::auth::{self, Accept, ServerStatus};
+use brickstead_server::access::Access;
+use brickstead_server::behind::Behind;
+use brickstead_server::config::Config;
+use brickstead_server::listing::{self, Listed};
+use brickstead_server::net::{self, ConnectRequest, Door, Listener};
+use brickstead_server::{Server, TICK_HZ, lan};
 
 /// The server people download is linked with musl, whose allocator has one
 /// lock for all threads: ticks waited up to 38 ms for it with 80 players
@@ -42,7 +42,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// written to `cert-hash` in the world folder and told the hub.
 const ROTATE_EVERY: Duration = Duration::from_secs(10 * 24 * 60 * 60);
 
-const USAGE: &str = "superbrick-server [--world DIR] [--seed 1] [--port 4433] [--name NAME] \
+const USAGE: &str = "brickstead-server [--world DIR] [--seed 1] [--port 4433] [--name NAME] \
     [--public|--no-public] [--lan|--no-lan] [--hub URL] [--accounts|--offline]";
 
 fn write_hash(path: &std::path::Path, hash: &str) {
@@ -217,7 +217,7 @@ fn main() -> anyhow::Result<()> {
             match net::self_signed().and_then(|c| listener.rotate(c)) {
                 Ok(()) => {
                     let hash = auth::hex(&rotating.cert());
-                    log::info!("new certificate hash SUPERBRICK_CERT_HASH={hash}");
+                    log::info!("new certificate hash BRICKSTEAD_CERT_HASH={hash}");
                     write_hash(&hash_file, &hash);
                 }
                 Err(err) => log::error!("certificate rotation failed: {err:#}"),
@@ -252,7 +252,7 @@ fn main() -> anyhow::Result<()> {
 
     log::info!(
         "{} serving {} (seed {seed}) as {:?} on port {}",
-        superbrick_common::GAME_NAME,
+        brickstead_common::GAME_NAME,
         world.display(),
         config.name,
         config.port
@@ -263,10 +263,10 @@ fn main() -> anyhow::Result<()> {
     }
     log::info!("server key {}", auth::hex(&key));
     log::info!(
-        "connect with SUPERBRICK_CONNECT=https://localhost:{}",
+        "connect with BRICKSTEAD_CONNECT=https://localhost:{}",
         config.port
     );
-    log::info!("certificate hash, for browsers: SUPERBRICK_CERT_HASH={hash}");
+    log::info!("certificate hash, for browsers: BRICKSTEAD_CERT_HASH={hash}");
     let mut rules = *server.rules();
     let listed = Listed::start(&config, door.clone(), &world);
     let announced = config

@@ -1,7 +1,7 @@
 //! The depths from afar: slabs of rock and lava, one over the other.
 
 use super::*;
-use superbrick_worldgen::city;
+use brickstead_worldgen::city;
 
 /// Cells per node side, with a one-cell border.
 const B: i64 = CELLS as i64 + 2;
@@ -47,7 +47,7 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
                 let lo = level(s.lo, false);
                 Bed {
                     lo,
-                    hi: level(s.hi, s.top == superbrick_common::colour::LAVA).max(lo + 1),
+                    hi: level(s.hi, s.top == brickstead_common::colour::LAVA).max(lo + 1),
                     top: s.top,
                     under: s.under,
                     side: s.side,
@@ -72,7 +72,7 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     };
     let (xs, zs) = ((ox, ox + size), (oz, oz + size));
     realms::falls_far(wg.seed(), xs, zs, |a, b| {
-        cuboid(a, b, superbrick_common::colour::LAVA);
+        cuboid(a, b, brickstead_common::colour::LAVA);
     });
     if key.level <= TREE_LEVEL {
         realms::hell_features(wg.seed(), xs, zs, |f| {
@@ -167,7 +167,7 @@ fn walls(beds: &[Vec<Bed>], part: i32, quads: &mut Vec<Quad>) {
                             // there's nothing to hide, but it would show
                             // over the swell's troughs.)
                             let both = |beds: &[Bed]| {
-                                let lava = superbrick_common::colour::LAVA;
+                                let lava = brickstead_common::colour::LAVA;
                                 beds.iter().any(|o| o.top == lava && o.hi == b.hi)
                             };
                             if edge && both(ours) && both(theirs) {

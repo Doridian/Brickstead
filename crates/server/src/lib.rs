@@ -10,16 +10,16 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
+use brickstead_common::layer::{Mask, Slab};
+use brickstead_common::protocol::{Kept, PlayerId};
+use brickstead_common::quick::{Many, Map, Set};
+use brickstead_common::rules::Rules;
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::weather::Forced;
+use brickstead_common::world::World;
+use brickstead_worldgen::WorldGen;
 use glam::I64Vec3;
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::layer::{Mask, Slab};
-use superbrick_common::protocol::{Kept, PlayerId};
-use superbrick_common::quick::{Many, Map, Set};
-use superbrick_common::rules::Rules;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::weather::Forced;
-use superbrick_common::world::World;
-use superbrick_worldgen::WorldGen;
 
 pub mod access;
 mod admin;
@@ -111,7 +111,7 @@ const PLAYERS_INTERVAL: u64 = 3;
 /// Columns are streamed within this radius (sections, horizontal). Clients
 /// mesh one less, since a section needs all its neighbours.
 pub const STREAM_RADIUS: i32 = 7;
-/// How far (units) up or down from a layer (`superbrick_common::layer::Layer`) a player is
+/// How far (units) up or down from a layer (`brickstead_common::layer::Layer`) a player is
 /// sent it.
 pub const STREAM_HEIGHT: f64 = 4.0 * SECTION_SIZE as f64;
 /// The least a client can ask for instead (`ClientMsg::Reach`).
@@ -166,7 +166,7 @@ pub struct Server {
     blobs: Map<SectionPos, (streaming::Which, Vec<u8>)>,
     encoded: usize,
     ticks: u64,
-    times: superbrick_common::times::Steps,
+    times: brickstead_common::times::Steps,
     next_id: u32,
     /// Falling bodies of bricks, until they land.
     constructs: Vec<Construct>,
@@ -292,8 +292,8 @@ impl Server {
             blobs: Map::default(),
             encoded: 0,
             ticks,
-            times: superbrick_common::times::Steps::new(
-                std::env::var_os("SUPERBRICK_TICK_TIMES").is_some(),
+            times: brickstead_common::times::Steps::new(
+                std::env::var_os("BRICKSTEAD_TICK_TIMES").is_some(),
                 std::time::Duration::from_secs(10),
             ),
             day_shift: clock.map_or(0.0, |c| c.day_shift),

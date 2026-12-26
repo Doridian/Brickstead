@@ -2,6 +2,13 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
+## Next
+
+Players and servers have to update together: this version and older ones can't play with each other. It's best to start new worlds: older ones still load, but in them those who play without an account are taken for somebody new, and what was in their bag is gone.
+
+- **The game is called Brickstead**: it was SuperBrick till now. The downloaded game can't update itself to this version, so get it by hand once. It keeps its worlds and settings in a folder of the new name: to take yours along, rename the old one (`~/.local/share/superbrick`, `%APPDATA%\SuperBrick` or `~/Library/Application Support/SuperBrick`) before you start it. In the browser your worlds are still there, but settings start afresh and you sign in again.
+- For server owners: the programs are `brickstead-server` and `brickstead-hub`, and what was set with `SUPERBRICK_...` is now `BRICKSTEAD_...`.
+
 ## 0.3.2 (2026-12-25)
 
 - **Updates in the browser**: when there's a new version the game says so, and Reload brings you back to the server or world you were in. In the main menu, or while a server restarts for the update, it reloads by itself.

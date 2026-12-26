@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
-use superbrick_common::threads;
+use brickstead_common::threads;
 
 /// Most threads in it, whatever the computer has: ticks are too short for
 /// more to get up and be of use.

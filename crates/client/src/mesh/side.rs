@@ -5,10 +5,10 @@
 //! table and their cuts put in order by a bit for each: hashed and sorted, a
 //! section of ground took 9.7 ms, and so 5.6 (`terrain::tests::job_costs`).
 
-use superbrick_common::colour::is_fluid;
-use superbrick_common::lattice::{UNITS_PER_STUD, UnitBox};
-use superbrick_common::shape::Colour;
-use superbrick_worldgen::swell;
+use brickstead_common::colour::is_fluid;
+use brickstead_common::lattice::{UNITS_PER_STUD, UnitBox};
+use brickstead_common::shape::Colour;
+use brickstead_worldgen::swell;
 
 use super::{Quad, SectionMesh, Stud, pack_pos};
 
@@ -245,7 +245,7 @@ fn open_sides(fluids: &[(u16, u16, u32)], drops: Option<&Drops>, s: &mut Scratch
     let fluid_of = |id: u32| fluids.iter().find(|f| f.2 == id).map(|f| f.0);
     s.open.clear();
     s.open.resize(nu * nv, 0);
-    let border = superbrick_common::lattice::SECTION_SIZE;
+    let border = brickstead_common::lattice::SECTION_SIZE;
     // `edge`: the coordinate of the edge crossed to get there.
     let wet = |w: u16, iu: isize, iv: isize, edge: i32| -> bool {
         if iu < 0 || iv < 0 || iu >= nu as isize || iv >= nv as isize {
@@ -293,7 +293,7 @@ pub(super) fn mesh_side(
     let fluid = side.emit.iter().any(|e| is_fluid(Colour(e.colour)));
     let cell = swell::CELL as i32;
     // Aether's surface, under it, is cut along it too.
-    let aether = superbrick_common::colour::AETHER.0;
+    let aether = brickstead_common::colour::AETHER.0;
     let gridded = swell.is_some() || (face == 3 && side.emit.iter().any(|e| e.colour == aether));
     cut_up(side, fluid, gridded, s);
     let on_grid = |c: i32| gridded && c.rem_euclid(cell) == 0;
@@ -427,7 +427,7 @@ pub(super) fn mesh_side(
                 None => match swell.as_mut() {
                     // Water's top: its corners' shares of the swell, in
                     // the order the shader draws them.
-                    Some(share) if superbrick_common::colour::is_water(Colour(e.colour)) => {
+                    Some(share) if brickstead_common::colour::is_water(Colour(e.colour)) => {
                         share([(u0, v0), (u1, v0), (u1, v1), (u0, v1)]) & 0xffff
                     }
                     _ => e.fluid as u32 | (e.grain as u32) << 1,

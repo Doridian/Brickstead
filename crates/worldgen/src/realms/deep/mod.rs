@@ -10,7 +10,7 @@
 use super::*;
 use crate::noise::{gradient3, hash3};
 use crate::underground::{Hollow, ore};
-use superbrick_common::layer::{HELL_TOP, Mask};
+use brickstead_common::layer::{HELL_TOP, Mask};
 
 mod chimney;
 #[cfg(test)]

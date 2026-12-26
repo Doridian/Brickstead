@@ -2,16 +2,16 @@
 //! off what's least well held of what stands in their way, and hurt whoever
 //! is out in the worst of them.
 
+use brickstead_common::connect;
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::rules::{Crashes, Storms};
+use brickstead_common::section::BrickFlags;
+use brickstead_common::survival::health::Harm;
+use brickstead_common::survival::material::{self, Material};
+use brickstead_common::world::Brick;
+use brickstead_worldgen::noise::{hash2, mix};
+use brickstead_worldgen::weather::whirl;
 use glam::{DVec3, I64Vec3};
-use superbrick_common::connect;
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::rules::{Crashes, Storms};
-use superbrick_common::section::BrickFlags;
-use superbrick_common::survival::health::Harm;
-use superbrick_common::survival::material::{self, Material};
-use superbrick_common::world::Brick;
-use superbrick_worldgen::noise::{hash2, mix};
-use superbrick_worldgen::weather::whirl;
 
 use crate::apart::{CLEARED, STUD};
 use crate::constructs::Construct;
@@ -124,7 +124,7 @@ impl Server {
         };
         let mut top: Option<(i64, Brick)> = None;
         self.world.query(&self.reg, column, |_, b| {
-            let solid = !superbrick_common::colour::is_water(b.kind.colour);
+            let solid = !brickstead_common::colour::is_water(b.kind.colour);
             let Some(shape) = self.reg.get(b.kind.shape).filter(|_| solid) else {
                 return;
             };
@@ -217,10 +217,10 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
-    use superbrick_common::rules::{Mode, Rules};
-    use superbrick_common::weather::{Forced, Weather};
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
+    use brickstead_common::rules::{Mode, Rules};
+    use brickstead_common::weather::{Forced, Weather};
 
     use super::*;
     use crate::tests::{join, piece, settle_in};
@@ -236,7 +236,7 @@ mod tests {
         }
         let ground = server.wg.surface_height(0, 0);
         let up = ground.div_euclid(4) * 4 + 400;
-        let reg = superbrick_common::shape::ShapeRegistry::builtin();
+        let reg = brickstead_common::shape::ShapeRegistry::builtin();
         server.load_around(WorldBox {
             min: I64Vec3::new(-400, up - 100, -400),
             max: I64Vec3::new(400, up + 200, 400),
@@ -313,7 +313,7 @@ mod tests {
             }
             let mut hurt = false;
             while let Ok(Some(m)) = a.try_recv() {
-                use superbrick_common::protocol::ServerMsg;
+                use brickstead_common::protocol::ServerMsg;
                 hurt |= matches!(m, ServerMsg::Health(_, Some(Harm::Storm)));
             }
             assert_eq!(hurt, hurts, "{storms:?}");

@@ -4,9 +4,9 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use brickstead_common::hub::{Failure, Info, User, paths};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use superbrick_common::hub::{Failure, Info, User, paths};
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 

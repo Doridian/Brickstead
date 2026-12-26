@@ -9,8 +9,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 here=tools/release
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-url="https://git.foxden.network/FoxDen/SuperBrick/releases/download/v$version"
-export SUPERBRICK_HUB="${1:-https://bricks.doridian.net}" SUPERBRICK_RELEASE="$version"
+url="https://git.foxden.network/FoxDen/Brickstead/releases/download/v$version"
+export BRICKSTEAD_HUB="${1:-https://bricks.doridian.net}" BRICKSTEAD_RELEASE="$version"
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 target="${CARGO_TARGET_DIR:-$PWD/target}"
 out="$PWD/target/release-files" work="$PWD/target/release-work"
@@ -31,7 +31,7 @@ web/build.sh
 web/pack.sh "$work/web"
 
 echo "== servers"
-for name in superbrick-server superbrick-hub; do
+for name in brickstead-server brickstead-hub; do
   cargo zigbuild --release --locked -p "$name" --target x86_64-unknown-linux-musl
   mkdir -p "$work/$name/bin"
   cp "$target/x86_64-unknown-linux-musl/release/$name" "$work/$name/bin/"
@@ -42,16 +42,16 @@ echo "== Linux"
 # Runs with glibc 2.31 and later. ALSA and udev, linked from Nix, want a later
 # one, but it's the player's own that are used.
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,--allow-shlib-undefined" \
-  cargo zigbuild --release --locked -p superbrick-client --bin superbrick \
+  cargo zigbuild --release --locked -p brickstead-client --bin brickstead \
   --target x86_64-unknown-linux-gnu.2.31
 app="$work/AppDir"
 mkdir "$app"
-cp "$target/x86_64-unknown-linux-gnu/release/superbrick" "$app/AppRun"
-cp "$work/icon-256.png" "$app/superbrick.png"
-ln -s superbrick.png "$app/.DirIcon"
-cp $here/superbrick.desktop "$app/"
+cp "$target/x86_64-unknown-linux-gnu/release/brickstead" "$app/AppRun"
+cp "$work/icon-256.png" "$app/brickstead.png"
+ln -s brickstead.png "$app/.DirIcon"
+cp $here/brickstead.desktop "$app/"
 mksquashfs "$app" "$work/app.squashfs" -root-owned -noappend -comp zstd -quiet
-image="$out/SuperBrick-x86_64.AppImage"
+image="$out/Brickstead-x86_64.AppImage"
 cat "$APPIMAGE_RUNTIME" "$work/app.squashfs" > "$image"
 chmod +x "$image"
 
@@ -62,9 +62,9 @@ CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc AR_x86_64_pc_windows_gnu=x86_64-
 CFLAGS_x86_64_pc_windows_gnu="-I$MINGW_PTHREADS/include" \
 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$MINGW_PTHREADS/lib -C link-arg=$work/icon.o" \
-  cargo build --release --locked -p superbrick-client --bin superbrick \
+  cargo build --release --locked -p brickstead-client --bin brickstead \
   --target x86_64-pc-windows-gnu
-cp "$target/x86_64-pc-windows-gnu/release/superbrick.exe" "$out/SuperBrick.exe"
+cp "$target/x86_64-pc-windows-gnu/release/brickstead.exe" "$out/Brickstead.exe"
 
 echo "== macOS"
 export SDKROOT="$MACOS_SDK" MACOSX_DEPLOYMENT_TARGET=11.0
@@ -74,17 +74,17 @@ for arch in aarch64 x86_64; do
   env "CC_${arch}_apple_darwin=$CLANG" "AR_${arch}_apple_darwin=llvm-ar" \
     "CFLAGS_${arch}_apple_darwin=$to -isysroot $SDKROOT" "${up}_LINKER=$CLANG" \
     "${up}_RUSTFLAGS=-C link-arg=$to -C link-arg=-isysroot -C link-arg=$SDKROOT -C link-arg=-fuse-ld=lld" \
-    cargo build --release --locked -p superbrick-client --bin superbrick \
+    cargo build --release --locked -p brickstead-client --bin brickstead \
     --target "$arch-apple-darwin"
 done
-app="$work/SuperBrick.app"
+app="$work/Brickstead.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-llvm-lipo -create -output "$app/Contents/MacOS/superbrick" \
-  "$target"/{aarch64,x86_64}-apple-darwin/release/superbrick
-png2icns "$app/Contents/Resources/superbrick.icns" "$work"/icon-{16,32,48,128,256,512}.png
+llvm-lipo -create -output "$app/Contents/MacOS/brickstead" \
+  "$target"/{aarch64,x86_64}-apple-darwin/release/brickstead
+png2icns "$app/Contents/Resources/brickstead.icns" "$work"/icon-{16,32,48,128,256,512}.png
 fill $here/Info.plist > "$app/Contents/Info.plist"
 # By nobody in particular, but Apple's processors run nothing unsigned.
 rcodesign sign "$app"
-(cd "$work" && zip -qr -X "$out/SuperBrick-macos.zip" SuperBrick.app)
+(cd "$work" && zip -qr -X "$out/Brickstead-macos.zip" Brickstead.app)
 
 ls -l "$out"

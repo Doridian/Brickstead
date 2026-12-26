@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
-use superbrick_common::power;
-use superbrick_common::protocol::{EditOp, WireBrick};
-use superbrick_common::shape::{BrickKind, Colour, ShapeId, TORCH};
+use brickstead_common::power;
+use brickstead_common::protocol::{EditOp, WireBrick};
+use brickstead_common::shape::{BrickKind, Colour, ShapeId, TORCH};
 use web_time::Instant;
 use winit::event::MouseButton;
 

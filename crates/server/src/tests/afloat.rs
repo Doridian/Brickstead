@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn bricks_dropped_in_water_float() {
-    use superbrick_worldgen::SEA_LEVEL;
+    use brickstead_worldgen::SEA_LEVEL;
     let (x, z) = (-1900, -600);
     let mut server = Server::new(1, None);
     let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
@@ -18,12 +18,12 @@ fn bricks_dropped_in_water_float() {
         "deep enough"
     );
     let raft = Brick {
-        kind: superbrick_common::shape::BrickKind {
+        kind: brickstead_common::shape::BrickKind {
             shape: server.reg.by_name("brick_4x4").unwrap(),
-            colour: superbrick_common::colour::RED,
+            colour: brickstead_common::colour::RED,
         },
         pos: I64Vec3::new(x, SEA_LEVEL + 60, z),
-        orient: superbrick_common::orientation::Orientation::IDENTITY,
+        orient: brickstead_common::orientation::Orientation::IDENTITY,
         flags: Default::default(),
         state: 0,
     };
@@ -53,7 +53,7 @@ fn bricks_dropped_in_water_float() {
 /// rises and falls with the swell, kept awake by it.
 #[test]
 fn a_raft_drifts_down_a_river() {
-    use superbrick_worldgen::{SEA_LEVEL, WorldGen};
+    use brickstead_worldgen::{SEA_LEVEL, WorldGen};
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(1, &reg);
     // A wide, straight-ish stretch of river above the sea.
@@ -81,8 +81,8 @@ fn a_raft_drifts_down_a_river() {
         server.tick();
     }
     drain(&a);
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
     let deck = I64Vec3::new(x - 20, river.level + 10, z - 20);
     let k = server.lift_out(
         vec![piece(
@@ -113,7 +113,7 @@ fn a_raft_drifts_down_a_river() {
 
 #[test]
 fn a_raft_floats_upright_and_rides_the_swell() {
-    use superbrick_worldgen::SEA_LEVEL;
+    use brickstead_worldgen::SEA_LEVEL;
     let (x, z) = (-1900, -600);
     let mut server = Server::new(1, None);
     let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
@@ -122,8 +122,8 @@ fn a_raft_floats_upright_and_rides_the_swell() {
     }
     drain(&a);
     // A raft: a deck of plates, a seat, a windscreen.
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::{Dir, Orientation};
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::{Dir, Orientation};
     let reg = ShapeRegistry::builtin();
     let v = |dx: i64, dy: i64, dz: i64| I64Vec3::new(x + dx, SEA_LEVEL + 30 + dy, z + dz);
     let id = Orientation::IDENTITY;
@@ -152,8 +152,8 @@ fn a_raft_floats_upright_and_rides_the_swell() {
         let (at, rot) = server.physics.pose(body);
         least_up = least_up.min((rot * DVec3::Y).y);
         if t >= TICK_HZ * 8 {
-            let look = superbrick_worldgen::weather::at(1, at.x, at.z, server.weather_secs(), None);
-            let sea = superbrick_worldgen::swell::Sea::at(1, at.x, at.z, look);
+            let look = brickstead_worldgen::weather::at(1, at.x, at.z, server.weather_secs(), None);
+            let sea = brickstead_worldgen::swell::Sea::at(1, at.x, at.z, look);
             ride.push((at.y, sea.height(at.x, at.z, server.weather_secs())));
         }
     }
@@ -192,11 +192,11 @@ fn a_raft_floats_upright_and_rides_the_swell() {
 /// How a ship fares out on a great ocean in `weather`: the least its mast
 /// pointed up (1 upright, 0 on its side, -1 over) and how far it went up and
 /// down (units), in a minute (or until it's over).
-fn voyage(weather: superbrick_common::weather::Weather) -> (f64, f64) {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
-    use superbrick_worldgen::SEA_LEVEL;
-    use superbrick_worldgen::biome::Ocean;
+fn voyage(weather: brickstead_common::weather::Weather) -> (f64, f64) {
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
+    use brickstead_worldgen::SEA_LEVEL;
+    use brickstead_worldgen::biome::Ocean;
     let (x, z) = Ocean::Any.nearest(1, 0.0, 0.0).unwrap();
     let (x, z) = ((x as i64 / 10) * 10, (z as i64 / 10) * 10);
     let mut server = Server::new(1, None);
@@ -251,7 +251,7 @@ fn voyage(weather: superbrick_common::weather::Weather) -> (f64, f64) {
 /// storm's waves throw it on its side.
 #[test]
 fn ocean_storms_roll_ships_over() {
-    use superbrick_common::weather::Weather;
+    use brickstead_common::weather::Weather;
     let (up, swing) = voyage(Weather::Clear);
     assert!(up > 0.9 && swing < 100.0, "{up} {swing}");
     let (up, swing) = voyage(Weather::Storm);
@@ -325,8 +325,8 @@ fn a_moving_raft_leaves_a_wake_that_rocks_another() {
 /// told, and it rides over it as it did; parked, it stirs nothing.
 #[test]
 fn a_hovercraft_leaves_a_wake() {
-    use superbrick_common::power::Key;
-    use superbrick_worldgen::SEA_LEVEL;
+    use brickstead_common::power::Key;
+    use brickstead_worldgen::SEA_LEVEL;
     // Open sea for a good way ahead (-z).
     let (x, z) = (3000, -3000);
     let mut server = Server::new(1, None);
@@ -377,7 +377,7 @@ fn a_hovercraft_leaves_a_wake() {
         .sum();
     let (hovering, _) = server.physics.pose(body);
     // Off it goes.
-    a.send(ClientMsg::Drive(superbrick_common::power::Input::keys(
+    a.send(ClientMsg::Drive(brickstead_common::power::Input::keys(
         Key::W.bit(),
     )))
     .unwrap();
@@ -410,14 +410,14 @@ fn a_hovercraft_leaves_a_wake() {
     assert!(low > -15.0, "rides over it: {low}");
 }
 
-/// Not a test: a world for trying out wakes, in `SUPERBRICK_DEMO`/seed-1:
+/// Not a test: a world for trying out wakes, in `BRICKSTEAD_DEMO`/seed-1:
 /// the showroom's hovercraft parked on open sea. Prints where to put the
 /// camera (relative to spawn) to look down on its seat.
 #[test]
 #[ignore]
 fn wake_demo() {
-    use superbrick_worldgen::SEA_LEVEL;
-    let root = std::path::PathBuf::from(std::env::var("SUPERBRICK_DEMO").unwrap());
+    use brickstead_worldgen::SEA_LEVEL;
+    let root = std::path::PathBuf::from(std::env::var("BRICKSTEAD_DEMO").unwrap());
     let dir = root.join("seed-1");
     let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
     let mut server = Server::new(1, Some(saves));

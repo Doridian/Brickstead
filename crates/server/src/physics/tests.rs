@@ -1,10 +1,10 @@
 //! Tests of the physics alone.
 
-use superbrick_common::shape::{BrickKind, Colour};
+use brickstead_common::shape::{BrickKind, Colour};
 
 use std::ops::{Deref, DerefMut};
 
-use superbrick_common::water::Fluid;
+use brickstead_common::water::Fluid;
 
 use super::drive::WHEEL_GIVE;
 use super::pools::{Pool, Pools};
@@ -283,10 +283,10 @@ fn wheels_are_round_about_their_axles() {
     let h = p.add_body(&reg, &[wheel], wheel.pos, DVec3::ZERO, DVec3::ZERO);
     let b = p.bounds(h);
     let r = match reg.get(wheel.kind.shape).unwrap().kinetic.unwrap().kind {
-        superbrick_common::kinetic::KineticKind::Wheel(r) => r as i64,
+        brickstead_common::kinetic::KineticKind::Wheel(r) => r as i64,
         _ => unreachable!(),
     };
-    let (_, axis) = superbrick_common::kinetic::pivot(&reg, &wheel).unwrap();
+    let (_, axis) = brickstead_common::kinetic::pivot(&reg, &wheel).unwrap();
     // Across its axle it's its diameter (short of its give) both ways.
     let want = 2 * (r - WHEEL_GIVE as i64);
     for a in 0..3 {

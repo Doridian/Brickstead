@@ -8,8 +8,8 @@
 
 use std::f64::consts::TAU;
 
+use brickstead_common::weather::{Forced, Weather};
 use glam::DVec3;
-use superbrick_common::weather::{Forced, Weather};
 
 use super::{WIND, air, smoothstep};
 use crate::biome;

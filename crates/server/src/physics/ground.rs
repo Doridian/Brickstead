@@ -6,14 +6,14 @@
 
 use std::sync::Arc;
 
+use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
+use brickstead_common::quick::{Map, Set};
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::water::Q;
+use brickstead_common::world::World;
+use brickstead_worldgen::SEA_LEVEL;
+use brickstead_worldgen::swell;
 use glam::{I64Vec3, IVec3};
-use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
-use superbrick_common::quick::{Map, Set};
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::water::Q;
-use superbrick_common::world::World;
-use superbrick_worldgen::SEA_LEVEL;
-use superbrick_worldgen::swell;
 
 use super::pools::Pool;
 use super::solid::{self, CELL, Covered, soft, world_boxes};
@@ -403,10 +403,10 @@ impl Ground {
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::orientation::Orientation;
-    use superbrick_common::shape::{BrickKind, Colour};
-    use superbrick_common::water::Fluid;
-    use superbrick_common::world::Brick;
+    use brickstead_common::orientation::Orientation;
+    use brickstead_common::shape::{BrickKind, Colour};
+    use brickstead_common::water::Fluid;
+    use brickstead_common::world::Brick;
 
     use super::*;
 

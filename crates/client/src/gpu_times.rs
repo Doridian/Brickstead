@@ -1,5 +1,5 @@
 //! Dev aid: how long the GPU spends on each render pass
-//! (`SUPERBRICK_GPU_TIMES=1`), logged as means every second. Costs nothing
+//! (`BRICKSTEAD_GPU_TIMES=1`), logged as means every second. Costs nothing
 //! when it isn't asked for.
 
 use std::sync::Arc;
@@ -30,7 +30,7 @@ impl GpuTimes {
     pub const FEATURE: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY;
 
     pub fn wanted() -> bool {
-        std::env::var_os("SUPERBRICK_GPU_TIMES").is_some()
+        std::env::var_os("BRICKSTEAD_GPU_TIMES").is_some()
     }
 
     /// None if the device can't (or wasn't asked to).

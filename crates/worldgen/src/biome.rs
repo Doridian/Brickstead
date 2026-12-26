@@ -12,8 +12,8 @@ use super::city;
 use super::noise::{fbm2, gradient2, hash2, mix, smoothstep};
 use super::relief::{self, Relief};
 use super::{OCTAVES, SEA_LEVEL};
-use superbrick_common::colour;
-use superbrick_common::shape::Colour;
+use brickstead_common::colour;
+use brickstead_common::shape::Colour;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Biome {

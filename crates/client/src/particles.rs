@@ -16,9 +16,9 @@
 //! Everything is meshed around the camera, so only what's within reach of
 //! it (half the grid) is drawn.
 
+use brickstead_common::colour;
+use brickstead_worldgen::{SEA_LEVEL, volcano};
 use glam::DVec3;
-use superbrick_common::colour;
-use superbrick_worldgen::{SEA_LEVEL, volcano};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
@@ -223,7 +223,7 @@ impl Particles {
                 pos: at + 3.0 * off,
                 vel,
                 age,
-                colour: superbrick_common::colour::LIME.0,
+                colour: brickstead_common::colour::LIME.0,
                 kind: Kind::Drift,
             });
         }
@@ -459,7 +459,7 @@ impl Particles {
             };
             let at = at.with_y(y);
             let mut push =
-                |vel: DVec3, age: f64, colour: superbrick_common::shape::Colour, kind| {
+                |vel: DVec3, age: f64, colour: brickstead_common::shape::Colour, kind| {
                     self.list.push(Particle {
                         pos: at,
                         vel,
@@ -564,13 +564,13 @@ impl Particles {
         shed: f64,
         dt: f64,
     ) {
-        use superbrick_common::colour::Finish;
+        use brickstead_common::colour::Finish;
         self.focus = Some(cam);
         let way = tops.way();
         self.wind = way * (40.0 + 800.0 * hard);
         let brick = |at: DVec3, deep: i64| {
             let min = at.floor().as_i64vec3();
-            let region = superbrick_common::lattice::WorldBox {
+            let region = brickstead_common::lattice::WorldBox {
                 min: min - glam::I64Vec3::new(0, deep, 0),
                 max: min + glam::I64Vec3::ONE,
             };

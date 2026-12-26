@@ -1,5 +1,5 @@
+use brickstead_common::lattice::WorldBox;
 use glam::{DQuat, DVec3, I64Vec3};
-use superbrick_common::lattice::WorldBox;
 
 use super::constructs::{Glide, SERVER_TICK, followers, roll};
 use super::globals::WAVE_PERIOD;
@@ -19,8 +19,8 @@ fn shader_const(source: &str, name: &str) -> f64 {
 /// What the shaders and the rest both go by is the same in both.
 #[test]
 fn shaders_agree_on_constants() {
-    use superbrick_common::{colour, water::Fluid};
-    use superbrick_worldgen::waves;
+    use brickstead_common::{colour, water::Fluid};
+    use brickstead_worldgen::waves;
     let (terrain, clouds) = (shaders::TERRAIN, shaders::CLOUDS);
     for (source, name, ours) in [
         (terrain, "WATER_COLOUR", Fluid::Water.colour().0 as f64),

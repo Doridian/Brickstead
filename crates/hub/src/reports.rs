@@ -4,8 +4,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use superbrick_common::auth;
-use superbrick_common::hub::{REPORT_TEXT, Report, civil, is_unseen};
+use brickstead_common::auth;
+use brickstead_common::hub::{REPORT_TEXT, Report, civil, is_unseen};
 
 use crate::db::User;
 use crate::issues;
@@ -119,7 +119,7 @@ mod tests {
 
     impl Folder {
         fn new() -> Self {
-            let name = format!("superbrick-kept-{}", auth::hex(&auth::random::<8>()));
+            let name = format!("brickstead-kept-{}", auth::hex(&auth::random::<8>()));
             Self(std::env::temp_dir().join(name))
         }
     }

@@ -128,7 +128,7 @@ pub(super) fn stretches(wg: &WorldGen, lo: I64Vec3, hi: I64Vec3) -> Vec<Stretch>
 /// What's hollow of them in the ground over the deep, for the ground's own
 /// list.
 pub(crate) fn above(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
-    let bottom = superbrick_common::layer::GROUND_FROM as i64 * SIZE;
+    let bottom = brickstead_common::layer::GROUND_FROM as i64 * SIZE;
     let lo = I64Vec3::new(x.0, bottom, z.0);
     let hi = I64Vec3::new(x.1, TOP_OF_ALL as i64, z.1);
     stretches(wg, lo, hi).iter().map(Stretch::hollow).collect()

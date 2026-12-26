@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
+use brickstead_common::protocol::Kept;
+use brickstead_common::shape::ShapeRegistry;
 use glam::DVec3;
-use superbrick_common::protocol::Kept;
-use superbrick_common::shape::ShapeRegistry;
 use web_time::Instant;
 
 use super::App;

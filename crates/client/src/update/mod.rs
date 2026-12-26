@@ -14,8 +14,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use superbrick_common::hub;
-use superbrick_server::http;
+use brickstead_common::hub;
+use brickstead_server::http;
 
 use place::Place;
 use release::{Release, Signed, is_newer};
@@ -24,7 +24,7 @@ const EVERY: Duration = Duration::from_secs(30 * 60);
 /// Where the website says what's newest.
 const PATH: &str = "/update.json";
 /// Set for the new version as it's started: which that is meant to be.
-const STARTED: &str = "SUPERBRICK_UPDATED_TO";
+const STARTED: &str = "BRICKSTEAD_UPDATED_TO";
 
 /// A newer version.
 #[derive(Clone, Debug, PartialEq)]

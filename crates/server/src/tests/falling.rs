@@ -197,7 +197,7 @@ fn over_the_highest_there_is_in_a_column_there_is_nothing() {
     let server = Server::new(1, None);
     for k in 0..60 {
         let at = glam::IVec2::new(k * 7 - 200, k * 13 % 101 - 50);
-        let layer = superbrick_common::layer::Layer::Ground;
+        let layer = brickstead_common::layer::Layer::Ground;
         let (_, top) = server.wg.layer_bounds(layer, at.x, at.y);
         for y in top + 1..=layer.span().1.min(top + 3) {
             let section = server

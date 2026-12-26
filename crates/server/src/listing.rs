@@ -7,8 +7,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use superbrick_common::auth::{self, Accept, Key, PROTOCOL, Player};
-use superbrick_common::hub::{HEARTBEAT_SECS, Heartbeat, HeartbeatReply, Listing, Signed, paths};
+use brickstead_common::auth::{self, Accept, Key, PROTOCOL, Player};
+use brickstead_common::hub::{HEARTBEAT_SECS, Heartbeat, HeartbeatReply, Listing, Signed, paths};
 
 use crate::Lookup;
 use crate::config::Config;

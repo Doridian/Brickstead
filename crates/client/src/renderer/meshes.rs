@@ -5,8 +5,8 @@
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
+use brickstead_worldgen::realms;
 use glam::Vec3;
-use superbrick_worldgen::realms;
 use wgpu::util::DeviceExt;
 
 use super::pipelines::Bricks;

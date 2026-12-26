@@ -1,5 +1,5 @@
 //! The kinds of weather there are. What it's like where and when is the
-//! generator's (`superbrick_worldgen::weather`).
+//! generator's (`brickstead_worldgen::weather`).
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
 pub enum Weather {

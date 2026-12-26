@@ -2,8 +2,8 @@
 //! and, once joined, its key. From then on only the server with that key
 //! is taken for it, wherever it is.
 
+use brickstead_common::auth::{self, CertHash, Key};
 use serde::{Deserialize, Serialize};
-use superbrick_common::auth::{self, CertHash, Key};
 
 use crate::worlds::{self, server_url};
 

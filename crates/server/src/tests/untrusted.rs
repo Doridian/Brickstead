@@ -1,12 +1,12 @@
 //! What a client says that the game never would: none of it gets them
 //! anything, or anyone else into trouble.
 
-use superbrick_common::auth::Player;
-use superbrick_common::colour::{GOLD, RED};
-use superbrick_common::protocol::running::{Admin, Deed, Look, Show};
-use superbrick_common::rules::{Mode, Rules};
-use superbrick_common::shape::ShapeId;
-use superbrick_common::survival::health::{Harm, MOST};
+use brickstead_common::auth::Player;
+use brickstead_common::colour::{GOLD, RED};
+use brickstead_common::protocol::running::{Admin, Deed, Look, Show};
+use brickstead_common::rules::{Mode, Rules};
+use brickstead_common::shape::ShapeId;
+use brickstead_common::survival::health::{Harm, MOST};
 
 use super::*;
 use crate::players::{BEHIND, FAR_BEHIND};
@@ -216,7 +216,7 @@ fn nonsense(reg: &ShapeRegistry, seat: ShapeId, at: i64) -> Vec<ClientMsg> {
         ClientMsg::Resend {
             x: at as i32,
             z: at as i32,
-            layer: superbrick_common::layer::Layer::Ground,
+            layer: brickstead_common::layer::Layer::Ground,
         },
         ClientMsg::Push {
             id: 1,

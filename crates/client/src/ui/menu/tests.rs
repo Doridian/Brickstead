@@ -1,6 +1,6 @@
 use super::servers::Row;
 use super::*;
-use superbrick_common::hub::{Account, User};
+use brickstead_common::hub::{Account, User};
 
 #[test]
 fn seeds_from_numbers_words_or_nothing() {

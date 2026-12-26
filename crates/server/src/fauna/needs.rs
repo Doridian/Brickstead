@@ -10,7 +10,7 @@
 //! Something new to do takes a `Mood`, a need here that leads to it, and
 //! what each animal does in it (`mind.rs`).
 
-use superbrick_common::fauna::Species;
+use brickstead_common::fauna::Species;
 
 use super::kinds::Kind;
 use super::{Mood, Rng, TICK_HZ};

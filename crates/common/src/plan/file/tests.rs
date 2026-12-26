@@ -82,13 +82,13 @@ fn a_stored_file_of_version_1_still_reads() {
     assert!(missing.is_empty(), "{missing:?}");
 }
 
-/// Writes a file for the test above to `$SUPERBRICK_PLAN_OUT`, for the day
+/// Writes a file for the test above to `$BRICKSTEAD_PLAN_OUT`, for the day
 /// there's another version.
 #[test]
 #[ignore = "only to make a file to keep"]
 fn write_a_file_to_keep() {
     let reg = ShapeRegistry::builtin();
-    let to = std::env::var("SUPERBRICK_PLAN_OUT").expect("where to");
+    let to = std::env::var("BRICKSTEAD_PLAN_OUT").expect("where to");
     std::fs::write(to, small(&reg).write(&reg)).unwrap();
 }
 

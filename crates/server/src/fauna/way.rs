@@ -8,11 +8,11 @@
 
 use std::collections::BinaryHeap;
 
+use brickstead_common::fauna::Traits;
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
+use brickstead_common::layer::{Slab, slab};
+use brickstead_common::quick;
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
-use superbrick_common::fauna::Traits;
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::layer::{Slab, slab};
-use superbrick_common::quick;
 
 use crate::ground::{NONE, Tile};
 
@@ -445,7 +445,7 @@ fn guess(a: [i32; 2], b: IVec3) -> u32 {
 
 #[cfg(test)]
 pub mod tests {
-    use superbrick_common::layer::Layer;
+    use brickstead_common::layer::Layer;
 
     use super::*;
 

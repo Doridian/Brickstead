@@ -3,11 +3,11 @@
 
 use std::collections::HashSet;
 
+use brickstead_common::fauna::{Act, Species};
+use brickstead_common::layer::Layer;
+use brickstead_worldgen::realms::Isle;
+use brickstead_worldgen::{Biome, SEA_LEVEL, biome};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Species};
-use superbrick_common::layer::Layer;
-use superbrick_worldgen::realms::Isle;
-use superbrick_worldgen::{Biome, SEA_LEVEL, biome};
 
 use super::body::Fit;
 use super::kinds::Kind;
@@ -145,7 +145,7 @@ impl Fauna {
         }
         // Up in the mountains there are the cats that climb.
         if s.ground > HIGH && self.rng.chance(0.12) {
-            let cold = superbrick_worldgen::weather::snow(seed, p, &Default::default(), None) > 0.5;
+            let cold = brickstead_worldgen::weather::snow(seed, p, &Default::default(), None) > 0.5;
             return Some(if cold { (SnowLeopard, 0) } else { (Cougar, 0) });
         }
         let list: &[(Species, u8, u32)] = match b {
@@ -270,7 +270,7 @@ impl Fauna {
             ],
         };
         let warm = biome::temperature(seed, p.x, p.z);
-        let winter = superbrick_common::season::colder(&now.year, warm) > 0.15;
+        let winter = brickstead_common::season::colder(&now.year, warm) > 0.15;
         self.one_of(list, night, winter)
     }
 
@@ -532,7 +532,7 @@ impl Fauna {
         let needs = Needs::new(&mut self.rng, now.tick, asleep);
         let first = self.rng.secs(10.0, 60.0);
         let hardy =
-            superbrick_worldgen::weather::snow(now.seed, home, &Default::default(), None) > 0.5;
+            brickstead_worldgen::weather::snow(now.seed, home, &Default::default(), None) > 0.5;
         self.groups.insert(
             self.next_group,
             Box::new(Group {
@@ -730,7 +730,7 @@ impl Fauna {
     /// trying things out).
     pub fn summon(&mut self, client: u32, what: &str, now: Now) -> String {
         // (Of any grade, too: "dread wrecker".)
-        let (grade, kind) = superbrick_common::fauna::grade_named(what);
+        let (grade, kind) = brickstead_common::fauna::grade_named(what);
         let Some((species, variant)) = Species::by_name(kind) else {
             let all: Vec<_> = (Species::ALL.iter())
                 .map(|s| format!("{s:?}").to_lowercase())

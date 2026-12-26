@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::city::hangs_together;
-use superbrick_common::shape::ShapeRegistry;
+use brickstead_common::shape::ShapeRegistry;
 
 /// Harbour towns turn up on coasts, their quays over the waves and low
 /// enough for boats, and all that's built, out to the jetties' ends,
@@ -45,7 +45,7 @@ fn harbour_towns_stand() {
 /// a stud of its own; and it's the same boat whoever asks.
 #[test]
 fn harbour_boats_hang_together_and_are_tied_at_both_ends() {
-    use superbrick_common::world::World;
+    use brickstead_common::world::World;
     let reg = ShapeRegistry::builtin();
     let mut n = 0;
     for seed in [1, 7, 54] {
@@ -71,7 +71,7 @@ fn harbour_boats_hang_together_and_are_tied_at_both_ends() {
                 for &brick in &b.bricks {
                     world.place(&reg, brick).expect("room for it");
                 }
-                let whole = superbrick_common::connect::unsupported(&reg, &world, &b.bricks);
+                let whole = brickstead_common::connect::unsupported(&reg, &world, &b.bricks);
                 assert_eq!(whole.len(), 1, "in one piece");
                 assert_eq!(whole[0].len(), b.bricks.len());
                 assert_eq!(b.ropes.len(), 2);

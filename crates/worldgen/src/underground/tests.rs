@@ -1,6 +1,6 @@
 use super::caves::SUNKEN;
 use super::*;
-use superbrick_common::shape::ShapeRegistry;
+use brickstead_common::shape::ShapeRegistry;
 
 const SEED: u64 = 0x5eed;
 
@@ -8,7 +8,7 @@ const SEED: u64 = 0x5eed;
 /// nothing dry is beside the water in either.
 #[test]
 fn sinkholes_open_into_flooded_caverns() {
-    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let reg = brickstead_common::shape::ShapeRegistry::builtin();
     let wg = WorldGen::new(55, &reg);
     let r = 40_000;
     let sinks = crate::rivers::sinks(wg.seed, (-r, r), (-r, r));
@@ -55,7 +55,7 @@ fn sinkholes_open_into_flooded_caverns() {
 /// dry cell is beside it or under it.
 #[test]
 fn flooded_caves_hold_their_water() {
-    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let reg = brickstead_common::shape::ShapeRegistry::builtin();
     let wg = WorldGen::new(55, &reg);
     let r = 7000;
     let all = hollows(&wg, (-r, r), (-r, r));
@@ -100,7 +100,7 @@ fn flooded_caves_hold_their_water() {
 /// The deep caverns' lakes are real lava, nearly all, and it's held in.
 #[test]
 fn lava_lakes_hold() {
-    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let reg = brickstead_common::shape::ShapeRegistry::builtin();
     let wg = WorldGen::new(55, &reg);
     let r = 12_000;
     let all = hollows(&wg, (-r, r), (-r, r));
@@ -141,7 +141,7 @@ fn lava_lakes_hold() {
 /// would stand open to it.
 #[test]
 fn rivers_dont_stand_by_open_caves() {
-    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let reg = brickstead_common::shape::ShapeRegistry::builtin();
     let wg = WorldGen::new(55, &reg);
     let (mut ways, mut near) = (0, 0);
     // (Two mouths did, here.)
@@ -200,8 +200,8 @@ fn sea_caves_are_flooded() {
         let p = a + (b - a) * (k as f64 / 20.0);
         let ground = wg.surface_height(p.x as i64, p.z as i64);
         if p.y < (ground - PLATE) as f64 && p.y < (SEA_LEVEL - PLATE) as f64 {
-            let pos = superbrick_common::lattice::SectionPos::containing(p.floor().as_i64vec3());
-            let mut world = superbrick_common::world::World::new();
+            let pos = brickstead_common::lattice::SectionPos::containing(p.floor().as_i64vec3());
+            let mut world = brickstead_common::world::World::new();
             world.insert_section(pos, wg.generate(&reg, pos));
             assert!(world.wet_at(p), "dry at {p} (seabed {ground})");
             checked += 1;
@@ -359,7 +359,7 @@ fn tunnels_vary_and_lead_out_of_caverns() {
     assert!(fissures >= 3, "only {fissures} fissures");
 }
 
-/// Dev aid (`--ignored --nocapture`): SUPERBRICK_CAMERA specs looking
+/// Dev aid (`--ignored --nocapture`): BRICKSTEAD_CAMERA specs looking
 /// along the longest open view from inside caverns, tunnels, fissures
 /// and sea caves near spawn.
 #[test]
@@ -414,7 +414,7 @@ fn cave_cameras() {
         let near = |p: &&Piece| p.0.as_dvec3().distance(eye) < far.min(400.0);
         let drips = drips.iter().filter(near).count();
         println!(
-            "{label} view {far:.0}, {drips} dripstones: SUPERBRICK_CAMERA=\"{:.0},{:.0},{:.0},{yaw:.0},-5\" ground {}",
+            "{label} view {far:.0}, {drips} dripstones: BRICKSTEAD_CAMERA=\"{:.0},{:.0},{:.0},{yaw:.0},-5\" ground {}",
             eye.x,
             eye.y - eye0 as f64,
             eye.z,

@@ -3,12 +3,12 @@
 
 use std::time::Duration;
 
+use brickstead_common::power::Input;
+use brickstead_common::rules::Storms;
+use brickstead_common::season;
+use brickstead_common::weather::Weather;
+use brickstead_worldgen::{biome, swell, weather as climate};
 use glam::DVec3;
-use superbrick_common::power::Input;
-use superbrick_common::rules::Storms;
-use superbrick_common::season;
-use superbrick_common::weather::Weather;
-use superbrick_worldgen::{biome, swell, weather as climate};
 use web_time::Instant;
 
 use super::aim::View;
@@ -377,7 +377,7 @@ impl App {
     /// What the gamepad holds, for getting about on foot: nothing while
     /// something else is open. Its shoulder buttons go along the hotbar.
     pub(super) fn pad_on_foot(&mut self) -> Input {
-        use superbrick_common::power::{Input, Key};
+        use brickstead_common::power::{Input, Key};
         let busy = self.busy();
         let pad = if busy {
             Input::default()
@@ -628,7 +628,7 @@ impl App {
             self.audio.play_towards(sound, volume, at);
         }
         let eye = self.camera.pos;
-        let warm = superbrick_worldgen::biome::temperature(self.weather.seed(), eye.x, eye.z);
+        let warm = brickstead_worldgen::biome::temperature(self.weather.seed(), eye.x, eye.z);
         let winter = (season::colder(&year, warm) / 0.3).min(1.0) as f32;
         // (Where there's a winter to come.)
         let coldest = season::Year { chill: 1.0, ..year };
@@ -807,7 +807,7 @@ impl App {
             if let Some(window) = &self.window {
                 window.set_title(&format!(
                     "{} - {fps:.0} fps, {sections} sections, {:.2}M quads, {:.2}M studs{loading}",
-                    superbrick_common::GAME_NAME,
+                    brickstead_common::GAME_NAME,
                     quads as f64 / 1e6,
                     studs as f64 / 1e6,
                 ));

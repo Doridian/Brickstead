@@ -6,9 +6,9 @@ use super::*;
 /// natural plate at `at`; on it an arm, a 2 × 4 brick along z. Returns
 /// the panel and the arm.
 fn turntable_rig(server: &mut Server, at: I64Vec3) -> (Brick, Brick) {
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
     use std::f64::consts::FRAC_PI_2;
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
     let up = Orientation::nearest(glam::DQuat::from_rotation_x(FRAC_PI_2));
     let face_up = Orientation::nearest(glam::DQuat::from_rotation_x(-FRAC_PI_2));
     let id = Orientation::IDENTITY;
@@ -48,10 +48,10 @@ fn turntable_rig(server: &mut Server, at: I64Vec3) -> (Brick, Brick) {
 /// switched off, it turns it back and sets it down where it was built.
 #[test]
 fn servos_turn_what_is_on_them_to_their_level() {
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::{Dir, Orientation};
+    use brickstead_common::power::Gain;
     use std::f64::consts::FRAC_PI_2;
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::{Dir, Orientation};
-    use superbrick_common::power::Gain;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -300);
     let a = join(&mut server, at.as_dvec3());
@@ -220,8 +220,8 @@ fn turntables_turn_what_is_built_on_them() {
 /// natural plate) can't turn: the turntable turns alone.
 #[test]
 fn turntables_cant_turn_what_is_held() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -300);
     let _a = join(&mut server, at.as_dvec3());

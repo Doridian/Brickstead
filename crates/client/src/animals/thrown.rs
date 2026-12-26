@@ -2,9 +2,9 @@
 //! `Bolt::at` says, and bursts on whatever's in its way here as it does for
 //! the server, who alone says whom it hit.
 
+use brickstead_common::colour;
+use brickstead_common::fauna::{Bolt, BoltKind};
 use glam::{DQuat, DVec3};
-use superbrick_common::colour;
-use superbrick_common::fauna::{Bolt, BoltKind};
 
 use crate::renderer::Placed;
 use crate::sound::Sound;

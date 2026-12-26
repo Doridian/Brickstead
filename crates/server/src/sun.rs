@@ -8,10 +8,10 @@
 
 use std::collections::HashSet;
 
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
+use brickstead_common::layer::Layer;
+use brickstead_common::sunlight::{self, Point};
 use glam::{DVec3, IVec2};
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::layer::Layer;
-use superbrick_common::sunlight::{self, Point};
 
 use crate::Server;
 use crate::ahead::{Panels, Skywards};

@@ -1,6 +1,6 @@
 // Starts the game. In a file of its own, as the hub has browsers
 // refuse scripts written into the page.
-import init from "./pkg/superbrick_client.js";
+import init from "./pkg/brickstead_client.js";
 
 function failed(why) {
   const loading = document.getElementById("loading");
@@ -13,7 +13,7 @@ function failed(why) {
 // doesn't work, it's here too.
 async function wasm() {
   const { game, wasm } = document.documentElement.dataset;
-  const here = `${game}pkg/superbrick_client_bg.wasm`;
+  const here = `${game}pkg/brickstead_client_bg.wasm`;
   if (wasm !== here) {
     const there = await fetch(wasm).catch(() => null);
     if (there?.ok) return there;
@@ -29,6 +29,6 @@ if (crossOriginIsolated) {
     failed("The game couldn't start. Loading the page again may help.");
   });
 } else {
-  failed("SuperBrick needs to be served over HTTPS (or from localhost) with the headers " +
+  failed("Brickstead needs to be served over HTTPS (or from localhost) with the headers " +
     "Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp.");
 }

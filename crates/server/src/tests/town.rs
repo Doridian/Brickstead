@@ -1,8 +1,8 @@
 //! A town where a lot's been built and a lot goes on, to measure what
 //! drawing it costs.
 
-use superbrick_common::cable::CableKind;
-use superbrick_common::colour as c;
+use brickstead_common::cable::CableKind;
+use brickstead_common::colour as c;
 
 use super::contraptions::{blinker, flat};
 use super::showroom::{crane, vehicles, windmill};
@@ -109,7 +109,7 @@ fn works(reg: &ShapeRegistry, at: I64Vec3) -> Lot {
     }
 }
 
-/// Not a test: writes a town to `$SUPERBRICK_SAVES/seed-<SUPERBRICK_SEED>`
+/// Not a test: writes a town to `$BRICKSTEAD_SAVES/seed-<BRICKSTEAD_SEED>`
 /// (default 2), on a floor over spawn: 144 houses with lamps on wires,
 /// blinkers, belts and gears, 108 windmills and cranes turning, and 36
 /// vehicles parked on a plaza. It won't
@@ -117,8 +117,8 @@ fn works(reg: &ShapeRegistry, at: I64Vec3) -> Lot {
 #[test]
 #[ignore]
 fn town_world() {
-    let root = std::path::PathBuf::from(std::env::var("SUPERBRICK_SAVES").unwrap());
-    let seed: u64 = std::env::var("SUPERBRICK_SEED")
+    let root = std::path::PathBuf::from(std::env::var("BRICKSTEAD_SAVES").unwrap());
+    let seed: u64 = std::env::var("BRICKSTEAD_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(2);
@@ -206,7 +206,7 @@ fn town_world() {
     let mid = floor + I64Vec3::new(span / 2, 0, span / 2);
     eprintln!(
         "{bricks} bricks, {wires} wires, {} constructs, {} of them turning; on the plaza \
-         SUPERBRICK_CAMERA=\"@{},{},{},0,-8\", over it \"@{},{},{},0,-35\"",
+         BRICKSTEAD_CAMERA=\"@{},{},{},0,-8\", over it \"@{},{},{},0,-35\"",
         server.constructs.len(),
         turning.count(),
         mid.x,

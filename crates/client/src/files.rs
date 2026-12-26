@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use superbrick_common::threads::Mutex;
+use brickstead_common::threads::Mutex;
 
 /// No file that's opened is bigger (bytes).
 const MOST: u64 = 32 << 20;

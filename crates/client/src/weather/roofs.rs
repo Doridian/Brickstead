@@ -3,13 +3,13 @@
 
 use std::time::Duration;
 
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
+use brickstead_common::quick::{Map, Set};
+use brickstead_common::section::Section;
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::world::World;
+use brickstead_worldgen::realms;
 use glam::{DVec3, IVec3};
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::quick::{Map, Set};
-use superbrick_common::section::Section;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::world::World;
-use superbrick_worldgen::realms;
 
 /// Roof cells along each side of the heightmap, and units across one.
 pub const ROOF_CELLS: usize = 160;

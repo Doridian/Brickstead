@@ -153,7 +153,7 @@ mod program {
     /// How often to ask while a new version is waited for.
     const ASK_EVERY: Duration = Duration::from_secs(15);
     /// Has where to go on, for the new version.
-    const WAY: &str = "SUPERBRICK_WAY_BACK";
+    const WAY: &str = "BRICKSTEAD_WAY_BACK";
 
     #[derive(Default)]
     pub struct Updating {
@@ -204,7 +204,7 @@ mod program {
                 return false;
             };
             if !newer.ready {
-                if let Some(site) = superbrick_common::hub::DEFAULT_URL {
+                if let Some(site) = brickstead_common::hub::DEFAULT_URL {
                     crate::net::online::open_url(&format!("{site}/#download"));
                 }
                 return false;
@@ -238,8 +238,8 @@ pub(super) use program::Updating;
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::auth::AuthError;
-    use superbrick_common::rules::Mode;
+    use brickstead_common::auth::AuthError;
+    use brickstead_common::rules::Mode;
 
     use super::*;
 

@@ -2,8 +2,8 @@
 
 use std::cell::Cell;
 
+use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
 use glam::{DVec3, Mat4, Vec3};
-use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
 
 use super::Renderer;
 use super::drawn::Drawn;

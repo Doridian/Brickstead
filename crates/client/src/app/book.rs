@@ -1,8 +1,8 @@
 //! The pages beside the bag (`ui/book.rs`) at work: opening them, what's
 //! pressed on them, and their icons.
 
-use superbrick_common::colour::DARK_GREY;
-use superbrick_common::shape::{Colour, ShapeRegistry};
+use brickstead_common::colour::DARK_GREY;
+use brickstead_common::shape::{Colour, ShapeRegistry};
 
 use super::App;
 use super::hud::hotbar_brick;

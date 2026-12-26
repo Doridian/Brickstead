@@ -1,11 +1,11 @@
 //! Moving a box through bricks: swept, one axis at a time, against the
 //! bricks' occupancy boxes. Used for walking.
 
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::water::Fluid;
+use brickstead_worldgen::SEA_LEVEL;
+use brickstead_worldgen::swell::{self, Sea};
 use glam::{DVec3, I64Vec3};
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::water::Fluid;
-use superbrick_worldgen::SEA_LEVEL;
-use superbrick_worldgen::swell::{self, Sea};
 
 use crate::terrain::Terrain;
 
@@ -99,7 +99,7 @@ pub fn carried(terrain: &Terrain, p: DVec3) -> DVec3 {
         return DVec3::ZERO;
     };
     let level = SEA_LEVEL as f64;
-    let stud = superbrick_common::lattice::UNITS_PER_STUD as f64;
+    let stud = brickstead_common::lattice::UNITS_PER_STUD as f64;
     // The sea's there if it's wet just under its level.
     let at = DVec3::new(p.x, level - 1.0, p.z);
     let region = WorldBox {
@@ -269,12 +269,12 @@ fn sweep_past(
 
 #[cfg(test)]
 mod tests {
+    use brickstead_common::colour;
+    use brickstead_common::orientation::Orientation;
+    use brickstead_common::protocol::{ServerMsg, WireBrick};
+    use brickstead_common::shape::BrickKind;
+    use brickstead_common::world::Brick;
     use glam::I64Vec3;
-    use superbrick_common::colour;
-    use superbrick_common::orientation::Orientation;
-    use superbrick_common::protocol::{ServerMsg, WireBrick};
-    use superbrick_common::shape::BrickKind;
-    use superbrick_common::world::Brick;
 
     use super::*;
 

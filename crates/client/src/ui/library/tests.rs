@@ -1,6 +1,6 @@
+use brickstead_common::craft::ready;
+use brickstead_common::plan::Plan;
 use glam::I64Vec3;
-use superbrick_common::craft::ready;
-use superbrick_common::plan::Plan;
 
 use super::*;
 use crate::plans::pictures::Which;

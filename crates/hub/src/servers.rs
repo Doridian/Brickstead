@@ -6,10 +6,10 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use superbrick_common::auth::Key;
-use superbrick_common::hub::{Heartbeat, LISTED_SECS, Listed, Listing, one_line};
-use superbrick_server::config::{DESCRIPTION_MAX, NAME_MAX};
-use superbrick_server::net::{self, Target};
+use brickstead_common::auth::Key;
+use brickstead_common::hub::{Heartbeat, LISTED_SECS, Listed, Listing, one_line};
+use brickstead_server::config::{DESCRIPTION_MAX, NAME_MAX};
+use brickstead_server::net::{self, Target};
 
 use crate::limit::{Network, networks_of};
 
@@ -115,7 +115,7 @@ impl Servers {
             players: beat.players,
             max_players: beat.max_players,
             accounts: beat.accounts,
-            rules: one_line(&beat.rules, superbrick_common::rules::TOLD_MAX),
+            rules: one_line(&beat.rules, brickstead_common::rules::TOLD_MAX),
             cert: beat.cert,
             protocol: beat.protocol,
         };

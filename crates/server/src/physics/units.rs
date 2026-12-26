@@ -1,11 +1,11 @@
 //! Rapier's metres and vectors, and ours.
 
+use brickstead_common::lattice::WorldBox;
 use glam::{DQuat, DVec3, Quat, Vec3};
 use rapier3d::prelude::*;
-use superbrick_common::lattice::WorldBox;
 
 pub const UNITS_PER_METRE: f64 = 100.0;
-pub const STUD: i64 = superbrick_common::lattice::UNITS_PER_STUD as i64;
+pub const STUD: i64 = brickstead_common::lattice::UNITS_PER_STUD as i64;
 
 pub fn to_r(v: DVec3) -> rapier3d::math::Vector {
     let v = (v / UNITS_PER_METRE).as_vec3();

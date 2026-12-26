@@ -5,10 +5,10 @@
 use std::net::IpAddr;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use superbrick_common::auth::{self, Player};
-use superbrick_common::protocol::running::Deed;
-use superbrick_common::protocol::{self, ClientEnd, ServerMsg};
-use superbrick_common::rules::Mode;
+use brickstead_common::auth::{self, Player};
+use brickstead_common::protocol::running::Deed;
+use brickstead_common::protocol::{self, ClientEnd, ServerMsg};
+use brickstead_common::rules::Mode;
 
 use crate::Server;
 use crate::access::is_account;

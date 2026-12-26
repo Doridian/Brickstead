@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
+use brickstead_common::orientation::Orientation;
+use brickstead_common::section::BrickFlags;
+use brickstead_common::shape::{BrickKind, Colour};
+use brickstead_common::world::Brick;
 use glam::I64Vec3;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::section::BrickFlags;
-use superbrick_common::shape::{BrickKind, Colour};
-use superbrick_common::world::Brick;
 
 use super::*;
 
@@ -38,7 +38,7 @@ fn water_reaches_into_the_bounds_of_odd_shapes() {
         .placed_bounds(Orientation::yaw(0))
         .size();
     let water = |world: &mut World, pos: I64Vec3| {
-        world.flood(superbrick_common::lattice::WorldBox {
+        world.flood(brickstead_common::lattice::WorldBox {
             min: pos,
             max: pos + I64Vec3::new(10, 4, 10),
         });
@@ -183,11 +183,11 @@ fn water_shows_what_is_under_it_and_is_one_liquid() {
             )
             .unwrap();
     };
-    let water = superbrick_common::colour::WATER;
+    let water = brickstead_common::colour::WATER;
     // (Inside one cell of the swell's grid, which cuts the surface.)
     put("brick_2x2", [80, 100, 80], Colour(0));
     let _ = water;
-    world.flood(superbrick_common::lattice::WorldBox {
+    world.flood(brickstead_common::lattice::WorldBox {
         min: I64Vec3::new(80, 112, 80),
         max: I64Vec3::new(120, 116, 100),
     });
@@ -216,7 +216,7 @@ fn water_running_down_is_smooth() {
         let mut world = World::new();
         for k in 0..6 {
             let top = 1500 - k * drop;
-            world.flood(superbrick_common::lattice::WorldBox {
+            world.flood(brickstead_common::lattice::WorldBox {
                 min: I64Vec3::new(100 + 10 * k, top - deep, 100),
                 max: I64Vec3::new(110 + 10 * k, top, 140),
             });
@@ -261,12 +261,12 @@ fn water_running_down_is_smooth() {
 fn the_water_top_carries_the_swell() {
     let reg = ShapeRegistry::builtin();
     let mut world = World::new();
-    let water = superbrick_common::colour::WATER;
+    let water = brickstead_common::colour::WATER;
     // 160 × 160, as deep as it takes, up to the sea's level.
     let _ = water;
-    let sea = superbrick_worldgen::SEA_LEVEL;
+    let sea = brickstead_worldgen::SEA_LEVEL;
     let pos = SectionPos::containing(I64Vec3::new(0, sea - 1, 0));
-    world.flood(superbrick_common::lattice::WorldBox {
+    world.flood(brickstead_common::lattice::WorldBox {
         min: I64Vec3::new(0, sea - 600, 0),
         max: I64Vec3::new(160, sea, 160),
     });
@@ -399,7 +399,7 @@ fn grass_is_apart_and_bends_from_its_foot() {
     let mut world = World::new();
     place(&mut world, &reg, "tulip", [100, 100, 100], 0);
     let m = mesh_section(&reg, &world, SectionPos(IVec3::ZERO));
-    let green = superbrick_common::colour::GREEN.0;
+    let green = brickstead_common::colour::GREEN.0;
     assert!(m.free.iter().any(|q| q.colour_edges as u16 == green));
     assert!(m.free.iter().any(|q| q.colour_edges as u16 != green));
 }
@@ -408,7 +408,7 @@ fn grass_is_apart_and_bends_from_its_foot() {
 /// themselves.
 #[test]
 fn grain_runs_along_the_piece() {
-    use superbrick_common::colour::{BARK, PLANKS, RED};
+    use brickstead_common::colour::{BARK, PLANKS, RED};
     let reg = ShapeRegistry::builtin();
     let at = |name: &str, c, o| {
         let s = reg.get(reg.by_name(name).unwrap()).unwrap();
@@ -430,7 +430,7 @@ fn grain_runs_along_the_piece() {
 fn glass_comes_last_and_hides_only_see_through_faces() {
     let reg = ShapeRegistry::builtin();
     let mut world = World::new();
-    let glass = superbrick_common::colour::GLASS;
+    let glass = brickstead_common::colour::GLASS;
     let mut put = |pos: [i64; 3], colour: Colour| {
         world
             .place(
@@ -470,8 +470,8 @@ fn glass_comes_last_and_hides_only_see_through_faces() {
 /// studs not.
 #[test]
 fn logic_parts_show_what_they_do() {
-    use superbrick_common::colour;
-    use superbrick_common::shape::{Cue, Look, PartLook, Signal};
+    use brickstead_common::colour;
+    use brickstead_common::shape::{Cue, Look, PartLook, Signal};
     let reg = ShapeRegistry::builtin();
     let shape = reg.by_name("gate_not").unwrap();
     let paint = reg.get(shape).unwrap().paint.clone().unwrap();

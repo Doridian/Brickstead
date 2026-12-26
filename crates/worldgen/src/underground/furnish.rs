@@ -1,8 +1,8 @@
 //! What's found down there: timbers, torches, rails and carts in mines,
 //! crystals in caverns, and dripstone in the caves that have it.
 
-use superbrick_common::orientation::Dir;
-use superbrick_common::shape::TORCH_ON_WALL;
+use brickstead_common::orientation::Dir;
+use brickstead_common::shape::TORCH_ON_WALL;
 
 use super::*;
 

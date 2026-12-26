@@ -4,8 +4,8 @@
 //! it costs next to nothing (`away.rs`). Players' games needn't know of the
 //! rule, so they aren't told with the others.
 
-use superbrick_common::cable::Mooring;
-use superbrick_common::shape::BrickShape;
+use brickstead_common::cable::Mooring;
+use brickstead_common::shape::BrickShape;
 
 use crate::constructs::Construct;
 use crate::{Server, TICK_HZ};
@@ -113,7 +113,7 @@ impl Server {
     }
 
     fn is_debris(&self, c: &Construct) -> bool {
-        let shape = |b: &superbrick_common::world::Brick| self.reg.get(b.kind.shape);
+        let shape = |b: &brickstead_common::world::Brick| self.reg.get(b.kind.shape);
         is_debris(&c.bricks, &c.ropes, shape)
     }
 }

@@ -18,14 +18,14 @@
 
 use std::collections::VecDeque;
 
+use brickstead_common::kinetic::{self, Turning};
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD};
+use brickstead_common::power::{self, Circuit, Flow, Part, Role, Roles, SLOTS, Tap};
+use brickstead_common::quick::{Many, Map, Set};
+use brickstead_common::section::Section;
+use brickstead_common::shape::{PartLook, ShapeId, ShapeRegistry};
+use brickstead_common::sunlight::{self, Point};
 use glam::{I64Vec3, IVec3};
-use superbrick_common::kinetic::{self, Turning};
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD};
-use superbrick_common::power::{self, Circuit, Flow, Part, Role, Roles, SLOTS, Tap};
-use superbrick_common::quick::{Many, Map, Set};
-use superbrick_common::section::Section;
-use superbrick_common::shape::{PartLook, ShapeId, ShapeRegistry};
-use superbrick_common::sunlight::{self, Point};
 
 mod far;
 
@@ -309,7 +309,7 @@ impl Grid {
 
     /// A player built `brick`: a battery starts empty (those the world
     /// builds come charged).
-    pub fn built(&mut self, brick: &superbrick_common::world::Brick) {
+    pub fn built(&mut self, brick: &brickstead_common::world::Brick) {
         if self.roles.is_battery(brick.kind.shape) {
             self.fills.insert(brick.pos, 0.0);
         }

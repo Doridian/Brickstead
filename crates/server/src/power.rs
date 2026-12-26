@@ -1,8 +1,8 @@
 //! Power and logic in the world (`grid.rs`): finding the parts, and telling
 //! players what's lit.
 
+use brickstead_common::protocol::ServerMsg;
 use glam::I64Vec3;
-use superbrick_common::protocol::ServerMsg;
 
 use crate::Server;
 use crate::ahead::{self, Job};

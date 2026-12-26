@@ -28,7 +28,7 @@ use crate::protocol::{PlayerId, from_wire, to_wire};
 /// The version of everything said between client and server, the handshake
 /// and the game's messages both. Goes up whenever either changes: the two
 /// ends must match.
-pub const PROTOCOL: u16 = 8;
+pub const PROTOCOL: u16 = 9;
 
 /// A public key.
 pub type Key = [u8; 32];
@@ -267,7 +267,7 @@ pub fn new_account_id() -> PlayerId {
 /// some 2^122 tries.
 pub fn offline_id(key: &Key) -> PlayerId {
     let hash = Sha256::new()
-        .chain_update(b"superbrick offline player")
+        .chain_update(b"brickstead offline player")
         .chain_update(key)
         .finalize();
     as_uuid(hash[..16].try_into().expect("16 of 32 bytes"), 8)
@@ -369,8 +369,8 @@ pub enum Accept {
     Accounts(Key),
 }
 
-const SERVER: &str = "superbrick server";
-const PLAYER: &str = "superbrick player";
+const SERVER: &str = "brickstead server";
+const PLAYER: &str = "brickstead player";
 
 impl Knock {
     pub fn new(cert: CertHash) -> Self {
@@ -499,7 +499,7 @@ pub struct Certificate {
     pub expires: u64,
 }
 
-const ACCOUNT: &str = "superbrick account";
+const ACCOUNT: &str = "brickstead account";
 
 impl Certificate {
     /// Signed bytes: the signature, then the id, device and expiry, then

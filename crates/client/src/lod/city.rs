@@ -2,8 +2,8 @@
 //! they're on, asked of the same plan their bricks are laid by, so towers
 //! stay slender and domes round.
 
-use superbrick_common::colour::{TURF, WATER, WHITE};
-use superbrick_worldgen::realms::{Built, Stack, Stuff};
+use brickstead_common::colour::{TURF, WATER, WHITE};
+use brickstead_worldgen::realms::{Built, Stack, Stuff};
 
 use super::*;
 

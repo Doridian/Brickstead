@@ -1,8 +1,8 @@
 //! What players are told of the animals.
 
+use brickstead_common::fauna::{Bond, Info, Known, News, Place, SEEN, crowd, told_every};
+use brickstead_common::protocol::{PlayerId, ServerMsg};
 use glam::DVec3;
-use superbrick_common::fauna::{Bond, Info, Known, News, Place, SEEN, crowd, told_every};
-use superbrick_common::protocol::{PlayerId, ServerMsg};
 
 use super::*;
 

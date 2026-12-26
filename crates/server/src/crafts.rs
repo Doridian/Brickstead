@@ -1,12 +1,12 @@
 //! Loose things (vehicles, or anything else that's one thing): cutting one
 //! away in creative worlds, and what a job needs to set one down.
 
+use brickstead_common::cable::Cable;
+use brickstead_common::lattice::UNITS_PER_BRICK;
+use brickstead_common::power::Roles;
+use brickstead_common::protocol::ServerMsg;
+use brickstead_common::world::Brick;
 use glam::{DVec3, I64Vec3};
-use superbrick_common::cable::Cable;
-use superbrick_common::lattice::UNITS_PER_BRICK;
-use superbrick_common::power::Roles;
-use superbrick_common::protocol::ServerMsg;
-use superbrick_common::world::Brick;
 
 use crate::landing::SETTLE_REACH;
 use crate::{Server, TICK_HZ};

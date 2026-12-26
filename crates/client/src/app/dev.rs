@@ -6,16 +6,16 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use brickstead_common::colour::{BLUE, DARK_GREY, LIME, ORANGE, RED, WHITE, YELLOW};
+use brickstead_common::craft::Craft;
+use brickstead_common::lattice::UNITS_PER_PLATE;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::plan::Plan;
+use brickstead_common::power::Key;
+use brickstead_common::rules::Mode;
+use brickstead_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+use brickstead_common::world::{Brick, World};
 use glam::{DVec3, I64Vec3};
-use superbrick_common::colour::{BLUE, DARK_GREY, LIME, ORANGE, RED, WHITE, YELLOW};
-use superbrick_common::craft::Craft;
-use superbrick_common::lattice::UNITS_PER_PLATE;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::plan::Plan;
-use superbrick_common::power::Key;
-use superbrick_common::rules::Mode;
-use superbrick_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
-use superbrick_common::world::{Brick, World};
 use web_time::Instant;
 use winit::event::MouseButton;
 
@@ -34,11 +34,11 @@ fn var<T: std::str::FromStr>(name: &str) -> Option<T> {
     std::env::var(name).ok()?.trim().parse().ok()
 }
 
-/// What's asked for by `name`: `SUPERBRICK_<NAME>` natively, or in the
+/// What's asked for by `name`: `BRICKSTEAD_<NAME>` natively, or in the
 /// page's address.
 pub(super) fn asked(name: &str) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
-    return std::env::var(format!("SUPERBRICK_{}", name.to_uppercase())).ok();
+    return std::env::var(format!("BRICKSTEAD_{}", name.to_uppercase())).ok();
     #[cfg(target_arch = "wasm32")]
     web_sys::window()
         .and_then(|w| w.location().search().ok())
@@ -62,15 +62,15 @@ pub(crate) fn asked_at_home(name: &str) -> Option<String> {
 /// What this run was asked to do.
 #[derive(Default)]
 pub(super) struct Dev {
-    /// The time of day it stays (`SUPERBRICK_DAY`: 0 midnight, 0.5 noon).
+    /// The time of day it stays (`BRICKSTEAD_DAY`: 0 midnight, 0.5 noon).
     pub day: Option<f64>,
-    /// How much brighter than white HDR goes (`SUPERBRICK_HDR`).
+    /// How much brighter than white HDR goes (`BRICKSTEAD_HDR`).
     pub hdr: Option<f32>,
-    /// Shortest time between frames (`SUPERBRICK_FPS`).
+    /// Shortest time between frames (`BRICKSTEAD_FPS`).
     pub min_frame: Option<Duration>,
     /// Save a picture here once the world has loaded, then quit
-    /// (`SUPERBRICK_SCREENSHOT`), or so many seconds in, loaded or not
-    /// (`SUPERBRICK_SCREENSHOT_AFTER`).
+    /// (`BRICKSTEAD_SCREENSHOT`), or so many seconds in, loaded or not
+    /// (`BRICKSTEAD_SCREENSHOT_AFTER`).
     pub picture: Option<PathBuf>,
     /// Whether any of the actions given has been done.
     acted: bool,
@@ -79,21 +79,21 @@ pub(super) struct Dev {
     pub no_ghost: bool,
     pub no_hud: bool,
     pub muted: bool,
-    /// Draw this big with no window on the screen (`SUPERBRICK_HIDDEN`).
+    /// Draw this big with no window on the screen (`BRICKSTEAD_HIDDEN`).
     pub hidden: Option<(u32, u32)>,
-    /// Every animal there is, before the first camera (`SUPERBRICK_ZOO`).
+    /// Every animal there is, before the first camera (`BRICKSTEAD_ZOO`).
     zoo: Option<String>,
-    /// Birds pass over all the time (`SUPERBRICK_FLOCKS`).
+    /// Birds pass over all the time (`BRICKSTEAD_FLOCKS`).
     pub flocks: bool,
-    /// The list of who's here is up (`SUPERBRICK_WHO`).
+    /// The list of who's here is up (`BRICKSTEAD_WHO`).
     pub who: bool,
-    /// There are buttons for fingers from the start (`SUPERBRICK_TOUCH`).
+    /// There are buttons for fingers from the start (`BRICKSTEAD_TOUCH`).
     pub touch: bool,
-    /// The camera was put somewhere absolute (`SUPERBRICK_CAMERA="@..."`):
+    /// The camera was put somewhere absolute (`BRICKSTEAD_CAMERA="@..."`):
     /// the spawn the server sends doesn't move it.
     pub pinned: bool,
     /// Building actions to go through once the world has loaded
-    /// (`SUPERBRICK_ACTIONS`), and till when they wait.
+    /// (`BRICKSTEAD_ACTIONS`), and till when they wait.
     pub actions: VecDeque<String>,
     wait_until: Option<Instant>,
     /// Keys they hold, and till when.
@@ -110,21 +110,21 @@ impl Dev {
             s => s.to_uppercase(),
         };
         Self {
-            day: var("SUPERBRICK_DAY"),
-            hdr: var("SUPERBRICK_HDR"),
-            min_frame: var("SUPERBRICK_FPS")
+            day: var("BRICKSTEAD_DAY"),
+            hdr: var("BRICKSTEAD_HDR"),
+            min_frame: var("BRICKSTEAD_FPS")
                 .filter(|&f: &f64| f > 0.0)
                 .map(|f| Duration::from_secs_f64(1.0 / f)),
-            picture: std::env::var_os("SUPERBRICK_SCREENSHOT").map(Into::into),
-            picture_after: var("SUPERBRICK_SCREENSHOT_AFTER"),
-            no_ghost: is_set("SUPERBRICK_NO_GHOST"),
-            no_hud: is_set("SUPERBRICK_NO_HUD"),
+            picture: std::env::var_os("BRICKSTEAD_SCREENSHOT").map(Into::into),
+            picture_after: var("BRICKSTEAD_SCREENSHOT_AFTER"),
+            no_ghost: is_set("BRICKSTEAD_NO_GHOST"),
+            no_hud: is_set("BRICKSTEAD_NO_HUD"),
             muted: ["MUTE", "SCREENSHOT", "HIDDEN"]
                 .iter()
-                .any(|n| is_set(&format!("SUPERBRICK_{n}"))),
+                .any(|n| is_set(&format!("BRICKSTEAD_{n}"))),
             hidden: hidden(),
-            zoo: std::env::var("SUPERBRICK_ZOO").ok(),
-            flocks: is_set("SUPERBRICK_FLOCKS"),
+            zoo: std::env::var("BRICKSTEAD_ZOO").ok(),
+            flocks: is_set("BRICKSTEAD_FLOCKS"),
             who: asked_at_home("who").is_some(),
             touch: asked_at_home("touch").is_some(),
             actions: asked_at_home("actions")
@@ -139,18 +139,18 @@ impl Dev {
     }
 }
 
-/// How big to draw without a window (`SUPERBRICK_HIDDEN=1280x720`), if so.
+/// How big to draw without a window (`BRICKSTEAD_HIDDEN=1280x720`), if so.
 pub(super) fn hidden() -> Option<(u32, u32)> {
-    let said = std::env::var("SUPERBRICK_HIDDEN").ok()?;
+    let said = std::env::var("BRICKSTEAD_HIDDEN").ok()?;
     let size = (said.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
     Some(size.filter(|&(w, h)| w > 0 && h > 0).unwrap_or((1280, 720)))
 }
 
-/// The inventory, closed; SUPERBRICK_INVENTORY=1 opens it (for
+/// The inventory, closed; BRICKSTEAD_INVENTORY=1 opens it (for
 /// screenshots), or =x,y opens it with the pointer at that pixel.
 pub(super) fn inventory() -> crate::ui::inventory::Inventory {
     let mut inv = crate::ui::inventory::Inventory::default();
-    if let Ok(v) = std::env::var("SUPERBRICK_INVENTORY") {
+    if let Ok(v) = std::env::var("BRICKSTEAD_INVENTORY") {
         inv.set_open(true);
         let xy: Vec<f32> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
         if let [x, y] = xy[..] {
@@ -166,7 +166,7 @@ pub(super) fn world() -> Option<WorldInfo> {
     // A menu asked for is shown alone, but those of a game are over a world.
     let of_game = |m: &str| matches!(m, "pause" | "mode" | "rules" | "players");
     let menu = asked("menu").filter(|m| !of_game(m) && cfg!(not(target_arch = "wasm32")));
-    let picture = std::env::var_os("SUPERBRICK_SCREENSHOT").is_some();
+    let picture = std::env::var_os("BRICKSTEAD_SCREENSHOT").is_some();
     if (asked("seed").is_none() && !picture) || menu.is_some() {
         return None;
     }
@@ -392,7 +392,7 @@ impl App {
             // GOALS=name: that page, with that one chosen.
             "GOALS" => {
                 self.open_book(Some(Page::Goals));
-                if let Some(k) = superbrick_common::goals::by_name(with) {
+                if let Some(k) = brickstead_common::goals::by_name(with) {
                     self.choose_in_book(k);
                 }
             }

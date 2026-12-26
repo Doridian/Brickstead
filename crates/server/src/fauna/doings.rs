@@ -7,8 +7,8 @@
 //! they've all but got it. Only rabbits and squirrels are caught at times
 //! (`catches`), without a mark on them: they're gone, and the hunter eats.
 
+use brickstead_common::fauna::{Act, Species};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Species};
 
 use super::beasts::YAPPERS;
 use super::kinds::Kind;

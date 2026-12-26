@@ -1,15 +1,15 @@
 //! What's left of one world in the next: nothing. The app has no window
 //! here, and the test is the server.
 
-use glam::I64Vec3;
-use superbrick_common::colour::{BLACK, RED, ROCK};
-use superbrick_common::protocol::{
+use brickstead_common::colour::{BLACK, RED, ROCK};
+use brickstead_common::protocol::{
     ClientMsg, EditOp, Kept, ServerEnd, ServerMsg, WireBrick, in_process,
 };
-use superbrick_common::rules::{Mode, Rules};
-use superbrick_common::shape::{BrickKind, Colour, ShapeRegistry};
-use superbrick_common::survival::bag::Bag;
-use superbrick_common::survival::health::Harm;
+use brickstead_common::rules::{Mode, Rules};
+use brickstead_common::shape::{BrickKind, Colour, ShapeRegistry};
+use brickstead_common::survival::bag::Bag;
+use brickstead_common::survival::health::Harm;
+use glam::I64Vec3;
 
 use super::*;
 use crate::input::bindings::{Act, Bind, On};
@@ -37,7 +37,7 @@ fn enter(app: &mut App, mode: Mode, bag: Bag, kept: Option<Kept>) -> ServerEnd {
     for msg in [
         ServerMsg::Welcome {
             seed: 1,
-            gen_version: superbrick_worldgen::GEN_VERSION,
+            gen_version: brickstead_worldgen::GEN_VERSION,
             spawn: SPAWN,
             yaw: None,
             kept,
@@ -158,7 +158,7 @@ fn only_what_is_new_in_the_bag_goes_to_the_hotbar() {
     let new = [BLACK, ROCK, RED]
         .into_iter()
         .chain((0..).map(Colour))
-        .find(|c| superbrick_common::colour::is_buildable(*c) && start.iter().all(|s| s.1 != c.0))
+        .find(|c| brickstead_common::colour::is_buildable(*c) && start.iter().all(|s| s.1 != c.0))
         .unwrap();
     a.send(ServerMsg::Bag(stuff(&[ROCK, new]))).unwrap();
     app.frame();
@@ -296,7 +296,7 @@ fn a_server_that_goes_without_a_word_is_joined_again() {
     assert!(app.menu.is_open());
     let welcome = ServerMsg::Welcome {
         seed: 1,
-        gen_version: superbrick_worldgen::GEN_VERSION,
+        gen_version: brickstead_worldgen::GEN_VERSION,
         spawn: SPAWN,
         yaw: None,
         kept: None,
@@ -431,7 +431,7 @@ fn a_driver_turns_as_their_seat_does_but_not_as_it_goes_over() {
 #[test]
 fn whoever_sits_does_not_stand_too_nor_go_elsewhere() {
     let mut app = app();
-    let ride = superbrick_common::protocol::Ride {
+    let ride = brickstead_common::protocol::Ride {
         id: 1,
         seat: [0.0; 3],
         forward: [0.0, 0.0, -1.0],
@@ -575,7 +575,7 @@ fn who_was_flying_when_survival_began_comes_down_unhurt() {
 
 #[test]
 fn a_gamepad_gets_one_up_after_dying() {
-    use superbrick_common::power::Key;
+    use brickstead_common::power::Key;
     let mut app = app();
     let a = enter(&mut app, Mode::Survival, Bag::default(), None);
     a.send(ServerMsg::Health(0, None)).unwrap();
@@ -594,7 +594,7 @@ fn a_gamepad_gets_one_up_after_dying() {
 /// Rather than an empty one under its name, that isn't saved.
 #[test]
 fn a_world_that_cant_be_opened_says_so() {
-    let file = std::env::temp_dir().join(format!("superbrick-no-folder-{}", std::process::id()));
+    let file = std::env::temp_dir().join(format!("brickstead-no-folder-{}", std::process::id()));
     std::fs::write(&file, "").unwrap();
     let world = crate::worlds::WorldInfo {
         // (No folder can be made in a file.)

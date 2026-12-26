@@ -28,20 +28,20 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use glam::{DVec3, I64Vec3, IVec2, IVec3, Vec3};
-use superbrick_common::cable::{Cable, Mooring};
-use superbrick_common::connect;
-use superbrick_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, UnitBox, WorldBox};
-use superbrick_common::layer::{GROUND_FROM, Layer, Mask, Slab, slab as column};
-use superbrick_common::orientation::Dir;
-use superbrick_common::protocol::{
+use brickstead_common::cable::{Cable, Mooring};
+use brickstead_common::connect;
+use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, UnitBox, WorldBox};
+use brickstead_common::layer::{GROUND_FROM, Layer, Mask, Slab, slab as column};
+use brickstead_common::orientation::Dir;
+use brickstead_common::protocol::{
     ClientMsg, EditOp, SectionData, ServerMsg, WaterColumn, WireBrick,
 };
-use superbrick_common::quick::{Map, Set};
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::water::Fluid;
-use superbrick_common::world::{Brick, World};
-use superbrick_worldgen::GEN_VERSION;
+use brickstead_common::quick::{Map, Set};
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::water::Fluid;
+use brickstead_common::world::{Brick, World};
+use brickstead_worldgen::GEN_VERSION;
+use glam::{DVec3, I64Vec3, IVec2, IVec3, Vec3};
 
 use crate::jobs::{self, Context, Done, Job, Jobs};
 use crate::light::{self, Roof, Roofs};
@@ -479,7 +479,7 @@ impl Terrain {
     }
 
     /// The world as it's generated.
-    pub fn generated(&self) -> &superbrick_worldgen::WorldGen {
+    pub fn generated(&self) -> &brickstead_worldgen::WorldGen {
         &self.ctx.wg
     }
 

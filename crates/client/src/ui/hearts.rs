@@ -2,9 +2,9 @@
 //! mined, how much there is of what's on the hotbar, how dangerous it is, and
 //! dying.
 
+use brickstead_common::survival::health::MOST;
+use brickstead_worldgen::danger;
 use glam::Vec2;
-use superbrick_common::survival::health::MOST;
-use superbrick_worldgen::danger;
 
 use super::{UiRect, outline, text, text_width};
 use crate::input::touch::{GAP, MARGIN, SLOT};

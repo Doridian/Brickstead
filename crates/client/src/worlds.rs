@@ -1,5 +1,5 @@
 //! Singleplayer worlds (§7.1): each a folder of its own in the saves
-//! (natively `saves/` or `$SUPERBRICK_SAVES`; in the browser the
+//! (natively `saves/` or `$BRICKSTEAD_SAVES`; in the browser the
 //! origin-private file system), holding the world's files and a small
 //! `world.txt` with its name and seed. Renaming a world only
 //! rewrites its `world.txt`; the folder keeps its name.
@@ -8,7 +8,7 @@
 //! list is kept here and refreshed after every change; natively changes
 //! are made at once.
 
-use superbrick_common::rules::Mode;
+use brickstead_common::rules::Mode;
 
 /// A world in the saves.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,7 +132,7 @@ mod store {
 
     /// Where the worlds are.
     pub fn root() -> PathBuf {
-        kept("saves", "SUPERBRICK_SAVES")
+        kept("saves", "BRICKSTEAD_SAVES")
     }
 
     /// The folder `name`: where the variable `var` says; else in the working
@@ -156,12 +156,12 @@ mod store {
             dir.is_absolute().then_some(dir)
         };
         if cfg!(target_os = "windows") {
-            Some(dir("APPDATA")?.join("SuperBrick"))
+            Some(dir("APPDATA")?.join("Brickstead"))
         } else if cfg!(target_os = "macos") {
-            Some(dir("HOME")?.join("Library/Application Support/SuperBrick"))
+            Some(dir("HOME")?.join("Library/Application Support/Brickstead"))
         } else {
             let share = dir("XDG_DATA_HOME").or_else(|| Some(dir("HOME")?.join(".local/share")));
-            Some(share?.join("superbrick"))
+            Some(share?.join("brickstead"))
         }
     }
 
@@ -493,9 +493,9 @@ export async function worlds_delete(id) {
     /// there was a list of them (`net/servers.rs`).
     pub fn last_server() -> Option<(String, String)> {
         let s = storage()?;
-        let address = s.get_item("superbrick-server").ok()??;
+        let address = s.get_item("brickstead-server").ok()??;
         let hash = s
-            .get_item("superbrick-server-hash")
+            .get_item("brickstead-server-hash")
             .ok()
             .flatten()
             .unwrap_or_default();
@@ -504,12 +504,12 @@ export async function worlds_delete(id) {
 
     /// How bright HDR is to go, as last set in the menu.
     pub fn hdr() -> Option<f32> {
-        storage()?.get_item("superbrick-hdr").ok()??.parse().ok()
+        storage()?.get_item("brickstead-hdr").ok()??.parse().ok()
     }
 
     pub fn remember_hdr(peak: f32) {
         if let Some(s) = storage() {
-            let _ = s.set_item("superbrick-hdr", &peak.to_string());
+            let _ = s.set_item("brickstead-hdr", &peak.to_string());
         }
     }
 }

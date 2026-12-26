@@ -1,9 +1,9 @@
 //! What all the shaders are told of a frame (`Globals` in parts/globals.wgsl):
 //! the camera, the sky and fog, the sea, the weather and the interface.
 
+use brickstead_common::water::Fluid;
+use brickstead_worldgen::realms;
 use glam::{DVec3, Mat4, Vec3};
-use superbrick_common::water::Fluid;
-use superbrick_worldgen::realms;
 
 use super::Renderer;
 use super::hud::{TEXT_ROWS, TEXT_VECS};
@@ -81,7 +81,7 @@ pub(super) struct Globals {
     pub(super) roofs: [f32; 4],
     /// The swell's waves (see `swell.rs`): wave vector (x, z), height,
     /// and phase at the camera.
-    pub(super) swell: [[f32; 4]; superbrick_worldgen::swell::COUNT],
+    pub(super) swell: [[f32; 4]; brickstead_worldgen::swell::COUNT],
     /// Wakes and splashes (`waves.rs`): the patch's corner (camera-
     /// relative x and z), units across a cell, and 1 if there's a patch.
     pub(super) waves: [f32; 4],
@@ -144,7 +144,7 @@ fn mist(sun: f32, y: f64) -> f32 {
     };
     let low = (-(sun / 0.22) * (sun / 0.22)).exp();
     let night = ramp(0.1, -0.15, sun);
-    let sea = superbrick_worldgen::SEA_LEVEL as f64;
+    let sea = brickstead_worldgen::SEA_LEVEL as f64;
     let out = ramp(-220.0, -30.0, (y - sea) as f32);
     0.00036 * low.max(0.6 * night).max(0.06) * out
 }
@@ -227,7 +227,7 @@ impl Renderer {
                     h.slots.len() as f32,
                     // 4: the bricks are drawn in 3D, not as footprints.
                     (0..4)
-                        .find(|&y| superbrick_common::orientation::Orientation::yaw(y) == h.orient)
+                        .find(|&y| brickstead_common::orientation::Orientation::yaw(y) == h.orient)
                         .unwrap_or(0) as f32
                         + if self.hud.hotbar.is_empty() { 0.0 } else { 4.0 },
                 ]
@@ -260,13 +260,13 @@ impl Renderer {
                 Some((x, z)) => [
                     (x - camera.pos.x) as f32,
                     (z - camera.pos.z) as f32,
-                    superbrick_worldgen::waves::CELL as f32,
+                    brickstead_worldgen::waves::CELL as f32,
                     1.0,
                 ],
                 None => [0.0; 4],
             },
             shore: [
-                (superbrick_worldgen::SEA_LEVEL as f64 - camera.pos.y) as f32,
+                (brickstead_worldgen::SEA_LEVEL as f64 - camera.pos.y) as f32,
                 mist(sky.dir.y, camera.pos.y) * (1.0 - above - below) * rain_mist,
                 (realms::lava_level(camera.pos.y) as f64 - camera.pos.y) as f32,
                 match inside {

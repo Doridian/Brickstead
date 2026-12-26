@@ -3,10 +3,10 @@
 //! about, the way it turns it, with the key on its last arrowhead; and
 //! the box round the preview its glow is drawn round.
 
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::orientation::{Dir, Orientation};
+use brickstead_common::shape::Colour;
 use glam::DVec3;
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::orientation::{Dir, Orientation};
-use superbrick_common::shape::Colour;
 
 use crate::mesh::{FreeQuad, SectionMesh, pack_pos};
 

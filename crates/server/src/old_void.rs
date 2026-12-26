@@ -5,13 +5,13 @@
 //! of those beside it, once, when they're first come near. The bedrock
 //! there was under the ground turns to the rock it's in.
 
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
+use brickstead_common::layer::{FLOOR, GROUND_FROM, HELL_TO, HELL_TOP, Layer, Slab};
+use brickstead_common::quick::Set;
+use brickstead_common::section::{BrickFlags, Section};
+use brickstead_common::shape::BrickKind;
+use brickstead_common::{colour, compress, encode};
 use glam::{DVec3, I64Vec3};
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
-use superbrick_common::layer::{FLOOR, GROUND_FROM, HELL_TO, HELL_TOP, Layer, Slab};
-use superbrick_common::quick::Set;
-use superbrick_common::section::{BrickFlags, Section};
-use superbrick_common::shape::BrickKind;
-use superbrick_common::{colour, compress, encode};
 
 use crate::Server;
 use crate::sections::{pack, sections_round};
@@ -56,7 +56,7 @@ impl Server {
     /// were saved with empty space round them.
     pub(crate) fn settle_old(&mut self, col: Slab, (lo, hi): (i32, i32)) {
         for y in lo.max(HELL_TO)..=hi.min(GROUND_FROM) {
-            let pos = superbrick_common::protocol::section_in(col.1.x, y, col.1.y);
+            let pos = brickstead_common::protocol::section_in(col.1.x, y, col.1.y);
             if !self.loaded.contains(&pos) && self.is_old(pos) {
                 self.sink(pos);
             }
@@ -132,7 +132,7 @@ impl Server {
                 {
                     continue;
                 }
-                let local = superbrick_common::lattice::UnitBox::new(
+                let local = brickstead_common::lattice::UnitBox::new(
                     (min.max(whole.min) - origin).as_ivec3(),
                     (max - origin)
                         .min(I64Vec3::splat(2 * SECTION_SIZE as i64))
@@ -191,7 +191,7 @@ impl Server {
             };
             section.insert(&self.reg, b);
         }
-        let under = |b: &superbrick_common::section::SectionBrick| b.pos.get().y < floor;
+        let under = |b: &brickstead_common::section::SectionBrick| b.pos.get().y < floor;
         let dry = section.water().columns().next().is_none();
         if dry && section.cables().is_empty() && !section.iter().any(|(_, b)| under(&b)) {
             for (_, b) in self.wg.generate(&self.reg, pos).iter() {
@@ -206,7 +206,7 @@ impl Server {
     /// The saved blob of `section`, changed by [`sunk`](Self::sunk).
     pub(crate) fn sunk_blob(&self, section: &Section) -> Vec<u8> {
         let meta = encode::SectionMeta {
-            gen_version: superbrick_worldgen::GEN_VERSION,
+            gen_version: brickstead_worldgen::GEN_VERSION,
             pristine: false,
         };
         pack(&self.reg, Some(section), meta)

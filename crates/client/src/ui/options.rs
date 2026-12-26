@@ -1,6 +1,6 @@
 //! What players set to their liking (the menus' Settings), kept in
 //! `options.json`. A few can be overridden for a run by the environment
-//! (`SUPERBRICK_VSYNC`, `SUPERBRICK_FPS`, `SUPERBRICK_MUTE`).
+//! (`BRICKSTEAD_VSYNC`, `BRICKSTEAD_FPS`, `BRICKSTEAD_MUTE`).
 
 use serde::{Deserialize, Serialize};
 

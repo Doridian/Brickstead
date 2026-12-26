@@ -1,7 +1,7 @@
 //! Who's playing in their own worlds.
 
-use superbrick_common::auth::{hex, new_account_id, unhex};
-use superbrick_common::protocol::PlayerId;
+use brickstead_common::auth::{hex, new_account_id, unhex};
+use brickstead_common::protocol::PlayerId;
 
 /// This player's lasting id in their own worlds, made up the first time and
 /// kept (servers know players by their keys, `net/profile.rs`): natively
@@ -30,7 +30,7 @@ pub(super) fn player_id() -> PlayerId {
     #[cfg(target_arch = "wasm32")]
     {
         let storage = web_sys::window().and_then(|w| w.local_storage().ok().flatten());
-        let key = "superbrick-player-id";
+        let key = "brickstead-player-id";
         if let Some(id) = storage
             .as_ref()
             .and_then(|s| s.get_item(key).ok().flatten())

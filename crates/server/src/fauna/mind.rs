@@ -8,8 +8,8 @@
 //! animal does (`Act`), where it's going and how fast; between thoughts it
 //! just gets on with it (`Animal::advance`).
 
+use brickstead_common::fauna::{Act, Species};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Species};
 
 use super::kinds::{Kind, Mind};
 use super::manners::Foe;

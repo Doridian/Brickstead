@@ -10,16 +10,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use brickstead_common::colour::{self, COLOURS};
+use brickstead_common::connect;
+use brickstead_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
+use brickstead_common::orientation::{Dir, Orientation};
+use brickstead_common::plan::{Bill, Plan, Pose, Posed};
+use brickstead_common::protocol::WireBrick;
+use brickstead_common::shape::{ShapeId, ShapeRegistry};
+use brickstead_common::survival::bag::Bag;
+use brickstead_common::world::{Brick, World};
 use glam::{DVec3, I64Vec3, IVec3};
-use superbrick_common::colour::{self, COLOURS};
-use superbrick_common::connect;
-use superbrick_common::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
-use superbrick_common::orientation::{Dir, Orientation};
-use superbrick_common::plan::{Bill, Plan, Pose, Posed};
-use superbrick_common::protocol::WireBrick;
-use superbrick_common::shape::{ShapeId, ShapeRegistry};
-use superbrick_common::survival::bag::Bag;
-use superbrick_common::world::{Brick, World};
 use web_time::Instant;
 
 use super::App;
@@ -599,7 +599,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::craft::{around, ready};
+    use brickstead_common::craft::{around, ready};
 
     use super::*;
 
@@ -650,8 +650,8 @@ mod tests {
 
     #[test]
     fn what_has_no_room_is_told_apart_and_what_stands_on_nothing_holds_nowhere() {
-        use superbrick_common::colour::{GREEN, RED};
-        use superbrick_common::craft::ready::piece;
+        use brickstead_common::colour::{GREEN, RED};
+        use brickstead_common::craft::ready::piece;
         let reg = shapes();
         let up = Orientation::IDENTITY;
         let at = |x, y| I64Vec3::new(x, y, 0);

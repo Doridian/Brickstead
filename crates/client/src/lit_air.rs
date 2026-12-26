@@ -8,10 +8,10 @@
 
 use std::cell::RefCell;
 
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
+use brickstead_common::layer::Layer;
+use brickstead_common::quick::Map;
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::layer::Layer;
-use superbrick_common::quick::Map;
 
 use crate::light::{CELL, DIM, N};
 use crate::terrain::Terrain;
@@ -208,7 +208,7 @@ impl Terrain {
         let pos = section_of(p);
         // What's in its own section counts if it's over it.
         let own_top = |x: i64, z: i64| {
-            let line = superbrick_common::lattice::WorldBox {
+            let line = brickstead_common::lattice::WorldBox {
                 min: I64Vec3::new(x, at.y, z),
                 max: I64Vec3::new(x + 1, (pos.0.y as i64 + 1) * SECTION_SIZE as i64, z + 1),
             };

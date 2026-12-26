@@ -1,8 +1,8 @@
 //! Tests of the screens for running a game.
 
+use brickstead_common::protocol::running::{self as wire, PAGE};
+use brickstead_server::Upkeep;
 use glam::Vec2;
-use superbrick_common::protocol::running::{self as wire, PAGE};
-use superbrick_server::Upkeep;
 
 use super::*;
 use crate::ui::menu::Hit;

@@ -5,8 +5,8 @@
 //! player off, and other animals never get one at all. Someone who flies or
 //! rides is let be.
 
+use brickstead_common::fauna::{Act, Species};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Species};
 
 use super::kinds::Kind;
 use super::mind::{act, face, go, halt};

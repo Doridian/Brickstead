@@ -1,11 +1,11 @@
 //! Tests of `grid.rs`.
 
 use super::*;
-use superbrick_common::colour;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::section::BrickFlags;
-use superbrick_common::shape::{BrickKind, Colour};
-use superbrick_common::world::{Brick, World};
+use brickstead_common::colour;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::section::BrickFlags;
+use brickstead_common::shape::{BrickKind, Colour};
+use brickstead_common::world::{Brick, World};
 
 fn place(world: &mut World, reg: &ShapeRegistry, name: &str, c: Colour, p: [i64; 3]) -> SectionPos {
     world
@@ -118,7 +118,7 @@ fn changes_stay_local() {
     for slot in cut {
         world.remove(
             &reg,
-            superbrick_common::world::BrickRef { section: mid, slot },
+            brickstead_common::world::BrickRef { section: mid, slot },
         );
     }
     grid.set(&reg, mid, world.section(mid));
@@ -199,7 +199,7 @@ fn relays_switch_power() {
 /// its shutter open, the light through it.
 #[test]
 fn light_relays_pass_light_and_show_it() {
-    use superbrick_common::shape::{Cue, Signal};
+    use brickstead_common::shape::{Cue, Signal};
     let reg = ShapeRegistry::builtin();
     let build = |control: &str| {
         let mut world = World::new();
@@ -338,7 +338,7 @@ fn batteries_store_and_spend() {
     let motor = I64Vec3::ZERO;
     // From midnight, a gate step at a time: it comes charged, and the
     // motor runs on it...
-    let steps_per_day = (crate::TICK_HZ as f64 * superbrick_common::protocol::DAY_SECONDS
+    let steps_per_day = (crate::TICK_HZ as f64 * brickstead_common::protocol::DAY_SECONDS
         / GATE_TICKS as f64) as usize;
     let mut day = 0.0;
     let run = |grid: &mut Grid, days: f64, day: &mut f64| {
@@ -416,7 +416,7 @@ fn motors_turn_gears() {
 
 #[test]
 fn belts_turn_pulleys() {
-    use superbrick_common::cable::{self, CableKind};
+    use brickstead_common::cable::{self, CableKind};
     let reg = ShapeRegistry::builtin();
     let mut world = World::new();
     let mut touched = Set::default();

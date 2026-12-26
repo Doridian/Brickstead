@@ -5,18 +5,18 @@
 
 use std::collections::VecDeque;
 
+use brickstead_common::colour::COLOURS;
+use brickstead_common::fauna::Species;
+use brickstead_common::power::Key;
+use brickstead_common::protocol::{EditOp, WireBrick};
+use brickstead_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+use brickstead_common::survival::bag::{Bag, Cost, cost, parts_for, wanted};
+use brickstead_common::survival::gear::Kit;
+use brickstead_common::survival::health::{self, Harm};
+use brickstead_common::survival::material;
+use brickstead_common::water::Fluid;
+use brickstead_common::world::{Brick, BrickKey};
 use glam::DVec3;
-use superbrick_common::colour::COLOURS;
-use superbrick_common::fauna::Species;
-use superbrick_common::power::Key;
-use superbrick_common::protocol::{EditOp, WireBrick};
-use superbrick_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
-use superbrick_common::survival::bag::{Bag, Cost, cost, parts_for, wanted};
-use superbrick_common::survival::gear::Kit;
-use superbrick_common::survival::health::{self, Harm};
-use superbrick_common::survival::material;
-use superbrick_common::water::Fluid;
-use superbrick_common::world::{Brick, BrickKey};
 use web_time::Instant;
 use winit::event::MouseButton;
 
@@ -646,7 +646,7 @@ impl App {
                 true => "Tap to get up".into(),
                 false => format!("Click or press {} to get up", self.keys().name(Act::Up)),
             },
-            dropped: self.session.rules().death == superbrick_common::rules::Death::Drop,
+            dropped: self.session.rules().death == brickstead_common::rules::Death::Drop,
             dead: self.is_dead().then(|| s.died_of.map_or("", how)),
         };
         hearts::draw(&shown, size)
@@ -728,7 +728,7 @@ mod tests {
         let reg = ShapeRegistry::builtin();
         let kind = |name| BrickKind {
             shape: reg.by_name(name).unwrap(),
-            colour: superbrick_common::colour::ROCK,
+            colour: brickstead_common::colour::ROCK,
         };
         assert_eq!(takes(&reg, kind("brick_2x4")), "24 rock");
         assert_eq!(takes(&reg, kind("motor")), "8 metal and 8 copper");

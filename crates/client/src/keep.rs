@@ -39,11 +39,11 @@ mod store {
     }
 
     pub fn read(name: &str) -> Option<String> {
-        storage()?.get_item(&format!("superbrick-{name}")).ok()?
+        storage()?.get_item(&format!("brickstead-{name}")).ok()?
     }
 
     pub fn write(name: &str, text: &str) {
-        let kept = storage().map(|s| s.set_item(&format!("superbrick-{name}"), text));
+        let kept = storage().map(|s| s.set_item(&format!("brickstead-{name}"), text));
         if !matches!(kept, Some(Ok(()))) {
             log::warn!("the browser doesn't let us keep {name}");
         }

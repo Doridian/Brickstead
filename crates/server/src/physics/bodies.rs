@@ -1,9 +1,9 @@
 //! Making the bodies of constructs.
 
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::world::Brick;
 use glam::{DQuat, DVec3, I64Vec3};
 use rapier3d::prelude::*;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::world::Brick;
 
 use super::cells::Part;
 use super::drive::{WHEEL, WHEEL_GIVE};
@@ -39,7 +39,7 @@ pub fn make(
     for b in bricks {
         // A wheel is round, so it rides up a step instead of stopping
         // at it; a propeller is a light disc of blades, mostly air.
-        use superbrick_common::kinetic::KineticKind;
+        use brickstead_common::kinetic::KineticKind;
         if let Some(((r, density), (point, axis))) = reg
             .get(b.kind.shape)
             .and_then(|s| match s.kinetic?.kind {
@@ -47,7 +47,7 @@ pub fn make(
                 KineticKind::Propeller(r) => Some((r, BLADES)),
                 _ => None,
             })
-            .zip(superbrick_common::kinetic::pivot(reg, b))
+            .zip(brickstead_common::kinetic::pivot(reg, b))
         {
             // Its middle: on the axis, half way across its width.
             let (half, mid) = boxes(reg, b).next().expect("a wheel has a box");

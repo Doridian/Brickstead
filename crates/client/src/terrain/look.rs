@@ -5,7 +5,7 @@ use super::*;
 impl Terrain {
     /// How high the sea stands at (x, z), if it's breaking there now.
     pub fn breaking_at(&self, x: f64, z: f64) -> Option<f64> {
-        use superbrick_worldgen::{SEA_LEVEL, biome};
+        use brickstead_worldgen::{SEA_LEVEL, biome};
         let s = self.surface.as_ref()?;
         let height = s.sea.height(x, z, s.secs);
         // (Out where it has all of the swell.)
@@ -16,8 +16,8 @@ impl Terrain {
     /// How high the lava at `at`'s x and z stands, if it lies open within
     /// 500 units over or under it.
     pub fn lava_top(&self, at: glam::DVec3) -> Option<f64> {
-        use superbrick_common::water::{Fluid, Q};
-        let stud = superbrick_common::lattice::UNITS_PER_STUD as i64;
+        use brickstead_common::water::{Fluid, Q};
+        let stud = brickstead_common::lattice::UNITS_PER_STUD as i64;
         let p = at.floor().as_i64vec3();
         let (x, z) = (p.x.div_euclid(stud), p.z.div_euclid(stud));
         let spans = self
@@ -54,7 +54,7 @@ impl Terrain {
     /// How high the sea stands at (x, z), and how far that is over its
     /// level, if a wave is running up against rocks there now.
     pub fn slaps_at(&self, x: f64, z: f64) -> Option<(f64, f64)> {
-        use superbrick_worldgen::{SEA_LEVEL, biome};
+        use brickstead_worldgen::{SEA_LEVEL, biome};
         let s = self.surface.as_ref()?;
         let (now, soon) = (s.sea.height(x, z, s.secs), s.sea.height(x, z, s.secs + 0.1));
         if now < 10.0 || soon < now {
@@ -96,14 +96,14 @@ impl Terrain {
     /// one in four, and how high what's under each is.
     pub fn dripping(&self, eye: DVec3, far: f64) -> Vec<(DVec3, f64)> {
         let reg = &self.ctx.reg;
-        let ids = superbrick_common::shape::STALACTITES.map(|name| reg.by_name(name));
+        let ids = brickstead_common::shape::STALACTITES.map(|name| reg.by_name(name));
         let region = WorldBox {
             min: (eye - far).floor().as_i64vec3(),
             max: (eye + far).ceil().as_i64vec3(),
         };
         let mut tips = Vec::new();
         self.world.query(reg, region, |_, b| {
-            let own = superbrick_worldgen::noise::hash3(0xd21, b.pos.x, b.pos.y, b.pos.z);
+            let own = brickstead_worldgen::noise::hash3(0xd21, b.pos.x, b.pos.y, b.pos.z);
             if !own.is_multiple_of(4) || !ids.contains(&Some(b.kind.shape)) {
                 return;
             }
@@ -145,8 +145,8 @@ impl Terrain {
     /// The fluids meeting `region`, as a box per stud column's span (its
     /// level rounded up to a unit).
     pub fn fluid_boxes(&self, region: WorldBox, mut f: impl FnMut(WorldBox, Fluid)) {
-        let q = superbrick_common::water::Q;
-        let stud = superbrick_common::lattice::UNITS_PER_STUD as i64;
+        let q = brickstead_common::water::Q;
+        let stud = brickstead_common::lattice::UNITS_PER_STUD as i64;
         for z in region.min.z.div_euclid(stud)..=(region.max.z - 1).div_euclid(stud) {
             for x in region.min.x.div_euclid(stud)..=(region.max.x - 1).div_euclid(stud) {
                 for (lo, hi, _, fluid) in

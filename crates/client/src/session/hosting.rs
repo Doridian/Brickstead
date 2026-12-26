@@ -4,10 +4,10 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use superbrick_common::protocol::{ClientMsg, ServerMsg};
-use superbrick_common::rules::Rules;
-use superbrick_server::Server;
-use superbrick_worldgen::GEN_VERSION;
+use brickstead_common::protocol::{ClientMsg, ServerMsg};
+use brickstead_common::rules::Rules;
+use brickstead_server::Server;
+use brickstead_worldgen::GEN_VERSION;
 use web_time::Instant;
 
 use super::Session;
@@ -16,9 +16,9 @@ use super::who::player_id;
 /// What a local server lets others in by: who's at the door, the door
 /// itself, who may come in, and what the host's called.
 pub(super) struct Guests {
-    requests: mpsc::Receiver<superbrick_server::net::ConnectRequest>,
-    door: std::sync::Arc<superbrick_server::net::Door>,
-    access: superbrick_server::access::Access,
+    requests: mpsc::Receiver<brickstead_server::net::ConnectRequest>,
+    door: std::sync::Arc<brickstead_server::net::Door>,
+    access: brickstead_server::access::Access,
     host: String,
 }
 
@@ -26,7 +26,7 @@ pub(super) struct Guests {
 pub(super) struct Lan {
     port: u16,
     runtime: Option<tokio::runtime::Runtime>,
-    announced: Option<superbrick_server::lan::Announced>,
+    announced: Option<brickstead_server::lan::Announced>,
 }
 
 impl Drop for Lan {
@@ -51,7 +51,7 @@ fn run(mut server: Server) -> (std::thread::JoinHandle<()>, mpsc::Sender<Guests>
     let thread = std::thread::Builder::new()
         .name("server".into())
         .spawn(move || {
-            let period = Duration::from_secs(1) / superbrick_server::TICK_HZ;
+            let period = Duration::from_secs(1) / brickstead_server::TICK_HZ;
             let mut door = None;
             while server.has_host() {
                 let start = Instant::now();
@@ -79,10 +79,10 @@ fn run(mut server: Server) -> (std::thread::JoinHandle<()>, mpsc::Sender<Guests>
 }
 
 /// Where singleplayer world `id` is saved: `saves/<id>` in the working
-/// directory, or `$SUPERBRICK_SAVES/<id>`. (In the browser see `web/save.rs`.)
-fn saves(id: &str) -> std::io::Result<Box<dyn superbrick_server::Saves>> {
+/// directory, or `$BRICKSTEAD_SAVES/<id>`. (In the browser see `web/save.rs`.)
+fn saves(id: &str) -> std::io::Result<Box<dyn brickstead_server::Saves>> {
     let dir = crate::worlds::root().join(id);
-    let saves = superbrick_server::behind::Behind::open(&dir)?;
+    let saves = brickstead_server::behind::Behind::open(&dir)?;
     log::info!("saving to {}", dir.display());
     Ok(Box::new(saves))
 }
@@ -118,8 +118,8 @@ impl Session {
         use std::sync::Arc;
 
         use anyhow::Context;
-        use superbrick_common::auth::{Accept, Identity, ServerStatus};
-        use superbrick_server::{access::Access, lan, net};
+        use brickstead_common::auth::{Accept, Identity, ServerStatus};
+        use brickstead_server::{access::Access, lan, net};
 
         let (Some(guests), Some(world)) = (&self.guests, &self.world) else {
             anyhow::bail!("this isn't a world of yours");
@@ -183,7 +183,7 @@ impl Session {
     /// begun all the same, as it would look like all they built is gone.)
     fn unopened(world: &crate::worlds::WorldInfo, err: &std::io::Error) -> Self {
         log::error!("can't open world {:?}: {err}", world.id);
-        let (client, server) = superbrick_common::protocol::in_process();
+        let (client, server) = brickstead_common::protocol::in_process();
         let why = format!("\"{}\" can't be opened: {err}", world.name);
         let _ = server.send(ServerMsg::Kicked(why));
         let mut s = Self::blank(Some(client));
@@ -203,9 +203,9 @@ impl Session {
             server.made_with(Rules::new(mode));
         }
         server.work_ahead();
-        // Dev aid: SUPERBRICK_DAY sets the time the world runs at too, for
+        // Dev aid: BRICKSTEAD_DAY sets the time the world runs at too, for
         // solar power and daylight sensors (the app holds the sky there).
-        if let Some(day) = std::env::var("SUPERBRICK_DAY")
+        if let Some(day) = std::env::var("BRICKSTEAD_DAY")
             .ok()
             .and_then(|d| d.parse().ok())
         {

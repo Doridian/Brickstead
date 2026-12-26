@@ -211,7 +211,7 @@ fn coast() -> Map {
 /// about have their beaks to the wind.
 #[test]
 fn gulls_live_by_the_sea() {
-    use superbrick_worldgen::weather::WIND;
+    use brickstead_worldgen::weather::WIND;
     let mut s = Scene::new(coast(), DVec3::new(600.0, 40.0, 0.0));
     let g = s.put(Species::Gull, 0, DVec3::X * 40.0, |a| a.len() >= 4);
     let mut did: HashMap<&str, usize> = HashMap::new();

@@ -565,6 +565,115 @@ dependencies = [
 ]
 
 [[package]]
+name = "brickstead-client"
+version = "0.3.2"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "bitcode",
+ "brickstead-common",
+ "brickstead-server",
+ "brickstead-worldgen",
+ "bytemuck",
+ "console_error_panic_hook",
+ "console_log",
+ "cpal",
+ "env_logger",
+ "gilrs",
+ "glam 0.34.4",
+ "js-sys",
+ "lewton",
+ "libc",
+ "log",
+ "p256",
+ "png",
+ "pollster",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
+name = "brickstead-common"
+version = "0.3.2"
+dependencies = [
+ "base64 0.23.1",
+ "bitcode",
+ "crc32fast",
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "glam 0.34.4",
+ "miniz_oxide 0.9.1",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.24",
+ "web-time",
+ "zstd",
+]
+
+[[package]]
+name = "brickstead-hub"
+version = "0.3.2"
+dependencies = [
+ "anyhow",
+ "axum",
+ "brickstead-common",
+ "brickstead-server",
+ "env_logger",
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "ureq",
+ "webauthn-authenticator-rs",
+ "webauthn-rs",
+]
+
+[[package]]
+name = "brickstead-server"
+version = "0.3.2"
+dependencies = [
+ "anyhow",
+ "bitcode",
+ "brickstead-common",
+ "brickstead-worldgen",
+ "env_logger",
+ "glam 0.34.4",
+ "log",
+ "mdns-sd",
+ "mimalloc",
+ "rapier3d",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "ureq",
+ "web-time",
+ "wtransport",
+]
+
+[[package]]
+name = "brickstead-worldgen"
+version = "0.3.2"
+dependencies = [
+ "brickstead-common",
+ "glam 0.34.4",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4743,115 +4852,6 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
-
-[[package]]
-name = "superbrick-client"
-version = "0.3.2"
-dependencies = [
- "anyhow",
- "arboard",
- "bitcode",
- "bytemuck",
- "console_error_panic_hook",
- "console_log",
- "cpal",
- "env_logger",
- "gilrs",
- "glam 0.34.4",
- "js-sys",
- "lewton",
- "libc",
- "log",
- "p256",
- "png",
- "pollster",
- "serde",
- "serde_json",
- "sha2",
- "superbrick-common",
- "superbrick-server",
- "superbrick-worldgen",
- "tokio",
- "ureq",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "web-time",
- "wgpu",
- "winit",
-]
-
-[[package]]
-name = "superbrick-common"
-version = "0.3.2"
-dependencies = [
- "base64 0.23.1",
- "bitcode",
- "crc32fast",
- "ed25519-dalek",
- "getrandom 0.4.4",
- "glam 0.34.4",
- "miniz_oxide 0.9.1",
- "ruzstd",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.24",
- "web-time",
- "zstd",
-]
-
-[[package]]
-name = "superbrick-hub"
-version = "0.3.2"
-dependencies = [
- "anyhow",
- "axum",
- "env_logger",
- "log",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "superbrick-common",
- "superbrick-server",
- "tokio",
- "ureq",
- "webauthn-authenticator-rs",
- "webauthn-rs",
-]
-
-[[package]]
-name = "superbrick-server"
-version = "0.3.2"
-dependencies = [
- "anyhow",
- "bitcode",
- "env_logger",
- "glam 0.34.4",
- "log",
- "mdns-sd",
- "mimalloc",
- "rapier3d",
- "serde",
- "serde_json",
- "superbrick-common",
- "superbrick-worldgen",
- "tokio",
- "toml",
- "ureq",
- "web-time",
- "wtransport",
-]
-
-[[package]]
-name = "superbrick-worldgen"
-version = "0.3.2"
-dependencies = [
- "glam 0.34.4",
- "superbrick-common",
- "wasm-bindgen-test",
-]
 
 [[package]]
 name = "syn"

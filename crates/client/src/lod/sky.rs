@@ -1,6 +1,6 @@
 //! The isles of the sky from afar, with the aether under them.
 
-use superbrick_worldgen::realms::{Isles, Sheet};
+use brickstead_worldgen::realms::{Isles, Sheet};
 
 use super::*;
 
@@ -209,7 +209,7 @@ fn aether_faces(wet: &[Option<Wet>], part: i32, quads: &mut Vec<Quad>) {
                 quads.push(Quad {
                     pos: pack_pos(p.map(|v| v.min(1023))),
                     size: u as u32 | (v as u32) << 10 | face << 20,
-                    colour: superbrick_common::colour::AETHER.0 as u32 | over << 16,
+                    colour: brickstead_common::colour::AETHER.0 as u32 | over << 16,
                 });
             };
             face([x, lo, z], part, part, 3);

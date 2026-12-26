@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::SIZE;
-use superbrick_common::quick::Map;
+use brickstead_common::quick::Map;
 
 /// A stretch of a growth.
 #[derive(Clone, Copy, Debug)]

@@ -5,8 +5,8 @@
 
 use std::f64::consts::TAU;
 
+use brickstead_common::fauna::{Act, Species};
 use glam::DVec3;
-use superbrick_common::fauna::{Act, Species};
 
 use super::mind::act;
 use super::way::{ahead, towards};

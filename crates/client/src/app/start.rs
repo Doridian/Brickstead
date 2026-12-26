@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
+use brickstead_common::orientation::Dir;
+use brickstead_common::shape::ShapeRegistry;
 use glam::DVec3;
-use superbrick_common::orientation::Dir;
-use superbrick_common::shape::ShapeRegistry;
 use web_time::Instant;
 use winit::event_loop::EventLoop;
 
@@ -37,10 +37,10 @@ pub fn run() -> anyhow::Result<()> {
     let world = dev::world();
     let seed = world.as_ref().map_or(DEFAULT_SEED, |w| w.seed);
     let ground_y =
-        superbrick_worldgen::WorldGen::new(seed, &ShapeRegistry::builtin()).surface_height(0, 0);
+        brickstead_worldgen::WorldGen::new(seed, &ShapeRegistry::builtin()).surface_height(0, 0);
     let spawn = DVec3::new(
         0.0,
-        (ground_y + superbrick_server::SPAWN_HEIGHT) as f64,
+        (ground_y + brickstead_server::SPAWN_HEIGHT) as f64,
         0.0,
     );
     let mut dev = Dev::read();
@@ -88,7 +88,7 @@ impl App {
             audio: crate::sound::Audio::new(dev.muted),
             menu: start_menu(session.is_playing()),
             dev,
-            times: superbrick_common::times::Steps::new(
+            times: brickstead_common::times::Steps::new(
                 dev::asked("frame_times").is_some(),
                 web_time::Duration::from_secs(1),
             ),
@@ -176,7 +176,7 @@ impl App {
     }
 }
 
-/// The camera at `spawn`, or where SUPERBRICK_CAMERA="dx,dy,dz,yaw,pitch"
+/// The camera at `spawn`, or where BRICKSTEAD_CAMERA="dx,dy,dz,yaw,pitch"
 /// puts it (units relative to spawn, degrees).
 fn start_camera(spawn: DVec3, dev: &mut Dev) -> anyhow::Result<Camera> {
     let mut camera = Camera::new(spawn);
@@ -196,7 +196,7 @@ fn start_camera(spawn: DVec3, dev: &mut Dev) -> anyhow::Result<Camera> {
         .split(',')
         .map(|x| x.trim().parse())
         .collect::<Result<_, _>>()?;
-    anyhow::ensure!(v.len() == 5, "SUPERBRICK_CAMERA needs 5 numbers");
+    anyhow::ensure!(v.len() == 5, "BRICKSTEAD_CAMERA needs 5 numbers");
     let at = DVec3::new(v[0], v[1], v[2]);
     camera.pos = if dev.pinned { at } else { spawn + at };
     camera.yaw = (v[3] as f32).to_radians();
@@ -204,20 +204,20 @@ fn start_camera(spawn: DVec3, dev: &mut Dev) -> anyhow::Result<Camera> {
     Ok(camera)
 }
 
-/// The server asked for (SUPERBRICK_CONNECT=https://host:port, with
-/// SUPERBRICK_CERT_HASH only if it has that certificate; in the browser
+/// The server asked for (BRICKSTEAD_CONNECT=https://host:port, with
+/// BRICKSTEAD_CERT_HASH only if it has that certificate; in the browser
 /// ?connect=https://host:port&hash=<hex>), or else `world`, or nothing yet.
 #[cfg_attr(target_arch = "wasm32", expect(clippy::unnecessary_wraps))]
 fn start_session(world: Option<&WorldInfo>) -> anyhow::Result<Session> {
     if let Some(url) = dev::asked("connect") {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let cert = dev::asked("cert_hash").map(|h| superbrick_server::net::parse_hash(&h));
+            let cert = dev::asked("cert_hash").map(|h| brickstead_server::net::parse_hash(&h));
             return Session::connect(&url, None, cert.transpose()?);
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let hash = dev::asked("hash").and_then(|h| superbrick_common::auth::unhex(&h));
+            let hash = dev::asked("hash").and_then(|h| brickstead_common::auth::unhex(&h));
             return Ok(Session::connect(&url, None, hash));
         }
     }
@@ -225,7 +225,7 @@ fn start_session(world: Option<&WorldInfo>) -> anyhow::Result<Session> {
 }
 
 /// The main menu, unless we're playing already, or the one asked for with
-/// SUPERBRICK_MENU=main|worlds|create|servers|public|join|account|settings|graphics|keys|keys-taken|pause|
+/// BRICKSTEAD_MENU=main|worlds|create|servers|public|join|account|settings|graphics|keys|keys-taken|pause|
 /// mode|rules|players
 /// (?menu= in the browser), for screenshots.
 fn start_menu(playing: bool) -> Menu {
@@ -240,7 +240,7 @@ fn start_menu(playing: bool) -> Menu {
             "create" => Screen::Create {
                 name: "New world".into(),
                 seed: String::new(),
-                mode: superbrick_common::rules::Mode::Survival,
+                mode: brickstead_common::rules::Mode::Survival,
             },
             "servers" => Screen::Servers { public: false },
             "public" => Screen::Servers { public: true },

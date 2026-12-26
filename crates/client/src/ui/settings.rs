@@ -6,15 +6,15 @@
 //! fibres at while that's held. Each slider's steps are the setting's; the
 //! brick's state keeps them.
 
-use glam::Vec2;
-use superbrick_common::kinetic::{
+use brickstead_common::kinetic::{
     MOTOR_LOAD, MotorSetting, SPEED_STEP, SPEED_STEPS, TORQUE_STEP, TORQUE_STEPS,
 };
-use superbrick_common::power::{
+use brickstead_common::power::{
     self, BATTERY, GAIN_STEPS, Gain, Key, LEVEL_STEP, LEVEL_STEPS, PANEL, key_level, key_state,
 };
-use superbrick_common::shape::{ShapeId, ShapeRegistry};
-use superbrick_common::world::Brick;
+use brickstead_common::shape::{ShapeId, ShapeRegistry};
+use brickstead_common::world::Brick;
+use glam::Vec2;
 use winit::keyboard::KeyCode;
 
 use crate::ui::{self, UiRect};
@@ -635,9 +635,9 @@ mod tests {
     fn panel(kind: Kind) -> Panel {
         Panel::new(
             Brick {
-                kind: superbrick_common::shape::BrickKind {
+                kind: brickstead_common::shape::BrickKind {
                     shape: ShapeId(0),
-                    colour: superbrick_common::shape::Colour(0),
+                    colour: brickstead_common::shape::Colour(0),
                 },
                 pos: glam::I64Vec3::ZERO,
                 orient: Default::default(),

@@ -16,8 +16,8 @@ use crate::noise::hash2;
 use crate::noise::{chance, pick, range, rnd};
 use crate::towns::{self, STOREY, TILES};
 use crate::{COURSE, PLATE, STUD, WorldGen};
-use superbrick_common::colour;
-use superbrick_common::shape::Colour;
+use brickstead_common::colour;
+use brickstead_common::shape::Colour;
 
 mod build;
 mod gut;

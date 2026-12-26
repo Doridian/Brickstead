@@ -3,10 +3,10 @@
 //! same way. A lamp shines where nothing of the construct is in its way, so
 //! headlights do forwards, and one in a closed cabin not at all.
 
+use brickstead_common::lattice::UnitBox;
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::world::World;
 use glam::{DVec3, I64Vec3};
-use superbrick_common::lattice::UnitBox;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::world::World;
 
 /// Lights a construct has at most.
 const MOST: usize = 6;
@@ -114,9 +114,9 @@ fn merged(mut all: Vec<Lamps>) -> Vec<Lamps> {
 
 #[cfg(test)]
 mod tests {
-    use superbrick_common::colour;
-    use superbrick_common::shape::{BrickKind, Colour};
-    use superbrick_common::world::Brick;
+    use brickstead_common::colour;
+    use brickstead_common::shape::{BrickKind, Colour};
+    use brickstead_common::world::Brick;
 
     use super::*;
 

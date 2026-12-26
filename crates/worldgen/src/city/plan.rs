@@ -20,7 +20,7 @@ use super::{below, region};
 use crate::kept::Kept;
 use crate::noise::{chance, hash2, range, rnd};
 use crate::{COURSE, PLATE, SEA_LEVEL, STUD, biome, harbour, rivers};
-use superbrick_common::threads::OnceLock;
+use brickstead_common::threads::OnceLock;
 
 const LINE_SALT: u64 = 0xc171_0000_0000_0094;
 const SALT: u64 = 0xc171_0000_0000_0095;

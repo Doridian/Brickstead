@@ -1,12 +1,12 @@
 //! Harder further out: what players are told apart by, and what they find.
 
-use superbrick_common::colour;
-use superbrick_common::fauna::Species;
-use superbrick_common::goals::{self, GOALS};
-use superbrick_common::rules::{Mode, Rules};
-use superbrick_common::section::BrickFlags;
-use superbrick_common::survival::bag::Bag;
-use superbrick_worldgen::danger;
+use brickstead_common::colour;
+use brickstead_common::fauna::Species;
+use brickstead_common::goals::{self, GOALS};
+use brickstead_common::rules::{Mode, Rules};
+use brickstead_common::section::BrickFlags;
+use brickstead_common::survival::bag::Bag;
+use brickstead_worldgen::danger;
 
 use super::*;
 use crate::fauna::foes::Deed;

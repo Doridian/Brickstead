@@ -80,7 +80,7 @@ fn digging_down_streams_the_sections_below() {
     let had = sections(&drain(&a));
     let own = had.iter().filter(|pos| pos.0.x == 0 && pos.0.z == 0);
     let lowest = own.map(|pos| pos.0.y).min().unwrap();
-    let first = superbrick_common::layer::Layer::of(lowest).span().0;
+    let first = brickstead_common::layer::Layer::of(lowest).span().0;
     assert!(lowest - 2 >= first, "a cave goes down to the bottom here");
 
     // Remove a natural brick from the lowest section sent.
@@ -92,7 +92,7 @@ fn digging_down_streams_the_sections_below() {
             .section(pos)
             .expect("buried sections are solid");
         let (slot, _) = section.iter().next().unwrap();
-        let r = superbrick_common::world::BrickRef { section: pos, slot };
+        let r = brickstead_common::world::BrickRef { section: pos, slot };
         (r, server.world.get(r).unwrap())
     };
     a.send(ClientMsg::Edit(0, EditOp::Remove(WireBrick::new(&brick))))
@@ -276,7 +276,7 @@ fn players_can_have_less_sent() {
 /// the air is always there on both sides of whoever climbs it.
 #[test]
 fn climbing_streams_whats_near() {
-    use superbrick_common::layer::Layer;
+    use brickstead_common::layer::Layer;
     let mut server = Server::new(1, None);
     let client = join(&mut server, DVec3::new(10.0, 300.0, 10.0));
     let mut have: HashMap<Layer, i32> = HashMap::new();
@@ -352,7 +352,7 @@ fn builds_far_from_the_ground_stream_after_a_restart() {
         ServerMsg::ForgetColumn {
             x: 0,
             z: 0,
-            layer: superbrick_common::layer::Layer::Air
+            layer: brickstead_common::layer::Layer::Air
         }
     )));
     drop(server);
@@ -421,7 +421,7 @@ fn sections_made_ahead_do_not_replace_saved_ones() {
 /// since, or been taken away.
 #[test]
 fn whoever_joins_is_sent_what_is_built_there_now() {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let mut server = Server::new(1, None);
     let at = |server: &Server, k: usize| server.clients[k].pos.unwrap();
     let reg = ShapeRegistry::builtin();

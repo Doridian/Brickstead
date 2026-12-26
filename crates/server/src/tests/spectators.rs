@@ -1,8 +1,8 @@
 //! Those who only look on (`gamemode.rs`).
 
-use superbrick_common::auth::Player;
-use superbrick_common::rules::{Mode, Rules};
-use superbrick_common::survival::health::Harm;
+use brickstead_common::auth::Player;
+use brickstead_common::rules::{Mode, Rules};
+use brickstead_common::survival::health::Harm;
 
 use super::*;
 

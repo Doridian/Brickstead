@@ -1,11 +1,11 @@
 //! What the player does, as the server's told of it. (Edits, which show at
 //! once, are in `session.rs`.)
 
-use superbrick_common::cable::Cable;
-use superbrick_common::power::Input;
-use superbrick_common::protocol::{ClientMsg, Kept, WireBrick};
-use superbrick_common::shape::ShapeId;
-use superbrick_common::survival::health::Harm;
+use brickstead_common::cable::Cable;
+use brickstead_common::power::Input;
+use brickstead_common::protocol::{ClientMsg, Kept, WireBrick};
+use brickstead_common::shape::ShapeId;
+use brickstead_common::survival::health::Harm;
 
 use super::Session;
 

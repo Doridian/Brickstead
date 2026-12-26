@@ -12,10 +12,10 @@ fn roofs_are_found() {
         world
             .place(
                 &reg,
-                superbrick_common::world::Brick {
-                    kind: superbrick_common::shape::BrickKind {
+                brickstead_common::world::Brick {
+                    kind: brickstead_common::shape::BrickKind {
                         shape: reg.by_name("plate_4x4").unwrap(),
-                        colour: superbrick_common::colour::RED,
+                        colour: brickstead_common::colour::RED,
                     },
                     pos: glam::I64Vec3::new(x, y, z),
                     orient: Default::default(),
@@ -56,7 +56,7 @@ fn roofs_are_found() {
     place(&mut world, 0, 400, 0);
     assert_eq!(later(&world), Some(404.0));
     assert_eq!(later(&world), None);
-    world.remove_section(superbrick_common::lattice::SectionPos::default());
+    world.remove_section(brickstead_common::lattice::SectionPos::default());
     assert_eq!(later(&world), Some(f32::MIN));
 }
 

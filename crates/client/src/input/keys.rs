@@ -1,7 +1,7 @@
 //! The keys a vehicle's key sensors can be set to (§5.3), as the keyboard
 //! has them.
 
-use superbrick_common::power::Key;
+use brickstead_common::power::Key;
 use winit::keyboard::KeyCode;
 
 /// The key sensors' key that `code` is, if it's one.

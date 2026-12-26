@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn edits_survive_a_restart_and_stream_as_full_sections() {
-    let dir = std::env::temp_dir().join(format!("superbrick-server-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("brickstead-server-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let saves = || -> Box<dyn Saves> { Box::new(RegionStore::new(FsBackend::new(&dir).unwrap())) };
 

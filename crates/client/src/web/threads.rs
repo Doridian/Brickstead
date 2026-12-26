@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::sync::Condvar;
 
-use superbrick_common::threads::{self, Mutex};
+use brickstead_common::threads::{self, Mutex};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 

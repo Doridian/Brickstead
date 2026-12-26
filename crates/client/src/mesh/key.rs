@@ -1,7 +1,7 @@
 //! What's on a key sensor's cap: the key it reads, in strips.
 
+use brickstead_common::lattice::UnitBox;
 use glam::IVec3;
-use superbrick_common::lattice::UnitBox;
 
 /// The top of a key sensor's cap `cap` (in its shape's own frame) cut in
 /// one-unit strips along x, each a thin box at the cap's top and whether
@@ -9,7 +9,7 @@ use superbrick_common::lattice::UnitBox;
 /// top towards +z and its left towards +x (read facing +z).
 pub(super) fn label_strips(
     cap: UnitBox,
-    key: superbrick_common::power::Key,
+    key: brickstead_common::power::Key,
 ) -> Vec<(UnitBox, bool)> {
     let glyph = key_glyph(key);
     let w = glyph.width as i32;
@@ -64,8 +64,8 @@ impl Glyph {
 /// the rest; or two of them side by side for a gamepad's (L or R and
 /// which way, D and an arrow for the pad, LB, RT and the like; a dot and
 /// the letter for its face buttons).
-pub fn key_glyph(key: superbrick_common::power::Key) -> Glyph {
-    use superbrick_common::power::Key;
+pub fn key_glyph(key: brickstead_common::power::Key) -> Glyph {
+    use brickstead_common::power::Key;
     let rows = |r: [&str; 7]| r.map(|s| s.bytes().fold(0u8, |a, c| a << 1 | (c == b'#') as u8));
     let ch = |c: char| -> [u8; 7] {
         std::array::from_fn(|y| {

@@ -29,7 +29,7 @@ fn the_mine_by_spawn_is_furnished() {
                 {
                     let name = reg.get(b.kind.shape).unwrap().name.clone();
                     *kinds.entry((name, b.kind.colour)).or_insert(0) += 1;
-                    built.push(superbrick_common::world::Brick {
+                    built.push(brickstead_common::world::Brick {
                         kind: b.kind,
                         pos: p,
                         orient: b.orient,
@@ -40,7 +40,7 @@ fn the_mine_by_spawn_is_furnished() {
             }
         }
         checked += built.len();
-        let falling = superbrick_common::connect::unsupported(&reg, &world, &built);
+        let falling = brickstead_common::connect::unsupported(&reg, &world, &built);
         assert!(
             falling.is_empty(),
             "{} loose groups near {x},{z}: {:?}",
@@ -51,26 +51,26 @@ fn the_mine_by_spawn_is_furnished() {
     let has = |name: &str, colour| kinds.keys().any(|(n, c)| n == name && *c == colour);
     assert!(checked > 50, "only {checked} pieces underground: {kinds:?}");
     assert!(
-        has("brick_1x1", superbrick_common::colour::PLANKS),
+        has("brick_1x1", brickstead_common::colour::PLANKS),
         "no timbers: {kinds:?}"
     );
     assert!(
-        has("torch_on_wall", superbrick_common::colour::FLAME),
+        has("torch_on_wall", brickstead_common::colour::FLAME),
         "no torches: {kinds:?}"
     );
     assert!(
-        has("tile_1x2", superbrick_common::colour::DARK_GREY),
+        has("tile_1x2", brickstead_common::colour::DARK_GREY),
         "no rails: {kinds:?}"
     );
     assert!(
-        (superbrick_common::colour::CRYSTALS.iter()).any(|&c| has("crystal_1x1", c)),
+        (brickstead_common::colour::CRYSTALS.iter()).any(|&c| has("crystal_1x1", c)),
         "no crystals: {kinds:?}"
     );
     // The way in is open to the sky: at the entrance there's no ground
     // over the first step.
     let (world, _) = build_around(&reg, &wg, ex, ez);
     let ground = wg.surface_height(ex, ez);
-    let column = superbrick_common::lattice::WorldBox {
+    let column = brickstead_common::lattice::WorldBox {
         min: I64Vec3::new(ex + 1, ground - 2 * COURSE, ez + 1),
         max: I64Vec3::new(ex + 2, ground + 400, ez + 2),
     };
@@ -125,7 +125,7 @@ fn every_kind_of_town_stands() {
                     let near =
                         (p.x - x).abs() < 500 && (p.z - z).abs() < 500 && p.y >= bottom + SIZE;
                     if near && !b.flags.contains(BrickFlags::NATURAL) {
-                        built.push(superbrick_common::world::Brick {
+                        built.push(brickstead_common::world::Brick {
                             kind: b.kind,
                             pos: p,
                             orient: b.orient,
@@ -140,7 +140,7 @@ fn every_kind_of_town_stands() {
                 "{kind:?}: only {} pieces near {x},{z}",
                 built.len()
             );
-            let falling = superbrick_common::connect::unsupported(&reg, &world, &built);
+            let falling = brickstead_common::connect::unsupported(&reg, &world, &built);
             assert!(
                 falling.is_empty(),
                 "{kind:?}: {} loose groups: {:?}",
@@ -188,7 +188,7 @@ fn roads_join_towns() {
                     (q.x - p.x).abs() < 400 && (q.z - p.z).abs() < 400 && q.y >= bottom + SIZE;
                 if near && !b.flags.contains(BrickFlags::NATURAL) {
                     tiles += reg.get(b.kind.shape).unwrap().name.starts_with("tile") as usize;
-                    built.push(superbrick_common::world::Brick {
+                    built.push(brickstead_common::world::Brick {
                         kind: b.kind,
                         pos: q,
                         orient: b.orient,
@@ -199,7 +199,7 @@ fn roads_join_towns() {
             }
         }
         assert!(tiles > 10, "{class:?} at {p}: only {tiles} tiles");
-        let falling = superbrick_common::connect::unsupported(&reg, &world, &built);
+        let falling = brickstead_common::connect::unsupported(&reg, &world, &built);
         assert!(
             falling.is_empty(),
             "{class:?} at {p}: {} loose groups",
@@ -233,7 +233,7 @@ fn bridges_stand() {
                     (q.x - p.x).abs() < 400 && (q.z - p.z).abs() < 400 && q.y >= bottom + SIZE;
                 if near && !b.flags.contains(BrickFlags::NATURAL) {
                     piers += (reg.get(b.kind.shape).unwrap().name == "brick_2x2") as usize;
-                    built.push(superbrick_common::world::Brick {
+                    built.push(brickstead_common::world::Brick {
                         kind: b.kind,
                         pos: q,
                         orient: b.orient,
@@ -249,7 +249,7 @@ fn bridges_stand() {
             built.len()
         );
         assert!(piers > 0, "{class:?} bridge at {p}: no piers");
-        let falling = superbrick_common::connect::unsupported(&reg, &world, &built);
+        let falling = brickstead_common::connect::unsupported(&reg, &world, &built);
         assert!(
             falling.is_empty(),
             "{class:?} bridge at {p}: {} loose groups",
@@ -265,7 +265,7 @@ const IN_CITY: (i64, i64) = (-30_000, -52_000);
 /// panels and batteries to stay lit all day and night (§5.2).
 #[test]
 fn built_lamps_have_power() {
-    use superbrick_common::power;
+    use brickstead_common::power;
     let reg = ShapeRegistry::builtin();
     let roles = power::Roles::new(&reg);
     // A sun up from 6:00 to 18:00, strongest at noon.
@@ -339,8 +339,8 @@ fn built_lamps_have_power() {
 /// lighthouse.
 #[test]
 fn built_panels_see_the_sky() {
-    use superbrick_common::power;
-    use superbrick_common::sunlight;
+    use brickstead_common::power;
+    use brickstead_common::sunlight;
     let reg = ShapeRegistry::builtin();
     let roles = power::Roles::new(&reg);
     let (mut found, mut looks) = (0, 0);
@@ -412,7 +412,7 @@ fn panelled() -> Vec<Panelled> {
 /// section, in a city and around a lighthouse.
 #[test]
 fn built_has_the_parts_of_generate() {
-    use superbrick_common::power;
+    use brickstead_common::power;
     let reg = ShapeRegistry::builtin();
     let roles = power::Roles::new(&reg);
     let mut found = 0;
@@ -493,7 +493,7 @@ fn castles_have_gates_where_roads_come_in() {
 /// has nothing in its way.
 #[test]
 fn bridge_ropes_are_tied_to_studs() {
-    use superbrick_common::cable::{self, CableKind};
+    use brickstead_common::cable::{self, CableKind};
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
     let bridges = roads::bridge_sample(SEED, 12);
@@ -502,7 +502,7 @@ fn bridge_ropes_are_tied_to_studs() {
         .find(|b| b.0.contains("Suspension"))
         .expect("a suspension bridge near spawn");
     let mid = SectionPos::containing(*at).0;
-    let mut world = superbrick_common::world::World::new();
+    let mut world = brickstead_common::world::World::new();
     for z in -2..=2 {
         for y in -1..=1 {
             for x in -2..=2 {
@@ -518,7 +518,7 @@ fn bridge_ropes_are_tied_to_studs() {
         for (p, d) in [(c.a(), c.dir_a()), (c.b(), c.dir_b())] {
             let mut tied = false;
             let inside = p - d.vec().as_i64vec3();
-            let cell = superbrick_common::lattice::WorldBox {
+            let cell = brickstead_common::lattice::WorldBox {
                 min: inside,
                 max: inside + 1,
             };

@@ -1,6 +1,6 @@
 //! How they take people, and being somebody's.
 
-use superbrick_common::fauna::Bond;
+use brickstead_common::fauna::Bond;
 
 use super::*;
 
@@ -105,11 +105,11 @@ fn pets_are_saved_and_come_back() {
 /// closed and opened again.
 #[test]
 fn a_tamed_cat_is_there_when_the_world_is_opened_again() {
-    use superbrick_common::protocol::{ClientEnd, ClientMsg};
-    use superbrick_common::region::{FsBackend, RegionStore};
-    use superbrick_worldgen::GEN_VERSION;
+    use brickstead_common::protocol::{ClientEnd, ClientMsg};
+    use brickstead_common::region::{FsBackend, RegionStore};
+    use brickstead_worldgen::GEN_VERSION;
 
-    let dir = std::env::temp_dir().join(format!("superbrick-pets-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("brickstead-pets-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let eye = DVec3::new(0.0, EYE, 0.0);
     let open = |dir: &std::path::Path| {
@@ -169,8 +169,8 @@ fn a_tamed_cat_is_there_when_the_world_is_opened_again() {
 /// isn't.
 #[test]
 fn a_blow_reaches_the_client_of_someone_walking_only() {
-    use superbrick_common::protocol::{ClientMsg, Hotbar, Kept};
-    use superbrick_worldgen::GEN_VERSION;
+    use brickstead_common::protocol::{ClientMsg, Hotbar, Kept};
+    use brickstead_worldgen::GEN_VERSION;
 
     let shoved = |walking: bool| {
         let mut server = crate::Server::new(5, None);
@@ -219,7 +219,7 @@ fn a_blow_reaches_the_client_of_someone_walking_only() {
 /// someone crawling nearer still; crouching doesn't hide a run.
 #[test]
 fn the_lower_one_goes_the_nearer_they_let_one() {
-    use superbrick_common::protocol::Posture;
+    use brickstead_common::protocol::Posture;
     let near = |posture, speed| {
         let mut w = Fauna::watcher(1, ME, DVec3::ZERO, 0.0);
         (w.posture, w.speed) = (posture, speed);

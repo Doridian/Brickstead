@@ -29,7 +29,7 @@ fn the_server_lights_street_lights() {
 /// restart.
 #[test]
 fn switches_light_pipes_and_it_lasts() {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let (dir, saves) = temp_saves("logic");
     let pipe;
     let switch;
@@ -74,16 +74,16 @@ fn switches_light_pipes_and_it_lasts() {
 }
 
 /// Dev aid: builds a small logic demo near spawn into a save, for
-/// screenshots: `SUPERBRICK_DEMO=dir cargo test -p superbrick-server
+/// screenshots: `BRICKSTEAD_DEMO=dir cargo test -p brickstead-server
 /// logic_demo -- --ignored`, then run the client with
-/// `SUPERBRICK_SAVES=dir`. Two switches feed an AND gate, then a NOT gate
+/// `BRICKSTEAD_SAVES=dir`. Two switches feed an AND gate, then a NOT gate
 /// and a lamp, all on a powered copper deck.
 #[test]
 #[ignore]
 fn logic_demo() {
-    use superbrick_common::orientation::{Dir, Orientation};
-    let root = std::path::PathBuf::from(std::env::var("SUPERBRICK_DEMO").unwrap());
-    let seed: u64 = std::env::var("SUPERBRICK_SEED")
+    use brickstead_common::orientation::{Dir, Orientation};
+    let root = std::path::PathBuf::from(std::env::var("BRICKSTEAD_DEMO").unwrap());
+    let seed: u64 = std::env::var("BRICKSTEAD_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0x5eed);
@@ -104,9 +104,9 @@ fn logic_demo() {
         .find(|o| o.apply_dir(Dir::PosZ) == Dir::PosX)
         .unwrap();
     let mut put =
-        |name: &str, colour: superbrick_common::shape::Colour, p: [i64; 3], orient: Orientation| {
+        |name: &str, colour: brickstead_common::shape::Colour, p: [i64; 3], orient: Orientation| {
             let b = Brick {
-                kind: superbrick_common::shape::BrickKind {
+                kind: brickstead_common::shape::BrickKind {
                     shape: server.reg.by_name(name).unwrap(),
                     colour,
                 },
@@ -126,7 +126,7 @@ fn logic_demo() {
             server.touched(r.section);
             b
         };
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let flat = Orientation::IDENTITY;
     for i in 0..6 {
         for j in 0..3 {
@@ -199,12 +199,12 @@ fn logic_demo() {
     let pulley_a = put("pulley_small", c::MEDIUM_BLUE, [440, 4, -10], flat);
     let pulley_b = put("pulley_large", c::MEDIUM_BLUE, [430, 64, -10], flat);
 
-    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let reg = brickstead_common::shape::ShapeRegistry::builtin();
     let exit = |b: &Brick| {
-        let (p, d, _) = superbrick_common::cable::exit(&reg, b).unwrap();
+        let (p, d, _) = brickstead_common::cable::exit(&reg, b).unwrap();
         (p, d)
     };
-    use superbrick_common::cable::{Cable, CableKind};
+    use brickstead_common::cable::{Cable, CableKind};
     for cable in [
         Cable::new(exit(&plug_a), exit(&plug_b), CableKind::Wire, c::BLACK),
         Cable::new(
@@ -229,7 +229,7 @@ fn logic_demo() {
         let (gx, gz) = (x0 + x, z0 - 60);
         let gy = server.wg.surface_height(gx, gz);
         let b = Brick {
-            kind: superbrick_common::shape::BrickKind {
+            kind: brickstead_common::shape::BrickKind {
                 shape: server.reg.by_name(name).unwrap(),
                 colour: c::RED,
             },
@@ -259,14 +259,14 @@ fn logic_demo() {
     let g_a = ground("wire_connector", 60, Dir::PosX);
     // Facing away: the wire leaves by a side.
     let g_b = ground("wire_connector", 220, Dir::PosX);
-    let ex = |b: &Brick| superbrick_common::cable::exits(&server.reg, b).unwrap().0;
-    let wire = superbrick_common::cable::string(
+    let ex = |b: &Brick| brickstead_common::cable::exits(&server.reg, b).unwrap().0;
+    let wire = brickstead_common::cable::string(
         &ex(&g_a),
         &ex(&g_b),
         CableKind::Wire,
         c::BLACK,
         |x, z, lo, hi| {
-            superbrick_common::cable::column_top(&server.reg, &server.world, x, z, lo, hi)
+            brickstead_common::cable::column_top(&server.reg, &server.world, x, z, lo, hi)
         },
     )
     .unwrap();
@@ -280,7 +280,7 @@ fn logic_demo() {
 /// server follows the network into the saves.
 #[test]
 fn power_reaches_past_what_is_loaded() {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let (dir, saves) = temp_saves("far-power");
     let lamp;
     {
@@ -312,8 +312,8 @@ fn power_reaches_past_what_is_loaded() {
 /// refused, and taking a connector away takes its cable down.
 #[test]
 fn cables_carry_power_and_signals() {
-    use superbrick_common::cable::{self, Cable, CableKind};
-    use superbrick_common::colour as c;
+    use brickstead_common::cable::{self, Cable, CableKind};
+    use brickstead_common::colour as c;
     let mut server = Server::new(1, None);
     let a = join(&mut server, DVec3::new(150.0, 3100.0, -300.0));
     a.send(ClientMsg::Chat("/time midnight".into())).unwrap();
@@ -345,7 +345,7 @@ fn cables_carry_power_and_signals() {
     let pipe = put(&mut server, "pipe_1x2", c::WHITE, [330, 4, 0])
         .pos
         .to_array();
-    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let reg = brickstead_common::shape::ShapeRegistry::builtin();
     let exit = |b: &Brick| {
         let (p, d, _) = cable::exit(&reg, b).unwrap();
         (p, d)
@@ -439,8 +439,8 @@ fn cables_carry_power_and_signals() {
 /// it's full, so its gauge shows all its segments.
 #[test]
 fn players_see_how_full_batteries_are() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -300);
     let a = join(&mut server, at.as_dvec3());
@@ -473,7 +473,7 @@ fn players_see_how_full_batteries_are() {
         })
         .collect();
     assert!(
-        levels.contains(&(battery.pos.to_array(), superbrick_common::power::GAUGE)),
+        levels.contains(&(battery.pos.to_array(), brickstead_common::power::GAUGE)),
         "{levels:?}"
     );
 }
@@ -482,7 +482,7 @@ fn players_see_how_full_batteries_are() {
 /// back into the world with G.
 #[test]
 fn settled_key_sensors_keep_their_keys() {
-    use superbrick_common::power::Key;
+    use brickstead_common::power::Key;
     let mut server = Server::new(1, None);
     let spawn = server.spawn();
     let a = join(&mut server, spawn);
@@ -505,7 +505,7 @@ fn settled_key_sensors_keep_their_keys() {
             keys(&mut c.bricks.iter().map(|b| (b.kind.shape.0, b.state)))
                 == vec![
                     Key::SPACE.code(),
-                    superbrick_common::power::key_state(Key::SHIFT, -1.0),
+                    brickstead_common::power::key_state(Key::SHIFT, -1.0),
                 ]
         })
         .expect("the helicopter");
@@ -516,7 +516,7 @@ fn settled_key_sensors_keep_their_keys() {
         keys(&mut placed.iter().map(|w| (w.shape, w.state))),
         vec![
             Key::SPACE.code(),
-            superbrick_common::power::key_state(Key::SHIFT, -1.0)
+            brickstead_common::power::key_state(Key::SHIFT, -1.0)
         ],
         "as told to players"
     );
@@ -531,8 +531,8 @@ fn settled_key_sensors_keep_their_keys() {
 /// world where that's set down, and is saved with the construct.
 #[test]
 fn batteries_keep_their_charge_on_the_move() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -300);
     let a = join(&mut server, at.as_dvec3());
@@ -586,8 +586,8 @@ fn batteries_keep_their_charge_on_the_move() {
 /// A battery a player builds starts empty; the world's come charged.
 #[test]
 fn built_batteries_start_empty() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -300);
     let a = join(&mut server, at.as_dvec3());
@@ -622,7 +622,7 @@ fn built_batteries_start_empty() {
     );
     // One network now, as one store: the world's 1 watt-day of the 5
     // both can hold, a fifth full.
-    let gauge = superbrick_common::power::GAUGE as f32;
+    let gauge = brickstead_common::power::GAUGE as f32;
     let want = (gauge / 5.0).round() as u8;
     assert_eq!(server.grid.levels().get(&built.pos), Some(&want));
     assert_eq!(server.grid.levels().get(&world.pos), Some(&want));
@@ -636,8 +636,8 @@ fn built_batteries_start_empty() {
 /// under glass, and again once what's over it goes.
 #[test]
 fn panels_need_the_sky() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
     let id = Orientation::IDENTITY;
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(1, &reg);
@@ -700,9 +700,9 @@ fn panels_need_the_sky() {
 /// charge nothing.
 #[test]
 fn a_vehicles_panels_need_the_sky() {
-    use superbrick_common::colour as c;
-    use superbrick_common::machine::Machine;
-    use superbrick_common::orientation::Orientation;
+    use brickstead_common::colour as c;
+    use brickstead_common::machine::Machine;
+    use brickstead_common::orientation::Orientation;
     let id = Orientation::IDENTITY;
     let charge = |roof: bool| {
         let mut server = Server::new(1, None);
@@ -781,7 +781,7 @@ const TUNNEL: (i64, i64, i64, f64) = (17560, 14400, 6240, 350.0);
 /// Two lamps: one as if it were the world's own, one a player has built.
 #[test]
 fn far_off_wiring_is_forgotten_but_what_players_built_goes_on() {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let mut server = Server::new(1, None);
     let home = DVec3::new(0.0, 3000.0, -300.0);
     let a = join(&mut server, home);

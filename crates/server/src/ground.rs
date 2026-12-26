@@ -15,16 +15,16 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
+use brickstead_common::layer::{Layer, Slab};
+use brickstead_common::section::{BrickFlags, Section};
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::threads::Mutex;
+use brickstead_common::water::{Fluid, Q};
+use brickstead_common::{colour, compress, encode, protocol};
+use brickstead_worldgen::realms::{Isle, Isles, isle_at};
+use brickstead_worldgen::{WorldGen, realms};
 use glam::{DVec3, I64Vec3, IVec2};
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos};
-use superbrick_common::layer::{Layer, Slab};
-use superbrick_common::section::{BrickFlags, Section};
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::threads::Mutex;
-use superbrick_common::water::{Fluid, Q};
-use superbrick_common::{colour, compress, encode, protocol};
-use superbrick_worldgen::realms::{Isle, Isles, isle_at};
-use superbrick_worldgen::{WorldGen, realms};
 
 const STUD: i64 = 10;
 const SIDE: i64 = SECTION_SIZE as i64 / STUD;
@@ -808,7 +808,7 @@ mod tests {
     /// for: where there's one over another, each has its own.
     #[test]
     fn each_island_over_another_has_its_map() {
-        use superbrick_worldgen::realms::isles_round;
+        use brickstead_worldgen::realms::isles_round;
         let reg = ShapeRegistry::builtin();
         let wg = WorldGen::new(55, &reg);
         let (mut right, mut open, mut stacked) = (0, 0, 0);
@@ -854,7 +854,7 @@ mod tests {
     #[test]
     #[ignore = "a measurement"]
     fn what_a_tile_costs() {
-        use superbrick_worldgen::realms::{Isle, isles_round};
+        use brickstead_worldgen::realms::{Isle, isles_round};
         let reg = ShapeRegistry::builtin();
         let wg = WorldGen::new(55, &reg);
         let isles = isles_round(55, (0.0, 0.0), 60_000.0);
@@ -888,8 +888,8 @@ mod tests {
     /// something to walk under.
     #[test]
     fn the_map_has_whats_built() {
-        use superbrick_common::section::SectionBrick;
-        use superbrick_common::shape::BrickKind;
+        use brickstead_common::section::SectionBrick;
+        use brickstead_common::shape::BrickKind;
         let reg = ShapeRegistry::builtin();
         let wg = WorldGen::new(55, &reg);
         let slab = (Layer::Ground, IVec2::ZERO);
@@ -907,8 +907,8 @@ mod tests {
                         shape: reg.by_name("brick_1x1").unwrap(),
                         colour: colour::RED,
                     },
-                    pos: superbrick_common::lattice::LocalPos::new(at.as_ivec3()),
-                    orient: superbrick_common::orientation::Orientation::IDENTITY,
+                    pos: brickstead_common::lattice::LocalPos::new(at.as_ivec3()),
+                    orient: brickstead_common::orientation::Orientation::IDENTITY,
                     flags: Default::default(),
                     state: 0,
                 },

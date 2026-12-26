@@ -6,8 +6,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use brickstead_server::http;
 use sha2::{Digest, Sha256};
-use superbrick_server::http;
 
 use super::release::File;
 
@@ -174,7 +174,7 @@ mod tests {
     fn a_new_game_takes_the_place_of_the_old_one_and_can_be_run() {
         let dir = std::env::temp_dir().join(format!("sb-place-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let place = Place(dir.join("SuperBrick.AppImage"));
+        let place = Place(dir.join("Brickstead.AppImage"));
         fs::write(place.path(), "old").unwrap();
         #[cfg(unix)]
         {

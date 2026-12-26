@@ -22,8 +22,8 @@
 
 use std::collections::BTreeMap;
 
+use brickstead_common::quick::{Map, Set};
 use glam::{DVec3, IVec2};
-use superbrick_common::quick::{Map, Set};
 
 use crate::Server;
 use crate::constructs::{Construct, WATCHED};
@@ -381,7 +381,7 @@ impl Server {
     pub(crate) fn take_away(&mut self, c: &Construct) {
         self.physics.remove_body(c.body);
         for client in &mut self.clients {
-            client.send(superbrick_common::protocol::ServerMsg::ConstructGone {
+            client.send(brickstead_common::protocol::ServerMsg::ConstructGone {
                 id: c.id,
                 landed: None,
             });

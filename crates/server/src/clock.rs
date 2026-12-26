@@ -1,8 +1,8 @@
 //! The time of day and the weather, and telling players of them.
 
-use superbrick_common::protocol::{self, START_OF_DAY, ServerMsg};
-use superbrick_common::season::{self, Year};
-use superbrick_worldgen::weather;
+use brickstead_common::protocol::{self, START_OF_DAY, ServerMsg};
+use brickstead_common::season::{self, Year};
+use brickstead_worldgen::weather;
 
 use crate::{Server, TICK_HZ};
 

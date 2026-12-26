@@ -538,7 +538,7 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         };
 
-        let attrs = Window::default_attributes().with_title(superbrick_common::GAME_NAME);
+        let attrs = Window::default_attributes().with_title(brickstead_common::GAME_NAME);
         #[cfg(target_arch = "wasm32")]
         let attrs = {
             use winit::platform::web::WindowAttributesExtWebSys;
@@ -574,7 +574,7 @@ impl ApplicationHandler<UserEvent> for App {
                 #[cfg(target_arch = "wasm32")]
                 Err(err) => {
                     log::error!("failed to initialise renderer: {err:?}");
-                    show_page_error("SuperBrick needs a browser with WebGPU.");
+                    show_page_error("Brickstead needs a browser with WebGPU.");
                     return;
                 }
                 #[cfg(not(target_arch = "wasm32"))]

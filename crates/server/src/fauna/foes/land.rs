@@ -1,7 +1,7 @@
 //! How the foes of the land go about it (docs/progression.md §1): each has a
 //! weakness one can learn, and all are slower than somebody who runs.
 
-use superbrick_common::fauna::STOMP;
+use brickstead_common::fauna::STOMP;
 
 use super::*;
 

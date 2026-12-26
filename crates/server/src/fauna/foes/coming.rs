@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::fauna::way::tile_of;
-use superbrick_common::layer::Layer;
-use superbrick_worldgen::{Biome, biome, danger, realms};
+use brickstead_common::layer::Layer;
+use brickstead_worldgen::{Biome, biome, danger, realms};
 
 /// They come between these distances (units) of a player.
 const COME: (f64, f64) = (2000.0, 3300.0);

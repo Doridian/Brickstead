@@ -36,8 +36,8 @@ use caves::{SUNKEN_REACH, cavern, caves, cuts_river, found, mouth, sea_mouth, su
 use hollow::{Cavern, Kind, LOBES};
 use mine::{may_have_mine, mine_cells};
 
+use brickstead_common::water::Fluid;
 use std::sync::Arc;
-use superbrick_common::water::Fluid;
 
 use glam::{DVec2, DVec3, I64Vec3};
 
@@ -46,9 +46,9 @@ use super::kept::Kept;
 use super::noise::{Upright, chance, gradient2, hash2, mix, range, rnd};
 use super::structures::{CELL, Shapes};
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
-use superbrick_common::colour;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::shape::Colour;
+use brickstead_common::colour;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::shape::Colour;
 
 /// Natural hollows keep at least this much ground over them.
 pub const ROOF: i64 = 60;

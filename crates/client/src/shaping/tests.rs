@@ -1,5 +1,5 @@
-use superbrick_common::colour::{BLUE, RED, ROCK};
-use superbrick_common::craft::ready::piece;
+use brickstead_common::colour::{BLUE, RED, ROCK};
+use brickstead_common::craft::ready::piece;
 
 use super::*;
 
@@ -215,7 +215,7 @@ fn a_room_is_closed_and_its_corners_are_bonded() {
                 room.iter().chain([&b]).filter(of).count()
             };
             assert!(course(0) >= 8 && course(0) == course(1) && course(1) == course(2));
-            let box_of = superbrick_common::craft::around(&reg, &room).unwrap();
+            let box_of = brickstead_common::craft::around(&reg, &room).unwrap();
             for (x, z) in [
                 (box_of.min.x, box_of.min.z),
                 (box_of.max.x - 10, box_of.min.z),

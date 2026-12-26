@@ -3,19 +3,19 @@
 
 use std::collections::{HashMap, HashSet};
 
+use brickstead_common::cable::{self, Mooring};
+use brickstead_common::connect;
+use brickstead_common::kinetic::KineticKind;
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::power::Input;
+use brickstead_common::protocol::{Crash, ServerMsg};
+use brickstead_common::quick::Map;
+use brickstead_common::rules::Crashes;
+use brickstead_common::section::BrickFlags;
+use brickstead_common::survival::health::Harm;
+use brickstead_common::survival::material;
+use brickstead_common::world::Brick;
 use glam::{DVec3, I64Vec3};
-use superbrick_common::cable::{self, Mooring};
-use superbrick_common::connect;
-use superbrick_common::kinetic::KineticKind;
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::power::Input;
-use superbrick_common::protocol::{Crash, ServerMsg};
-use superbrick_common::quick::Map;
-use superbrick_common::rules::Crashes;
-use superbrick_common::section::BrickFlags;
-use superbrick_common::survival::health::Harm;
-use superbrick_common::survival::material;
-use superbrick_common::world::Brick;
 
 use crate::constructs::Construct;
 use crate::edits::Changing;
@@ -623,11 +623,11 @@ mod tests {
     /// What a part's joints are known to be is what they'd be found to be.
     #[test]
     fn parts_keep_the_joints_they_had() {
-        let reg = superbrick_common::shape::ShapeRegistry::builtin();
+        let reg = brickstead_common::shape::ShapeRegistry::builtin();
         let bricks: Vec<Brick> = (0..60)
             .map(|k| {
                 let at = I64Vec3::new(k % 5 * 20 + k / 5 % 2 * 10, k / 5 * 12, 0);
-                let (red, up) = (superbrick_common::colour::RED, Default::default());
+                let (red, up) = (brickstead_common::colour::RED, Default::default());
                 crate::tests::piece(&reg, "brick_2x2", red, up, at)
             })
             .collect();

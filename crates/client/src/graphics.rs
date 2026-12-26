@@ -11,7 +11,7 @@ pub const SHADOWS: [&str; 3] = ["off", "low", "high"];
 /// has.
 pub const LINES: [u16; 6] = [540, 720, 900, 1080, 1440, 0];
 /// How many columns off there can be full detail, at the least and most.
-pub const DISTANCE: (u16, u16) = (5, superbrick_server::STREAM_RADIUS as u16);
+pub const DISTANCE: (u16, u16) = (5, brickstead_server::STREAM_RADIUS as u16);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

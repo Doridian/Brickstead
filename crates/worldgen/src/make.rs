@@ -1,15 +1,15 @@
 //! Making a section: all that's built there, the ground under it, and the
 //! water.
 
+use brickstead_common::colour;
+use brickstead_common::lattice::{LocalPos, SectionPos, WorldBox};
+use brickstead_common::layer::{HELL_TOP, Layer};
+use brickstead_common::orientation::Orientation;
+use brickstead_common::section::{BrickFlags, Section, SectionBrick};
+use brickstead_common::shape::{BrickKind, ShapeId, ShapeRegistry};
+use brickstead_common::sunlight::{self, Point};
+use brickstead_common::water::Fluid;
 use glam::I64Vec3;
-use superbrick_common::colour;
-use superbrick_common::lattice::{LocalPos, SectionPos, WorldBox};
-use superbrick_common::layer::{HELL_TOP, Layer};
-use superbrick_common::orientation::Orientation;
-use superbrick_common::section::{BrickFlags, Section, SectionBrick};
-use superbrick_common::shape::{BrickKind, ShapeId, ShapeRegistry};
-use superbrick_common::sunlight::{self, Point};
-use superbrick_common::water::Fluid;
 
 use super::cells::Cells;
 use super::columns::Heights;
@@ -155,7 +155,7 @@ impl WorldGen {
         let (xs, _, zs) = ranges(origin);
         roads::ropes(self.seed, xs, zs, |c| {
             if c.section() == pos {
-                out.add_cable(superbrick_common::cable::LocalCable::local(&c));
+                out.add_cable(brickstead_common::cable::LocalCable::local(&c));
             }
         });
         out

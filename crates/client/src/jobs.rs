@@ -8,13 +8,13 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Condvar};
 
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::section::Section;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::threads::{self, Mutex};
-use superbrick_common::world::World;
-use superbrick_common::{compress, encode};
-use superbrick_worldgen::WorldGen;
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::section::Section;
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::threads::{self, Mutex};
+use brickstead_common::world::World;
+use brickstead_common::{compress, encode};
+use brickstead_worldgen::WorldGen;
 
 use crate::light::{self, Roof, Roofs};
 use crate::lit::{Extents, Lights};

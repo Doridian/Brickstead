@@ -1,12 +1,12 @@
 //! How gear looks (`common/src/survival/gear.rs`): better tools and swords
 //! in the hand, and armour worn over a figure, each grade in its colours.
 
+use brickstead_common::colour as c;
+use brickstead_common::pieces::gear::LOOKS;
+use brickstead_common::shape::Colour;
+use brickstead_common::survival::gear::{GRADES, Kit};
+use brickstead_common::survival::material;
 use glam::Vec3;
-use superbrick_common::colour as c;
-use superbrick_common::pieces::gear::LOOKS;
-use superbrick_common::shape::Colour;
-use superbrick_common::survival::gear::{GRADES, Kit};
-use superbrick_common::survival::material;
 
 use super::show::{KIT, MINING, mining_tool};
 use crate::avatar::{Model, armour};

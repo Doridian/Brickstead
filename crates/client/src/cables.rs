@@ -1,13 +1,13 @@
 //! Cables (§5.4) as tubes: meshed with the section that keeps them, and
 //! found under the crosshair.
 
+use brickstead_common::cable::{self, Cable, CableKind, Mooring};
+use brickstead_common::colour;
+use brickstead_common::lattice::{SectionPos, WorldBox};
+use brickstead_common::shape::Colour;
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::world::World;
 use glam::{DVec3, I64Vec3, Vec3};
-use superbrick_common::cable::{self, Cable, CableKind, Mooring};
-use superbrick_common::colour;
-use superbrick_common::lattice::{SectionPos, WorldBox};
-use superbrick_common::shape::Colour;
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::world::World;
 
 /// A corner of a cable's triangles, as `cable.wgsl` reads it: section-
 /// local position, unit normal packed 3 × 10 bits (signed), colour index.
@@ -146,7 +146,7 @@ pub fn draped(reg: &ShapeRegistry, world: &World, c: &Cable, origin: I64Vec3) ->
 fn rim(reg: &ShapeRegistry, world: &World, p: I64Vec3) -> Option<f32> {
     let mut found = None;
     world.query(reg, WorldBox { min: p, max: p + 1 }, |_, b| {
-        if let Some(superbrick_common::kinetic::KineticKind::Pulley(r)) = reg
+        if let Some(brickstead_common::kinetic::KineticKind::Pulley(r)) = reg
             .get(b.kind.shape)
             .and_then(|s| s.kinetic)
             .map(|k| k.kind)
@@ -367,7 +367,7 @@ pub fn along(pts: &[Vec3], eye: DVec3, dir: DVec3, reach: f64, max: f64) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use superbrick_common::orientation::Dir;
+    use brickstead_common::orientation::Dir;
 
     /// A mooring rope with a post in its way goes round it, in one gentle
     /// bend, and its ends stay tied.

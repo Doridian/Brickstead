@@ -8,9 +8,9 @@
 
 use std::sync::Arc;
 
+use brickstead_common::weather::Forced;
+use brickstead_worldgen::weather::{self, air};
 use glam::DVec3;
-use superbrick_common::weather::Forced;
-use superbrick_worldgen::weather::{self, air};
 
 /// Points along each side, and units between them. (`AIR_SIDE` and
 /// `AIR_STEP` in `clouds.wgsl`.)
@@ -48,7 +48,7 @@ pub struct AirMap {
     /// Whatever was forced, when that was worked out.
     forced: Option<Forced>,
     /// What time of year it is.
-    pub year: superbrick_common::season::Year,
+    pub year: brickstead_common::season::Year,
     gone: (f64, f64),
 }
 

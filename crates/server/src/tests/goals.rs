@@ -1,10 +1,10 @@
 //! Goals: noticed, given for, told of and kept.
 
-use superbrick_common::colour::ROCK;
-use superbrick_common::goals::{self, Feat, GOALS, Place};
-use superbrick_common::rules::{Mode, Rules};
-use superbrick_common::survival::bag::HEARTSTONE;
-use superbrick_worldgen::realms;
+use brickstead_common::colour::ROCK;
+use brickstead_common::goals::{self, Feat, GOALS, Place};
+use brickstead_common::rules::{Mode, Rules};
+use brickstead_common::survival::bag::HEARTSTONE;
+use brickstead_worldgen::realms;
 
 use super::*;
 

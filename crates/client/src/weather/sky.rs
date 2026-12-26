@@ -1,8 +1,8 @@
 //! What the weather, and the realms, make of the sky and the wind.
 
+use brickstead_worldgen::noise::smoothstep;
+use brickstead_worldgen::realms;
 use glam::Vec3;
-use superbrick_worldgen::noise::smoothstep;
-use superbrick_worldgen::realms;
 
 use super::{Grit, View};
 use crate::sky::Sky;

@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=SuperBrick
+Name=Brickstead
 Comment=Build and explore a world of bricks
-Exec=superbrick
-Icon=superbrick
+Exec=brickstead
+Icon=brickstead
 Categories=Game;

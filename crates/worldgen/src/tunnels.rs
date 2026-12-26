@@ -24,9 +24,9 @@ use super::roads::Class;
 use super::structures::column_top;
 use super::underground::Hollow;
 use super::{COURSE, PLATE, STUD, WorldGen};
-use superbrick_common::colour;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::shape::Colour;
+use brickstead_common::colour;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::shape::Colour;
 
 /// A ring's length: tunnels are laid on a grid of them fixed in the world.
 pub(super) const RING: i64 = 4 * STUD;
@@ -735,12 +735,12 @@ mod tests {
     use super::super::underground;
     use super::super::*;
     use super::*;
-    use superbrick_common::lattice::WorldBox;
-    use superbrick_common::power;
-    use superbrick_common::section::BrickFlags;
-    use superbrick_common::shape::BrickKind;
-    use superbrick_common::sunlight::{self, Point};
-    use superbrick_common::world::{Brick, World};
+    use brickstead_common::lattice::WorldBox;
+    use brickstead_common::power;
+    use brickstead_common::section::BrickFlags;
+    use brickstead_common::shape::BrickKind;
+    use brickstead_common::sunlight::{self, Point};
+    use brickstead_common::world::{Brick, World};
 
     /// All the sections a tunnel and what's just outside it is in, laid
     /// together (failing if two pieces are in each other's way there), and
@@ -842,7 +842,7 @@ mod tests {
                         assert!(shut, "{seed}: no floor or ceiling at {at}, {a} of {t:?}");
                     }
                 }
-                let loose = superbrick_common::connect::unsupported(&reg, &world, &built);
+                let loose = brickstead_common::connect::unsupported(&reg, &world, &built);
                 assert!(loose.is_empty(), "{} loose groups of {t:?}", loose.len());
                 // (What keeps its lamps lit is tested below.)
                 let lit = |b: &&Brick| b.kind.colour == colour::LAMP;

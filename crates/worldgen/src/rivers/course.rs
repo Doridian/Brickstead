@@ -4,8 +4,8 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use brickstead_common::quick::Map;
 use glam::DVec2;
-use superbrick_common::quick::Map;
 
 use super::*;
 

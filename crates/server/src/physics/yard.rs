@@ -6,15 +6,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::quick::{Map, Set};
+use brickstead_common::water::Fluid;
+use brickstead_common::weather::Forced;
+use brickstead_worldgen::swell::Sea;
+use brickstead_worldgen::waves::{self, Patch};
+use brickstead_worldgen::weather;
 use glam::{DQuat, DVec2, DVec3, IVec3, Vec3};
 use rapier3d::prelude::*;
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::quick::{Map, Set};
-use superbrick_common::water::Fluid;
-use superbrick_common::weather::Forced;
-use superbrick_worldgen::swell::Sea;
-use superbrick_worldgen::waves::{self, Patch};
-use superbrick_worldgen::weather;
 
 use super::afloat::Soaked;
 use super::blows::Blow;
@@ -113,7 +113,7 @@ impl Around {
         let Some(pool) = pools.pool_at(at).filter(|p| p.fluid == Fluid::Water) else {
             return DVec2::ZERO;
         };
-        match superbrick_worldgen::rivers::at(seed, at.x, at.z) {
+        match brickstead_worldgen::rivers::at(seed, at.x, at.z) {
             Some(r) if r.stands_at(pool.top) => r.dir * r.speed,
             _ => DVec2::ZERO,
         }

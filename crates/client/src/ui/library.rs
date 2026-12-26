@@ -4,10 +4,10 @@
 
 use std::collections::BTreeMap;
 
+use brickstead_common::plan::{MAX_NAME, clean_name};
+use brickstead_common::shape::ShapeRegistry;
+use brickstead_common::survival::bag::Bag;
 use glam::Vec2;
-use superbrick_common::plan::{MAX_NAME, clean_name};
-use superbrick_common::shape::ShapeRegistry;
-use superbrick_common::survival::bag::Bag;
 use winit::keyboard::KeyCode;
 
 use crate::plans::{Entry, Library, Source};

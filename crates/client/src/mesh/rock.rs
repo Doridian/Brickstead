@@ -3,14 +3,14 @@
 
 use std::sync::{Arc, OnceLock};
 
-use glam::IVec3;
-use superbrick_common::colour;
-use superbrick_common::lattice::{
+use brickstead_common::colour;
+use brickstead_common::lattice::{
     LocalPos, SECTION_SIZE, SectionPos, UNITS_PER_BRICK, UNITS_PER_PLATE, UnitBox,
 };
-use superbrick_common::section::{Section, SectionBrick};
-use superbrick_common::shape::{BrickKind, ShapeRegistry};
-use superbrick_common::world::World;
+use brickstead_common::section::{Section, SectionBrick};
+use brickstead_common::shape::{BrickKind, ShapeRegistry};
+use brickstead_common::world::World;
+use glam::IVec3;
 
 use super::side::{Planes, faces};
 
@@ -76,7 +76,7 @@ pub(super) fn hide(reg: &ShapeRegistry, world: &World, pos: SectionPos, layers: 
 mod tests {
     use super::*;
     use crate::mesh::mesh_section_with;
-    use superbrick_worldgen::{WorldGen, realms};
+    use brickstead_worldgen::{WorldGen, realms};
 
     /// Rock as it's generated, reaching out of its section and with gaps
     /// where what's beside it reaches in, has no faces if that's all rock we
@@ -88,7 +88,7 @@ mod tests {
         let mut looked = 0;
         for x in 0..40 {
             let pos = SectionPos(IVec3::new(x, -40, 0));
-            let layer = superbrick_common::layer::Layer::of(pos.0.y);
+            let layer = brickstead_common::layer::Layer::of(pos.0.y);
             let open = realms::pocket(1, pos.origin()).is_some();
             if wg.deep_shown(layer, x, 0) != 0 || open {
                 continue;

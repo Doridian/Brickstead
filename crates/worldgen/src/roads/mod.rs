@@ -17,8 +17,8 @@
 
 use std::sync::Arc;
 
-use superbrick_common::cable::{Cable, CableKind};
-use superbrick_common::orientation::Dir;
+use brickstead_common::cable::{Cable, CableKind};
+use brickstead_common::orientation::Dir;
 
 use super::biome;
 use super::features::{Build, Piece};
@@ -28,8 +28,8 @@ use super::towns::{self, Kind, TOWN, Town};
 use super::tunnels::{self, Tunnel};
 use super::underground::Hollow;
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
-use superbrick_common::colour;
-use superbrick_common::shape::Colour;
+use brickstead_common::colour;
+use brickstead_common::shape::Colour;
 
 mod lay;
 mod network;

@@ -15,9 +15,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::region::{Backend, FsBackend, RegionError, RegionStore, region_of};
 use glam::IVec3;
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::region::{Backend, FsBackend, RegionError, RegionStore, region_of};
 
 use crate::away::FILES;
 use crate::saving::{
@@ -455,7 +455,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
-    use superbrick_common::region::Storage;
+    use brickstead_common::region::Storage;
 
     use super::*;
 
@@ -523,7 +523,7 @@ mod tests {
 
     #[test]
     fn what_was_saved_is_read_while_others_are_written() {
-        let dir = std::env::temp_dir().join(format!("superbrick-reads-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("brickstead-reads-{}", std::process::id()));
         let busy = Arc::new(AtomicBool::new(false));
         let mut s = Behind::new(|| {
             Ok(Slow {
@@ -573,7 +573,7 @@ mod tests {
 
     #[test]
     fn saving_doesnt_wait_for_the_disk_and_nothing_is_lost() {
-        let dir = std::env::temp_dir().join(format!("superbrick-behind-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("brickstead-behind-{}", std::process::id()));
         let refuse = Arc::new(AtomicBool::new(true));
         let open = || {
             Behind::new(|| {
@@ -663,7 +663,7 @@ mod tests {
     /// What's in a bag isn't in the world as well, nor gone from both.
     #[test]
     fn a_world_stopped_while_it_is_saved_is_all_before_or_all_after() {
-        let dir = std::env::temp_dir().join(format!("superbrick-halfway-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("brickstead-halfway-{}", std::process::id()));
         let mut after = 0;
         for writes in 0..10 {
             let _ = std::fs::remove_dir_all(&dir);

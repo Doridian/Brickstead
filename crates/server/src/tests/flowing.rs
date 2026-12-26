@@ -4,8 +4,8 @@ use super::*;
 
 #[test]
 fn building_in_water_takes_the_water_out() {
-    use superbrick_common::colour::{RED, WATER};
-    use superbrick_worldgen::SEA_LEVEL;
+    use brickstead_common::colour::{RED, WATER};
+    use brickstead_worldgen::SEA_LEVEL;
     let (x, z) = (-1900, -600);
     let at = DVec3::new(x as f64, 0.0, z as f64);
     let mut server = Server::new(1, None);
@@ -35,12 +35,12 @@ fn building_in_water_takes_the_water_out() {
     assert!(bed < SEA_LEVEL - 12, "a lake here: bed {bed}");
 
     let brick = Brick {
-        kind: superbrick_common::shape::BrickKind {
+        kind: brickstead_common::shape::BrickKind {
             shape: reg.by_name("brick_1x1").unwrap(),
             colour: RED,
         },
         pos: I64Vec3::new(x, bed, z),
-        orient: superbrick_common::orientation::Orientation::IDENTITY,
+        orient: brickstead_common::orientation::Orientation::IDENTITY,
         flags: Default::default(),
         state: 0,
     };
@@ -60,7 +60,7 @@ fn building_in_water_takes_the_water_out() {
     assert_eq!(ops, vec![EditOp::Place(WireBrick::new(&brick))]);
     assert!(server.world.find(&server.reg, brick.key()).is_some());
     // Its water is gone, and players are told.
-    let q = superbrick_common::water::Q;
+    let q = brickstead_common::water::Q;
     let (cx, cz) = (x / 10, z / 10);
     assert!(
         server
@@ -86,13 +86,13 @@ fn building_in_water_takes_the_water_out() {
 
 #[test]
 fn what_is_set_down_in_water_is_dry_inside() {
-    use superbrick_common::colour as c;
+    use brickstead_common::colour as c;
     let mut server = Server::new(1, None);
     let a = join(&mut server, DVec3::new(0.0, 6400.0, 0.0));
     let top = walled_pool(&mut server, I64Vec3::new(0, 6400, 0), 6, &[]);
     let (q, y) = (
-        superbrick_common::water::Q,
-        top * superbrick_common::water::Q,
+        brickstead_common::water::Q,
+        top * brickstead_common::water::Q,
     );
     let on = Default::default();
     let brick = piece(
@@ -124,7 +124,7 @@ fn what_is_set_down_in_water_is_dry_inside() {
 
 #[test]
 fn spilt_water_runs_on_after_loading() {
-    let dir = std::env::temp_dir().join(format!("superbrick-spill-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("brickstead-spill-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let saves = || -> Option<Box<dyn Saves>> {
         Some(Box::new(RegionStore::new(FsBackend::new(&dir).unwrap())))
@@ -135,7 +135,7 @@ fn spilt_water_runs_on_after_loading() {
     // Loose water high in the air, saved before it has fallen.
     let (x, z) = (3, 4);
     let y = (server.spawn().y as i64).div_euclid(UNITS_PER_PLATE as i64) + 40;
-    let q = superbrick_common::water::CELL;
+    let q = brickstead_common::water::CELL;
     let pos = SectionPos::containing(I64Vec3::new(x * 20, y * 8, z * 20));
     server.load_around(WorldBox {
         min: pos.origin(),
@@ -184,8 +184,8 @@ fn spilt_water_runs_on_after_loading() {
 
 #[test]
 fn water_flows_back_into_holes_dug_under_it() {
-    use superbrick_common::colour::WATER;
-    use superbrick_worldgen::SEA_LEVEL;
+    use brickstead_common::colour::WATER;
+    use brickstead_worldgen::SEA_LEVEL;
     let (x, z) = (-1900, -600);
     let mut server = Server::new(1, None);
     let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
@@ -212,7 +212,7 @@ fn water_flows_back_into_holes_dug_under_it() {
     });
     let bed = bed.expect("a lake bed");
     // In quarter-unit columns.
-    let q = superbrick_common::water::Q;
+    let q = brickstead_common::water::Q;
     let water_volume = |server: &Server| {
         let mut v = 0;
         for cz in area.min.z / 10..area.max.z / 10 {
@@ -260,8 +260,8 @@ fn water_flows_back_into_holes_dug_under_it() {
 /// of it lost or made; poured over the edge of a ledge, it falls.
 #[test]
 fn spilt_water_spreads_level_and_keeps_its_volume() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -400);
     let _a = join(&mut server, at.as_dvec3());
@@ -279,7 +279,7 @@ fn spilt_water_spreads_level_and_keeps_its_volume() {
             );
         }
     }
-    let q = superbrick_common::water::Q;
+    let q = brickstead_common::water::Q;
     let floor = at.y + 4;
     for k in 0..16 {
         for (x, z) in [(k, -1), (k, 16), (-1, k), (16, k)] {
@@ -396,8 +396,8 @@ fn spilt_water_spreads_level_and_keeps_its_volume() {
 /// plates, but for the studs in `holes` (from `at`, for a spring or drain
 /// set in it), walled a plate and a brick high. Returns the floor's top.
 fn walled_pool(server: &mut Server, at: I64Vec3, n: i64, holes: &[(i64, i64)]) -> i64 {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
     let id = Orientation::IDENTITY;
     for x in 0..n {
         for z in 0..n {
@@ -439,7 +439,7 @@ fn walled_pool(server: &mut Server, at: I64Vec3, n: i64, holes: &[(i64, i64)]) -
 /// How deep the water over stud column (x, z) is above `floor`, in steps
 /// (all of it, wherever it is up to 200 units over).
 pub fn wet(server: &Server, x: i64, z: i64, floor: i64) -> i64 {
-    let q = superbrick_common::water::Q;
+    let q = brickstead_common::water::Q;
     server
         .world
         .water_spans(x, z, floor * q, (floor + 200) * q)
@@ -464,9 +464,9 @@ fn still_water(server: &mut Server, max: u32) -> u32 {
 
 #[test]
 fn a_spring_fills_a_walled_pool_a_plate_over_it_and_stops() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
-    let q = superbrick_common::water::Q;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
+    let q = brickstead_common::water::Q;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -400);
     let _a = join(&mut server, at.as_dvec3());
@@ -530,9 +530,9 @@ fn a_spring_fills_a_walled_pool_a_plate_over_it_and_stops() {
 /// and none at its ends.
 #[test]
 fn what_a_spring_makes_stops_as_a_film() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
-    let q = superbrick_common::water::Q;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
+    let q = brickstead_common::water::Q;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -1000);
     let _a = join(&mut server, (at + I64Vec3::new(0, 0, 1000)).as_dvec3());
@@ -607,9 +607,9 @@ fn what_a_spring_makes_stops_as_a_film() {
 
 #[test]
 fn a_drain_empties_a_pool_to_a_film() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
-    let q = superbrick_common::water::Q;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
+    let q = brickstead_common::water::Q;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -400);
     let _a = join(&mut server, at.as_dvec3());
@@ -666,9 +666,9 @@ fn a_drain_empties_a_pool_to_a_film() {
 /// never over the spring's cell.
 #[test]
 fn a_spring_and_a_drain_keep_a_pool_steady() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
-    let q = superbrick_common::water::Q;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
+    let q = brickstead_common::water::Q;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -400);
     let _a = join(&mut server, at.as_dvec3());
@@ -730,9 +730,9 @@ fn a_spring_and_a_drain_keep_a_pool_steady() {
 /// switch turns it on and off.
 #[test]
 fn a_switch_turns_a_spring_on_and_off() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
-    use superbrick_common::water::CELL;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
+    use brickstead_common::water::CELL;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -400);
     let a = join(&mut server, at.as_dvec3());
@@ -763,7 +763,7 @@ fn a_switch_turns_a_spring_on_and_off() {
     }
     let cell = (spring.pos.x / 10, (spring.pos.y + 4) / 4, spring.pos.z / 10);
     let held = |server: &Server| {
-        let q = superbrick_common::water::Q;
+        let q = brickstead_common::water::Q;
         let base = cell.1 * 4 * q;
         server
             .world
@@ -791,7 +791,7 @@ fn a_switch_turns_a_spring_on_and_off() {
         server.tick();
     }
     assert!(server.grid.taps().is_empty());
-    let q = superbrick_common::water::Q;
+    let q = brickstead_common::water::Q;
     let base = cell.1 * 4 * q;
     server
         .world
@@ -803,19 +803,19 @@ fn a_switch_turns_a_spring_on_and_off() {
 }
 
 /// Dev aid: builds springs and drains near spawn into a save, for
-/// screenshots: `SUPERBRICK_DEMO=dir cargo test -p superbrick-server
+/// screenshots: `BRICKSTEAD_DEMO=dir cargo test -p brickstead-server
 /// water_demo -- --ignored`, then run the client with
-/// `SUPERBRICK_SAVES=dir`. Up in the air 30 studs past spawn (towards
+/// `BRICKSTEAD_SAVES=dir`. Up in the air 30 studs past spawn (towards
 /// -z): a pool a spring fills, one a spring runs down to a drain set in
 /// its floor, and a spring and drain at rest (a dark pipe beside the
 /// spring) on a deck between.
 #[test]
 #[ignore]
 fn water_demo() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
-    let root = std::path::PathBuf::from(std::env::var("SUPERBRICK_DEMO").unwrap());
-    let seed: u64 = std::env::var("SUPERBRICK_SEED")
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
+    let root = std::path::PathBuf::from(std::env::var("BRICKSTEAD_DEMO").unwrap());
+    let seed: u64 = std::env::var("BRICKSTEAD_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
@@ -912,13 +912,13 @@ fn water_demo() {
 /// nearest unit) soon stops changing, and none hangs at the sea's edge.
 #[test]
 fn water_running_out_of_a_river_runs_steadily() {
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
     let mut server = Server::new(1, None);
     let at = I64Vec3::new(0, 3000, -400);
     let _a = join(&mut server, at.as_dvec3());
     let id = Orientation::IDENTITY;
-    let q = superbrick_common::water::Q;
+    let q = brickstead_common::water::Q;
     // Along x: the river (0..4), two plates up, the beach (4..14) and the
     // sea (14..20), 4 studs wide, walled round. The beach's floor tops out
     // at `f`, then
@@ -974,7 +974,7 @@ fn water_running_out_of_a_river_runs_steadily() {
     });
     // As a client has it (`water::steady`) and draws it: each span's ends
     // to the nearest unit.
-    use superbrick_common::water::{Span, steady};
+    use brickstead_common::water::{Span, steady};
     let base = (f - 40) * q;
     let column = |server: &Server, x: i64, z: i64| -> Vec<Span> {
         server
@@ -1033,8 +1033,8 @@ fn water_running_out_of_a_river_runs_steadily() {
 /// A shaft of open air over a plate, `w` studs square inside, walled in,
 /// `h` plates tall and open at the top: the lowest open cell's corner.
 pub fn shaft(server: &mut Server, at: I64Vec3, w: i64, h: i64) {
-    use superbrick_common::colour as c;
-    let id = superbrick_common::orientation::Orientation::IDENTITY;
+    use brickstead_common::colour as c;
+    let id = brickstead_common::orientation::Orientation::IDENTITY;
     for y in 0..h {
         for z in -1..=w {
             for x in -1..=w {
@@ -1052,7 +1052,7 @@ pub fn shaft(server: &mut Server, at: I64Vec3, w: i64, h: i64) {
 /// gone twenty bricks up; under a ceiling it pools.
 #[test]
 fn aether_rises_and_fades_away() {
-    use superbrick_common::water::{CELL, Fluid, Q, RISE};
+    use brickstead_common::water::{CELL, Fluid, Q, RISE};
     let mut server = Server::new(1, None);
     let spawn = server.spawn().floor().as_i64vec3();
     let _a = join(&mut server, spawn.as_dvec3());
@@ -1104,7 +1104,7 @@ fn aether_rises_and_fades_away() {
 /// Lava runs, slower than water, and the two don't mix.
 #[test]
 fn lava_runs_slowly_and_keeps_apart_from_water() {
-    use superbrick_common::water::{Fluid, Q};
+    use brickstead_common::water::{Fluid, Q};
     let run = |fluid: Fluid, other: bool| {
         let mut server = Server::new(1, None);
         let spawn = server.spawn().floor().as_i64vec3();
@@ -1154,8 +1154,8 @@ fn lava_runs_slowly_and_keeps_apart_from_water() {
 /// when somebody builds beside it, and doesn't keep the server busy.
 #[test]
 fn a_citys_falls_stay_put_when_stirred() {
-    use superbrick_common::orientation::Orientation;
-    use superbrick_worldgen::realms::{Isle, Isles, Stack, Stuff, isles_round};
+    use brickstead_common::orientation::Orientation;
+    use brickstead_worldgen::realms::{Isle, Isles, Stack, Stuff, isles_round};
     let isles = isles_round(1, (0.0, 0.0), 60_000.0);
     let city = isles.into_iter().find(|i| i.0 == Isle::City).unwrap().1;
     let (cx, cz) = (city.x as i64, city.z as i64);
@@ -1185,7 +1185,7 @@ fn a_citys_falls_stay_put_when_stirred() {
         for i in -20..20 {
             for j in -20..20 {
                 let (x, z) = (at.x / 10 + i, at.z / 10 + j);
-                let q = superbrick_common::water::Q;
+                let q = brickstead_common::water::Q;
                 let spans = server
                     .world
                     .fluid_spans(x, z, (at.y - 900) * q, (at.y + 900) * q);
@@ -1200,7 +1200,7 @@ fn a_citys_falls_stay_put_when_stirred() {
     put_piece(
         &mut server,
         "brick_1x1",
-        superbrick_common::colour::WHITE,
+        brickstead_common::colour::WHITE,
         Orientation::IDENTITY,
         at,
         true,

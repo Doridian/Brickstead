@@ -1,13 +1,13 @@
 [package]
-name = "superbrick-server"
+name = "brickstead-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-superbrick-common.workspace = true
-superbrick-worldgen.workspace = true
+brickstead-common.workspace = true
+brickstead-worldgen.workspace = true
 anyhow = "1.0.105"
 log = "0.4.35"
 glam = "0.34.3"

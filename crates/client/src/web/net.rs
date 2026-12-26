@@ -1,15 +1,15 @@
 //! Joining a server from the browser over WebTransport: the same
 //! length-prefixed `bitcode` frames on one bidirectional stream as the
-//! native client (`superbrick_server::net`), pumped between the browser's
+//! native client (`brickstead_server::net`), pumped between the browser's
 //! streams and an in-process endpoint, once both ends have said who they
 //! are (`auth.rs`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use brickstead_common::auth::{self, CertHash, Hello, Key, Knock, ServerStatus, Verdict};
+use brickstead_common::protocol::{self, ClientEnd, ClientMsg, ServerMsg};
 use js_sys::{Function, Reflect, Uint8Array};
-use superbrick_common::auth::{self, CertHash, Hello, Key, Knock, ServerStatus, Verdict};
-use superbrick_common::protocol::{self, ClientEnd, ClientMsg, ServerMsg};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
@@ -223,7 +223,7 @@ async fn pump(
         Ok((server, status)) => {
             let address = url.trim_start_matches("https://");
             crate::net::servers::remember(crate::net::servers::Saved::new(
-                &superbrick_common::hub::one_line(&status.name, 48),
+                &brickstead_common::hub::one_line(&status.name, 48),
                 address,
                 Some(server),
                 Some(cert),

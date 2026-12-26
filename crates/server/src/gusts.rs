@@ -2,9 +2,9 @@
 //! flies feels the air rise and sink. The weather is `worldgen`'s, how a body
 //! is pushed the physics' (`physics/gusts.rs`).
 
+use brickstead_common::rules::Storms;
+use brickstead_worldgen::weather::{self, lift, whirl};
 use glam::DVec3;
-use superbrick_common::rules::Storms;
-use superbrick_worldgen::weather::{self, lift, whirl};
 
 use crate::{Server, TICK_HZ};
 
@@ -69,11 +69,11 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
+    use brickstead_common::shape::ShapeRegistry;
+    use brickstead_common::weather::{Forced, Weather};
     use glam::I64Vec3;
-    use superbrick_common::colour as c;
-    use superbrick_common::orientation::Orientation;
-    use superbrick_common::shape::ShapeRegistry;
-    use superbrick_common::weather::{Forced, Weather};
 
     use super::*;
     use crate::tests::{join, piece};

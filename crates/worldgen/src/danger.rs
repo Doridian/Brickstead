@@ -3,8 +3,8 @@
 
 use glam::DVec3;
 
-use superbrick_common::lattice::SECTION_SIZE;
-use superbrick_common::layer::Layer;
+use brickstead_common::lattice::SECTION_SIZE;
+use brickstead_common::layer::Layer;
 
 use super::noise::{gradient2, mix};
 use super::realms::{self, Isle};
@@ -176,7 +176,7 @@ mod tests {
         assert!(towns > 10, "{towns}");
     }
 
-    /// `cargo test --release -p superbrick-worldgen what_danger_costs --
+    /// `cargo test --release -p brickstead-worldgen what_danger_costs --
     /// --ignored --nocapture`: walked across the land, where nothing's known
     /// yet.
     #[test]

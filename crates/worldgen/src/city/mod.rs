@@ -31,8 +31,8 @@ use super::structures::{Tree, column_top};
 use super::towns::{self, Town};
 use super::underground::Hollow;
 use super::{COURSE, PLATE, SIZE, STUD, WorldGen, roads};
-use superbrick_common::colour;
-use superbrick_common::shape::Colour;
+use brickstead_common::colour;
+use brickstead_common::shape::Colour;
 
 pub(crate) use self::below::{
     level as ruins_level, roof as ruins_roof, tamed as ruined_land, urban as ruins,
@@ -462,7 +462,7 @@ pub fn masses(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(Mass)) 
 /// The boats tied up at a city's docks in an area (units).
 pub fn berths(
     wg: &WorldGen,
-    reg: &superbrick_common::shape::ShapeRegistry,
+    reg: &brickstead_common::shape::ShapeRegistry,
     x: (i64, i64),
     z: (i64, i64),
 ) -> Vec<harbour::Berth> {

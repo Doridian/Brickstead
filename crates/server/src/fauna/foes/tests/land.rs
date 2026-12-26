@@ -1,7 +1,7 @@
 //! The foes of the land, and that they're stronger further out.
 
+use brickstead_worldgen::danger;
 use glam::IVec2;
-use superbrick_worldgen::danger;
 
 use super::*;
 

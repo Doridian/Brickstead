@@ -25,13 +25,13 @@
 //! bits of their sky light, for what has a dark room on its other side
 //! (`kept_out` in parts/light.wgsl).
 
+use brickstead_common::colour;
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos, UnitBox};
+use brickstead_common::section::Section;
+use brickstead_common::shape::{Colour, ShapeRegistry};
+use brickstead_common::water::Fluid;
+use brickstead_common::world::World;
 use glam::IVec3;
-use superbrick_common::colour;
-use superbrick_common::lattice::{SECTION_SIZE, SectionPos, UnitBox};
-use superbrick_common::section::Section;
-use superbrick_common::shape::{Colour, ShapeRegistry};
-use superbrick_common::water::Fluid;
-use superbrick_common::world::World;
 
 use crate::gi::{self, Paint};
 
@@ -252,8 +252,8 @@ impl Grid {
     /// Its water, each column's spans (to the unit).
     fn add_water(&mut self, section: &Section, offset: IVec3) {
         let units = self.units();
-        let q = superbrick_common::water::Q as i32;
-        let stud = superbrick_common::lattice::UNITS_PER_STUD;
+        let q = brickstead_common::water::Q as i32;
+        let stud = brickstead_common::lattice::UNITS_PER_STUD;
         for (x, z, spans) in section.water().columns() {
             let (x, z) = (x as i32 * stud + offset.x, z as i32 * stud + offset.z);
             if x + stud <= units.min.x
@@ -536,11 +536,11 @@ fn flood(levels: &mut [u8], cells: &[u32], queue: &mut Buckets, size: IVec3) {
 
 #[cfg(test)]
 mod tests {
+    use brickstead_common::orientation::Orientation;
+    use brickstead_common::section::BrickFlags;
+    use brickstead_common::shape::BrickKind;
+    use brickstead_common::world::Brick;
     use glam::I64Vec3;
-    use superbrick_common::orientation::Orientation;
-    use superbrick_common::section::BrickFlags;
-    use superbrick_common::shape::BrickKind;
-    use superbrick_common::world::Brick;
 
     use super::*;
 
@@ -788,7 +788,7 @@ mod tests {
     #[test]
     fn a_roof_is_kept_up_brick_by_brick() {
         let reg = ShapeRegistry::builtin();
-        let wg = superbrick_worldgen::WorldGen::new(1, &reg);
+        let wg = brickstead_worldgen::WorldGen::new(1, &reg);
         let (_, top) = wg.column_bounds(0, 0);
         let pos = SectionPos(IVec3::new(0, top - 1, 0));
         let mut section = wg.generate(&reg, pos);
@@ -798,7 +798,7 @@ mod tests {
             .filter(|(_, b)| b.bounds(&reg).intersects(shaft))
             .collect();
         let (mut changes, mut done) = (0, 0);
-        let mut check = |section: &Section, b: &superbrick_common::section::SectionBrick| {
+        let mut check = |section: &Section, b: &brickstead_common::section::SectionBrick| {
             let was = kept;
             reroof(&reg, section, b.bounds(&reg), &mut kept);
             changes += (kept != was) as u32;
@@ -821,12 +821,12 @@ mod tests {
     }
 
     /// Cost on real terrain. Run with `cargo test --release -p
-    /// superbrick-client light_cost -- --ignored --nocapture`.
+    /// brickstead-client light_cost -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn light_cost() {
         let reg = ShapeRegistry::builtin();
-        let wg = superbrick_worldgen::WorldGen::new(1, &reg);
+        let wg = brickstead_worldgen::WorldGen::new(1, &reg);
         for (x, z) in [(0, 0), (3, -2), (-5, 4)] {
             let (lo, hi) = wg.column_bounds(x, z);
             for y in lo..=hi {
@@ -916,7 +916,7 @@ mod tests {
         let reg = ShapeRegistry::builtin();
         let mut world = World::new();
         place(&mut world, &reg, "brick_2x4", [600, 0, 600], colour::ROCK);
-        let q = superbrick_common::water::Q;
+        let q = brickstead_common::water::Q;
         for z in 0..4 {
             for x in 0..4 {
                 let span = (40 * q, 60 * q, true, Fluid::Lava);

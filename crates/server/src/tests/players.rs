@@ -1,7 +1,7 @@
 //! Joining, talking, and coming back.
 
 use super::*;
-use superbrick_common::protocol::START_OF_DAY;
+use brickstead_common::protocol::START_OF_DAY;
 
 #[test]
 fn disconnected_clients_are_dropped() {
@@ -105,7 +105,7 @@ fn days_pass() {
 
 #[test]
 fn players_come_back_where_they_left() {
-    let dir = std::env::temp_dir().join(format!("superbrick-seen-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("brickstead-seen-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let saves = || -> Option<Box<dyn Saves>> {
         Some(Box::new(RegionStore::new(FsBackend::new(&dir).unwrap())))
@@ -143,7 +143,7 @@ fn players_come_back_where_they_left() {
 
 #[test]
 fn players_keep_their_hotbar_and_the_world_its_clock() {
-    let dir = std::env::temp_dir().join(format!("superbrick-kept-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("brickstead-kept-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let saves = || -> Option<Box<dyn Saves>> {
         Some(Box::new(RegionStore::new(FsBackend::new(&dir).unwrap())))

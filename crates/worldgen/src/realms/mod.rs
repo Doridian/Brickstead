@@ -19,16 +19,16 @@ use super::ground::PIECES;
 use super::kept::Kept;
 use super::noise::{fbm2, gradient2, hash2, mix, rnd, smoothstep as smooth};
 use super::{COURSE, FLOOR, PLATE, SIZE, STUD, WorldGen};
-use superbrick_common::cable::{Cable, CableKind, LocalCable};
-use superbrick_common::colour;
-use superbrick_common::lattice::{LocalPos, SectionPos};
-use superbrick_common::layer::{
+use brickstead_common::cable::{Cable, CableKind, LocalCable};
+use brickstead_common::colour;
+use brickstead_common::lattice::{LocalPos, SectionPos};
+use brickstead_common::layer::{
     HELL_FROM, HELL_NEAR, HELL_TO, HELL_TOP, Layer, SKY_FROM, SKY_NEAR, SKY_TO,
 };
-use superbrick_common::orientation::{Dir, Orientation};
-use superbrick_common::section::{BrickFlags, Section, SectionBrick};
-use superbrick_common::shape::{BrickKind, Colour, ShapeRegistry};
-use superbrick_common::water::{Fluid, Q, RISE, Span, Water};
+use brickstead_common::orientation::{Dir, Orientation};
+use brickstead_common::section::{BrickFlags, Section, SectionBrick};
+use brickstead_common::shape::{BrickKind, Colour, ShapeRegistry};
+use brickstead_common::water::{Fluid, Q, RISE, Span, Water};
 
 mod deep;
 mod hell;

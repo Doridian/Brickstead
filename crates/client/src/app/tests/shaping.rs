@@ -1,7 +1,7 @@
 //! Rows, walls and brushes by the button that places, against what the
 //! server's asked.
 
-use superbrick_common::protocol::works::{Task, Work};
+use brickstead_common::protocol::works::{Task, Work};
 
 use super::plans::{jobs, on_floor};
 use super::*;

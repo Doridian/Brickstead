@@ -50,7 +50,7 @@ fn tunnel_cameras() {
 /// sections up there have it, however far over the land it stands.
 #[test]
 fn bridges_are_within_their_columns() {
-    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let reg = brickstead_common::shape::ShapeRegistry::builtin();
     let wg = WorldGen::new(55, &reg);
     let mut n = 0;
     for (what, p) in bridge_sample(55, 6) {

@@ -13,9 +13,9 @@ use super::features::Piece;
 use super::kept::Kept;
 use super::noise::hash2;
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
-use superbrick_common::colour;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry};
+use brickstead_common::colour;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::shape::{Colour, ShapeId, ShapeRegistry};
 
 /// Grid cell side, in units (32 studs).
 pub(crate) const CELL: i64 = 32 * STUD;
@@ -55,7 +55,7 @@ pub struct Shapes {
     flower: ShapeId,
     /// Every built-in shape by name, and each one's bounds, for features.
     by_name: std::collections::HashMap<String, ShapeId>,
-    bounds: Vec<superbrick_common::lattice::UnitBox>,
+    bounds: Vec<brickstead_common::lattice::UnitBox>,
 }
 
 impl Shapes {
@@ -94,7 +94,7 @@ impl Shapes {
         &self,
         shape: ShapeId,
         o: Orientation,
-        local: superbrick_common::lattice::UnitBox,
+        local: brickstead_common::lattice::UnitBox,
         at: I64Vec3,
     ) -> I64Vec3 {
         let offset = -o.apply_box(self.bounds[shape.0 as usize]).min;

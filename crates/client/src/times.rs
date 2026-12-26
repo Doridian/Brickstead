@@ -1,4 +1,4 @@
-//! Dev aid: with `SUPERBRICK_FRAME_TIMES=1`, how long the worker threads
+//! Dev aid: with `BRICKSTEAD_FRAME_TIMES=1`, how long the worker threads
 //! spend on each kind of job, logged every second with the steps of the
 //! frames. (What the GPU does is in `gpu_times.rs`.)
 

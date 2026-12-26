@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
-use superbrick_server::access::network_of;
+use brickstead_server::access::network_of;
 
 /// What's asked for, each counted by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

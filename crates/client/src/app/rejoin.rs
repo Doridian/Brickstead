@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
+use brickstead_common::auth::{CertHash, Key};
 use serde::{Deserialize, Serialize};
-use superbrick_common::auth::{CertHash, Key};
 use web_time::Instant;
 
 use super::App;

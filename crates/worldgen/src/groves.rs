@@ -21,9 +21,9 @@ use super::kept::Kept;
 use super::noise::{fbm2, hash2, mix, rnd};
 use super::structures::{CELL, Tree, column_top, kept_clear};
 use super::{BEACH_HEIGHT, COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
-use superbrick_common::colour;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::shape::Colour;
+use brickstead_common::colour;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::shape::Colour;
 
 const SALT: u64 = 0x9e0f_0000_0000_0051;
 /// A plot's side, in studs: a cell holds 2 × 2.

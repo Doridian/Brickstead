@@ -18,20 +18,20 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use brickstead_common::cable::Cable;
+use brickstead_common::connect;
+use brickstead_common::goals::Feat;
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::plan::{Bill, MAX_BRICKS, MAX_CABLES, MAX_SIZE};
+use brickstead_common::protocol::works::{PART, Progress, Stage, Task, Want, Work};
+use brickstead_common::protocol::{ServerMsg, WireBrick};
+use brickstead_common::quick::{Map, Set};
+use brickstead_common::section::BrickFlags;
+use brickstead_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
+use brickstead_common::survival::bag::{Cost, cost};
+use brickstead_common::survival::trowel::{self, TROWELS, Trowel};
+use brickstead_common::world::{Brick, BrickKey};
 use glam::{DVec3, I64Vec3};
-use superbrick_common::cable::Cable;
-use superbrick_common::connect;
-use superbrick_common::goals::Feat;
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::plan::{Bill, MAX_BRICKS, MAX_CABLES, MAX_SIZE};
-use superbrick_common::protocol::works::{PART, Progress, Stage, Task, Want, Work};
-use superbrick_common::protocol::{ServerMsg, WireBrick};
-use superbrick_common::quick::{Map, Set};
-use superbrick_common::section::BrickFlags;
-use superbrick_common::shape::{BrickKind, Colour, ShapeId, ShapeRegistry};
-use superbrick_common::survival::bag::{Cost, cost};
-use superbrick_common::survival::trowel::{self, TROWELS, Trowel};
-use superbrick_common::world::{Brick, BrickKey};
 // (The standard one there's none of in a browser, where this runs too.)
 use web_time::Instant;
 
@@ -274,7 +274,7 @@ impl Run {
     /// bottom up, a section at a time (each one that's changed takes a while
     /// to look over), and what's taken down from the top.
     fn sort(&mut self, reg: &ShapeRegistry) {
-        let section = superbrick_common::lattice::SECTION_SIZE as i64;
+        let section = brickstead_common::lattice::SECTION_SIZE as i64;
         let up = |s: &Step| {
             let b = s.brick().map_or(I64Vec3::ZERO, |b| b.pos);
             let at = b.div_euclid(I64Vec3::splat(section));

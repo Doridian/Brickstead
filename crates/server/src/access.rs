@@ -11,11 +11,11 @@ use std::net::{IpAddr, Ipv6Addr};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
+use brickstead_common::auth::{self, Player};
+use brickstead_common::protocol::PlayerId;
+use brickstead_common::protocol::running::Show;
+use brickstead_common::rules::Mode;
 use serde::{Deserialize, Serialize};
-use superbrick_common::auth::{self, Player};
-use superbrick_common::protocol::PlayerId;
-use superbrick_common::protocol::running::Show;
-use superbrick_common::rules::Mode;
 
 /// A player's id, written as a UUID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

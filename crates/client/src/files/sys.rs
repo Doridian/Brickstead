@@ -45,7 +45,7 @@ fn run(command: &mut Command) -> Picked {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn dialog(save: Option<&str>) -> Picked {
     let mut zenity = Command::new("zenity");
-    zenity.args(["--file-selection", "--title=SuperBrick"]);
+    zenity.args(["--file-selection", "--title=Brickstead"]);
     let mut kdialog = Command::new("kdialog");
     match save {
         Some(name) => {
@@ -90,14 +90,14 @@ fn dialog(save: Option<&str>) -> Picked {
         "[Console]::OutputEncoding=[Text.Encoding]::UTF8;\
          Add-Type -AssemblyName System.Windows.Forms;\
          $d=New-Object System.Windows.Forms.{kind}FileDialog;\
-         $d.FileName=$env:SUPERBRICK_FILE;\
+         $d.FileName=$env:BRICKSTEAD_FILE;\
          $d.Filter='Models|*.ldr;*.mpd;*.io;*.sbplan|All files|*.*';\
          $f=New-Object System.Windows.Forms.Form -Property @{{TopMost=$true}};\
          if($d.ShowDialog($f) -eq 'OK'){{[Console]::Write($d.FileName)}}"
     );
     run(Command::new("powershell")
         .args(["-NoProfile", "-STA", "-Command", &script])
-        .env("SUPERBRICK_FILE", save.unwrap_or_default())
+        .env("BRICKSTEAD_FILE", save.unwrap_or_default())
         .creation_flags(CREATE_NO_WINDOW))
 }
 
@@ -178,7 +178,7 @@ pub(super) fn save(files: &Files, name: &str, bytes: Vec<u8>) {
             Picked::None => return None,
             // To a folder of ours, then.
             Picked::Missing => {
-                let folder = crate::worlds::kept("models", "SUPERBRICK_MODELS");
+                let folder = crate::worlds::kept("models", "BRICKSTEAD_MODELS");
                 if let Err(err) = std::fs::create_dir_all(&folder) {
                     return Some(Came::Not(format!("Couldn't save it: {err}")));
                 }
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn a_dropped_file_comes_with_its_name_and_a_folder_does_not() {
-        let dir = std::env::temp_dir().join(format!("superbrick-files-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("brickstead-files-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a house.ldr");
         std::fs::write(&path, b"0 hello").unwrap();
@@ -228,7 +228,7 @@ mod tests {
         assert!(matches!(sh("exit 1"), Picked::None));
         assert!(matches!(sh("exit 5"), Picked::Missing));
         assert!(matches!(
-            run(&mut Command::new("superbrick-no-such-thing")),
+            run(&mut Command::new("brickstead-no-such-thing")),
             Picked::Missing
         ));
     }

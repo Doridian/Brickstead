@@ -1,9 +1,9 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
+use brickstead_common::power::{Input, Key};
+use brickstead_common::protocol::{Posture, ServerMsg, WireBrick};
+use brickstead_common::survival::gear::Kit;
 use glam::I64Vec3;
-use superbrick_common::power::{Input, Key};
-use superbrick_common::protocol::{Posture, ServerMsg, WireBrick};
-use superbrick_common::survival::gear::Kit;
 
 use super::*;
 use crate::camera::{Camera, FlyController};
@@ -527,8 +527,8 @@ fn a_real_cliff_can_be_climbed() {
 /// layers, bare ice, banded rock, snowy woods.
 #[test]
 fn climbers_get_on_over_all_kinds_of_land() {
-    use superbrick_worldgen::biome::{self, Biome};
-    use superbrick_worldgen::{WorldGen, volcano};
+    use brickstead_worldgen::biome::{self, Biome};
+    use brickstead_worldgen::{WorldGen, volcano};
     let seed = 55;
     let v = (0..9i64)
         .flat_map(|r| (-r..=r).flat_map(move |a| [(a, -r), (a, r), (-r, a), (r, a)]))
@@ -764,8 +764,8 @@ fn a_hook_with_nothing_to_catch_comes_back() {
 #[test]
 fn a_hook_does_not_hold_loose_things() {
     let mut t = floor();
-    let brick = superbrick_common::world::Brick {
-        kind: superbrick_common::shape::BrickKind {
+    let brick = brickstead_common::world::Brick {
+        kind: brickstead_common::shape::BrickKind {
             shape: t.registry().by_name("brick_2x2").unwrap(),
             colour: colour::RED,
         },
@@ -1080,7 +1080,7 @@ fn using_a_tool_gets_one_up() {
 
 #[test]
 fn every_tool_is_a_piece_and_says_how_it_works() {
-    let reg = superbrick_common::shape::ShapeRegistry::builtin();
+    let reg = brickstead_common::shape::ShapeRegistry::builtin();
     for tool in Tool::ALL {
         assert!(reg.by_name(tool.name()).is_some());
         assert_eq!(Tool::of(tool.name()), Some(tool));

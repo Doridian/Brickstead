@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
+use brickstead_common::{auth, hub};
+use brickstead_server::http;
 use serde::Deserialize;
-use superbrick_common::{auth, hub};
-use superbrick_server::http;
 
 /// The file in a report's folder.
 pub const MARK: &str = "issue";
@@ -272,7 +272,7 @@ mod tests {
     use axum::body::Bytes;
     use axum::extract::{DefaultBodyLimit, State};
     use axum::http::{HeaderMap, StatusCode, Uri};
-    use superbrick_common::hub::Report;
+    use brickstead_common::hub::Report;
 
     use super::*;
     use crate::db::User;
@@ -326,7 +326,7 @@ mod tests {
                 .layer(DefaultBodyLimit::disable())
                 .with_state(fake.clone());
             rt.spawn(async move { axum::serve(listener, app).await });
-            let name = format!("superbrick-issues-{}", auth::hex(&auth::random::<8>()));
+            let name = format!("brickstead-issues-{}", auth::hex(&auth::random::<8>()));
             let root = std::env::temp_dir().join(name);
             Self {
                 _rt: rt,

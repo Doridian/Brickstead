@@ -9,7 +9,7 @@ pub(super) fn wg() -> (ShapeRegistry, WorldGen) {
 /// Every fluid cell a section holds is held in: nothing it'd run to
 /// is open.
 pub(super) fn held_in(reg: &ShapeRegistry, wg: &WorldGen, pos: SectionPos, fluid: Fluid) -> usize {
-    let mut world = superbrick_common::world::World::new();
+    let mut world = brickstead_common::world::World::new();
     for d in (0..27).map(|k| IVec3::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1)) {
         let p = SectionPos(pos.0 + d);
         world.insert_section(p, wg.generate(reg, p));
@@ -17,7 +17,7 @@ pub(super) fn held_in(reg: &ShapeRegistry, wg: &WorldGen, pos: SectionPos, fluid
     let o = pos.origin();
     let open = |x: i64, y: i64, z: i64| {
         let min = I64Vec3::new(x, y, z);
-        let cell = superbrick_common::lattice::WorldBox {
+        let cell = brickstead_common::lattice::WorldBox {
             min,
             max: min + I64Vec3::new(STUD, PLATE, STUD),
         };
@@ -180,8 +180,8 @@ pub(super) fn around(
     reg: &ShapeRegistry,
     wg: &WorldGen,
     at: DVec3,
-) -> superbrick_common::world::World {
-    let mut world = superbrick_common::world::World::new();
+) -> brickstead_common::world::World {
+    let mut world = brickstead_common::world::World::new();
     let mid = SectionPos::containing(at.as_i64vec3());
     for d in (0..27).map(|k| IVec3::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1)) {
         let p = SectionPos(mid.0 + d);
@@ -238,7 +238,7 @@ fn bridges_join_islands() {
                 let max = min + I64Vec3::new(1, hi - lo, 1);
                 world.query(
                     &reg,
-                    superbrick_common::lattice::WorldBox { min, max },
+                    brickstead_common::lattice::WorldBox { min, max },
                     |_, _| hit = true,
                 );
                 hit
@@ -252,7 +252,7 @@ fn bridges_join_islands() {
 /// A rope bridge's ropes are tied to the studs of its posts.
 #[test]
 fn island_bridges_are_tied() {
-    use superbrick_common::cable;
+    use brickstead_common::cable;
     let (reg, wg) = wg();
     let all = bridges(wg.seed, (-15_000, 15_000), (-15_000, 15_000));
     let b = all.iter().find(|b| b.kind == Way::Rope).unwrap();
@@ -264,7 +264,7 @@ fn island_bridges_are_tied() {
         for (p, d) in [(c.a(), c.dir_a()), (c.b(), c.dir_b())] {
             let min = p - d.vec().as_i64vec3();
             let mut tied = false;
-            let cell = superbrick_common::lattice::WorldBox { min, max: min + 1 };
+            let cell = brickstead_common::lattice::WorldBox { min, max: min + 1 };
             world.query(&reg, cell, |_, b| {
                 tied |=
                     cable::exits_of(&reg, &b, CableKind::Rope).is_some_and(|e| e.contains(&(p, d)));
@@ -464,7 +464,7 @@ fn features_reach_their_ground() {
         let at = f.at.as_i64vec3();
         let world = around(&reg, &wg, f.at);
         let filled = |x: i64, y: i64, z: i64| {
-            let cell = superbrick_common::lattice::WorldBox {
+            let cell = brickstead_common::lattice::WorldBox {
                 min: I64Vec3::new(x, y + 1, z),
                 max: I64Vec3::new(x + 1, y + 2, z + 1),
             };

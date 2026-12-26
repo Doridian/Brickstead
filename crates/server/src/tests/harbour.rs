@@ -35,7 +35,7 @@ fn at_berths(server: &Server) -> Vec<(i64, i64)> {
 /// How the boats at `HARBOUR` fare in `weather` for a minute and a half:
 /// how upright the worst of them stays (1 is quite), how far the furthest
 /// gets, and how much further than its rope lets it (units).
-fn moored(weather: superbrick_common::weather::Weather) -> (f64, f64, f64) {
+fn moored(weather: brickstead_common::weather::Weather) -> (f64, f64, f64) {
     let (mut server, a) = harbour(None);
     server.forced = Some((weather.into(), u64::MAX));
     let start: HashMap<u32, DVec3> = (server.constructs.iter())
@@ -73,7 +73,7 @@ fn moored(weather: superbrick_common::weather::Weather) -> (f64, f64, f64) {
 /// were put, and even a storm neither tips them over nor pulls them loose.
 #[test]
 fn harbour_boats_float_upright_and_stay_moored() {
-    use superbrick_common::weather::Weather;
+    use brickstead_common::weather::Weather;
     let (upright, far, over) = moored(Weather::Clear);
     assert!(upright > 0.93 && far < 60.0 && over < 5.0);
     let (upright, far, over) = moored(Weather::Storm);

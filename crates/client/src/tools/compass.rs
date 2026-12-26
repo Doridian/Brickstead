@@ -4,10 +4,10 @@
 
 use std::f64::consts::{PI, TAU};
 
+use brickstead_common::colour as c;
+use brickstead_common::shape::Colour;
+use brickstead_worldgen::SEA_LEVEL;
 use glam::{DQuat, DVec3, Vec2, Vec3};
-use superbrick_common::colour as c;
-use superbrick_common::shape::Colour;
-use superbrick_worldgen::SEA_LEVEL;
 
 use super::show::placed;
 use crate::avatar::Model;

@@ -6,19 +6,19 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use glam::I64Vec3;
-use superbrick_common::colour::{
+use brickstead_common::colour::{
     BARK, BLACK, COPPER, CRYSTAL_BLUE, GLASS, GOLD, LEAF, METAL, PLANKS, RED, ROCK,
 };
-use superbrick_common::goals::GOALS;
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::protocol::{ClientEnd, ClientMsg, ServerEnd, ServerMsg, in_process};
-use superbrick_common::rules::{Death, Mode, Rules};
-use superbrick_common::section::BrickFlags;
-use superbrick_server::behind::Behind;
-use superbrick_server::{Saves, Server};
-use superbrick_worldgen::GEN_VERSION;
+use brickstead_common::goals::GOALS;
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::protocol::{ClientEnd, ClientMsg, ServerEnd, ServerMsg, in_process};
+use brickstead_common::rules::{Death, Mode, Rules};
+use brickstead_common::section::BrickFlags;
+use brickstead_server::behind::Behind;
+use brickstead_server::{Saves, Server};
+use brickstead_worldgen::GEN_VERSION;
+use glam::I64Vec3;
 
 use super::*;
 use crate::camera::Camera;
@@ -46,7 +46,7 @@ const PIECES: [&str; 13] = [
 const WORLD: u64 = 1;
 /// How far round there they are at it (units).
 const ROUND: i64 = 150;
-const TICK: f32 = 1.0 / superbrick_server::TICK_HZ as f32;
+const TICK: f32 = 1.0 / brickstead_server::TICK_HZ as f32;
 
 /// How much there is of each colour, a part counting as what it's made of.
 type Worth = BTreeMap<u16, i64>;
@@ -423,7 +423,7 @@ impl Game {
 
 /// With `breaking`, for a minute or so: small bits are cleared after two.
 fn live_together(seed: u64, rounds: u32, breaking: bool) {
-    let name = format!("superbrick-crossed-{seed}-{}", std::process::id());
+    let name = format!("brickstead-crossed-{seed}-{}", std::process::id());
     let dir = std::env::temp_dir().join(name);
     let _ = std::fs::remove_dir_all(&dir);
     let saves = || -> Option<Box<dyn Saves>> { Some(Box::new(Behind::open(&dir).unwrap())) };

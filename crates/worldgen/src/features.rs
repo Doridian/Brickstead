@@ -15,9 +15,9 @@ use super::biome::{self, Biome};
 use super::noise::hash2;
 use super::structures::{CELL, Shapes, column_top};
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
-use superbrick_common::colour;
-use superbrick_common::orientation::Orientation;
-use superbrick_common::shape::{Colour, ShapeId};
+use brickstead_common::colour;
+use brickstead_common::orientation::Orientation;
+use brickstead_common::shape::{Colour, ShapeId};
 
 pub type Piece = (I64Vec3, ShapeId, Orientation, Colour);
 
@@ -660,7 +660,7 @@ pub(crate) fn palm(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> 
     // A leaf from each stud, out from the middle: its base sits on the
     // stud, its frond reaches three studs beyond.
     let leaf = b.s.get("palm_leaf");
-    let base = superbrick_common::lattice::UnitBox::new(
+    let base = brickstead_common::lattice::UnitBox::new(
         IVec3::new(0, 2 * PLATE as i32, 0),
         IVec3::new(STUD as i32, 3 * PLATE as i32, STUD as i32),
     );

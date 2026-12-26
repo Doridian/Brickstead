@@ -26,7 +26,7 @@ for arg in --shared-memory --import-memory --max-memory=4294967296 \
   flags+=(-C "link-arg=$arg")
 done
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${flags[*]}" \
-  "${cargo[@]}" build -p superbrick-client --lib \
+  "${cargo[@]}" build -p brickstead-client --lib \
   --target wasm32-unknown-unknown --target-dir target/web \
   -Z build-std=std,panic_abort --profile "$profile"
 
@@ -34,10 +34,10 @@ dir="$profile"
 [[ "$profile" == "dev" ]] && dir="debug"
 rm -rf web/pkg
 wasm-bindgen --target web --no-typescript --out-dir web/pkg \
-  "target/web/wasm32-unknown-unknown/$dir/superbrick_client.wasm"
+  "target/web/wasm32-unknown-unknown/$dir/brickstead_client.wasm"
 if [[ "$profile" != "dev" ]] && command -v wasm-opt >/dev/null; then
   # A quarter smaller, so quicker to get and to compile.
-  wasm="web/pkg/superbrick_client_bg.wasm"
+  wasm="web/pkg/brickstead_client_bg.wasm"
   # (With what Rust uses, not all there is: browsers don't have all yet.)
   uses=(threads bulk-memory bulk-memory-opt mutable-globals sign-ext
     nontrapping-float-to-int reference-types multivalue)

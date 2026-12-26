@@ -8,14 +8,14 @@
 
 use std::sync::Arc;
 
+use brickstead_common::cable::{CableKind, LocalCable};
+use brickstead_common::colour;
+use brickstead_common::lattice::{SectionPos, WorldBox};
+use brickstead_common::power::{Role, Roles};
+use brickstead_common::quick::{Map, Set};
+use brickstead_common::section::{Section, SectionBrick};
+use brickstead_common::shape::{Colour, ShapeId, ShapeRegistry};
 use glam::I64Vec3;
-use superbrick_common::cable::{CableKind, LocalCable};
-use superbrick_common::colour;
-use superbrick_common::lattice::{SectionPos, WorldBox};
-use superbrick_common::power::{Role, Roles};
-use superbrick_common::quick::{Map, Set};
-use superbrick_common::section::{Section, SectionBrick};
-use superbrick_common::shape::{Colour, ShapeId, ShapeRegistry};
 
 /// What a section was when it was last looked at: its address, version
 /// and brick count.
@@ -335,10 +335,10 @@ impl Said<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use superbrick_common::orientation::Orientation;
-    use superbrick_common::section::BrickFlags;
-    use superbrick_common::shape::{BrickKind, Colour};
-    use superbrick_common::world::{Brick, World};
+    use brickstead_common::orientation::Orientation;
+    use brickstead_common::section::BrickFlags;
+    use brickstead_common::shape::{BrickKind, Colour};
+    use brickstead_common::world::{Brick, World};
 
     fn place(world: &mut World, reg: &ShapeRegistry, name: &str, pos: [i64; 3], c: Colour) {
         world
@@ -441,7 +441,7 @@ mod tests {
         for (_, b) in section.iter() {
             copy.place(
                 &reg,
-                superbrick_common::world::Brick {
+                brickstead_common::world::Brick {
                     kind: b.kind,
                     pos: b.pos.get().as_i64vec3(),
                     orient: b.orient,

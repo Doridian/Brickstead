@@ -3,8 +3,8 @@
 
 use std::sync::LazyLock;
 
+use brickstead_common::fauna::{Act, Species};
 use glam::{DVec3, IVec2};
-use superbrick_common::fauna::{Act, Species};
 
 use super::manners::avoids;
 use super::mind::hunts;

@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
+use brickstead_common::sky::smoothstep;
+use brickstead_worldgen::realms;
 use glam::{DVec3, Mat4, Vec3};
-use superbrick_common::sky::smoothstep;
-use superbrick_worldgen::realms;
 
 use crate::airmap;
 use crate::gpu_times::GpuTimes;
@@ -219,7 +219,7 @@ impl Noises {
         let makers: [Maker; 2] = [("cloud map", map), ("cloud billows", puffs)];
         Making(makers.map(|(name, make)| {
             let (done, made) = std::sync::mpsc::channel();
-            superbrick_common::threads::spawn(name.into(), move || {
+            brickstead_common::threads::spawn(name.into(), move || {
                 // (Nobody's waiting if the game's shut meanwhile.)
                 let _ = done.send(make());
             });

@@ -4,14 +4,14 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
-use superbrick_common::auth::{self, Accept, Certificate, Identity, ServerStatus};
-use superbrick_common::hub::{
+use brickstead_common::auth::{self, Accept, Certificate, Identity, ServerStatus};
+use brickstead_common::hub::{
     Account, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Listing, REPORT_SHOT,
     REPORT_TEXT, Report, Signed, User, paths,
 };
-use superbrick_server::{http, net};
+use brickstead_server::{http, net};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use webauthn_authenticator_rs::WebauthnAuthenticator;
 use webauthn_authenticator_rs::softpasskey::SoftPasskey;
 use webauthn_rs::prelude::Url;
@@ -68,7 +68,7 @@ fn site_that(db: Db, change: impl FnOnce(&mut Settings)) -> Site {
     let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
     let identity = Identity::generate();
     let reports = std::env::temp_dir().join(format!(
-        "superbrick-reports-{}",
+        "brickstead-reports-{}",
         auth::hex(&identity.public()[..8])
     ));
     let mut settings = Settings {
@@ -251,7 +251,7 @@ fn accounts_are_made_and_entered_with_passkeys() {
 #[test]
 fn an_invite_makes_one_account_while_registration_is_closed() {
     let db = Db::in_memory();
-    let invite = db.new_invite(superbrick_common::hub::now()).unwrap();
+    let invite = db.new_invite(brickstead_common::hub::now()).unwrap();
     let site = site_with(false, None, db);
     let mut ann = Visitor::new(&site);
     let open: Value = ann.get("/api/registration").unwrap();
@@ -285,7 +285,7 @@ fn an_invite_makes_one_account_while_registration_is_closed() {
 
 #[test]
 fn the_game_is_served_with_what_its_threads_need() {
-    let dir = std::env::temp_dir().join(format!("superbrick-game-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("brickstead-game-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("pkg")).unwrap();
     std::fs::write(dir.join("index.html"), "the front").unwrap();
     std::fs::write(dir.join("play.html"), "play it").unwrap();

@@ -1,11 +1,11 @@
 //! Beds (docs/survival.md §4): whoever dies gets up by the one they used
 //! last, for as long as it stands.
 
+use brickstead_common::goals::Feat;
+use brickstead_common::lattice::WorldBox;
+use brickstead_common::protocol::{Posture, ServerMsg, WireBrick};
+use brickstead_common::world::Brick;
 use glam::{DVec3, I64Vec3};
-use superbrick_common::goals::Feat;
-use superbrick_common::lattice::WorldBox;
-use superbrick_common::protocol::{Posture, ServerMsg, WireBrick};
-use superbrick_common::world::Brick;
 
 use crate::Server;
 

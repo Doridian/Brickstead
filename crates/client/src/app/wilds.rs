@@ -2,9 +2,9 @@
 //! (docs/progression.md §1), where the rules have it harder further out.
 
 use super::App;
-use superbrick_common::lattice::SectionPos;
-use superbrick_common::layer::Layer;
-use superbrick_worldgen::danger;
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::layer::Layer;
+use brickstead_worldgen::danger;
 
 /// It's looked at so often (seconds), told of once it's been so for a while,
 /// and not again for longer: borders wander, and so do people.
