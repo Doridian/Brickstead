@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 
 REPORTS = os.environ.get(
-    "REPORTS", "https://git.foxden.network/FoxDen/SuperBrick-reports")
+    "REPORTS", "https://git.foxden.network/FoxDen/Brickstead-reports")
 KINDS = {b"\x89PNG\r\n\x1a\n": "png", b"\xff\xd8\xff": "jpg"}
 BIGGEST = 64 << 20
 
