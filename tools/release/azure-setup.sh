@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Set up what the release workflow signs with, once, as whoever owns the Azure
 # subscription (`az login` first):
-#   nix shell nixpkgs#azure-cli -c tools/release/azure-setup.sh GROUP ACCOUNT PROFILE SPARE
+#   nix shell nixpkgs#azure-cli -c tools/release/azure-setup.sh GROUP ACCOUNT PROFILE [SPARE]
 # GROUP has the Artifact Signing ACCOUNT, with the certificate PROFILE. Makes there
 #  - an identity that only runs on this repository's main can act as,
 #    and that may sign with PROFILE and with the update key, and nothing else;
@@ -9,11 +9,11 @@
 # and in the file SPARE a second update key, to be kept offline, for when the
 # first can't be used any more. Then it sets the repository's variables, none of
 # which is secret, and prints what goes in KEYS in crates/client/src/update/release.rs.
-# Run again, it leaves what's there.
+# Run again, it leaves what's there; leave out SPARE then, or it makes another.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[ $# = 4 ] || { sed -n '2,5p' "$0" >&2; exit 1; }
-group=$1 account=$2 profile=$3 spare=$4
+[ $# = 3 ] || [ $# = 4 ] || { sed -n '2,5p' "$0" >&2; exit 1; }
+group=$1 account=$2 profile=$3 spare=${4:-}
 issuer=https://git.foxden.network/api/actions
 # (Forgejo's numbers for the owner and the repository, so no other that's ever
 # called the same will do.)
@@ -25,17 +25,17 @@ me=$(az ad signed-in-user show --query id -o tsv)
 location=$(az group show -n "$group" --query location -o tsv)
 scope="/subscriptions/$subscription/resourceGroups/$group"
 # Names of vaults are for all the world.
-vault="superbrick-$(printf %s "$scope" | sha256sum | cut -c1-8)"
+vault="brickstead-$(printf %s "$scope" | sha256sum | cut -c1-8)"
 
 for service in Microsoft.KeyVault Microsoft.ManagedIdentity; do
   az provider register -n "$service" --wait
 done
 
 echo "== identity"
-az identity create -g "$group" -n superbrick-release -l "$location" -o none
-client=$(az identity show -g "$group" -n superbrick-release --query clientId -o tsv)
-principal=$(az identity show -g "$group" -n superbrick-release --query principalId -o tsv)
-az identity federated-credential create -g "$group" --identity-name superbrick-release \
+az identity create -g "$group" -n brickstead-release -l "$location" -o none
+client=$(az identity show -g "$group" -n brickstead-release --query clientId -o tsv)
+principal=$(az identity show -g "$group" -n brickstead-release --query principalId -o tsv)
+az identity federated-credential create -g "$group" --identity-name brickstead-release \
   -n forgejo-main --issuer "$issuer" --subject "$subject" \
   --audiences api://AzureADTokenExchange -o none
 
@@ -64,7 +64,7 @@ az keyvault key show --vault-name "$vault" -n update-signing -o none 2>/dev/null
   az keyvault key create --vault-name "$vault" -n update-signing --kty EC --curve P-256 --ops sign verify -o none
 allow "Key Vault Crypto User" "$vault_id/keys/update-signing"
 
-if [ ! -e "$spare" ]; then
+if [ -n "$spare" ] && [ ! -e "$spare" ]; then
   (umask 077 && openssl ecparam -name prime256v1 -genkey -noout -out "$spare")
 fi
 
@@ -92,6 +92,7 @@ x=$(part x) y=$(part y)
 echo
 echo "The public halves, for KEYS:"
 echo "  update: 04$x$y"
+[ -n "$spare" ] || exit 0
 echo "  spare:  $(openssl ec -in "$spare" -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -v -tx1 | tr -d ' \n')"
 echo
 echo "Now put $spare somewhere safe that's not on this computer, and delete it here."

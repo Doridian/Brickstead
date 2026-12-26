@@ -16,7 +16,7 @@ const KEYS: &[&str] = match option_env!("BRICKSTEAD_UPDATE_KEY") {
     // For trying it out, with a build that takes no others.
     Some(key) => &[key],
     None => &[
-        "043014397dd1aebc4e52c73df790f58722a004a361546ff4265729d9d75c3182a4c3aa2b37bb61cb37b95dae2995ffb7be42f4558f3509a6ad9a9edd5575cf84b3",
+        "041b80ac4d7efa80c0496ce8eab96da968f644fce41c91ecd0ac140a4be2729db50948be8eee042ed82923f1d66d953ca0c310d1b3295872d531c133c67a5f32b5",
         "04d3b21faa634685f685c7ff74ddbcfd14dcd06d5210c9eef6efbe4b51d71c33d1f2d1435bf88455249ddee386681b815d2d159165e63e4e70f73e4a4e5151cb4a",
     ],
 };
