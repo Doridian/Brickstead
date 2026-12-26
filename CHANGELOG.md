@@ -2,7 +2,7 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
-## Next
+## 0.4.0 (2026-12-26)
 
 Players and servers have to update together: this version and older ones can't play with each other. It's best to start new worlds: older ones still load, but in them those who play without an account are taken for somebody new, and what was in their bag is gone.
 
