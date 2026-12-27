@@ -2,7 +2,7 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
-## Next
+## 0.4.2 (2026-12-26)
 
 - **Back to the server by itself**: when a server restarts, the downloaded game joins it again. It only said "UnknownIssuer" till one joined by hand.
 - **The game starts again after an update** on Linux, also where what runs AppImages ends all of it when the old one quits, as on NixOS: there it only quit.
