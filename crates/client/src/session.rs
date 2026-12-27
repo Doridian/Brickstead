@@ -301,8 +301,9 @@ impl Session {
     }
 
     /// Join the server at `url` (`https://host:port`): the one with the key
-    /// `key`, or else whichever we met there before, if any. With `cert`,
-    /// its TLS certificate must have that SHA-256. Blocks until joined.
+    /// `key`, or else whichever we met there before, if any. If that's
+    /// nobody, its TLS certificate must have the SHA-256 `cert`, if given.
+    /// Blocks until joined.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn connect(url: &str, key: Option<Key>, cert: Option<CertHash>) -> anyhow::Result<Self> {
         use brickstead_server::net;

@@ -464,8 +464,9 @@ pub struct Target {
     pub url: String,
     /// The key it must have, if known.
     pub key: Option<Key>,
-    /// The hash its TLS certificate must have, if known. Not needed: the
-    /// server vouches for its certificate with its key.
+    /// The hash its TLS certificate must have if its key isn't known. With
+    /// the key it doesn't count: the server vouches for its certificate with
+    /// that, and has a new one each time it starts.
     pub cert: Option<CertHash>,
 }
 
@@ -494,7 +495,7 @@ async fn reach(target: &Target) -> anyhow::Result<Reached> {
     let config = ClientConfig::builder().with_bind_default();
     // Without a hash any certificate will do for now: TLS makes sure the
     // server holds it, and below the server's key has to vouch for it.
-    let config = match target.cert {
+    let config = match target.cert.filter(|_| target.key.is_none()) {
         Some(h) => config.with_server_certificate_hashes([Sha256Digest::from(h)]),
         None => config.with_no_cert_validation(),
     }
@@ -735,18 +736,23 @@ mod tests {
     fn rotated_certificates_need_the_new_hash() {
         let h = host(Some(Accept::Keys));
         let old = h.door.cert();
-        let try_cert = |cert: Option<CertHash>| {
-            let target = Target { cert, ..h.target() };
+        let probed = |key: Option<Key>, cert: Option<CertHash>| {
+            let url = h.target().url;
+            let target = Target { url, key, cert };
             h.rt.block_on(async {
                 tokio::time::timeout(Duration::from_secs(5), probe(&target)).await
             })
             .is_ok_and(|r| r.is_ok())
         };
+        let try_cert = |cert| probed(None, cert);
         assert!(try_cert(Some(old)) && try_cert(None));
         h.listener.rotate(self_signed().unwrap()).unwrap();
         assert_ne!(h.door.cert(), old);
         assert!(!try_cert(Some(old)));
         assert!(try_cert(Some(h.door.cert())) && try_cert(None));
+        // As one does who was there before it started anew.
+        assert!(probed(Some(h.door.identity.public()), Some(old)));
+        assert!(!probed(Some([7; 32]), Some(h.door.cert())));
     }
 
     /// A real server over WebTransport on localhost, with a client that

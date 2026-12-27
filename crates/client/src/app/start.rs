@@ -66,7 +66,13 @@ pub fn run() -> anyhow::Result<()> {
     app.proxy = Some(event_loop.create_proxy());
 
     #[cfg(not(target_arch = "wasm32"))]
-    event_loop.run_app(&mut app)?;
+    {
+        event_loop.run_app(&mut app)?;
+        if let Some(next) = app.updating.next.take() {
+            drop(app);
+            next.start()?;
+        }
+    }
     #[cfg(target_arch = "wasm32")]
     {
         use winit::platform::web::EventLoopExtWebSys;
@@ -205,7 +211,7 @@ fn start_camera(spawn: DVec3, dev: &mut Dev) -> anyhow::Result<Camera> {
 }
 
 /// The server asked for (BRICKSTEAD_CONNECT=https://host:port, with
-/// BRICKSTEAD_CERT_HASH only if it has that certificate; in the browser
+/// BRICKSTEAD_CERT_HASH only if it has that certificate or we know it; in the browser
 /// ?connect=https://host:port&hash=<hex>), or else `world`, or nothing yet.
 #[cfg_attr(target_arch = "wasm32", expect(clippy::unnecessary_wraps))]
 fn start_session(world: Option<&WorldInfo>) -> anyhow::Result<Session> {

@@ -159,6 +159,8 @@ mod program {
     pub struct Updating {
         updates: Updates,
         asked: Option<Instant>,
+        /// What's to be started when this game is done.
+        pub(in crate::app) next: Option<update::Next>,
     }
 
     impl Updating {
@@ -179,7 +181,7 @@ mod program {
     }
 
     impl App {
-        /// See to new versions. True to quit, as one's been started.
+        /// See to new versions. True to quit, for one to start.
         pub fn see_to_update(&mut self, now: Instant) -> bool {
             if self.needs_update() {
                 let due = |t: Instant| now - t >= ASK_EVERY;
@@ -216,8 +218,11 @@ mod program {
                 self.leave_world();
             }
             self.rejoin = None;
-            match update::start_new(&newer.version, (WAY, way)) {
-                Ok(()) => return true,
+            match update::next(&newer.version, (WAY, way)) {
+                Ok(next) => {
+                    self.updating.next = Some(next);
+                    return true;
+                }
                 Err(why) => {
                     log::error!("can't start the new version: {why}");
                     self.menu.show(Screen::Message(

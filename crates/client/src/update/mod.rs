@@ -9,6 +9,7 @@
 mod place;
 mod release;
 
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -145,14 +146,31 @@ fn put(place: &Place, release: &Release) -> bool {
     }
 }
 
-/// Start `version`, which is in place, with `also` in its environment.
-pub fn start_new(version: &str, also: (&str, Option<String>)) -> Result<(), String> {
+/// The new version, to be started once this one is done.
+pub struct Next(Command);
+
+impl Next {
+    /// Become it, where that's possible: what started us (NixOS's
+    /// `appimage-run`, for one) may end all we've started when we end.
+    pub fn start(mut self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        return Err(std::os::unix::process::CommandExt::exec(&mut self.0));
+        #[cfg(not(unix))]
+        return self.0.spawn().map(drop);
+    }
+}
+
+/// How to start `version`, which is in place, with `also` in its environment.
+pub fn next(version: &str, also: (&str, Option<String>)) -> Result<Next, String> {
     let place = Place::find().ok_or("this isn't a build that updates itself")?;
-    let mut command = std::process::Command::new(place.path());
+    if !place.path().is_file() {
+        return Err(format!("{} is gone", place.path().display()));
+    }
+    let mut command = Command::new(place.path());
     command.args(std::env::args_os().skip(1));
     command.env(STARTED, version).env_remove(also.0);
     if let Some(what) = also.1 {
         command.env(also.0, what);
     }
-    command.spawn().map(drop).map_err(|e| e.to_string())
+    Ok(Next(command))
 }
