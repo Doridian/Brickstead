@@ -2,7 +2,7 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
-## Next
+## 0.4.1 (2026-12-26)
 
 - For server owners: a new world gets a random seed unless you give one with `--seed`, which also takes a word. The world keeps it in `world.txt` in its folder, so `--seed` is only needed the first time. Worlds you have stay as they are, but if you started the server with neither `--world` nor `--seed`, add `--seed 1` to go on with yours: new ones are in `worlds/world`.
 
