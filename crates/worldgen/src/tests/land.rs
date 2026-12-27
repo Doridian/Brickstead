@@ -276,18 +276,23 @@ fn volcanoes_have_lava_and_stand_alone() {
 fn woods_are_dense() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
-    let mut count = std::collections::HashMap::<Biome, (usize, usize)>::new();
-    for j in -50..50i64 {
-        for i in -50..50i64 {
+    let rows: Vec<i64> = (-50..50).collect();
+    let rows = on_each(&rows, |j| {
+        let row = (-50..50i64).map(|i| {
             // (Far apart: biomes are big.)
             let (x, z) = (i * 13 * structures::CELL, j * 13 * structures::CELL);
             let b = wg.biome(x + structures::CELL / 2, z + structures::CELL / 2);
             let mut trees = 0;
             trees_in(&wg, (x, x + 1), (z, z + 1), |_| trees += 1);
-            let e = count.entry(b).or_default();
-            e.0 += 1;
-            e.1 += trees;
-        }
+            (b, trees)
+        });
+        row.collect::<Vec<_>>()
+    });
+    let mut count = std::collections::HashMap::<Biome, (usize, usize)>::new();
+    for (b, trees) in rows.into_iter().flatten() {
+        let e = count.entry(b).or_default();
+        e.0 += 1;
+        e.1 += trees;
     }
     let density = |b: Biome| {
         let (cells, trees) = count[&b];

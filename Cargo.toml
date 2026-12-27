@@ -22,3 +22,11 @@ opt-level = 3
 
 [profile.dev.package.brickstead-worldgen]
 opt-level = 3
+
+# For the tests: a run takes 800 s of CPU instead of 2300, and building after a
+# change no longer than before. (Level 2 gains nothing more.)
+[profile.dev.package.brickstead-server]
+opt-level = 1
+
+[profile.dev.package.brickstead-client]
+opt-level = 1

@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use glam::IVec3;
 
 use super::columns::Heights;
@@ -22,6 +24,27 @@ fn fnv1a(data: &[u8]) -> u64 {
     data.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
     })
+}
+
+/// `f` of each of `all`, in order: shared out among a few threads, for
+/// sweeps that would take one of them a minute.
+pub(crate) fn on_each<T: Sync, R: Send>(all: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        std::iter::from_fn(|| {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            Some((i, f(all.get(i)?)))
+        })
+        .collect::<Vec<_>>()
+    };
+    let mut out: Vec<(usize, R)> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..8).map(|_| s.spawn(work)).collect();
+        let done = threads.into_iter().map(|t| t.join());
+        done.flat_map(|r| r.unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    out.sort_by_key(|r| r.0);
+    out.into_iter().map(|r| r.1).collect()
 }
 
 #[test]

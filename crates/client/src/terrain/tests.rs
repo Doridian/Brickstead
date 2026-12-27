@@ -162,9 +162,6 @@ fn bricks_are_never_drawn_twice_or_not_at_all() {
     let mut server = Server::new(1, None);
     let end = server.connect();
     let mut t = Terrain::new(1);
-    // However slowly this meshes, wait for it: what's shown together is
-    // the point, not how soon.
-    t.hold_max = Duration::from_secs(60);
     let ground = t.ctx.wg.surface_height(5, 5);
     let cam = DVec3::new(5.0, ground as f64 + 200.0, 5.0);
     end.send(ClientMsg::Hello {
@@ -208,6 +205,10 @@ fn bricks_are_never_drawn_twice_or_not_at_all() {
         }
     };
     run(&mut server, &mut t, &mut frames, &|_: &Frames| false);
+    // However slowly this meshes from here on, wait for it: what's shown
+    // together is the point, not how soon. (Not before: the boats moored
+    // here wait for sections deep down that never come.)
+    t.hold_max = Duration::from_secs(60);
     let (_, _, dist) = t.raycast(cam, DVec3::NEG_Y, 1000.0).expect("ground");
     let top = (cam.y - dist).round() as i64;
     let reg = &t.ctx.reg;

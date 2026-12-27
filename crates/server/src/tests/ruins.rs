@@ -178,7 +178,10 @@ fn goes_for(
                 );
             }
         }
-        std::thread::sleep(Duration::from_millis(1));
+        // (In a game it's made within a few ticks of 33 ms. Without it
+        // they'd find no way, and give up.)
+        let made = if server.fauna.is_mapping() { 10 } else { 1 };
+        std::thread::sleep(Duration::from_millis(made));
     }
     server.fauna.have_foes(false, false);
     went

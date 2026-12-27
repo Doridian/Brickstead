@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use crate::lattice::{MAX_BRICK_EXTENT, UNITS_PER_BRICK, UNITS_PER_PLATE, UNITS_PER_STUD, UnitBox};
 use crate::orientation::{Dir, Orientation};
+use crate::threads::OnceLock;
 use crate::world::Brick;
 
 /// Index into a [`ShapeRegistry`]. Only valid for the registry that issued
@@ -642,15 +643,21 @@ pub enum ShapeError {
     Full,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ShapeRegistry {
     shapes: Vec<BrickShape>,
     by_name: HashMap<String, ShapeId>,
 }
 
 impl ShapeRegistry {
-    /// A registry with the built-in brick set.
+    /// A registry with the built-in brick set. Working it out takes
+    /// 5 ms in a release build and a copy 0.1, so it's done once.
     pub fn builtin() -> Self {
+        static BUILTIN: OnceLock<ShapeRegistry> = OnceLock::new();
+        BUILTIN.get_or_init(Self::make_builtin).clone()
+    }
+
+    fn make_builtin() -> Self {
         let mut reg = Self::default();
         let sizes = [
             (1, 1),

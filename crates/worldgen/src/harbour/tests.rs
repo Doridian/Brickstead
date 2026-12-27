@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::city::hangs_together;
+use crate::tests::on_each;
 use brickstead_common::shape::ShapeRegistry;
 
 /// Harbour towns turn up on coasts, their quays over the waves and low
@@ -10,7 +11,7 @@ use brickstead_common::shape::ShapeRegistry;
 #[test]
 fn harbour_towns_stand() {
     let reg = ShapeRegistry::builtin();
-    for seed in [1, 7, 54] {
+    on_each(&[1, 7, 54], |&seed| {
         let wg = WorldGen::new(seed, &reg);
         let mut n = 0;
         for k in 0..31 * 31 {
@@ -37,7 +38,7 @@ fn harbour_towns_stand() {
             }
         }
         assert!(n > 0, "{seed}: no harbours");
-    }
+    });
 }
 
 /// Every small boat holds together by itself, touches nothing of what's

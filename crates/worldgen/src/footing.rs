@@ -109,6 +109,7 @@ mod tests {
 
     use super::super::realms;
     use super::super::*;
+    use crate::tests::on_each;
     use brickstead_common::layer::Layer;
     use brickstead_common::section::BrickFlags;
 
@@ -245,25 +246,22 @@ mod tests {
         let columns = std::env::var("COLUMNS").map_or(40, |n| n.parse().unwrap());
         for seed in [54, 1, 55, 4] {
             let wg = WorldGen::new(seed, &reg);
-            for k in 0..columns {
-                let h = noise::hash2(seed ^ 0xf007, k, 0);
-                let at = |v: u64| ((v % 160) as i32 - 80, ((v >> 16) % 160) as i32 - 80);
-                let (cx, cz) = at(h);
+            let at = |v: u64| ((v % 160) as i32 - 80, ((v >> 16) % 160) as i32 - 80);
+            let ground = (0..columns).map(|k| {
+                let (cx, cz) = at(noise::hash2(seed ^ 0xf007, k, 0));
                 let (lo, hi) = wg.column_bounds(cx, cz);
-                for (name, p) in hanging(&reg, &wg, (cx, cz), lo..=hi) {
+                ("", (cx, cz), lo..=hi)
+            });
+            let isles = realms::sample(seed, columns as usize).into_iter().map(|c| {
+                let pos = SectionPos::containing(c).0;
+                ("Sky ", (pos.x, pos.z), pos.y - 1..=pos.y + 1)
+            });
+            let all: Vec<_> = ground.chain(isles).collect();
+            let hang = on_each(&all, |(_, at, ys)| hanging(&reg, &wg, *at, ys.clone()));
+            for ((layer, ..), hang) in all.iter().zip(hang) {
+                for (name, p) in hang {
+                    let name = format!("{layer}{name}");
                     found.entry(name).or_default().push((seed, p));
-                }
-            }
-            for layer in [Layer::Sky] {
-                let isles = realms::sample(seed, columns as usize);
-                for c in isles {
-                    let pos = SectionPos::containing(c).0;
-                    for (name, p) in hanging(&reg, &wg, (pos.x, pos.z), pos.y - 1..=pos.y + 1) {
-                        found
-                            .entry(format!("{layer:?} {name}"))
-                            .or_default()
-                            .push((seed, p));
-                    }
                 }
             }
         }

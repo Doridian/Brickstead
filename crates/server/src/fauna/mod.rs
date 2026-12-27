@@ -644,6 +644,12 @@ impl Fauna {
         self.stale.contains_key(&slab) || self.asking.contains(&slab)
     }
 
+    /// Whether any of the map is being made.
+    #[cfg(test)]
+    pub fn is_mapping(&self) -> bool {
+        !self.asking.is_empty()
+    }
+
     /// Something was built, broken or flooded in column `slab`.
     pub fn changed(&mut self, slab: Slab, tick: u64) {
         // (Bricks reach over into the columns past it.)
