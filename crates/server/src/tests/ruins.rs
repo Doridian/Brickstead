@@ -8,9 +8,10 @@ use brickstead_common::survival::health::Harm;
 use brickstead_worldgen::realms;
 
 use super::*;
+use crate::fauna::Fauna;
 
 /// A server with foes and nothing else about, and a player at `at` with the
-/// map of the land round them made.
+/// map of the land round them made, whom foes may go for.
 fn city(seed: u64, at: DVec3, ravages: Crashes) -> (Server, ClientEnd) {
     let mut server = Server::new(seed, None);
     server.work_ahead();
@@ -22,7 +23,10 @@ fn city(seed: u64, at: DVec3, ravages: Crashes) -> (Server, ClientEnd) {
     });
     let a = join(&mut server, at);
     let start = Instant::now();
-    while server.fauna.map.tiles.len() < 49 && start.elapsed().as_secs() < 240 {
+    // (Who's just joined is safe for some seconds. With many cores the map's
+    // made sooner than that, and foes set on them would leave them at once.)
+    let ready = |f: &Fauna| f.map.tiles.len() >= 49 && f.watchers.iter().any(|w| w.prey);
+    while !ready(&server.fauna) && start.elapsed().as_secs() < 240 {
         server.tick();
         drain(&a);
         std::thread::sleep(Duration::from_millis(5));
