@@ -1,4 +1,4 @@
-//! Dev aids (listed in the README): what a run is asked to do beforehand,
+//! Dev aids (listed in docs/development.md): what a run is asked to do beforehand,
 //! by environment variables or, for some, the page's address, so the game
 //! can be looked at and measured without anyone playing.
 
@@ -250,7 +250,7 @@ fn laid_out(reg: &ShapeRegistry, names: &str) -> Option<Craft> {
 
 impl App {
     /// The next of the building actions asked for (P place, B break, M
-    /// pick, and so on: the README lists them), one a frame once the
+    /// pick, and so on: docs/development.md lists them), one a frame once the
     /// world has loaded.
     pub(super) fn dev_action(&mut self, now: Instant) {
         if self.dev.keys_until.is_some_and(|t| now >= t) {

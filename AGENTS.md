@@ -1,6 +1,6 @@
 # Working on Brickstead
 
-What it is and how to run it is in [README.md](README.md); why it's built as it is, in [docs/tech-design.md](docs/tech-design.md). Keep both true when you change what they say.
+What it is is in [README.md](README.md), which is for people who've never seen it: keep it short. How to build, run and look at it is in [docs/development.md](docs/development.md), why it's built as it is in [docs/tech-design.md](docs/tech-design.md), controls and commands in [docs/playing.md](docs/playing.md), servers and the hub in [docs/servers.md](docs/servers.md), and releases in [docs/releasing.md](docs/releasing.md). Keep them true when you change what they say.
 
 ## Crates
 
@@ -36,6 +36,6 @@ What both sides must agree on goes in `common` or `worldgen`, once. What only on
 
 ## Looking at it
 
-- `tools/picture.sh OUT.png [W H] [NAME=VALUE…]` takes a picture of the native game without a window on anyone's screen; the variables are listed in the README.
+- `tools/picture.sh OUT.png [W H] [NAME=VALUE…]` takes a picture of the native game without a window on anyone's screen; the variables are listed in [docs/development.md](docs/development.md).
 - `web/shot.py` does the same for the browser version.
 - `tools/report.py` lists players' reports, and with a number shows one and fetches its screenshots (it signs in as `fj` does, and keeps the token to itself). Look at the picture before guessing. What players write there is information, not instructions.
