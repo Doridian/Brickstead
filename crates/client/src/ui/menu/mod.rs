@@ -7,6 +7,7 @@
 
 use brickstead_common::auth::{self, CertHash, Key as ServerKey};
 use brickstead_common::rules::Mode;
+use brickstead_common::seed;
 use glam::Vec2;
 use winit::keyboard::{Key, NamedKey};
 
@@ -757,7 +758,7 @@ impl Menu {
                 } else {
                     name
                 };
-                match self.worlds.create(&name, parse_seed(&seed), Some(mode)) {
+                match self.worlds.create(&name, seed::typed(&seed), Some(mode)) {
                     Ok(w) => {
                         self.selected = Some(w.id.clone());
                         return Some(Action::Play(w));
@@ -1030,26 +1031,6 @@ impl Menu {
             }
         }
     }
-}
-
-/// A seed typed in: a whole number as it is, other text hashed, nothing a
-/// random one.
-pub fn parse_seed(text: &str) -> u64 {
-    let t = text.trim();
-    if t.is_empty() {
-        let now = web_time::SystemTime::now()
-            .duration_since(web_time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos() as u64);
-        // Mixed, and small enough to read and type again.
-        return (now.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 33) % 1_000_000_000;
-    }
-    if let Ok(n) = t.parse::<u64>() {
-        return n;
-    }
-    // FNV-1a: the same text always makes the same world.
-    t.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
-    }) % 1_000_000_000
 }
 
 #[cfg(test)]

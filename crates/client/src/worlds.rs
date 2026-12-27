@@ -9,6 +9,7 @@
 //! are made at once.
 
 use brickstead_common::rules::Mode;
+use brickstead_common::seed;
 
 /// A world in the saves.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,7 +39,7 @@ pub fn ago(then: u64, now: u64) -> String {
 }
 
 /// The file in a world's folder that names it.
-pub const META: &str = "world.txt";
+pub const META: &str = seed::FILE;
 
 /// Longest name a world can have, in characters.
 pub const MAX_NAME: usize = 32;
@@ -51,17 +52,16 @@ pub fn meta(name: &str, seed: u64, mode: Option<Mode>) -> String {
 
 /// The world in folder `id`, from its `world.txt` (`meta`).
 pub fn parse(id: &str, meta: Option<&str>) -> Option<WorldInfo> {
-    let (mut name, mut seed, mut mode) = (None, None, None);
-    for line in meta?.lines() {
+    let meta = meta?;
+    let seed = seed::kept(meta)?;
+    let (mut name, mut mode) = (None, None);
+    for line in meta.lines() {
         if let Some(n) = line.strip_prefix("name=") {
             name = Some(n.trim().to_string());
-        } else if let Some(s) = line.strip_prefix("seed=") {
-            seed = s.trim().parse().ok().or(seed);
         } else if let Some(m) = line.strip_prefix("mode=") {
             mode = Mode::of_world(m.trim());
         }
     }
-    let seed = seed?;
     Some(WorldInfo {
         id: id.to_string(),
         name: name

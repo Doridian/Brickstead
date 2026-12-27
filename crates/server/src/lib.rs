@@ -75,6 +75,8 @@ mod rules;
 mod running;
 mod saving;
 mod sections;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod seed;
 mod streaming;
 mod sun;
 mod survival;

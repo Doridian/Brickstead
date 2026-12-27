@@ -3,14 +3,6 @@ use super::*;
 use brickstead_common::hub::{Account, User};
 
 #[test]
-fn seeds_from_numbers_words_or_nothing() {
-    assert_eq!(parse_seed(" 42 "), 42);
-    assert_eq!(parse_seed("castle"), parse_seed("castle"));
-    assert_ne!(parse_seed("castle"), parse_seed("castles"));
-    assert!(parse_seed("") < 1_000_000_000);
-}
-
-#[test]
 fn menus_go_where_their_buttons_say() {
     let mut m = Menu::new();
     let size = Vec2::new(1280.0, 800.0);

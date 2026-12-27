@@ -1,10 +1,13 @@
 //! Dedicated server: a world served over WebTransport (§7.2).
 //!
 //! ```text
-//! brickstead-server [--world DIR] [--seed 1] [--port 4433] [--name NAME]
+//! brickstead-server [--world DIR] [--seed SEED] [--port 4433] [--name NAME]
 //!     [--public|--no-public] [--lan|--no-lan] [--hub URL]
 //!     [--accounts|--offline]
 //! ```
+//!
+//! A new world is made from a random seed unless one is given (a number, or
+//! any word), and keeps it in `world.txt` in its folder.
 //!
 //! What isn't given as an argument is set in `server.toml` in the world
 //! folder. Commands typed in its console are carried out: `help` lists
@@ -22,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use brickstead_common::auth::{self, Accept, ServerStatus};
+use brickstead_common::seed;
 use brickstead_server::access::Access;
 use brickstead_server::behind::Behind;
 use brickstead_server::config::Config;
@@ -42,7 +46,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// written to `cert-hash` in the world folder and told the hub.
 const ROTATE_EVERY: Duration = Duration::from_secs(10 * 24 * 60 * 60);
 
-const USAGE: &str = "brickstead-server [--world DIR] [--seed 1] [--port 4433] [--name NAME] \
+const USAGE: &str = "brickstead-server [--world DIR] [--seed SEED] [--port 4433] [--name NAME] \
     [--public|--no-public] [--lan|--no-lan] [--hub URL] [--accounts|--offline]";
 
 fn write_hash(path: &std::path::Path, hash: &str) {
@@ -61,7 +65,7 @@ struct Args {
 }
 
 fn args() -> anyhow::Result<Args> {
-    let (mut seed, mut world) = (1, None);
+    let (mut seed, mut world) = (None, None);
     let mut overrides: Vec<Override> = Vec::new();
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -71,7 +75,7 @@ fn args() -> anyhow::Result<Args> {
                 let port = value()?.parse()?;
                 overrides.push(Box::new(move |c| c.port = port));
             }
-            "--seed" => seed = value()?.parse()?,
+            "--seed" => seed = Some(seed::typed(&value()?)),
             "--world" => world = Some(value()?.into()),
             "--name" => {
                 let name = value()?;
@@ -94,16 +98,20 @@ fn args() -> anyhow::Result<Args> {
             other => bail!("unknown argument {other:?}\n{USAGE}"),
         }
     }
-    let world: PathBuf = world.unwrap_or_else(|| format!("worlds/seed-{seed}").into());
+    let world: PathBuf = world.unwrap_or_else(|| match seed {
+        Some(seed) => format!("worlds/seed-{seed}").into(),
+        None => "worlds/world".into(),
+    });
     std::fs::create_dir_all(&world).with_context(|| format!("making {}", world.display()))?;
     let mut config = Config::load(&world)?;
     for change in overrides {
         change(&mut config);
     }
+    let config = config.checked()?;
     Ok(Args {
-        seed,
+        seed: brickstead_server::seed::of_world(&world, seed)?,
         world,
-        config: config.checked()?,
+        config,
     })
 }
 
