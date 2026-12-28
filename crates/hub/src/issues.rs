@@ -350,6 +350,8 @@ mod tests {
                 id: [1; 16],
                 name: "Ann".into(),
                 renamed: 0,
+                email: None,
+                activated: true,
             };
             let text = "# Report, today\n\na wall fell on @bob, see #3\n\n```\nX=1\n```\n";
             let report = Report::new(text.into(), png);

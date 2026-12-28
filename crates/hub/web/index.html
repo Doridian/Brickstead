@@ -21,15 +21,26 @@
         <input id="enter-name" name="name" autocomplete="username webauthn" autocapitalize="off"
           spellcheck="false" minlength="3" maxlength="16" pattern="[A-Za-z0-9_]+" required
           title="3 to 16 letters, digits or underscores">
-        <div class="buttons">
-          <button type="submit" value="login">Sign in</button>
-          <button type="submit" value="register" class="second" id="register">Create account</button>
-        </div>
+        <button type="submit">Sign in with a passkey</button>
       </form>
+      <h3>Or by e-mail</h3>
+      <form id="mail-form">
+        <label for="enter-email">E-mail address</label>
+        <input id="enter-email" type="email" autocomplete="email" maxlength="254" required>
+        <button type="submit" class="second">Send me a link</button>
+      </form>
+      <h3>New here?</h3>
+      <p id="register" hidden><a id="to-register" href="/register">Create an account</a></p>
       <p class="note" id="closed" hidden>New accounts need an invite for now.</p>
-      <p class="note">There's no password: your device, or a security key, makes a passkey and
-        keeps it. Add a second one once you're in, as an account whose passkeys are all lost
-        can't be recovered.</p>
+    </section>
+
+    <section id="mail" hidden>
+      <h2 id="mail-title"></h2>
+      <p id="mail-text"></p>
+      <div class="buttons">
+        <button id="mail-yes"></button>
+        <button id="mail-no" class="second">No</button>
+      </div>
     </section>
 
     <section id="link" hidden>
@@ -47,7 +58,13 @@
 
     <section id="account" hidden>
       <h2 id="account-name"></h2>
-      <p><a href="/play">Play in the browser</a></p>
+      <div id="activate" hidden>
+        <p class="warning">One thing before you can play: open the link we sent to
+          <strong id="activate-email"></strong>. Without that this account is gone after a
+          week.</p>
+        <button class="resend">Send it again</button>
+      </div>
+      <p id="play"><a href="/play">Play in the browser</a></p>
       <p class="note">Player id <code id="account-id"></code></p>
 
       <h3>Games signed in</h3>
@@ -56,8 +73,33 @@
         choose Sign in. (The game in the browser here is signed in as this website is.)</p>
       <p class="note">One signed out here can still join servers for up to a day.</p>
 
+      <h3>E-mail address</h3>
+      <p id="email-now"></p>
+      <p class="note" id="email-none">With one you can still sign in if you lose your
+        passkeys.</p>
+      <div id="email-pending" hidden>
+        <p id="email-waits"></p>
+        <div class="buttons">
+          <button class="resend second">Send it again</button>
+          <button id="email-keep" class="second">Leave it as it is</button>
+        </div>
+      </div>
+      <form id="email-form">
+        <label for="email-new">New address</label>
+        <input id="email-new" type="email" autocomplete="email" maxlength="254" required>
+        <div class="buttons">
+          <button type="submit" value="mail" class="second" id="email-mail"></button>
+          <button type="submit" value="passkey" class="second" id="email-passkey">Change with a
+            passkey</button>
+        </div>
+      </form>
+      <p class="note" id="email-how">We send a link to the new address. So that nobody else
+        changes it, you also agree with a passkey, or from the old address.</p>
+
       <h3>Passkeys</h3>
       <ul id="passkeys"></ul>
+      <p class="note" id="no-passkeys">None yet. With one you sign in without waiting for an
+        e-mail: your device, or a security key, makes it and keeps it.</p>
       <button id="add-passkey" class="second">Add a passkey</button>
 
       <h3>Name</h3>
@@ -81,7 +123,7 @@
       <p class="warning">This can't be undone, by us either.</p>
       <h3>What goes, at once</h3>
       <ul class="plain">
-        <li>Your account and its name</li>
+        <li>Your account, its name and its e-mail address</li>
         <li>Its passkeys: they open nothing any more, but stay on your devices until you
           remove them there</li>
         <li>Your sign-ins, on this website and in every game. One signed in can still join
@@ -99,9 +141,10 @@
       </ul>
       <p id="delete-invite">You'd need a new invite to make another account: the one you used
         stays used.</p>
-      <p>To delete it, use one of its passkeys once more.</p>
+      <p id="delete-how"></p>
       <div class="buttons">
         <button id="delete-yes" class="danger">Delete my account</button>
+        <button id="delete-mail" class="second danger">Send me a link to delete it</button>
         <button id="delete-no" class="second">Keep it</button>
       </div>
     </section>

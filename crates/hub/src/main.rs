@@ -7,6 +7,7 @@
 //!     [--data DIR] [--behind-proxy] [--private-servers]
 //!     [--own-server HOST:PORT] [--game DIR] [--cdn URL] [--reports DIR]
 //!     [--issues URL --issues-token FILE] [--no-registration] [--invite]
+//!     [--mail-server HOST:PORT --mail-from ADDRESS]
 //! ```
 //!
 //! It speaks plain HTTP, for a proxy in front of it to serve as HTTPS at
@@ -26,6 +27,12 @@
 //! `--private-servers`. One of ours which others do reach there, but whose
 //! name leads to a private address on this network, is let in with
 //! `--own-server` (as many times as there are such).
+//!
+//! An account is activated by a link sent to its owner's e-mail address, which
+//! they can sign in with too. `--mail-server` is the relay that sends those,
+//! which has to take mail from here without a password or encryption: one on
+//! this computer or network. Without it nobody can make an account; but at a
+//! `http://localhost` origin, for trying it out, mails go to the log.
 //!
 //! With `--no-registration` only who has an invite can make an account.
 //! `--invite`, with the arguments the server runs with, prints a link that
@@ -54,6 +61,7 @@ mod db;
 mod files;
 mod issues;
 mod limit;
+mod mail;
 mod reports;
 mod servers;
 #[cfg(test)]
@@ -64,11 +72,12 @@ use app::{App, Settings};
 use db::Db;
 use files::Files;
 use issues::Forge;
+use mail::Mailer;
 
 const USAGE: &str = "brickstead-hub --origin https://HOST [--listen 127.0.0.1:8080] \
     [--data DIR] [--behind-proxy] [--private-servers] [--own-server HOST:PORT] \
     [--game DIR] [--cdn URL] [--reports DIR] [--issues URL --issues-token FILE] \
-    [--no-registration] [--invite]";
+    [--no-registration] [--invite] [--mail-server HOST:PORT --mail-from ADDRESS]";
 
 struct Args {
     listen: SocketAddr,
@@ -85,6 +94,7 @@ fn args() -> anyhow::Result<Args> {
     let mut own_servers = Vec::new();
     let (mut reports, mut cdn) = (None, None);
     let (mut issues, mut issues_token) = (None, None);
+    let (mut mail_server, mut mail_from) = (None, None);
     let (mut game, mut registration, mut invite) = (None, true, false);
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -101,6 +111,8 @@ fn args() -> anyhow::Result<Args> {
             "--reports" => reports = Some(PathBuf::from(value()?)),
             "--issues" => issues = Some(value()?),
             "--issues-token" => issues_token = Some(PathBuf::from(value()?)),
+            "--mail-server" => mail_server = Some(value()?),
+            "--mail-from" => mail_from = Some(value()?),
             "--no-registration" => registration = false,
             "--invite" => invite = true,
             "-h" | "--help" => {
@@ -121,12 +133,20 @@ fn args() -> anyhow::Result<Args> {
         (None, None) => None,
         _ => bail!("--issues and --issues-token go together\n{USAGE}"),
     };
+    let origin = hub::clean_url(&origin).map_err(anyhow::Error::msg)?;
+    let mail = match (mail_server, mail_from) {
+        (Some(server), Some(from)) => Some(Mailer::relay(&server, &from)?),
+        // (Links that sign one in don't belong in a real one's log.)
+        (None, None) => origin.starts_with("http://").then(Mailer::log),
+        _ => bail!("--mail-server and --mail-from go together\n{USAGE}"),
+    };
     Ok(Args {
         listen,
         data,
         invite,
         settings: Settings {
-            origin: hub::clean_url(&origin).map_err(anyhow::Error::msg)?,
+            origin,
+            mail,
             behind_proxy,
             private_servers,
             own_servers,
@@ -162,13 +182,16 @@ async fn main() -> anyhow::Result<()> {
         let code = Db::open(&accounts)
             .context("opening the accounts")?
             .new_invite(hub::now())?;
-        println!("{}{}#invite={code}", settings.origin, app::ACCOUNT_PAGE);
+        println!("{}{}#invite={code}", settings.origin, app::REGISTER_PAGE);
         return Ok(());
     }
     std::fs::create_dir_all(&data).with_context(|| format!("making {}", data.display()))?;
     let identity = Identity::load_or_create(&data.join("hub-key"))
         .context("reading the key accounts are signed with")?;
     let db = Db::open(&accounts).context("opening the accounts")?;
+    if settings.mail.is_none() {
+        log::warn!("without --mail-server nobody can make an account, or sign in by e-mail");
+    }
     log::info!("serving {} on {listen}", settings.origin);
     let app = App::new(settings, identity, db)?;
     let listener = tokio::net::TcpListener::bind(listen)

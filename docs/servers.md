@@ -76,6 +76,8 @@ For real, put a proxy in front of it that serves `https://HOST`. Passkeys are ti
 | `--cdn URL` | Have browsers get the game's large files from a CDN |
 | `--private-servers` | List servers that aren't out on the internet too |
 | `--own-server HOST:PORT` | List this one although its name leads to a private address here; can be given again |
+| `--mail-server HOST:PORT` | The mail relay that sends links to activate accounts and sign in |
+| `--mail-from ADDRESS` | Who those mails are from: `a@example.com` or `Name <a@example.com>` |
 | `--no-registration` | Making an account takes an invite |
 | `--invite` | Print an invite and exit |
 | `--reports DIR` | Where players' reports go (`reports` in the data folder) |
@@ -83,6 +85,10 @@ For real, put a proxy in front of it that serves `https://HOST`. Passkeys are ti
 
 **The website.** Run `web/build.sh` and `web/pack.sh target/site`, then give `--game target/site`. The front page is at `/`, the game at `/play` and accounts at `/account`. A CDN given with `--cdn` should fetch `/game/` and `/sounds/` from this website; if it's down, browsers get them from here.
 
-**Invites.** Run the hub with its usual arguments and `--invite` for a link that's good for one account within 30 days. The hub can stay up meanwhile. Those who have an account sign in as ever.
+**E-mail.** A new account has to be activated with a link sent to its owner before it can be played with, and is gone after 7 days if it isn't. So without `--mail-server` nobody can make one. The relay has to take mail from the hub without a password or encryption, so use one on the same computer or network. At a `http://localhost` origin without a relay, mails go to the log instead. Accounts from before there were addresses go on working, and their owners can add one.
+
+**Bots.** To keep them out, have the proxy challenge browsers (with [Anubis](https://anubis.techaro.lol), say) at exactly `/register` and `/api/register`. The game and servers need the rest of `/api/`, and can't answer a challenge.
+
+**Invites.** Run the hub with its usual arguments and `--invite` for a link that's good for one account within 30 days. It only opens the way to the form: the account is activated by e-mail like any other. The hub can stay up meanwhile. Those who have an account sign in as ever.
 
 **Reports.** Each is a folder; 1000 are kept at most, and 100 by one player. With `--issues https://HOST/OWNER/NAME` each is also filed as an issue in that repository on a Forgejo, with a token in `--issues-token` that has the scope `write:issue`. Reports have players' names, places and pictures in them, so use a private repository.

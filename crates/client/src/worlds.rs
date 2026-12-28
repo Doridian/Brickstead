@@ -550,7 +550,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn copies_take_everything_in_the_folder() {
-        let tmp = std::env::temp_dir().join(format!("sb-copy-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("sb-world-copy-{}", std::process::id()));
         let (src, dst) = (tmp.join("a"), tmp.join("b"));
         std::fs::create_dir_all(src.join("sub")).unwrap();
         std::fs::write(src.join("r.0.0.0.sbr"), b"region").unwrap();

@@ -1,4 +1,5 @@
-//! The hub's requests: the website's, with a cookie and passkeys;
+//! The hub's requests: the website's, with a cookie, passkeys and e-mail
+//! (`app/emails.rs`);
 //! and those of the game and dedicated servers, signed with their keys
 //! (`brickstead_common::hub`).
 
@@ -27,9 +28,12 @@ use crate::db::{self, Db};
 use crate::files::Files;
 use crate::issues::Forge;
 use crate::limit::{Kind, Limiter};
+use crate::mail::{self, Mailer};
 use crate::reports::{self, Refused};
 use crate::servers::Servers;
 use crate::waiting::Waiting;
+
+mod emails;
 
 /// How long a passkey may take to be used, and a device to be let in.
 const CEREMONY_TIME: Duration = Duration::from_secs(5 * 60);
@@ -53,6 +57,8 @@ pub struct Settings {
     pub own_servers: Vec<String>,
     /// Anyone can make an account; otherwise only who's invited.
     pub registration: bool,
+    /// What sends mail; without, nobody can make an account.
+    pub mail: Option<Mailer>,
     /// Where what players say is wrong is kept.
     pub reports: std::path::PathBuf,
     /// And filed as issues, if it is.
@@ -63,18 +69,14 @@ pub struct Settings {
     pub game: Option<Files>,
 }
 
-/// Where the accounts' page is.
+/// Where the accounts' page is, and the one to make an account. That's one of
+/// its own, as is what it asks for (`/api/register`), so that a proxy can keep
+/// bots from both and nothing else.
 pub const ACCOUNT_PAGE: &str = "/account";
+pub const REGISTER_PAGE: &str = "/register";
 
 /// A passkey about to be used.
 enum Ceremony {
-    Register {
-        id: PlayerId,
-        name: String,
-        /// The invite it takes, if it does.
-        invite: Option<String>,
-        state: PasskeyRegistration,
-    },
     Login {
         user: PlayerId,
         state: PasskeyAuthentication,
@@ -88,16 +90,22 @@ enum Ceremony {
         user: PlayerId,
         state: PasskeyAuthentication,
     },
+    /// To change its address.
+    Email {
+        user: PlayerId,
+        email: String,
+        state: PasskeyAuthentication,
+    },
 }
 
 impl Ceremony {
     /// Whether it's to do with the account of `who`.
     fn is_of(&self, who: &PlayerId) -> bool {
         match self {
-            Self::Register { id, .. } => id == who,
-            Self::Login { user, .. } | Self::Add { user, .. } | Self::Delete { user, .. } => {
-                user == who
-            }
+            Self::Login { user, .. }
+            | Self::Add { user, .. }
+            | Self::Delete { user, .. }
+            | Self::Email { user, .. } => user == who,
         }
     }
 }
@@ -234,6 +242,16 @@ impl App {
             .ok_or(Oops(StatusCode::UNAUTHORIZED, NOT_SIGNED_IN.into()))
     }
 
+    /// The same, if their account can be played with.
+    fn player(&self, headers: &HeaderMap) -> Result<db::User, Oops> {
+        let user = self.user(headers)?;
+        if user.activated {
+            Ok(user)
+        } else {
+            Err(db::NOT_ACTIVATED.into())
+        }
+    }
+
     /// Sign `user` in: the answer that does.
     fn sign_in(&self, user: &PlayerId) -> Result<Response, Oops> {
         let token = self.db().new_session(user, hub::now())?;
@@ -251,6 +269,28 @@ impl App {
     fn finish(&self, id: &str) -> Result<Ceremony, Oops> {
         let mut all = self.ceremonies.lock().expect("not poisoned");
         all.take(id).ok_or(bad("that took too long: try again"))
+    }
+
+    /// Ask for one of `user`'s passkeys.
+    fn ask_passkey(
+        &self,
+        user: &PlayerId,
+    ) -> Result<(RequestChallengeResponse, PasskeyAuthentication), Oops> {
+        let passkeys = self.db().passkeys(user)?;
+        if passkeys.is_empty() {
+            return Err(bad(
+                "that account has no passkey: use its e-mail address instead",
+            ));
+        }
+        Ok(self.webauthn.start_passkey_authentication(&passkeys)?)
+    }
+
+    /// What to do once an account is deleted: whatever else was under way
+    /// finds none.
+    fn deleted(&self, who: &PlayerId) {
+        let mut all = self.ceremonies.lock().expect("not poisoned");
+        all.forget(|c| c.is_of(who));
+        log::info!("an account was deleted ({})", auth::uuid(who));
     }
 
     /// Check that one of `user`'s passkeys was used, as `state` asked, and
@@ -330,7 +370,12 @@ async fn guard(
         }
         if path.starts_with("/api/") {
             let kind = match path.as_str() {
-                "/api/register/start" => Kind::Register,
+                "/api/register" => Kind::Register,
+                "/api/login/mail"
+                | "/api/me/email"
+                | "/api/me/email/passkey/start"
+                | "/api/me/email/resend"
+                | "/api/me/delete/mail" => Kind::Mail,
                 "/api/login/start" | paths::LINK => Kind::SignIn,
                 paths::REPORT | paths::SITE_REPORT => Kind::Report,
                 _ => Kind::Other,
@@ -399,6 +444,7 @@ pub fn router(app: Arc<App>) -> Router {
     let page = |kind: &'static str, text: &'static str| {
         get(move || async move { ([(header::CONTENT_TYPE, kind)], text) })
     };
+    let script = |text| page("text/javascript; charset=utf-8", text);
     // (Base64 is a third longer, and the text's quoted twice.)
     let pictures = DefaultBodyLimit::max(hub::REPORT_SHOT * 4 / 3 + 8 * hub::REPORT_TEXT);
     Router::new()
@@ -410,25 +456,36 @@ pub fn router(app: Arc<App>) -> Router {
             ),
         )
         .route(
-            "/app.js",
+            REGISTER_PAGE,
             page(
-                "text/javascript; charset=utf-8",
-                include_str!("../web/app.js"),
+                "text/html; charset=utf-8",
+                include_str!("../web/register.html"),
             ),
         )
+        .route("/app.js", script(include_str!("../web/app.js")))
+        .route("/register.js", script(include_str!("../web/register.js")))
+        .route("/shared.js", script(include_str!("../web/shared.js")))
         .route(
             "/style.css",
             page("text/css; charset=utf-8", include_str!("../web/style.css")),
         )
         .fallback(get(file))
         .route("/api/registration", get(registration))
-        .route("/api/register/start", post(register_start))
-        .route("/api/register/finish", post(register_finish))
+        .route("/api/register", post(register))
+        .route("/api/login/mail", post(emails::login_mail))
+        .route("/api/mail/show", post(emails::link_shown))
+        .route("/api/mail/use", post(emails::link_used))
         .route("/api/login/start", post(login_start))
         .route("/api/login/finish", post(login_finish))
         .route(paths::LOGOUT, post(logout))
         .route("/api/me", get(me))
         .route("/api/me/rename", post(rename))
+        .route("/api/me/email", post(emails::change))
+        .route("/api/me/email/passkey/start", post(emails::change_start))
+        .route("/api/me/email/passkey/finish", post(emails::change_finish))
+        .route("/api/me/email/resend", post(emails::resend))
+        .route("/api/me/email/keep", post(emails::keep))
+        .route("/api/me/delete/mail", post(emails::delete_mail))
         .route("/api/me/delete/start", post(delete_start))
         .route("/api/me/delete/finish", post(delete_finish))
         .route("/api/me/passkey/start", post(passkey_start))
@@ -497,65 +554,37 @@ async fn file(State(app): Shared, uri: Uri, headers: HeaderMap) -> Response {
 #[derive(Deserialize)]
 struct Newcomer {
     name: String,
+    email: String,
     invite: Option<String>,
 }
 
-async fn register_start(
-    State(app): Shared,
-    Json(Newcomer { name, invite }): Json<Newcomer>,
-) -> Answer<Started<CreationChallengeResponse>> {
+/// Make an account, and sign in to it: it can be looked after at once, but
+/// not played with until it's activated.
+async fn register(State(app): Shared, Json(newcomer): Json<Newcomer>) -> Result<Response, Oops> {
+    let Newcomer {
+        name,
+        email,
+        invite,
+    } = newcomer;
     if !auth::valid_name(&name) {
         return Err(bad(BAD_NAME));
     }
+    if !mail::valid(&email) {
+        return Err(bad(emails::BAD_EMAIL));
+    }
+    app.can_register()?;
     let invite = if app.settings.registration {
         None
     } else {
-        let Some(code) = invite else {
-            return Err(Oops(
-                StatusCode::FORBIDDEN,
-                "new accounts need an invite for now".into(),
-            ));
-        };
-        if !app.db().invited(&code, hub::now())? {
-            return Err(db::NOT_INVITED.into());
-        }
-        Some(code)
+        Some(invite.ok_or(Oops(
+            StatusCode::FORBIDDEN,
+            "new accounts need an invite for now".into(),
+        ))?)
     };
-    if !app.db().name_free(&name, hub::now())? {
-        return Err(db::TAKEN.into());
-    }
     let id = auth::new_account_id();
-    let (options, state) =
-        app.webauthn
-            .start_passkey_registration(Uuid::from_bytes(id), &name, &name, None)?;
-    let ceremony = app.start(Ceremony::Register {
-        id,
-        name,
-        invite,
-        state,
-    });
-    Ok(Json(Started { ceremony, options }))
-}
-
-async fn register_finish(
-    State(app): Shared,
-    Json(done): Json<Finished<RegisterPublicKeyCredential>>,
-) -> Result<Response, Oops> {
-    let Ceremony::Register {
-        id,
-        name,
-        invite,
-        state,
-    } = app.finish(&done.ceremony)?
-    else {
-        return Err(bad("that isn't what was started"));
-    };
-    let passkey = app
-        .webauthn
-        .finish_passkey_registration(&done.credential, &state)?;
-    app.db()
-        .register(&id, &name, &passkey, invite.as_deref(), hub::now())?;
+    (app.db()).register(&id, &name, &email, invite.as_deref(), hub::now())?;
     log::info!("{name} ({}) registered", auth::uuid(&id));
+    app.send_pending(&id)?;
     app.sign_in(&id)
 }
 
@@ -563,16 +592,13 @@ async fn login_start(
     State(app): Shared,
     Json(Named { name }): Json<Named>,
 ) -> Answer<Started<RequestChallengeResponse>> {
-    let db = app.db();
-    let user = db.user_named(&name)?.ok_or_else(|| {
+    let user = app.db().user_named(&name)?.ok_or_else(|| {
         Oops(
             StatusCode::NOT_FOUND,
             format!("there's no account {name:?}"),
         )
     })?;
-    let passkeys = db.passkeys(&user.id)?;
-    drop(db);
-    let (options, state) = app.webauthn.start_passkey_authentication(&passkeys)?;
+    let (options, state) = app.ask_passkey(&user.id)?;
     let ceremony = app.start(Ceremony::Login {
         user: user.id,
         state,
@@ -604,6 +630,11 @@ struct Me {
     name: String,
     /// When the name can be changed again.
     rename_from: u64,
+    email: Option<String>,
+    /// Whether it can be played with.
+    activated: bool,
+    /// An address that's to be confirmed.
+    pending: Option<emails::Pending>,
     passkeys: Vec<Item>,
     devices: Vec<Item>,
 }
@@ -619,6 +650,7 @@ struct Item {
 
 async fn me(State(app): Shared, headers: HeaderMap) -> Answer<Me> {
     let user = app.user(&headers)?;
+    let pending = app.pending(&user.id)?;
     let db = app.db();
     let passkeys = db.list_passkeys(&user.id)?;
     let devices = db.devices(&user.id)?;
@@ -629,6 +661,9 @@ async fn me(State(app): Shared, headers: HeaderMap) -> Answer<Me> {
             0 => 0,
             at => at + db::RENAME_SECS,
         },
+        email: user.email,
+        activated: user.activated,
+        pending,
         passkeys: passkeys
             .into_iter()
             .map(|k| Item {
@@ -669,8 +704,7 @@ async fn delete_start(
     headers: HeaderMap,
 ) -> Answer<Started<RequestChallengeResponse>> {
     let user = app.user(&headers)?;
-    let passkeys = app.db().passkeys(&user.id)?;
-    let (options, state) = app.webauthn.start_passkey_authentication(&passkeys)?;
+    let (options, state) = app.ask_passkey(&user.id)?;
     let ceremony = app.start(Ceremony::Delete {
         user: user.id,
         state,
@@ -690,11 +724,7 @@ async fn delete_finish(
     };
     app.passkey_used(&who.id, &done.credential, &state)?;
     app.db().delete_user(&who.id, hub::now())?;
-    // (Whatever else was under way finds no account.)
-    let mut all = app.ceremonies.lock().expect("not poisoned");
-    all.forget(|c| c.is_of(&who.id));
-    drop(all);
-    log::info!("an account was deleted ({})", auth::uuid(&who.id));
+    app.deleted(&who.id);
     Ok(([(header::SET_COOKIE, app.cookie("", 0))], Json(())).into_response())
 }
 
@@ -734,6 +764,8 @@ async fn passkey_finish(
                 .webauthn
                 .finish_passkey_registration(&done.credential, &state)?;
             app.db().add_passkey(&user, &passkey, hub::now())?;
+            let what = format!("A passkey was added to {}.", who.name);
+            app.tell(who.email.as_deref(), &who.name, &what);
             Ok(Json(()))
         }
         _ => Err(bad("that isn't what was started")),
@@ -787,7 +819,7 @@ async fn link_show(
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> Answer<Shown> {
-    app.user(&headers)?;
+    app.player(&headers)?;
     let links = app.links.lock().expect("not poisoned");
     let wanted = links.get(&code).ok_or(bad(NO_LINK))?;
     Ok(Json(Shown {
@@ -801,7 +833,7 @@ async fn link_approve(
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> Answer<()> {
-    let user = app.user(&headers)?;
+    let user = app.player(&headers)?;
     // Held throughout, so that one yes is all it takes; and it's only used up
     // once that worked: with too many devices, one can be signed out first.
     let mut links = app.links.lock().expect("not poisoned");
@@ -867,6 +899,8 @@ async fn site_account(
 ) -> Answer<Option<Account>> {
     let () = app.open(&signed, paths::SITE_ACCOUNT)?;
     match app.user(&headers) {
+        // To the game that's as good as not signed in.
+        Ok(user) if !user.activated => Ok(Json(None)),
         Ok(user) => Ok(Json(Some(vouch(&app, &user, signed.key)))),
         Err(Oops(StatusCode::UNAUTHORIZED, _)) => Ok(Json(None)),
         Err(oops) => Err(oops),
@@ -903,7 +937,7 @@ async fn site_report(
     Json(signed): Json<Signed>,
 ) -> Answer<()> {
     let report = app.open(&signed, paths::SITE_REPORT)?;
-    let user = app.user(&headers)?;
+    let user = app.player(&headers)?;
     keep_report(app, Some(user), report).await
 }
 
@@ -957,7 +991,9 @@ fn public(user: &db::User) -> hub::User {
 }
 
 async fn user(State(app): Shared, Path(name): Path<String>) -> Answer<Option<hub::User>> {
-    Ok(Json(app.db().user_named(&name)?.as_ref().map(public)))
+    let user = app.db().user_named(&name)?;
+    // (One that isn't activated may be gone in a week, and its name another's.)
+    Ok(Json(user.filter(|u| u.activated).as_ref().map(public)))
 }
 
 async fn servers(State(app): Shared) -> Json<Vec<Listed>> {

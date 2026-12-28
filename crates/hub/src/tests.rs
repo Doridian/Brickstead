@@ -1,7 +1,7 @@
 //! The whole of it over HTTP, with a passkey made in software.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use brickstead_common::auth::{self, Accept, Certificate, Identity, ServerStatus};
@@ -19,6 +19,9 @@ use webauthn_rs::prelude::Url;
 use crate::app::{App, Settings, router};
 use crate::db::{Db, MAX_DEVICES};
 use crate::files::Files;
+use crate::mail::{Letter, Mailer};
+
+mod emails;
 
 struct Site {
     url: String,
@@ -26,6 +29,7 @@ struct Site {
     rt: tokio::runtime::Runtime,
     reports: std::path::PathBuf,
     app: Arc<App>,
+    letters: Arc<Mutex<Vec<Letter>>>,
 }
 
 impl Site {
@@ -36,6 +40,15 @@ impl Site {
         for n in 0..MAX_DEVICES as u8 {
             db.add_device(&user.id, &[n; 32], "old", 1).unwrap();
         }
+    }
+
+    /// The token of the link in the last mail to `email`.
+    fn token(&self, email: &str) -> String {
+        let letters = self.letters.lock().unwrap();
+        let mut to_them = letters.iter().rev().filter(|l| l.to == email);
+        let text = &to_them.next().expect("a mail").text;
+        let (_, rest) = text.split_once("/account#mail=").expect("a link in it");
+        rest.split_whitespace().next().unwrap().to_string()
     }
 
     /// A door of its own to the same site.
@@ -71,12 +84,14 @@ fn site_that(db: Db, change: impl FnOnce(&mut Settings)) -> Site {
         "brickstead-reports-{}",
         auth::hex(&identity.public()[..8])
     ));
+    let letters = Arc::new(Mutex::new(Vec::new()));
     let mut settings = Settings {
         origin: url.clone(),
         behind_proxy: false,
         private_servers: true,
         own_servers: Vec::new(),
         registration: true,
+        mail: Some(Mailer::kept(letters.clone())),
         reports: reports.clone(),
         issues: None,
         patience: Duration::from_secs(30),
@@ -92,6 +107,7 @@ fn site_that(db: Db, change: impl FnOnce(&mut Settings)) -> Site {
         rt,
         reports,
         app,
+        letters,
     }
 }
 
@@ -166,8 +182,24 @@ impl<'a> Visitor<'a> {
         self.post(&format!("{path}/finish"), done)
     }
 
+    /// Make an account, activate it and give it a passkey.
     fn register(&mut self, name: &str) -> Result<(), String> {
-        self.make_passkey("/api/register", json!({"name": name}))
+        self.register_with(json!({"name": name}))
+    }
+
+    fn register_with(&mut self, mut body: Value) -> Result<(), String> {
+        let email = format!("{}@example.com", body["name"].as_str().unwrap());
+        body["email"] = json!(email);
+        self.post::<()>("/api/register", body)?;
+        assert_eq!(self.use_mail(&email)?, "activated");
+        self.make_passkey("/api/me/passkey", json!({}))
+    }
+
+    /// Open the link in the last mail to `email`: what it did.
+    fn use_mail(&mut self, email: &str) -> Result<String, String> {
+        let token = json!({"token": self.site.token(email)});
+        let done: Value = self.post("/api/mail/use", token)?;
+        Ok(done["done"].as_str().unwrap().to_string())
     }
 
     /// Sign in; what was sent to finish, too.
@@ -219,12 +251,8 @@ fn accounts_are_made_and_entered_with_passkeys() {
     assert!(bob.post::<()>("/api/login/finish", sent).is_err());
     assert_eq!(bob.get::<Value>("/api/me").unwrap()["name"], "Bob");
 
-    // The last passkey stays; another can be added, and then one removed.
+    // Another passkey can be added, and then one removed.
     let only = me["passkeys"][0]["id"].clone();
-    assert!(
-        ann.post::<()>("/api/me/passkey/remove", json!({"id": only}))
-            .is_err()
-    );
     ann.passkeys = SoftPasskey::new(true);
     ann.make_passkey("/api/me/passkey", json!({})).unwrap();
     // Not someone else's.
@@ -258,25 +286,13 @@ fn an_invite_makes_one_account_while_registration_is_closed() {
     assert_eq!(open["open"], false);
     assert!(ann.register("Ann").unwrap_err().contains("invite"));
     let with = |name: &str, code: &str| json!({"name": name, "invite": code});
-    assert!(
-        ann.make_passkey("/api/register", with("Ann", "junk"))
-            .is_err()
-    );
-    // Bob begins with the same invite before it's used up, and is too late.
-    let mut bob = Visitor::new(&site);
-    let started: Value = bob
-        .post("/api/register/start", with("Bob", &invite))
-        .unwrap();
-    ann.make_passkey("/api/register", with("Ann", &invite))
-        .unwrap();
+    assert!(ann.register_with(with("Ann", "junk")).is_err());
+    // One refused for something else doesn't use it up.
+    assert!(ann.register_with(with("A b", &invite)).is_err());
+    ann.register_with(with("Ann", &invite)).unwrap();
     assert_eq!(ann.get::<Value>("/api/me").unwrap()["name"], "Ann");
-    let options = serde_json::from_value(started["options"].clone()).unwrap();
-    let made = bob
-        .passkeys
-        .do_registration(Url::parse(&site.url).unwrap(), options)
-        .unwrap();
-    let done = json!({"ceremony": started["ceremony"], "credential": made});
-    let late = bob.post::<()>("/api/register/finish", done);
+    let mut bob = Visitor::new(&site);
+    let late = bob.register_with(with("Bob", &invite));
     assert!(late.unwrap_err().contains("used up"));
     // She can still come and go.
     ann.post::<()>("/api/logout", json!({})).unwrap();

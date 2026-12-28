@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn more_than_was_said_is_not_what_was_signed() {
-        let path = std::env::temp_dir().join(format!("sb-copy-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("sb-place-copy-{}", std::process::id()));
         let copied = |size| copy(&b"abc"[..], &mut Handle::create(&path).unwrap(), size);
         let whole: [u8; 32] = Sha256::digest(b"abc").into();
         assert_eq!(copied(3).unwrap(), whole);

@@ -135,6 +135,8 @@ mod tests {
             id: [1; 16],
             name: name.into(),
             renamed: 0,
+            email: None,
+            activated: true,
         }
     }
 

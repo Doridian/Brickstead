@@ -1,5 +1,6 @@
 //! What the hub keeps, in SQLite: accounts, their passkeys, who's
 //! signed in on the website, and the devices (keys) signed in to play.
+//! Their e-mail addresses are in `db/emails.rs`.
 
 use std::path::Path;
 
@@ -8,6 +9,8 @@ use brickstead_common::protocol::PlayerId;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 use webauthn_rs::prelude::Passkey;
+
+pub mod emails;
 
 /// How long a sign-in on the website lasts, in seconds.
 pub const SESSION_SECS: u64 = 30 * 24 * 60 * 60;
@@ -67,12 +70,20 @@ CREATE TABLE IF NOT EXISTS gone_names (
 ) STRICT;
 ";
 
+/// What an account's row is read from, by [`user_of`].
+const USER: &str = "u.id, u.name, u.renamed, u.email, u.activated";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct User {
     pub id: PlayerId,
     pub name: String,
     /// When the name was last changed (0 for never).
     pub renamed: u64,
+    /// Its e-mail address, once confirmed.
+    pub email: Option<String>,
+    /// Whether it can be played with. Those made before addresses were asked
+    /// for are, without one.
+    pub activated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +123,8 @@ fn user_of(row: &rusqlite::Row) -> rusqlite::Result<User> {
         id: row.get(0)?,
         name: row.get(1)?,
         renamed: row.get(2)?,
+        email: row.get(3)?,
+        activated: row.get(4)?,
     })
 }
 
@@ -125,6 +138,13 @@ fn name_free(tx: &Transaction, name: &str, user: &PlayerId, now: u64) -> Result<
         |r| r.get(0),
     )?;
     Ok(!taken)
+}
+
+/// The account `user` as it is by now: it may have changed, or been deleted,
+/// since whatever goes on began.
+fn user_now(db: &Connection, user: &PlayerId) -> Result<User> {
+    let q = format!("SELECT {USER} FROM users u WHERE u.id = ?1");
+    db.query_row(&q, [user], user_of).optional()?.ok_or(DELETED)
 }
 
 /// Whether there's (still) an account `user`: it may have been deleted since
@@ -151,6 +171,20 @@ fn add_passkey(tx: &Transaction, user: &PlayerId, passkey: &Passkey, now: u64) -
     Ok(())
 }
 
+fn delete_user(tx: &Transaction, user: &PlayerId, now: u64) -> Result<()> {
+    still_there(tx, user)?;
+    tx.execute("DELETE FROM gone_names WHERE until <= ?1", [now])?;
+    tx.execute(
+        "INSERT OR REPLACE INTO gone_names (name, until)
+             SELECT name, until FROM held_names WHERE user = ?1 AND until > ?2
+             UNION ALL SELECT name, ?3 FROM users WHERE id = ?1",
+        params![user, now, now + RENAME_SECS],
+    )?;
+    // (All that's the account's goes with it: `ON DELETE CASCADE`.)
+    tx.execute("DELETE FROM users WHERE id = ?1", [user])?;
+    Ok(())
+}
+
 /// Tokens are kept hashed: reading the database signs nobody in.
 fn hashed(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
@@ -158,6 +192,8 @@ fn hashed(token: &str) -> Vec<u8> {
 
 pub const TAKEN: Error = Error::Refused("that name is taken");
 const DELETED: Error = Error::Refused("that account was deleted");
+pub const NOT_ACTIVATED: Error =
+    Error::Refused("activate your account first, with the link in the e-mail we sent you");
 pub const NOT_INVITED: Error =
     Error::Refused("new accounts need an invite, and that one is used up or too old");
 
@@ -177,17 +213,22 @@ impl Db {
         // What a deleted account had is written over, not only let go of.
         db.pragma_update(None, "secure_delete", true)?;
         db.execute_batch(SCHEMA)?;
+        emails::set_up(&db)?;
         Ok(Self(db))
     }
 
     pub fn user_named(&self, name: &str) -> Result<Option<User>> {
-        let mut q = self
-            .0
-            .prepare_cached("SELECT id, name, renamed FROM users WHERE name = ?1")?;
+        let q = format!("SELECT {USER} FROM users u WHERE u.name = ?1");
+        let mut q = self.0.prepare_cached(&q)?;
         Ok(q.query_row([name], user_of).optional()?)
     }
 
+    pub fn user(&self, id: &PlayerId) -> Result<User> {
+        user_now(&self.0, id)
+    }
+
     /// Whether someone new could take `name`.
+    #[cfg(test)]
     pub fn name_free(&mut self, name: &str, now: u64) -> Result<bool> {
         let tx = self.0.transaction()?;
         name_free(&tx, name, &[0; 16], now)
@@ -206,6 +247,7 @@ impl Db {
     }
 
     /// Whether the invite `code` can still be used.
+    #[cfg(test)]
     pub fn invited(&self, code: &str, now: u64) -> Result<bool> {
         Ok(self.0.query_row(
             "SELECT EXISTS (SELECT 1 FROM invites WHERE code = ?1 AND expires > ?2)",
@@ -214,17 +256,18 @@ impl Db {
         )?)
     }
 
-    /// A new account called `name`, with its first passkey, which uses up
-    /// the `invite` if it takes one.
+    /// A new account called `name`, to be activated at the address `email`,
+    /// which uses up the `invite` if it takes one.
     pub fn register(
         &mut self,
         id: &PlayerId,
         name: &str,
-        key: &Passkey,
+        email: &str,
         invite: Option<&str>,
         now: u64,
     ) -> Result<()> {
         let tx = self.0.transaction()?;
+        emails::purge(&tx, now)?;
         if let Some(code) = invite {
             let used = tx.execute(
                 "DELETE FROM invites WHERE code = ?1 AND expires > ?2",
@@ -240,10 +283,10 @@ impl Db {
         tx.execute("DELETE FROM held_names WHERE name = ?1", [name])?;
         tx.execute("DELETE FROM gone_names WHERE name = ?1", [name])?;
         tx.execute(
-            "INSERT INTO users (id, name, created) VALUES (?1, ?2, ?3)",
+            "INSERT INTO users (id, name, created, activated) VALUES (?1, ?2, ?3, 0)",
             params![id, name, now],
         )?;
-        add_passkey(&tx, id, key, now)?;
+        emails::set_pending(&tx, id, email, true, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -252,12 +295,7 @@ impl Db {
         let tx = self.0.transaction()?;
         // As it is by now, whatever was so when they asked: two requests at
         // once are still two changes.
-        still_there(&tx, &user.id)?;
-        let user = tx.query_row(
-            "SELECT id, name, renamed FROM users WHERE id = ?1",
-            [&user.id],
-            user_of,
-        )?;
+        let user = user_now(&tx, &user.id)?;
         // Its letters' case can be changed any time.
         if !user.name.eq_ignore_ascii_case(name) {
             if user.renamed != 0 && now < user.renamed + RENAME_SECS {
@@ -290,16 +328,7 @@ impl Db {
     /// while; whose they were isn't kept.
     pub fn delete_user(&mut self, user: &PlayerId, now: u64) -> Result<()> {
         let tx = self.0.transaction()?;
-        still_there(&tx, user)?;
-        tx.execute("DELETE FROM gone_names WHERE until <= ?1", [now])?;
-        tx.execute(
-            "INSERT OR REPLACE INTO gone_names (name, until)
-                 SELECT name, until FROM held_names WHERE user = ?1 AND until > ?2
-                 UNION ALL SELECT name, ?3 FROM users WHERE id = ?1",
-            params![user, now, now + RENAME_SECS],
-        )?;
-        // (All that's the account's goes with it: `ON DELETE CASCADE`.)
-        tx.execute("DELETE FROM users WHERE id = ?1", [user])?;
+        delete_user(&tx, user, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -359,7 +388,8 @@ impl Db {
         Ok(())
     }
 
-    /// Remove a passkey, but never the last: there'd be no way back in.
+    /// Remove a passkey, but not the last of an account that has no e-mail
+    /// address: there'd be no way back in.
     pub fn remove_passkey(&mut self, user: &PlayerId, id: &[u8]) -> Result<()> {
         let tx = self.0.transaction()?;
         let n: usize = tx.query_row(
@@ -367,8 +397,12 @@ impl Db {
             [user],
             |r| r.get(0),
         )?;
-        if n <= 1 {
-            return Err(Error::Refused("the last passkey can't be removed"));
+        let user_now = user_now(&tx, user)?;
+        // (One that isn't activated has an address waiting to be confirmed.)
+        if n <= 1 && user_now.email.is_none() && user_now.activated {
+            return Err(Error::Refused(
+                "the last passkey can't be removed while there's no e-mail address",
+            ));
         }
         tx.execute(
             "DELETE FROM passkeys WHERE user = ?1 AND id = ?2",
@@ -401,10 +435,11 @@ impl Db {
     }
 
     pub fn session(&self, token: &str, now: u64) -> Result<Option<User>> {
-        let mut q = self.0.prepare_cached(
-            "SELECT u.id, u.name, u.renamed FROM sessions s JOIN users u ON u.id = s.user
-             WHERE s.token = ?1 AND s.expires > ?2",
-        )?;
+        let q = format!(
+            "SELECT {USER} FROM sessions s JOIN users u ON u.id = s.user
+             WHERE s.token = ?1 AND s.expires > ?2"
+        );
+        let mut q = self.0.prepare_cached(&q)?;
         Ok(q.query_row(params![hashed(token), now], user_of)
             .optional()?)
     }
@@ -419,7 +454,9 @@ impl Db {
     /// other).
     pub fn add_device(&mut self, user: &PlayerId, key: &Key, label: &str, now: u64) -> Result<()> {
         let tx = self.0.transaction()?;
-        still_there(&tx, user)?;
+        if !user_now(&tx, user)?.activated {
+            return Err(NOT_ACTIVATED);
+        }
         tx.execute("DELETE FROM devices WHERE key = ?1", [key])?;
         let n: usize = tx.query_row(
             "SELECT count(*) FROM devices WHERE user = ?1",
@@ -454,12 +491,12 @@ impl Db {
 
     /// Whose device `key` is, noting that it's in use.
     pub fn device_user(&self, key: &Key, now: u64) -> Result<Option<User>> {
-        let mut q = self.0.prepare_cached(
-            "SELECT u.id, u.name, u.renamed, d.used FROM devices d JOIN users u ON u.id = d.user
-             WHERE d.key = ?1",
-        )?;
+        let q = format!(
+            "SELECT {USER}, d.used FROM devices d JOIN users u ON u.id = d.user WHERE d.key = ?1"
+        );
+        let mut q = self.0.prepare_cached(&q)?;
         let found = q
-            .query_row([key], |r| Ok((user_of(r)?, r.get::<_, u64>(3)?)))
+            .query_row([key], |r| Ok((user_of(r)?, r.get::<_, u64>(5)?)))
             .optional()?;
         let Some((user, used)) = found else {
             return Ok(None);
@@ -491,8 +528,10 @@ impl Db {
             let count = format!("SELECT count(*) FROM {table}");
             self.0.query_row(&count, [], |r| r.get(0)).unwrap()
         };
-        ["users", "held_names", "passkeys", "sessions", "devices"]
+        let tables = ["users", "held_names", "passkeys", "sessions", "devices"];
+        (tables.into_iter().chain(["pending_emails", "mail_links"]))
             .map(of)
+            .collect::<Vec<_>>()
             .iter()
             .sum()
     }
