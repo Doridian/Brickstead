@@ -2,7 +2,7 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
-## Next
+## 0.4.3 (2026-12-28)
 
 - **Accounts have an e-mail address**: a link sent there activates a new account, and signs you in if you have no passkey at hand. If you have an account already it works as before; add an address on its page, so that you can get back in should you lose your passkeys.
 - For those who run a hub: new accounts need `--mail-server` and `--mail-from`. Without them nobody can make one.
