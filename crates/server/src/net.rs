@@ -23,6 +23,7 @@ use wtransport::tls::Sha256Digest;
 use wtransport::{ClientConfig, Connection, Identity, RecvStream, SendStream, ServerConfig};
 
 use crate::Server;
+use crate::access::{Network, networks_of};
 use crate::roster::Line;
 
 /// Asks the thread that owns the [`crate::Server`] to let a player in.
@@ -52,8 +53,8 @@ impl Server {
 const MEASURED: Duration = Duration::from_secs(1);
 /// How long the two ends have to say who they are.
 const HANDSHAKE_TIME: Duration = Duration::from_secs(10);
-/// How many may be at that at once, in all and from one address: they're
-/// anyone at all.
+/// How many may be at that at once, in all and from one network (for IPv6 a
+/// /64, and eight times as many from a /48): they're anyone at all.
 const HANDSHAKES: usize = 128;
 const HANDSHAKES_EACH: usize = 8;
 
@@ -225,7 +226,7 @@ pub struct Door {
     certs: Mutex<Vec<CertHash>>,
     /// Handshakes going on.
     busy: Semaphore,
-    from: Mutex<HashMap<IpAddr, usize>>,
+    from: Mutex<HashMap<Network, usize>>,
 }
 
 impl Door {
@@ -254,7 +255,7 @@ impl Door {
     }
 }
 
-/// One handshake of those an address may have at once.
+/// One handshake of those a network may have at once.
 struct Turn<'a> {
     door: &'a Door,
     ip: IpAddr,
@@ -263,11 +264,16 @@ struct Turn<'a> {
 impl<'a> Turn<'a> {
     fn take(door: &'a Door, ip: IpAddr) -> Option<Self> {
         let mut from = door.from.lock().expect("not poisoned");
-        let n = from.entry(ip).or_default();
-        if *n >= HANDSHAKES_EACH {
+        let full = |(network, times): (Network, usize)| {
+            from.get(&network)
+                .is_some_and(|&n| n >= HANDSHAKES_EACH * times)
+        };
+        if networks_of(ip).any(full) {
             return None;
         }
-        *n += 1;
+        for (network, _) in networks_of(ip) {
+            *from.entry(network).or_default() += 1;
+        }
         Some(Self { door, ip })
     }
 }
@@ -275,10 +281,12 @@ impl<'a> Turn<'a> {
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
         let mut from = self.door.from.lock().expect("not poisoned");
-        if let Some(n) = from.get_mut(&self.ip) {
-            *n -= 1;
-            if *n == 0 {
-                from.remove(&self.ip);
+        for (network, _) in networks_of(self.ip) {
+            if let Some(n) = from.get_mut(&network) {
+                *n -= 1;
+                if *n == 0 {
+                    from.remove(&network);
+                }
             }
         }
     }
@@ -1041,6 +1049,27 @@ mod tests {
         drop(turns);
         assert!(ask().is_ok());
         assert!(h.door.from.lock().unwrap().len() <= 1);
+    }
+
+    /// However many addresses one line comes with.
+    #[test]
+    fn one_network_cant_fill_the_door() {
+        let h = host(Some(Accept::Keys));
+        let from = |net: u16, host: u16| {
+            Turn::take(
+                &h.door,
+                IpAddr::from([0x2a01, 0x4f8, 1, net, 0, 0, 0, host]),
+            )
+        };
+        let one: Vec<_> = (0..100).filter_map(|n| from(1, n)).collect();
+        assert_eq!(one.len(), HANDSHAKES_EACH);
+        assert!(from(2, 1).is_some(), "a neighbour gets in");
+        let line: Vec<_> = (2..200).filter_map(|n| from(n, 1)).collect();
+        assert!(one.len() + line.len() < HANDSHAKES);
+        let other = Turn::take(&h.door, "10.0.0.1".parse().unwrap());
+        assert!(other.is_some());
+        drop((one, line, other));
+        assert!(h.door.from.lock().unwrap().is_empty());
     }
 
     #[test]

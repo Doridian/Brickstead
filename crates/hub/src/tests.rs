@@ -316,7 +316,7 @@ fn the_game_is_served_with_what_its_threads_need() {
     std::fs::write(dir.join("game/1f/a.wasm"), "wasm").unwrap();
     std::fs::write(
         dir.join("play.html"),
-        r#"play it <html data-game="/game/1f/" data-wasm="/game/1f/a.wasm" data-sounds="/sounds/2e/">"#,
+        r#"play it <html data-game="/game/1f/" data-wasm="/game/1f/a.wasm" data-sounds="/sounds/2e/"><link href="/game/1f/a.wasm">"#,
     )
     .unwrap();
     let files = Files::load(&dir, Some("https://cdn.example")).unwrap();
@@ -362,7 +362,11 @@ fn the_game_is_served_with_what_its_threads_need() {
     assert_eq!(get("/pkg/../index.html", any).0, 404);
     assert_eq!(get("/nothing", any).0, 404);
     let (_, page, kind, ..) = get("/play", any);
-    let from_cdn = r#"play it <html data-game="/game/1f/" data-wasm="https://cdn.example/game/1f/a.wasm" data-sounds="https://cdn.example/sounds/2e/">"#;
+    // What runs is to be the very same there: this is of "wasm".
+    let hash = "sha256-M2FUv2f3Zfj3XRagrM7mG17l9qdbKikFcD35E71VDz4=";
+    let from_cdn = format!(
+        r#"play it <html data-game="/game/1f/" data-wasm="https://cdn.example/game/1f/a.wasm" data-wasm-hash="{hash}" data-sounds="https://cdn.example/sounds/2e/"><link href="https://cdn.example/game/1f/a.wasm">"#
+    );
     assert!(page == from_cdn && kind.starts_with("text/html"));
     // What's named after what's in it is kept for good.
     for (path, kept) in [("/game/1f/a.wasm", true), ("/pkg/a.wasm", false)] {

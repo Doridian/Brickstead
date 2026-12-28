@@ -90,6 +90,11 @@ enum Ceremony {
         user: PlayerId,
         state: PasskeyAuthentication,
     },
+    /// To show that a session is still its owner's.
+    Prove {
+        user: PlayerId,
+        state: PasskeyAuthentication,
+    },
     /// To change its address.
     Email {
         user: PlayerId,
@@ -105,6 +110,7 @@ impl Ceremony {
             Self::Login { user, .. }
             | Self::Add { user, .. }
             | Self::Delete { user, .. }
+            | Self::Prove { user, .. }
             | Self::Email { user, .. } => user == who,
         }
     }
@@ -171,6 +177,8 @@ impl From<WebauthnError> for Oops {
 }
 
 const NOT_SIGNED_IN: &str = "you aren't signed in";
+/// (The page asks for a passkey itself, or has a link sent.)
+const NOT_FRESH: &str = "sign in again first: it's been a while";
 
 impl App {
     pub fn new(mut settings: Settings, identity: Identity, db: Db) -> anyhow::Result<Arc<Self>> {
@@ -485,6 +493,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/me/delete/mail", post(emails::delete_mail))
         .route("/api/me/delete/start", post(delete_start))
         .route("/api/me/delete/finish", post(delete_finish))
+        .route("/api/me/sessions/end", post(sessions_end))
+        .route("/api/me/prove/start", post(prove_start))
+        .route("/api/me/prove/finish", post(prove_finish))
         .route("/api/me/passkey/start", post(passkey_start))
         .route("/api/me/passkey/finish", post(passkey_finish))
         .route("/api/me/passkey/remove", post(passkey_remove))
@@ -628,6 +639,10 @@ struct Me {
     pending: Option<emails::Pending>,
     passkeys: Vec<Item>,
     devices: Vec<Item>,
+    /// How many other browsers are signed in.
+    elsewhere: usize,
+    /// Whether a passkey can be added without another proof of who it is.
+    fresh: bool,
 }
 
 /// A passkey or device, as listed.
@@ -645,7 +660,10 @@ async fn me(State(app): Shared, headers: HeaderMap) -> Answer<Me> {
     let db = app.db();
     let passkeys = db.list_passkeys(&user.id)?;
     let devices = db.devices(&user.id)?;
+    let (token, now) = (app.token(&headers).unwrap_or_default(), hub::now());
     Ok(Json(Me {
+        elsewhere: db.other_sessions(&user.id, token, now)?,
+        fresh: !user.activated || db.is_fresh(token, now)?,
         id: auth::uuid(&user.id),
         name: user.name,
         rename_from: match user.renamed {
@@ -719,11 +737,56 @@ async fn delete_finish(
     Ok(([(header::SET_COOKIE, app.cookie("", 0))], Json(())).into_response())
 }
 
+/// Sign out of the website everywhere but here.
+async fn sessions_end(State(app): Shared, headers: HeaderMap) -> Answer<()> {
+    let user = app.user(&headers)?;
+    let token = app.token(&headers).unwrap_or_default();
+    app.db().end_other_sessions(&user.id, token)?;
+    Ok(Json(()))
+}
+
+/// Show with a passkey that this session is still its owner's.
+async fn prove_start(
+    State(app): Shared,
+    headers: HeaderMap,
+) -> Answer<Started<RequestChallengeResponse>> {
+    let user = app.user(&headers)?;
+    let (options, state) = app.ask_passkey(&user.id)?;
+    let ceremony = app.start(Ceremony::Prove {
+        user: user.id,
+        state,
+    });
+    Ok(Json(Started { ceremony, options }))
+}
+
+async fn prove_finish(
+    State(app): Shared,
+    headers: HeaderMap,
+    Json(done): Json<Finished<PublicKeyCredential>>,
+) -> Answer<()> {
+    let who = app.user(&headers)?;
+    let state = match app.finish(&done.ceremony)? {
+        Ceremony::Prove { user, state } if user == who.id => state,
+        _ => return Err(bad("that isn't what was started")),
+    };
+    app.passkey_used(&who.id, &done.credential, &state)?;
+    let token = app.token(&headers).unwrap_or_default();
+    app.db().proven(token, hub::now())?;
+    Ok(Json(()))
+}
+
+/// Being signed in isn't enough to add a passkey, which lets one in for good
+/// and can change the address: it takes having signed in just now, or a
+/// passkey there is. (An account that isn't activated has nothing to take.)
 async fn passkey_start(
     State(app): Shared,
     headers: HeaderMap,
 ) -> Answer<Started<CreationChallengeResponse>> {
     let user = app.user(&headers)?;
+    let token = app.token(&headers).unwrap_or_default();
+    if user.activated && !app.db().is_fresh(token, hub::now())? {
+        return Err(Oops(StatusCode::FORBIDDEN, NOT_FRESH.into()));
+    }
     let have = app
         .db()
         .passkeys(&user.id)?

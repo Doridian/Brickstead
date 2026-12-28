@@ -9,6 +9,7 @@ use anyhow::Context;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use base64::prelude::*;
 use brickstead_common::auth;
 use sha2::{Digest, Sha256};
 
@@ -69,6 +70,21 @@ fn lasts(path: &str) -> bool {
     path.starts_with("/game/") || path.starts_with("/sounds/")
 }
 
+/// `page` with the hashes of the wasm it has browsers get from `cdn`: that
+/// runs as this website, so it's to be what's here, whatever the CDN says.
+fn with_hashes(mut page: String, cdn: &str, all: &HashMap<String, Bytes>) -> String {
+    for (path, wasm) in all.iter().filter(|(p, _)| p.ends_with(".wasm")) {
+        let hash = format!(
+            "sha256-{}",
+            BASE64_STANDARD.encode(Sha256::digest(wasm.as_ref()))
+        );
+        // (Said where it's fetched to be run: preloading takes no hash.)
+        let there = format!("data-wasm=\"{cdn}{path}\"");
+        page = page.replace(&there, &format!("{there} data-wasm-hash=\"{hash}\""));
+    }
+    page
+}
+
 impl Files {
     /// Those in `dir`. With `cdn`, the page has the browser get the game's
     /// large files from there: it's to have what's kept for good here
@@ -87,6 +103,7 @@ impl Files {
                 }
             }))
             .collect::<String>();
+            let page = with_hashes(page, cdn, &all);
             all.insert("/play.html".into(), page.into());
             all.remove("/play.html.br");
         }

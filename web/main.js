@@ -9,13 +9,13 @@ function failed(why) {
   document.getElementById("doing").textContent = why;
 }
 
-// The wasm may come from elsewhere (the hub's `--cdn`). If that
-// doesn't work, it's here too.
+// The wasm may come from elsewhere (the hub's `--cdn`), if it's the very one
+// that's here. If that doesn't work, it's here too.
 async function wasm() {
-  const { game, wasm } = document.documentElement.dataset;
+  const { game, wasm, wasmHash } = document.documentElement.dataset;
   const here = `${game}pkg/brickstead_client_bg.wasm`;
   if (wasm !== here) {
-    const there = await fetch(wasm).catch(() => null);
+    const there = await fetch(wasm, { integrity: wasmHash ?? "" }).catch(() => null);
     if (there?.ok) return there;
   }
   return fetch(here);

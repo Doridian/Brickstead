@@ -64,9 +64,10 @@ fn an_account_is_looked_after_but_not_played_with_until_activated() {
         (&shown["does"], &shown["here"]),
         (&json!("activate"), &json!(false))
     );
-    assert_eq!(phone.use_mail("b@example.com").unwrap(), "activated");
-    assert_eq!(me(&mut phone)["email"], "b@example.com");
-    assert_eq!(me(&mut ann)["activated"], true);
+    // (Here where it was made.)
+    assert_eq!(ann.use_mail("b@example.com").unwrap(), "activated");
+    assert_eq!(me(&mut ann)["email"], "b@example.com");
+    assert_eq!(me(&mut ann)["passkeys"].as_array().unwrap().len(), 1);
     // Then she chooses a name, and that's all.
     let nameless = ann.post::<()>(&approve, json!({}));
     assert!(nameless.unwrap_err().contains("choose a name"));
@@ -81,6 +82,84 @@ fn an_account_is_looked_after_but_not_played_with_until_activated() {
             .unwrap()
             .is_some()
     );
+}
+
+/// Someone makes an account with her address, adds a passkey, and waits for her
+/// to activate it.
+#[test]
+fn who_made_an_account_with_anothers_address_is_out_once_its_activated() {
+    let site = site();
+    let mut eve = Visitor::new(&site);
+    sign_up(&mut eve, "ann@example.com");
+    eve.make_passkey("/api/me/passkey", json!({})).unwrap();
+    // She's sent to it, too, as she signs in by mail.
+    let mut ann = Visitor::new(&site);
+    ann.post::<()>("/api/login/mail", json!({"email": "ann@example.com"}))
+        .unwrap();
+    assert_eq!(ann.use_mail("ann@example.com").unwrap(), "activated");
+    assert!(eve.get::<Value>("/api/me").is_err(), "signed out");
+    assert!(me(&mut ann)["passkeys"].as_array().unwrap().is_empty());
+    ann.post::<()>("/api/me/rename", json!({"name": "Ann"}))
+        .unwrap();
+    let start = eve.post::<Value>("/api/login/start", json!({"name": "Ann"}));
+    assert!(start.unwrap_err().contains("no passkey"));
+}
+
+/// Whoever has her cookie, say, can't let themselves in for good.
+#[test]
+fn a_passkey_takes_more_than_being_signed_in() {
+    let site = site();
+    let mut ann = Visitor::new(&site);
+    ann.register("Ann").unwrap();
+    let mut thief = Visitor::new(&site);
+    thief.cookie = ann.cookie.clone();
+    site.app.db().let_sessions_age();
+    assert_eq!(me(&mut thief)["fresh"], false);
+    let add = thief.make_passkey("/api/me/passkey", json!({}));
+    assert!(add.unwrap_err().contains("sign in again"));
+    assert!(
+        thief
+            .post::<Value>("/api/me/email/passkey/finish", json!({}))
+            .is_err()
+    );
+    // One of hers will do, for a while and for that session only.
+    let mut other = Visitor::new(&site);
+    ann.post::<()>("/api/login/mail", json!({"email": "Ann@example.com"}))
+        .unwrap();
+    other.use_mail("Ann@example.com").unwrap();
+    site.app.db().let_sessions_age();
+    let done = ann.use_passkey("/api/me/prove", json!({}));
+    ann.post::<()>("/api/me/prove/finish", done).unwrap();
+    ann.passkeys = SoftPasskey::new(true);
+    ann.make_passkey("/api/me/passkey", json!({})).unwrap();
+    assert!(other.make_passkey("/api/me/passkey", json!({})).is_err());
+    // And so will a link sent to her.
+    ann.post::<()>("/api/login/mail", json!({"email": "Ann@example.com"}))
+        .unwrap();
+    other.use_mail("Ann@example.com").unwrap();
+    other.make_passkey("/api/me/passkey", json!({})).unwrap();
+    assert_eq!(me(&mut ann)["passkeys"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn one_signs_out_everywhere_else() {
+    let site = site();
+    let mut ann = Visitor::new(&site);
+    ann.register("Ann").unwrap();
+    // (The one she registered in ended as the link signed her in.)
+    assert_eq!(me(&mut ann)["elsewhere"], 0);
+    let first = ann.cookie.clone();
+    ann.login("Ann").0.unwrap();
+    assert_eq!(me(&mut ann)["elsewhere"], 1);
+    let mut bob = Visitor::new(&site);
+    bob.register("Bob").unwrap();
+    ann.post::<()>("/api/me/sessions/end", json!({})).unwrap();
+    assert_eq!(me(&mut ann)["elsewhere"], 0);
+    assert_eq!(me(&mut bob)["name"], "Bob");
+    ann.cookie = first;
+    assert!(ann.get::<Value>("/api/me").is_err());
+    let nobody = ann.post::<()>("/api/me/sessions/end", json!({}));
+    assert!(nobody.is_err());
 }
 
 #[test]
@@ -131,6 +210,9 @@ fn an_address_is_changed_from_both_or_with_a_passkey() {
         (&json!(old), &json!(true))
     );
     assert_eq!(mailbox.use_mail(old).unwrap(), "changed");
+    // Whoever was signed in isn't any more: it may be why it was changed.
+    assert!(ann.get::<Value>("/api/me").is_err());
+    ann.login("Ann").0.unwrap();
     assert_eq!(me(&mut ann)["email"], "new@example.com");
     assert!(
         site.letters.lock().unwrap().last().unwrap().to == old,

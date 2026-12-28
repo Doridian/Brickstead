@@ -306,9 +306,11 @@ pub(super) async fn link_shown(
 
 pub(super) async fn link_used(
     State(app): Shared,
+    headers: HeaderMap,
     Json(Token { token }): Json<Token>,
 ) -> Result<Response, Oops> {
-    let (link, used) = app.db().use_link(&token, hub::now())?;
+    let here = app.token(&headers);
+    let (link, used) = app.db().use_link(&token, here, hub::now())?;
     let user = &link.user;
     let done = match &used {
         Used::SignIn => "signed-in",
@@ -331,7 +333,12 @@ pub(super) async fn link_used(
     let answer = Json(Done { done });
     // Who reads the mail of a new account is who it belongs to.
     if matches!(used, Used::SignIn | Used::Activated) {
-        let token = app.db().new_session(&user.id, hub::now())?;
+        let db = app.db();
+        // (The new one takes its place in this browser.)
+        if let Some(old) = here {
+            db.end_session(old)?;
+        }
+        let token = db.new_session(&user.id, hub::now())?;
         let cookie = app.cookie(&token, db::SESSION_SECS);
         return Ok(([(header::SET_COOKIE, cookie)], answer).into_response());
     }

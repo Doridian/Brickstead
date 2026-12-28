@@ -9,7 +9,10 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::{Db, Error, Result, USER, User, delete_user, hashed, user_now, user_of};
+use super::{
+    Db, Error, Result, USER, User, add_column, delete_user, end_sessions, hashed, is_session_of,
+    user_now, user_of,
+};
 use brickstead_common::auth;
 use brickstead_common::protocol::PlayerId;
 
@@ -42,20 +45,11 @@ CREATE TABLE IF NOT EXISTS mail_links (
 /// The tables, and what `users` lacks where a hub up to 0.4.2 made it: whoever
 /// has an account from then can go on playing.
 pub(super) fn set_up(db: &Connection) -> anyhow::Result<()> {
-    let has = |column: &str| -> rusqlite::Result<bool> {
-        db.query_row(
-            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('users') WHERE name = ?1)",
-            [column],
-            |r| r.get(0),
-        )
-    };
     for (column, kind) in [
         ("email", "TEXT COLLATE NOCASE"),
         ("activated", "INTEGER NOT NULL DEFAULT 1"),
     ] {
-        if !has(column)? {
-            db.execute_batch(&format!("ALTER TABLE users ADD COLUMN {column} {kind}"))?;
-        }
+        add_column(db, "users", column, kind)?;
     }
     db.execute_batch(SCHEMA)?;
     Ok(())
@@ -182,8 +176,9 @@ fn taken(db: &Connection, email: &str, user: &PlayerId) -> Result<bool> {
     )?)
 }
 
-/// Make the pending address `user`'s, if all have said yes.
-fn settle(db: &Connection, user: &User) -> Result<Used> {
+/// Make the pending address `user`'s, if all have said yes. From then on only
+/// the session `here`, where the link was opened, is still signed in.
+fn settle(db: &Connection, user: &User, here: Option<&str>, now: u64) -> Result<Used> {
     let new = pending(db, &user.id)?.ok_or(NO_CHANGE)?;
     if !(new.agreed && new.confirmed) {
         return Ok(Used::Waiting);
@@ -198,11 +193,21 @@ fn settle(db: &Connection, user: &User) -> Result<Used> {
     drop_change(db, &user.id)?;
     // Links that went to the old address open nothing any more.
     db.execute("DELETE FROM mail_links WHERE user = ?1", [user.id])?;
-    Ok(if user.activated {
-        Used::Changed(user.email.clone())
-    } else {
-        Used::Activated
-    })
+    end_sessions(db, &user.id, here)?;
+    if user.activated {
+        return Ok(Used::Changed(user.email.clone()));
+    }
+    // Anyone can make an account with somebody else's address and wait for
+    // them to activate it. Unless it's activated where it was made, what whoever
+    // made it could get back in with goes.
+    let made_here = match here {
+        Some(token) => is_session_of(db, token, &user.id, now)?,
+        None => false,
+    };
+    if !made_here {
+        db.execute("DELETE FROM passkeys WHERE user = ?1", [user.id])?;
+    }
+    Ok(Used::Activated)
 }
 
 fn link(db: &Connection, token: &str, now: u64) -> Result<Link> {
@@ -307,8 +312,9 @@ impl Db {
         link(&self.0, token, now)
     }
 
-    /// Do what the link with `token` is for, once.
-    pub fn use_link(&mut self, token: &str, now: u64) -> Result<(Link, Used)> {
+    /// Do what the link with `token` is for, once. `here` is the session it's
+    /// opened in, if there's one.
+    pub fn use_link(&mut self, token: &str, here: Option<&str>, now: u64) -> Result<(Link, Used)> {
         let tx = self.0.transaction()?;
         purge(&tx, now)?;
         let link = link(&tx, token, now)?;
@@ -337,7 +343,7 @@ impl Db {
                 if n == 0 {
                     return Err(NO_CHANGE);
                 }
-                settle(&tx, user)?
+                settle(&tx, user, here, now)?
             }
         };
         tx.commit()?;
@@ -357,7 +363,7 @@ impl Db {
     pub fn activate(&mut self, user: &PlayerId, email: &str) {
         self.change_email(user, email, true, 1).unwrap();
         let token = self.new_link(user, Kind::Confirm, email, 1).unwrap();
-        self.use_link(&token, 1).unwrap();
+        self.use_link(&token, None, 1).unwrap();
     }
 }
 
@@ -391,12 +397,12 @@ mod tests {
         // She mistyped it: the link that went there is worth nothing.
         db.change_email(&ann.id, "anna@example.com", false, 11)
             .unwrap();
-        refused(db.use_link(&old, 12));
+        refused(db.use_link(&old, None, 12));
         let token = db
             .new_link(&ann.id, Kind::Confirm, "anna@example.com", 11)
             .unwrap();
-        assert_eq!(db.use_link(&token, 12).unwrap().1, Used::Activated);
-        refused(db.use_link(&token, 12));
+        assert_eq!(db.use_link(&token, None, 12).unwrap().1, Used::Activated);
+        refused(db.use_link(&token, None, 12));
         let ann = db.user_at("ANNA@example.com").unwrap().unwrap();
         assert!(ann.activated);
         let nameless = db.add_device(&ann.id, &[1; 32], "desk", 13);
@@ -422,16 +428,16 @@ mod tests {
                 .unwrap();
             let [first, second] =
                 order.map(|k| db.new_link(&ann.id, k, "new@example.com", 5).unwrap());
-            assert_eq!(db.use_link(&first, 6).unwrap().1, Used::Waiting);
+            assert_eq!(db.use_link(&first, None, 6).unwrap().1, Used::Waiting);
             let now = db.user_named("Ann").unwrap().unwrap();
             assert_eq!(now.email.as_deref(), Some("old@example.com"));
             assert!(now.activated && db.user_at("new@example.com").unwrap().is_none());
-            let (_, used) = db.use_link(&second, 6).unwrap();
+            let (_, used) = db.use_link(&second, None, 6).unwrap();
             assert_eq!(used, Used::Changed(Some("old@example.com".into())));
             let now = db.user_at("new@example.com").unwrap().unwrap();
             assert!(now.activated && now.id == ann.id);
             assert!(db.user_at("old@example.com").unwrap().is_none());
-            refused(db.use_link(&sign_in, 6));
+            refused(db.use_link(&sign_in, None, 6));
         }
     }
 
@@ -447,7 +453,7 @@ mod tests {
         let token = db
             .new_link(&bob.id, Kind::Confirm, "A@example.com", 5)
             .unwrap();
-        assert!(refused(db.use_link(&token, 6)).contains("another account"));
+        assert!(refused(db.use_link(&token, None, 6)).contains("another account"));
         assert!(!db.user(&bob.id).unwrap().activated);
     }
 
@@ -502,8 +508,8 @@ mod tests {
         db.activate(&ann.id, "a@example.com");
         let link = |db: &Db| db.new_link(&ann.id, Kind::SignIn, "a@example.com", 100);
         let (late, token) = (link(&db).unwrap(), link(&db).unwrap());
-        refused(db.use_link(&late, 100 + QUICK_SECS));
+        refused(db.use_link(&late, None, 100 + QUICK_SECS));
         refused(db.link(&token, 100 + QUICK_SECS));
-        assert!(refused(db.use_link("junk", 100)).contains("link"));
+        assert!(refused(db.use_link("junk", None, 100)).contains("link"));
     }
 }

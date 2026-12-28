@@ -28,6 +28,9 @@ const MAX_SESSIONS: usize = 50;
 /// How often it's noted that a device is in use, in seconds: only its day is
 /// ever shown, and each time is a write to the disk.
 const NOTED_EVERY: u64 = 60 * 60;
+/// For how long after signing in a session may do what would let others in for
+/// good, without another proof of whose it is: it could be a stolen one.
+pub const FRESH_SECS: u64 = 10 * 60;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS users (
@@ -209,6 +212,37 @@ fn delete_user(tx: &Transaction, user: &PlayerId, now: u64) -> Result<()> {
     Ok(())
 }
 
+/// Give `table` the `column` it lacks where an older hub made it.
+fn add_column(db: &Connection, table: &str, column: &str, kind: &str) -> anyhow::Result<()> {
+    let there: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        [table, column],
+        |r| r.get(0),
+    )?;
+    if !there {
+        db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+    }
+    Ok(())
+}
+
+/// Sign `user` out of the website everywhere, but for the session `but`.
+fn end_sessions(db: &Connection, user: &PlayerId, but: Option<&str>) -> Result<()> {
+    db.execute(
+        "DELETE FROM sessions WHERE user = ?1 AND token IS NOT ?2",
+        params![user, but.map(hashed)],
+    )?;
+    Ok(())
+}
+
+/// Whether `token` is a session of `user`'s.
+fn is_session_of(db: &Connection, token: &str, user: &PlayerId, now: u64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE token = ?1 AND user = ?2 AND expires > ?3)",
+        params![hashed(token), user, now],
+        |r| r.get(0),
+    )?)
+}
+
 /// Tokens are kept hashed: reading the database signs nobody in.
 fn hashed(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
@@ -238,6 +272,8 @@ impl Db {
         // What a deleted account had is written over, not only let go of.
         db.pragma_update(None, "secure_delete", true)?;
         db.execute_batch(SCHEMA)?;
+        // (Those from hubs up to 0.4.4 count as proven long ago.)
+        add_column(&db, "sessions", "proven", "INTEGER NOT NULL DEFAULT 0")?;
         emails::set_up(&db)?;
         Ok(Self(db))
     }
@@ -437,7 +473,7 @@ impl Db {
             params![user, id],
         )?;
         // Whoever signed in with it is signed out.
-        tx.execute("DELETE FROM sessions WHERE user = ?1", [user])?;
+        end_sessions(&tx, user, None)?;
         tx.commit()?;
         Ok(())
     }
@@ -449,8 +485,8 @@ impl Db {
             .execute("DELETE FROM sessions WHERE expires <= ?1", [now])?;
         let token = auth::hex(&auth::random::<32>());
         self.0.execute(
-            "INSERT INTO sessions (token, user, expires) VALUES (?1, ?2, ?3)",
-            params![hashed(&token), user, now + SESSION_SECS],
+            "INSERT INTO sessions (token, user, expires, proven) VALUES (?1, ?2, ?3, ?4)",
+            params![hashed(&token), user, now + SESSION_SECS, now],
         )?;
         // The oldest are signed out.
         self.0.execute(
@@ -476,6 +512,46 @@ impl Db {
         self.0
             .execute("DELETE FROM sessions WHERE token = ?1", [hashed(token)])?;
         Ok(())
+    }
+
+    /// Sign `user` out of the website everywhere but in the session `token`.
+    pub fn end_other_sessions(&self, user: &PlayerId, token: &str) -> Result<()> {
+        end_sessions(&self.0, user, Some(token))
+    }
+
+    /// How many sign-ins on the website `user` has besides `token`.
+    pub fn other_sessions(&self, user: &PlayerId, token: &str, now: u64) -> Result<usize> {
+        Ok(self.0.query_row(
+            "SELECT count(*) FROM sessions WHERE user = ?1 AND token != ?2 AND expires > ?3",
+            params![user, hashed(token), now],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Whether whoever has the session `token` showed lately whose it is.
+    pub fn is_fresh(&self, token: &str, now: u64) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE token = ?1 AND proven > ?2)",
+            params![hashed(token), now.saturating_sub(FRESH_SECS)],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// They just did.
+    pub fn proven(&self, token: &str, now: u64) -> Result<()> {
+        self.0.execute(
+            "UPDATE sessions SET proven = ?2 WHERE token = ?1",
+            params![hashed(token), now],
+        )?;
+        Ok(())
+    }
+
+    /// Have everyone's sign-ins be from long ago.
+    #[cfg(test)]
+    pub fn let_sessions_age(&self) {
+        self.0
+            .execute("UPDATE sessions SET proven = 0", [])
+            .unwrap();
     }
 
     /// Sign the device with `key` in to `user`'s account (and out of any

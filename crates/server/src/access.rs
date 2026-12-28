@@ -117,6 +117,27 @@ pub fn network_of(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// A network, by its first address and how many bits of it count.
+pub type Network = (IpAddr, u8);
+
+/// How much more than one household's /64 a /48 may do.
+const WIDE: usize = 8;
+
+/// The networks `ip` counts towards, each with how many times one address's
+/// allowance it has. One IPv6 line can come with 65,536 networks as big as a
+/// household's (a /48), so together those have a limit too.
+pub fn networks_of(ip: IpAddr) -> impl Iterator<Item = (Network, usize)> {
+    let one = network_of(ip);
+    let wide = match one {
+        IpAddr::V6(v6) => {
+            let net = Ipv6Addr::from(u128::from(v6) >> 80 << 80);
+            Some(((net.into(), 48), WIDE))
+        }
+        IpAddr::V4(_) => None,
+    };
+    std::iter::once(((one, 64), 1)).chain(wide)
+}
+
 impl Access {
     /// The lists in folder `dir`, kept there from now on. Ones that can't
     /// be read are an error, not empty: that would let the banned in.

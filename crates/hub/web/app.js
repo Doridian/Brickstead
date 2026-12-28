@@ -25,6 +25,19 @@ async function usePasskey(where, body) {
   await call(`${where}/finish`, { ceremony, credential: used.toJSON() });
 }
 
+/// Show again whose account this is, as adding a passkey takes. Whether that's
+/// done: without a passkey it takes a link we send.
+async function prove({ fresh, passkeys, email }) {
+  if (fresh) return true;
+  if (passkeys.length) {
+    await usePasskey("/api/me/prove", {});
+    return true;
+  }
+  await call("/api/login/mail", { email });
+  say(`To be sure it's you, we sent a link to ${email}. Sign in with it, then add the passkey.`);
+  return false;
+}
+
 /// The code of a game that wants in, from the address it opened.
 const linkCode = () => fromHash("link");
 /// The token of a link in a mail.
@@ -70,7 +83,7 @@ const account = ({ name }) => (name ? `the account ${name}` : "your account");
 const MAIL_ASKS = {
   "sign-in": ["Sign in?", (l) => `You'll be signed in to ${account(l)} here.`, "Sign in"],
   activate: ["Activate your account?", (l) => `Its address will be ${l.email}.${l.here ? ""
-    : " It was made in another browser. If that wasn't you, say No: whoever did could use it, too."}`,
+    : " It was made in another browser, which is signed out, and passkeys added there are removed."}`,
   "Activate"],
   confirm: ["Use this address?",
     (l) => `${l.email} will be the address of ${account(l)}.`, "Confirm"],
@@ -82,7 +95,7 @@ const MAIL_ASKS = {
 const MAIL_DONE = {
   "signed-in": "You're signed in.",
   activated: "Your account is activated.",
-  changed: "The address was changed.",
+  changed: "The address was changed. Other browsers are signed out.",
   waiting: "Thank you. The address changes once the other one has said yes, too.",
   deleted: "The account is deleted.",
 };
@@ -173,6 +186,9 @@ async function show() {
       },
     });
     $("no-devices").hidden = me.devices.length > 0;
+    $("elsewhere").hidden = !me.elsewhere;
+    $("elsewhere-many").textContent = me.elsewhere === 1 ? "One other browser is"
+      : `${me.elsewhere} other browsers are`;
     $("play").hidden = !me.activated || nameless;
     showEmail(me);
     $("no-passkeys").hidden = me.passkeys.length > 0;
@@ -261,6 +277,7 @@ $("link-no").addEventListener("click", () => attempt(async () => {
 }));
 
 $("add-passkey").addEventListener("click", () => attempt(async () => {
+  if (!await prove(await call("/api/me"))) return;
   await makePasskey("/api/me/passkey", {});
   await show();
   say("Passkey added.");
@@ -284,6 +301,12 @@ $("rename-form").addEventListener("submit", (e) => {
     await show();
   });
 });
+
+$("end-others").addEventListener("click", () => attempt(async () => {
+  await call("/api/me/sessions/end", {});
+  await show();
+  say("Signed out everywhere else.");
+}));
 
 $("logout").addEventListener("click", () => attempt(async () => {
   await call("/api/logout", {});
@@ -326,9 +349,12 @@ async function look() {
   const me = shown && JSON.parse(shown);
   if (!me?.pending || document.hidden || $("account").hidden) return;
   const now = await whoAmI();
+  // (That it's been a while since signing in is nothing to show.)
+  if (now) now.fresh = me.fresh;
   if (JSON.stringify(now) === shown || $("account").hidden) return;
   await show();
-  if (!me.activated && now?.activated) say(MAIL_DONE.activated);
+  if (!now) say("You're signed out here. If you opened the link elsewhere, sign in again.");
+  else if (!me.activated && now.activated) say(MAIL_DONE.activated);
 }
 setInterval(() => look().catch(() => {}), 5000);
 

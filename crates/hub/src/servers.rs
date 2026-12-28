@@ -8,10 +8,9 @@ use std::time::{Duration, Instant};
 
 use brickstead_common::auth::Key;
 use brickstead_common::hub::{Heartbeat, LISTED_SECS, Listed, Listing, one_line};
+use brickstead_server::access::{Network, networks_of};
 use brickstead_server::config::{DESCRIPTION_MAX, NAME_MAX};
 use brickstead_server::net::{self, Target};
-
-use crate::limit::{Network, networks_of};
 
 /// How long until a server is tried again: one that worked, and one that
 /// didn't.

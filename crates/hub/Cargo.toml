@@ -10,6 +10,7 @@ brickstead-common.workspace = true
 brickstead-server = { path = "../server" }
 anyhow = "1.0.105"
 axum = "0.8.9"
+base64 = "0.23.1"
 env_logger = "0.11.13"
 lettre = { version = "0.11.27", default-features = false, features = ["builder", "smtp-transport"] }
 log = "0.4.35"

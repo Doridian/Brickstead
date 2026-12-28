@@ -633,6 +633,7 @@ version = "0.4.4"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.23.1",
  "brickstead-common",
  "brickstead-server",
  "env_logger",
