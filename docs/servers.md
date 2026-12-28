@@ -87,7 +87,7 @@ For real, put a proxy in front of it that serves `https://HOST`. Passkeys are ti
 
 **E-mail.** A new account has to be activated with a link sent to its owner before it can be played with, and is gone after 7 days if it isn't. So without `--mail-server` nobody can make one. The relay has to take mail from the hub without a password or encryption, so use one on the same computer or network. At a `http://localhost` origin without a relay, mails go to the log instead. Accounts from before there were addresses go on working, and their owners can add one.
 
-**Bots.** To keep them out, have the proxy challenge browsers (with [Anubis](https://anubis.techaro.lol), say) at exactly `/register` and `/api/register`. The game and servers need the rest of `/api/`, and can't answer a challenge.
+**Bots.** To keep them out, have the proxy challenge browsers (with [Anubis](https://anubis.techaro.lol), say) at exactly `/register`, `/api/register` and `/account`, and at all of `/api/login/`. The game and servers need the rest of `/api/`, and can't answer a challenge.
 
 **Invites.** Run the hub with its usual arguments and `--invite` for a link that's good for one account within 30 days. It only opens the way to the form: the account is activated by e-mail like any other. The hub can stay up meanwhile. Those who have an account sign in as ever.
 

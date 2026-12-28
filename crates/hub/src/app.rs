@@ -69,9 +69,9 @@ pub struct Settings {
     pub game: Option<Files>,
 }
 
-/// Where the accounts' page is, and the one to make an account. That's one of
-/// its own, as is what it asks for (`/api/register`), so that a proxy can keep
-/// bots from both and nothing else.
+/// Where the accounts' page is, and the one to make an account. Only
+/// browsers ask for these, `/api/register` and `/api/login/`, so that a proxy
+/// can keep bots from them: games and servers don't go there.
 pub const ACCOUNT_PAGE: &str = "/account";
 pub const REGISTER_PAGE: &str = "/register";
 
