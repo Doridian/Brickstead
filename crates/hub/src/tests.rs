@@ -182,16 +182,18 @@ impl<'a> Visitor<'a> {
         self.post(&format!("{path}/finish"), done)
     }
 
-    /// Make an account, activate it and give it a passkey.
+    /// Make an account, activate it, and give it a name and a passkey.
     fn register(&mut self, name: &str) -> Result<(), String> {
         self.register_with(json!({"name": name}))
     }
 
     fn register_with(&mut self, mut body: Value) -> Result<(), String> {
-        let email = format!("{}@example.com", body["name"].as_str().unwrap());
+        let name = body["name"].take();
+        let email = format!("{}@example.com", name.as_str().unwrap());
         body["email"] = json!(email);
         self.post::<()>("/api/register", body)?;
         assert_eq!(self.use_mail(&email)?, "activated");
+        self.post::<()>("/api/me/rename", json!({"name": name}))?;
         self.make_passkey("/api/me/passkey", json!({}))
     }
 
@@ -237,9 +239,10 @@ fn accounts_are_made_and_entered_with_passkeys() {
     assert_eq!(me["passkeys"].as_array().unwrap().len(), 1);
 
     let mut bob = Visitor::new(&site);
-    assert!(bob.register("aNN").unwrap_err().contains("taken"));
-    assert!(bob.register("a b").is_err());
     bob.register("Bob").unwrap();
+    let mut rename = |name: &str| bob.post::<()>("/api/me/rename", json!({"name": name}));
+    assert!(rename("aNN").unwrap_err().contains("taken"));
+    assert!(rename("a b").is_err());
 
     // Out, and in again.
     ann.post::<()>("/api/logout", json!({})).unwrap();

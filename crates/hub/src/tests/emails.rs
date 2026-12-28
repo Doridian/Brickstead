@@ -2,8 +2,8 @@
 
 use super::*;
 
-fn sign_up(ann: &mut Visitor, name: &str, email: &str) {
-    ann.post::<()>("/api/register", json!({"name": name, "email": email}))
+fn sign_up(ann: &mut Visitor, email: &str) {
+    ann.post::<()>("/api/register", json!({"email": email}))
         .unwrap();
 }
 
@@ -16,9 +16,9 @@ fn me(who: &mut Visitor) -> Value {
 fn an_account_is_looked_after_but_not_played_with_until_activated() {
     let site = site();
     let mut ann = Visitor::new(&site);
-    let nonsense = json!({"name": "Ann", "email": "ann"});
+    let nonsense = json!({"email": "ann"});
     assert!(ann.post::<()>("/api/register", nonsense).is_err());
-    sign_up(&mut ann, "Ann", "a@example.com");
+    sign_up(&mut ann, "a@example.com");
     let first = me(&mut ann);
     assert_eq!(
         (&first["activated"], &first["email"]),
@@ -26,10 +26,11 @@ fn an_account_is_looked_after_but_not_played_with_until_activated() {
     );
     assert_eq!(first["pending"]["email"], "a@example.com");
 
-    // A passkey goes, and signing in with it.
+    // A passkey goes; a name doesn't, so nobody keeps it from others.
     ann.make_passkey("/api/me/passkey", json!({})).unwrap();
-    ann.post::<()>("/api/logout", json!({})).unwrap();
-    ann.login("Ann").0.unwrap();
+    let name = json!({"name": "Ann"});
+    let early = ann.post::<()>("/api/me/rename", name.clone());
+    assert!(early.unwrap_err().contains("activate"));
 
     // No game, neither here nor elsewhere, and nobody knows of her.
     let game = Identity::generate();
@@ -60,13 +61,21 @@ fn an_account_is_looked_after_but_not_played_with_until_activated() {
     let token = json!({"token": site.token("b@example.com")});
     let shown: Value = phone.post("/api/mail/show", token).unwrap();
     assert_eq!(
-        (&shown["does"], &shown["name"]),
-        (&json!("activate"), &json!("Ann"))
+        (&shown["does"], &shown["here"]),
+        (&json!("activate"), &json!(false))
     );
     assert_eq!(phone.use_mail("b@example.com").unwrap(), "activated");
     assert_eq!(me(&mut phone)["email"], "b@example.com");
     assert_eq!(me(&mut ann)["activated"], true);
+    // Then she chooses a name, and that's all.
+    let nameless = ann.post::<()>(&approve, json!({}));
+    assert!(nameless.unwrap_err().contains("choose a name"));
+    let none = ann.post::<Option<Account>>(paths::SITE_ACCOUNT, ask.clone());
+    assert_eq!(none, Ok(None));
+    ann.post::<()>("/api/me/rename", name).unwrap();
     ann.post::<()>(&approve, json!({})).unwrap();
+    ann.post::<()>("/api/logout", json!({})).unwrap();
+    ann.login("Ann").0.unwrap();
     assert!(
         ann.post::<Option<Account>>(paths::SITE_ACCOUNT, ask)
             .unwrap()
@@ -93,7 +102,7 @@ fn one_signs_in_by_mail_and_nobody_learns_who_has_an_account() {
     // Making one with her address looks like any other, but she's told, and
     // there's no link in it.
     let mut bob = Visitor::new(&site);
-    sign_up(&mut bob, "Bob", "Ann@example.com");
+    sign_up(&mut bob, "Ann@example.com");
     assert_eq!(me(&mut bob)["activated"], false);
     let letters = site.letters.lock().unwrap();
     let last = letters.last().unwrap();
@@ -178,7 +187,7 @@ fn accounts_from_before_play_on_and_can_add_an_address() {
 fn an_account_without_a_passkey_is_deleted_by_mail() {
     let site = site();
     let mut ann = Visitor::new(&site);
-    sign_up(&mut ann, "Ann", "a@example.com");
+    sign_up(&mut ann, "a@example.com");
     ann.use_mail("a@example.com").unwrap();
     let start = ann.post::<Value>("/api/me/delete/start", json!({}));
     assert!(start.unwrap_err().contains("no passkey"));
@@ -192,7 +201,7 @@ fn an_account_without_a_passkey_is_deleted_by_mail() {
 fn without_mail_nobody_new_comes_in() {
     let site = site_that(Db::in_memory(), |s| s.mail = None);
     let mut ann = Visitor::new(&site);
-    let body = json!({"name": "Ann", "email": "a@example.com"});
+    let body = json!({"email": "a@example.com"});
     let refused = ann.post::<()>("/api/register", body);
     assert!(refused.unwrap_err().contains("can't send e-mail"));
     assert_eq!(site.app.db().left(), 0);

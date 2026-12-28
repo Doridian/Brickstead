@@ -63,21 +63,25 @@ async function whoAmI() {
 /// What the page shows of the account, to tell when that has changed.
 let shown = null;
 
+/// An account may have no name yet.
+const account = ({ name }) => (name ? `the account ${name}` : "your account");
+
 /// What a link in a mail does, as asked before it does it, and said after.
 const MAIL_ASKS = {
-  "sign-in": ["Sign in?", (l) => `You'll be signed in as ${l.name} here.`, "Sign in"],
-  activate: ["Activate your account?",
-    (l) => `${l.name} will be yours, with the address ${l.email}.`, "Activate"],
+  "sign-in": ["Sign in?", (l) => `You'll be signed in to ${account(l)} here.`, "Sign in"],
+  activate: ["Activate your account?", (l) => `Its address will be ${l.email}.${l.here ? ""
+    : " It was made in another browser. If that wasn't you, say No: whoever did could use it, too."}`,
+  "Activate"],
   confirm: ["Use this address?",
-    (l) => `${l.email} will be the address of the account ${l.name}.`, "Confirm"],
+    (l) => `${l.email} will be the address of ${account(l)}.`, "Confirm"],
   agree: ["Change the address?",
-    (l) => `The address of ${l.name} will be ${l.email}, and this one no longer.`, "Agree"],
+    (l) => `The address of ${account(l)} will be ${l.email}, and this one no longer.`, "Agree"],
   delete: ["Delete the account?",
-    (l) => `${l.name} will be deleted for good. This can't be undone.`, "Delete my account"],
+    (l) => `This deletes ${account(l)} for good. It can't be undone.`, "Delete my account"],
 };
 const MAIL_DONE = {
   "signed-in": "You're signed in.",
-  activated: "Your account is activated and ready to play with.",
+  activated: "Your account is activated.",
   changed: "The address was changed.",
   waiting: "Thank you. The address changes once the other one has said yes, too.",
   deleted: "The account is deleted.",
@@ -131,7 +135,7 @@ async function show() {
   shown = JSON.stringify(me);
   const code = linkCode();
   let link = null;
-  if (me?.activated && code) {
+  if (me?.activated && me.name && code) {
     try {
       link = await call(`/api/me/link/${encodeURIComponent(code)}`);
     } catch (e) {
@@ -156,7 +160,10 @@ async function show() {
     $("link-code").textContent = link.code;
   }
   if (me) {
-    $("account-name").textContent = me.name;
+    $("account-name").textContent = me.name || "Your account";
+    const nameless = me.activated && !me.name;
+    $("choose-form").hidden = !nameless;
+    $("rename").hidden = !me.activated || nameless;
     $("account-id").textContent = me.id;
     list($("devices"), me.devices, {
       label: "Sign out",
@@ -166,7 +173,7 @@ async function show() {
       },
     });
     $("no-devices").hidden = me.devices.length > 0;
-    $("play").hidden = !me.activated;
+    $("play").hidden = !me.activated || nameless;
     showEmail(me);
     $("no-passkeys").hidden = me.passkeys.length > 0;
     // Without an address the last is the only way in.
@@ -259,6 +266,16 @@ $("add-passkey").addEventListener("click", () => attempt(async () => {
   say("Passkey added.");
 }));
 
+$("choose-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  attempt(async () => {
+    const name = $("choose-name").value;
+    await call("/api/me/rename", { name });
+    await show();
+    if (!linkCode()) say(`Welcome, ${name}! Your account is ready to play with.`);
+  });
+});
+
 $("rename-form").addEventListener("submit", (e) => {
   e.preventDefault();
   attempt(async () => {
@@ -276,8 +293,9 @@ $("logout").addEventListener("click", () => attempt(async () => {
 $("delete").addEventListener("click", () => attempt(async () => {
   const { open } = await call("/api/registration");
   $("delete-invite").hidden = open;
-  $("delete-name").textContent = $("account-name").textContent;
-  const { email, passkeys } = JSON.parse(shown);
+  const { name, email, passkeys } = JSON.parse(shown);
+  $("delete-name").textContent = name || "your account";
+  $("delete-held").hidden = !name;
   $("delete-yes").hidden = !passkeys.length;
   $("delete-mail").hidden = !email;
   $("delete-how").textContent = !passkeys.length && !email

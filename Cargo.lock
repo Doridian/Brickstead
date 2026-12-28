@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "brickstead-client"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "arboard",
@@ -603,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "brickstead-common"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "base64 0.23.1",
  "bitcode",
@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "brickstead-hub"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "brickstead-server"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "bitcode",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "brickstead-worldgen"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "brickstead-common",
  "glam 0.34.4",

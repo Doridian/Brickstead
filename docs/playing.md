@@ -18,7 +18,7 @@
 
 **Multiplayer** lists the servers you've saved or joined, and, in the downloaded game, those on your local network. Add one by its address (`host` or `host:port`; the port is 4433 if you leave it out), or look through the public ones. To let others on your network into a world of yours, choose "Open to LAN" in the pause menu. It closes when you leave.
 
-An account keeps your name yours everywhere. Without one you can still set the name you go by. A new one is activated with a link we send you by e-mail; until then you can't play with it.
+An account keeps your name yours everywhere. Without one you can still set the name you go by. A new one is activated with a link we send you by e-mail, and then you choose its name.
 
 ## Controls
 

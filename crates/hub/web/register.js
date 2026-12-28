@@ -14,7 +14,6 @@ $("register-form").addEventListener("submit", (e) => {
   e.preventDefault();
   attempt(async () => {
     await call("/api/register", {
-      name: $("name").value,
       email: $("email").value,
       invite,
     });

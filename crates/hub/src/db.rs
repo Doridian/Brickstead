@@ -76,14 +76,36 @@ const USER: &str = "u.id, u.name, u.renamed, u.email, u.activated";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct User {
     pub id: PlayerId,
+    /// Empty until its owner has chosen one, which takes an address that was
+    /// confirmed: so nobody keeps names from others with accounts they don't
+    /// use.
     pub name: String,
     /// When the name was last changed (0 for never).
     pub renamed: u64,
     /// Its e-mail address, once confirmed.
     pub email: Option<String>,
-    /// Whether it can be played with. Those made before addresses were asked
-    /// for are, without one.
+    /// Whether its owner has confirmed an address. Those made before addresses
+    /// were asked for count as if.
     pub activated: bool,
+}
+
+impl User {
+    /// Whether it can be played with, and if not, what that takes.
+    pub fn playable(&self) -> Result<()> {
+        if !self.activated {
+            Err(NOT_ACTIVATED)
+        } else if self.name.is_empty() {
+            Err(NO_NAME)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// What an account without a name has in its place, as each has to have one
+/// of its own there. (No name has a question mark.)
+fn no_name(id: &PlayerId) -> String {
+    format!("?{}", auth::uuid(id))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,7 +143,9 @@ pub struct Db(Connection);
 fn user_of(row: &rusqlite::Row) -> rusqlite::Result<User> {
     Ok(User {
         id: row.get(0)?,
-        name: row.get(1)?,
+        name: Some(row.get::<_, String>(1)?)
+            .filter(|n| !n.starts_with('?'))
+            .unwrap_or_default(),
         renamed: row.get(2)?,
         email: row.get(3)?,
         activated: row.get(4)?,
@@ -177,7 +201,7 @@ fn delete_user(tx: &Transaction, user: &PlayerId, now: u64) -> Result<()> {
     tx.execute(
         "INSERT OR REPLACE INTO gone_names (name, until)
              SELECT name, until FROM held_names WHERE user = ?1 AND until > ?2
-             UNION ALL SELECT name, ?3 FROM users WHERE id = ?1",
+             UNION ALL SELECT name, ?3 FROM users WHERE id = ?1 AND name NOT LIKE '?%'",
         params![user, now, now + RENAME_SECS],
     )?;
     // (All that's the account's goes with it: `ON DELETE CASCADE`.)
@@ -192,7 +216,8 @@ fn hashed(token: &str) -> Vec<u8> {
 
 pub const TAKEN: Error = Error::Refused("that name is taken");
 const DELETED: Error = Error::Refused("that account was deleted");
-pub const NOT_ACTIVATED: Error =
+const NO_NAME: Error = Error::Refused("choose a name for your account first");
+const NOT_ACTIVATED: Error =
     Error::Refused("activate your account first, with the link in the e-mail we sent you");
 pub const NOT_INVITED: Error =
     Error::Refused("new accounts need an invite, and that one is used up or too old");
@@ -218,6 +243,9 @@ impl Db {
     }
 
     pub fn user_named(&self, name: &str) -> Result<Option<User>> {
+        if !auth::valid_name(name) {
+            return Ok(None);
+        }
         let q = format!("SELECT {USER} FROM users u WHERE u.name = ?1");
         let mut q = self.0.prepare_cached(&q)?;
         Ok(q.query_row([name], user_of).optional()?)
@@ -256,12 +284,11 @@ impl Db {
         )?)
     }
 
-    /// A new account called `name`, to be activated at the address `email`,
-    /// which uses up the `invite` if it takes one.
+    /// A new account, without a name yet, to be activated at the address
+    /// `email`. It uses up the `invite` if it takes one.
     pub fn register(
         &mut self,
         id: &PlayerId,
-        name: &str,
         email: &str,
         invite: Option<&str>,
         now: u64,
@@ -277,25 +304,24 @@ impl Db {
                 return Err(NOT_INVITED);
             }
         }
-        if !name_free(&tx, name, id, now)? {
-            return Err(TAKEN);
-        }
-        tx.execute("DELETE FROM held_names WHERE name = ?1", [name])?;
-        tx.execute("DELETE FROM gone_names WHERE name = ?1", [name])?;
         tx.execute(
             "INSERT INTO users (id, name, created, activated) VALUES (?1, ?2, ?3, 0)",
-            params![id, name, now],
+            params![id, no_name(id), now],
         )?;
         emails::set_pending(&tx, id, email, true, now)?;
         tx.commit()?;
         Ok(())
     }
 
+    /// Call `user`'s account `name`: its first, or another.
     pub fn rename(&mut self, user: &User, name: &str, now: u64) -> Result<()> {
         let tx = self.0.transaction()?;
         // As it is by now, whatever was so when they asked: two requests at
         // once are still two changes.
         let user = user_now(&tx, &user.id)?;
+        if !user.activated {
+            return Err(NOT_ACTIVATED);
+        }
         // Its letters' case can be changed any time.
         if !user.name.eq_ignore_ascii_case(name) {
             if user.renamed != 0 && now < user.renamed + RENAME_SECS {
@@ -306,14 +332,16 @@ impl Db {
             }
             tx.execute("DELETE FROM held_names WHERE name = ?1", [name])?;
             tx.execute("DELETE FROM gone_names WHERE name = ?1", [name])?;
-            tx.execute(
-                "INSERT OR REPLACE INTO held_names (name, user, until) VALUES (?1, ?2, ?3)",
-                params![user.name, user.id, now + RENAME_SECS],
-            )?;
-            tx.execute(
-                "UPDATE users SET renamed = ?2 WHERE id = ?1",
-                params![user.id, now],
-            )?;
+            if !user.name.is_empty() {
+                tx.execute(
+                    "INSERT OR REPLACE INTO held_names (name, user, until) VALUES (?1, ?2, ?3)",
+                    params![user.name, user.id, now + RENAME_SECS],
+                )?;
+                tx.execute(
+                    "UPDATE users SET renamed = ?2 WHERE id = ?1",
+                    params![user.id, now],
+                )?;
+            }
         }
         tx.execute(
             "UPDATE users SET name = ?2 WHERE id = ?1",
@@ -454,9 +482,7 @@ impl Db {
     /// other).
     pub fn add_device(&mut self, user: &PlayerId, key: &Key, label: &str, now: u64) -> Result<()> {
         let tx = self.0.transaction()?;
-        if !user_now(&tx, user)?.activated {
-            return Err(NOT_ACTIVATED);
-        }
+        user_now(&tx, user)?.playable()?;
         tx.execute("DELETE FROM devices WHERE key = ?1", [key])?;
         let n: usize = tx.query_row(
             "SELECT count(*) FROM devices WHERE user = ?1",

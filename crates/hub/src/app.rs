@@ -245,11 +245,8 @@ impl App {
     /// The same, if their account can be played with.
     fn player(&self, headers: &HeaderMap) -> Result<db::User, Oops> {
         let user = self.user(headers)?;
-        if user.activated {
-            Ok(user)
-        } else {
-            Err(db::NOT_ACTIVATED.into())
-        }
+        user.playable()?;
+        Ok(user)
     }
 
     /// Sign `user` in: the answer that does.
@@ -553,22 +550,14 @@ async fn file(State(app): Shared, uri: Uri, headers: HeaderMap) -> Response {
 
 #[derive(Deserialize)]
 struct Newcomer {
-    name: String,
     email: String,
     invite: Option<String>,
 }
 
 /// Make an account, and sign in to it: it can be looked after at once, but
-/// not played with until it's activated.
+/// not played with until it's activated and has a name.
 async fn register(State(app): Shared, Json(newcomer): Json<Newcomer>) -> Result<Response, Oops> {
-    let Newcomer {
-        name,
-        email,
-        invite,
-    } = newcomer;
-    if !auth::valid_name(&name) {
-        return Err(bad(BAD_NAME));
-    }
+    let Newcomer { email, invite } = newcomer;
     if !mail::valid(&email) {
         return Err(bad(emails::BAD_EMAIL));
     }
@@ -582,8 +571,8 @@ async fn register(State(app): Shared, Json(newcomer): Json<Newcomer>) -> Result<
         ))?)
     };
     let id = auth::new_account_id();
-    (app.db()).register(&id, &name, &email, invite.as_deref(), hub::now())?;
-    log::info!("{name} ({}) registered", auth::uuid(&id));
+    (app.db()).register(&id, &email, invite.as_deref(), hub::now())?;
+    log::info!("a new account ({})", auth::uuid(&id));
     app.send_pending(&id)?;
     app.sign_in(&id)
 }
@@ -627,11 +616,13 @@ async fn logout(State(app): Shared, headers: HeaderMap) -> Result<Response, Oops
 #[derive(Serialize)]
 struct Me {
     id: String,
+    /// Empty until it's chosen.
     name: String,
     /// When the name can be changed again.
     rename_from: u64,
     email: Option<String>,
-    /// Whether it can be played with.
+    /// Whether an address was confirmed: it can get a name, and be played with
+    /// once it has.
     activated: bool,
     /// An address that's to be confirmed.
     pending: Option<emails::Pending>,
@@ -695,7 +686,7 @@ async fn rename(
         return Err(bad(BAD_NAME));
     }
     app.db().rename(&user, &name, hub::now())?;
-    log::info!("{} is now {name} ({})", user.name, auth::uuid(&user.id));
+    log::info!("{:?} is now {name} ({})", user.name, auth::uuid(&user.id));
     Ok(Json(()))
 }
 
@@ -739,10 +730,16 @@ async fn passkey_start(
         .iter()
         .map(|k| k.cred_id().clone())
         .collect();
+    // What the device lists it as.
+    let label = match (user.name.as_str(), app.db().pending_email(&user.id)?) {
+        ("", Some(pending)) => pending.email,
+        ("", None) => user.email.clone().unwrap_or_default(),
+        (name, _) => name.into(),
+    };
     let (options, state) = app.webauthn.start_passkey_registration(
         Uuid::from_bytes(user.id),
-        &user.name,
-        &user.name,
+        &label,
+        &label,
         Some(have),
     )?;
     let ceremony = app.start(Ceremony::Add {
@@ -764,8 +761,7 @@ async fn passkey_finish(
                 .webauthn
                 .finish_passkey_registration(&done.credential, &state)?;
             app.db().add_passkey(&user, &passkey, hub::now())?;
-            let what = format!("A passkey was added to {}.", who.name);
-            app.tell(who.email.as_deref(), &who.name, &what);
+            app.tell(who.email.as_deref(), &who, "A passkey was added to");
             Ok(Json(()))
         }
         _ => Err(bad("that isn't what was started")),
@@ -900,7 +896,7 @@ async fn site_account(
     let () = app.open(&signed, paths::SITE_ACCOUNT)?;
     match app.user(&headers) {
         // To the game that's as good as not signed in.
-        Ok(user) if !user.activated => Ok(Json(None)),
+        Ok(user) if user.playable().is_err() => Ok(Json(None)),
         Ok(user) => Ok(Json(Some(vouch(&app, &user, signed.key)))),
         Err(Oops(StatusCode::UNAUTHORIZED, _)) => Ok(Json(None)),
         Err(oops) => Err(oops),
@@ -993,7 +989,9 @@ fn public(user: &db::User) -> hub::User {
 async fn user(State(app): Shared, Path(name): Path<String>) -> Answer<Option<hub::User>> {
     let user = app.db().user_named(&name)?;
     // (One that isn't activated may be gone in a week, and its name another's.)
-    Ok(Json(user.filter(|u| u.activated).as_ref().map(public)))
+    Ok(Json(
+        user.filter(|u| u.playable().is_ok()).as_ref().map(public),
+    ))
 }
 
 async fn servers(State(app): Shared) -> Json<Vec<Listed>> {

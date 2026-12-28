@@ -15,18 +15,14 @@
 
     <section id="register" hidden>
       <h2>Create an account</h2>
-      <p id="invited" hidden>You're invited: choose a name and create your account.</p>
+      <p id="invited" hidden>You're invited: create your account.</p>
       <form id="register-form">
-        <label for="name">Name</label>
-        <input id="name" autocomplete="username" autocapitalize="off" spellcheck="false"
-          minlength="3" maxlength="16" pattern="[A-Za-z0-9_]+" required
-          title="3 to 16 letters, digits or underscores">
         <label for="email">E-mail address</label>
         <input id="email" type="email" autocomplete="email" maxlength="254" required>
         <button type="submit">Create account</button>
       </form>
-      <p class="note">There's no password. We send you a link to activate your account, and to
-        sign in with later; or add a passkey to it once you're in. Other players never see your
+      <p class="note">There's no password. We send you a link to activate your account, and then
+        you choose a name. Later you sign in with a link too, or a passkey. Other players never see your
         address.</p>
       <p class="note">Have an account already? <a href="/account">Sign in</a>.</p>
     </section>

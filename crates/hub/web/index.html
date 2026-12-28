@@ -59,11 +59,19 @@
     <section id="account" hidden>
       <h2 id="account-name"></h2>
       <div id="activate" hidden>
-        <p class="warning">One thing before you can play: open the link we sent to
-          <strong id="activate-email"></strong>. Without that this account is gone after a
+        <p class="warning">Before you can choose a name and play, open the link we sent
+          to <strong id="activate-email"></strong>. Without that this account is gone after a
           week.</p>
         <button class="resend">Send it again</button>
       </div>
+      <form id="choose-form" hidden>
+        <p>Choose the name you play as. You need one before you can.</p>
+        <label for="choose-name">Name</label>
+        <input id="choose-name" autocomplete="username" autocapitalize="off" spellcheck="false"
+          minlength="3" maxlength="16" pattern="[A-Za-z0-9_]+" required
+          title="3 to 16 letters, digits or underscores">
+        <button type="submit">Choose</button>
+      </form>
       <p id="play"><a href="/play">Play in the browser</a></p>
       <p class="note">Player id <code id="account-id"></code></p>
 
@@ -98,10 +106,11 @@
 
       <h3>Passkeys</h3>
       <ul id="passkeys"></ul>
-      <p class="note" id="no-passkeys">None yet. With one you sign in without waiting for an
-        e-mail: your device, or a security key, makes it and keeps it.</p>
+      <p class="note" id="no-passkeys">None yet. With one, and a name, you sign in without waiting for
+        an e-mail: your device, or a security key, makes it and keeps it.</p>
       <button id="add-passkey" class="second">Add a passkey</button>
 
+      <div id="rename">
       <h3>Name</h3>
       <form id="rename-form">
         <label for="rename-name">New name</label>
@@ -111,6 +120,7 @@
         <button type="submit" class="second">Change</button>
       </form>
       <p class="note" id="rename-when"></p>
+      </div>
 
       <div class="buttons" id="leave">
         <button id="logout" class="second">Sign out of this website</button>
@@ -136,7 +146,7 @@
           A new account has another id, so it doesn't get that back</li>
         <li>Reports you've sent us, with your name and player id: they're files that people
           read</li>
-        <li>Your name, on a list of names nobody can take for 30 days (not you either), so
+        <li id="delete-held">Your name, on a list of names nobody can take for 30 days (not you either), so
           that nobody passes for you</li>
       </ul>
       <p id="delete-invite">You'd need a new invite to make another account: the one you used

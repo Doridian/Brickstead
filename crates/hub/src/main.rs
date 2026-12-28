@@ -194,11 +194,24 @@ async fn main() -> anyhow::Result<()> {
     }
     log::info!("serving {} on {listen}", settings.origin);
     let app = App::new(settings, identity, db)?;
+    tokio::spawn(tidy(app.clone()));
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("listening on {listen}"))?;
     serve(listener, app, stopped(), GRACE).await?;
     Ok(())
+}
+
+/// Drop accounts that weren't activated in time, and other leftovers, now and
+/// every hour.
+async fn tidy(app: Arc<App>) {
+    let mut every = tokio::time::interval(Duration::from_secs(60 * 60));
+    loop {
+        every.tick().await;
+        if let Err(err) = app.db().tidy(hub::now()) {
+            log::error!("clearing up accounts: {err:?}");
+        }
+    }
 }
 
 /// How long requests going on have to finish once we're to stop.

@@ -27,8 +27,12 @@ pub(super) struct Token {
 #[derive(Serialize)]
 pub(super) struct Shown {
     does: &'static str,
+    /// Empty if it has none yet.
     name: String,
     email: String,
+    /// Whether whoever looks at it is signed in to that account: else it may
+    /// be someone else's doing.
+    here: bool,
 }
 
 /// What using it did.
@@ -43,6 +47,14 @@ pub(super) struct Pending {
     email: String,
     agreed: bool,
     confirmed: bool,
+}
+
+/// What an account is called in a mail: some have no name yet.
+fn called(user: &db::User) -> String {
+    match user.name.as_str() {
+        "" => "Brickstead account".into(),
+        name => format!("Brickstead account {name}"),
+    }
 }
 
 impl App {
@@ -70,12 +82,12 @@ impl App {
     fn send_link(&self, user: &db::User, kind: For, email: &str) -> Result<(), Oops> {
         // (Before there's a link that goes nowhere.)
         self.mailer()?;
-        let name = &user.name;
+        let account = called(user);
         // Whose address it is already learns that, and nobody else.
         if kind == For::Confirm && self.db().email_taken(email, &user.id)? {
             let text = format!(
-                "Somebody, maybe you, wants to use this e-mail address for the Brickstead account \
-                 {name}. It belongs to another account already, and can only have one.\n\n\
+                "Somebody, maybe you, wants to use this e-mail address for a new Brickstead \
+                 account, or another one. It has an account already, and can only have one.\n\n\
                  If that was you, sign in to yours with this address:\n\n{}{ACCOUNT_PAGE}\n\n\
                  If it wasn't, you needn't do anything.",
                 self.settings.origin
@@ -88,48 +100,49 @@ impl App {
         let (to, subject, text) = match kind {
             For::SignIn => (
                 email,
-                format!("Sign in to Brickstead as {name}"),
+                format!("Sign in to your {account}"),
                 format!(
-                    "Open this to sign in as {name}. It works once, within 15 minutes:\n\n{link}\n\n\
+                    "Open this to sign in to your {account}. It works once, within 15 minutes:\n\n\
+                     {link}\n\n\
                      If you didn't ask for it, ignore this, and don't pass the link on: it lets \
                      anyone in."
                 ),
             ),
             For::Confirm if !user.activated => (
                 email,
-                format!("Activate your Brickstead account {name}"),
+                format!("Activate your {account}"),
                 format!(
-                    "Welcome! Open this to activate the account {name}. It works for a day:\n\n\
+                    "Welcome! Open this to activate your {account}. It works for a day:\n\n\
                      {link}\n\n\
-                     If you didn't make that account, ignore this, and it'll be gone in a week."
+                     If you didn't make one, ignore this, and it'll be gone in a week."
                 ),
             ),
             For::Confirm => (
                 email,
-                format!("Confirm the new address of {name}"),
+                format!("Confirm the new address of your {account}"),
                 format!(
-                    "Open this to use this e-mail address for the Brickstead account {name}. It \
-                     works for a day:\n\n{link}\n\n\
+                    "Open this to use this e-mail address for your {account}. It works for a \
+                     day:\n\n{link}\n\n\
                      If you didn't ask for it, ignore this."
                 ),
             ),
             For::Agree => (
                 old,
-                format!("Change the address of {name}?"),
+                format!("Change the address of your {account}?"),
                 format!(
-                    "Somebody signed in to the Brickstead account {name} wants to change its \
-                     e-mail address to {email}.\n\nIf that's you, open this to agree. It works for \
-                     a day:\n\n{link}\n\n\
+                    "Somebody signed in to your {account} wants to change its e-mail address to \
+                     {email}.\n\nIf that's you, open this to agree. It works for a day:\n\n\
+                     {link}\n\n\
                      If it isn't, don't: the address stays as it is. Sign in and remove what isn't \
                      yours there."
                 ),
             ),
             For::Delete => (
                 email,
-                format!("Delete the Brickstead account {name}?"),
+                format!("Delete your {account}?"),
                 format!(
-                    "Open this to delete the Brickstead account {name}, for good. It works once, \
-                     within 15 minutes:\n\n{link}\n\n\
+                    "Open this to delete your {account}, for good. It works once, within 15 \
+                     minutes:\n\n{link}\n\n\
                      If you didn't ask for it, ignore this, and the account stays."
                 ),
             ),
@@ -153,17 +166,19 @@ impl App {
         Ok(())
     }
 
-    /// Tell whoever `user`'s account belongs to of something done to it.
-    pub(super) fn tell(&self, to: Option<&str>, name: &str, what: &str) {
+    /// Tell whoever `user`'s account belongs to, at the address `to`, of
+    /// something done to it.
+    pub(super) fn tell(&self, to: Option<&str>, user: &db::User, what: &str) {
         if let Some(to) = to
             && self.settings.mail.is_some()
         {
+            let account = called(user);
             let text = format!(
-                "{what}\n\nIf that wasn't you, look at your account now:\n\n{}{ACCOUNT_PAGE}",
+                "{what} your {account}.\n\nIf that wasn't you, look at your account now:\n\n{}{ACCOUNT_PAGE}",
                 self.settings.origin
             );
             // (It's done all the same if this can't be sent.)
-            let _ = self.write(to, format!("Your Brickstead account {name}"), &text);
+            let _ = self.write(to, format!("Your {account}"), &text);
         }
     }
 
@@ -270,9 +285,11 @@ pub(super) async fn delete_mail(State(app): Shared, headers: HeaderMap) -> Answe
 
 pub(super) async fn link_shown(
     State(app): Shared,
+    headers: HeaderMap,
     Json(Token { token }): Json<Token>,
 ) -> Answer<Shown> {
     let link = app.db().link(&token, hub::now())?;
+    let here = app.user(&headers).is_ok_and(|u| u.id == link.user.id);
     Ok(Json(Shown {
         does: match link.kind {
             For::SignIn => "sign-in",
@@ -283,6 +300,7 @@ pub(super) async fn link_shown(
         },
         name: link.user.name,
         email: link.email,
+        here,
     }))
 }
 
@@ -295,13 +313,13 @@ pub(super) async fn link_used(
     let done = match &used {
         Used::SignIn => "signed-in",
         Used::Activated => {
-            log::info!("{} was activated ({})", user.name, auth::uuid(&user.id));
+            log::info!("an account was activated ({})", auth::uuid(&user.id));
             "activated"
         }
         Used::Changed(old) => {
-            log::info!("{} has a new address ({})", user.name, auth::uuid(&user.id));
-            let what = format!("The e-mail address of {} was changed.", user.name);
-            app.tell(old.as_deref(), &user.name, &what);
+            log::info!("an account has a new address ({})", auth::uuid(&user.id));
+            let what = "Another e-mail address was set for";
+            app.tell(old.as_deref(), user, what);
             "changed"
         }
         Used::Waiting => "waiting",

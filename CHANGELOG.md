@@ -2,6 +2,10 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
+## 0.4.4 (2026-12-28)
+
+- **You choose your account's name once your e-mail address is confirmed**, so nobody can keep names from others with accounts they never activate.
+
 ## 0.4.3 (2026-12-28)
 
 - **Accounts have an e-mail address**: a link sent there activates a new account, and signs you in if you have no passkey at hand. If you have an account already it works as before; add an address on its page, so that you can get back in should you lose your passkeys.

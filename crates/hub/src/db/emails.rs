@@ -17,8 +17,7 @@ use brickstead_common::protocol::PlayerId;
 /// to confirm something.
 const QUICK_SECS: u64 = 15 * 60;
 const CONFIRM_SECS: u64 = 24 * 60 * 60;
-/// How long an account may wait to be activated before it's gone, name and
-/// all, and a change of address before it's off.
+/// How long an account may wait to be activated before it's gone, and a change of address before it's off.
 pub const PENDING_SECS: u64 = 7 * 24 * 60 * 60;
 
 const SCHEMA: &str = "
@@ -106,7 +105,7 @@ pub struct Link {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Used {
     SignIn,
-    /// The account can be played with now.
+    /// The account has its first address, and can get a name.
     Activated,
     /// The address was changed, from the one there was.
     Changed(Option<String>),
@@ -119,8 +118,8 @@ const NO_LINK: Error = Error::Refused("that link was used already, or is too old
 const IN_USE: Error = Error::Refused("that address belongs to another account");
 const NO_CHANGE: Error = Error::Refused("there's no address waiting to be confirmed");
 
-/// Drop what has waited too long. Names of accounts that were never activated
-/// are free at once: nobody met them.
+/// Drop what has waited too long. (Accounts made by hub 0.4.3 have a name
+/// without being activated; it's free at once, as nobody met them.)
 pub(super) fn purge(db: &Connection, now: u64) -> Result<()> {
     let before = now.saturating_sub(PENDING_SECS);
     db.execute("DELETE FROM mail_links WHERE expires <= ?1", [now])?;
@@ -224,6 +223,11 @@ fn link(db: &Connection, token: &str, now: u64) -> Result<Link> {
 }
 
 impl Db {
+    /// Drop what has waited too long, though nobody asks for anything.
+    pub fn tidy(&self, now: u64) -> Result<()> {
+        purge(&self.0, now)
+    }
+
     /// Whose confirmed address `email` is, or else the newest account waiting
     /// to be activated there.
     pub fn user_at(&self, email: &str) -> Result<Option<User>> {
@@ -361,10 +365,10 @@ impl Db {
 mod tests {
     use super::*;
 
-    fn newcomer(db: &mut Db, name: &str, email: &str, now: u64) -> User {
+    fn newcomer(db: &mut Db, email: &str, now: u64) -> User {
         let id = auth::new_account_id();
-        db.register(&id, name, email, None, now).unwrap();
-        db.user_named(name).unwrap().unwrap()
+        db.register(&id, email, None, now).unwrap();
+        db.user(&id).unwrap()
     }
 
     fn refused<T: std::fmt::Debug>(r: Result<T>) -> &'static str {
@@ -377,8 +381,8 @@ mod tests {
     #[test]
     fn an_account_is_activated_by_the_link_sent_to_it() {
         let mut db = Db::in_memory();
-        let ann = newcomer(&mut db, "Ann", "ann@example.com", 10);
-        assert!(!ann.activated && ann.email.is_none());
+        let ann = newcomer(&mut db, "ann@example.com", 10);
+        assert!(!ann.activated && ann.email.is_none() && ann.name.is_empty());
         let no_game = db.add_device(&ann.id, &[1; 32], "desk", 10);
         assert!(refused(no_game).contains("activate"));
         let old = db
@@ -395,6 +399,12 @@ mod tests {
         refused(db.use_link(&token, 12));
         let ann = db.user_at("ANNA@example.com").unwrap().unwrap();
         assert!(ann.activated);
+        let nameless = db.add_device(&ann.id, &[1; 32], "desk", 13);
+        assert!(refused(nameless).contains("choose a name"));
+        db.rename(&ann, "Ann", 13).unwrap();
+        // That was no change: there was none before.
+        let ann = db.user_named("Ann").unwrap().unwrap();
+        assert_eq!(ann.renamed, 0);
         db.add_device(&ann.id, &[1; 32], "desk", 13).unwrap();
     }
 
@@ -431,25 +441,43 @@ mod tests {
         let ann = db.add_user("Ann");
         db.activate(&ann.id, "a@example.com");
         // Anyone can claim it's theirs, but not show it: she's who signs in.
-        let bob = newcomer(&mut db, "Bob", "A@example.com", 5);
+        let bob = newcomer(&mut db, "A@example.com", 5);
         assert_eq!(db.user_at("a@example.com").unwrap().unwrap().id, ann.id);
         assert!(db.email_taken("a@EXAMPLE.com", &bob.id).unwrap());
         let token = db
             .new_link(&bob.id, Kind::Confirm, "A@example.com", 5)
             .unwrap();
         assert!(refused(db.use_link(&token, 6)).contains("another account"));
-        assert!(!db.user_named("Bob").unwrap().unwrap().activated);
+        assert!(!db.user(&bob.id).unwrap().activated);
     }
 
     #[test]
-    fn accounts_never_activated_go_and_leave_their_name() {
+    fn nobody_has_a_name_before_an_address() {
         let mut db = Db::in_memory();
-        newcomer(&mut db, "Ann", "a@example.com", 10);
+        let ann = newcomer(&mut db, "a@example.com", 10);
+        assert!(refused(db.rename(&ann, "Ann", 10)).contains("activate"));
+        assert!(db.name_free("Ann", 10).unwrap());
+        // What stands there instead is nobody's name, and isn't kept either.
+        assert!(
+            db.user_named(&crate::db::no_name(&ann.id))
+                .unwrap()
+                .is_none()
+        );
+        db.delete_user(&ann.id, 10).unwrap();
+        let q = "SELECT count(*) FROM gone_names";
+        assert_eq!(db.0.query_row(q, [], |r| r.get::<_, u8>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn accounts_never_activated_go_after_a_week() {
+        let mut db = Db::in_memory();
+        let ann = newcomer(&mut db, "a@example.com", 10);
         let old = db.add_user("Old");
         db.change_email(&old.id, "o@example.com", true, 10).unwrap();
-        assert!(!db.name_free("Ann", 11).unwrap());
-        let later = 11 + PENDING_SECS;
-        newcomer(&mut db, "ann", "b@example.com", later);
+        db.tidy(10 + PENDING_SECS).unwrap();
+        assert!(db.user(&ann.id).is_ok());
+        db.tidy(11 + PENDING_SECS).unwrap();
+        refused(db.user(&ann.id));
         assert!(db.user_named("Old").unwrap().unwrap().activated);
         assert_eq!(db.pending_email(&old.id).unwrap(), None);
     }
