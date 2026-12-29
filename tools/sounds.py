@@ -112,6 +112,8 @@ ONCE = {
     "dog": (2, 3, f"One dog barking a few times streets away in a quiet town, {FAR}"),
     "ship_horn": (4, 3, f"One deep ship's horn from a harbour, a single blast, {FAR}"),
     "drip": (2.5, 5, "One water drop falling into a pool in a large cave, long echo, no music"),
+    "chat": (0.6, 1, f"Two quick soft bell-like notes, the second higher, a gentle chat message notification in a game, {DRY}"),
+    "tick": (0.5, 1, f"One single tiny crisp high click, a menu selection tick in a game, very short, {DRY}"),
     "rockfall": (3, 4, "A few small stones tumbling down in a dark cave, echoing, no music"),
     "ice": (3, 4, "One deep crack and groan of lake ice, eerie, echoing, no music"),
     "groan": (6, 5, "One deep ominous groan of rock and distant roar in a vast fiery cavern, no music"),
@@ -167,7 +169,7 @@ ROUND = {
 # Asked for one hit there's often more than one: only the loudest is kept, up
 # to the next, and at most this long (seconds). Crunches are many small ones
 # anyway.
-HIT = {"place": 0.25, "step_brick": 0.25, "step_wood": 0.25, "land": 0.5, "yap": 0.4}
+HIT = {"place": 0.25, "step_brick": 0.25, "step_wood": 0.25, "land": 0.5, "yap": 0.4, "tick": 0.1}
 CRUNCH = {"step_grass": 0.32, "step_sand": 0.32, "step_snow": 0.32}
 
 

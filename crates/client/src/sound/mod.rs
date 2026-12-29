@@ -1,7 +1,7 @@
 //! Sounds: short recordings (`crates/client/sounds`, made by
 //! `tools/sounds.py`), several takes of each, so that repeats don't sound
-//! mechanical; each is played a little higher or lower too. Only the menus'
-//! ticks are synthesised.
+//! mechanical; each is played a little higher or lower too. (Not the chat's
+//! and the menus': those are one take, always the same.)
 //!
 //! What goes on and on (rain, crickets, the sea) is some twenty seconds in
 //! stereo that join up end to start ([`Ambience`]), played round and round,
@@ -19,7 +19,6 @@ mod output;
 mod unpack;
 
 use std::collections::{HashMap, HashSet};
-use std::f32::consts::TAU;
 
 use glam::DVec3;
 use web_time::{Duration, Instant};
@@ -44,33 +43,6 @@ const OVERALL: f32 = 0.5;
 /// At most this many sounds play at once (natively); more are dropped.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_VOICES: usize = 32;
-
-/// The chat's and the menus' sounds, at [`UI_RATE`].
-fn synth(sound: Sound) -> Vec<i16> {
-    let mut out = Vec::new();
-    let mut add = |start: f32, len: f32, f: &dyn Fn(f32) -> f32| {
-        let (start, len) = ((start * UI_RATE) as usize, (len * UI_RATE) as usize);
-        out.resize(out.len().max(start + len), 0.0f32);
-        for i in 0..len {
-            out[start + i] += f(i as f32 / UI_RATE);
-        }
-    };
-    if sound == Sound::Chat {
-        // Two plain tones with soft ends.
-        for (start, freq, len, amp) in [(0.0, 880.0, 0.07, 0.12), (0.07, 1320.0, 0.09, 0.10)] {
-            add(start, len, &|t| {
-                amp * (std::f32::consts::PI * t / len).sin() * (TAU * freq * t).sin()
-            });
-        }
-    } else {
-        add(0.0, 0.028, &|t| {
-            0.12 * (-t / 0.004).exp() * (TAU * 3200.0 * t).sin()
-        });
-    }
-    out.into_iter().map(|v| (v * 32767.0) as i16).collect()
-}
-
-const UI_RATE: f32 = 44_100.0;
 
 /// A small xorshift generator.
 pub struct Rng(u64);
@@ -320,17 +292,6 @@ impl Audio {
         };
         let takes = sound.takes();
         let Some(&first) = takes.first() else {
-            // One of the menus'.
-            let k = 1 + (sound == Sound::Chat) as Key;
-            if !out.has(k) {
-                let clip = Clip {
-                    channels: 1,
-                    rate: UI_RATE,
-                    samples: synth(sound),
-                };
-                out.load(k, clip);
-            }
-            out.play(k, voice);
             return;
         };
         let size = match sound {
