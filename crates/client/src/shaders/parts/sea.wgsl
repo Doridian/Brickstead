@@ -88,11 +88,15 @@ fn shore_point(i: vec2<i32>) -> vec2<f32> {
     return vec2(p.x, p.y - 2.0 * floor(0.5 * p.y));
 }
 
-// How far (units, up to 400) the sea at camera-relative `xz` is off the
-// land; 0 off the grid.
+// How far off the land counts as open sea (units).
+const OPEN_SEA = 400.0;
+
+// How far (units, up to `OPEN_SEA`) the sea at camera-relative `xz` is off
+// the land. Off the grid, where that's not known, it's open sea: were it 0
+// there, the grid's edge would be a shore, and a line of surf along it.
 fn offshore(xz: vec2<f32>) -> f32 {
     if g.currents.w == 0.0 {
-        return 0.0;
+        return OPEN_SEA;
     }
     let f = (xz - g.currents.xy) / g.currents.z - 0.5;
     let c = floor(f);
@@ -105,7 +109,7 @@ fn offshore(xz: vec2<f32>) -> f32 {
 
 fn offshore_point(i: vec2<i32>) -> f32 {
     if any(i < vec2(0)) || any(i >= vec2(CURRENT_SIDE)) {
-        return 0.0;
+        return OPEN_SEA;
     }
     return floor(0.5 * wave_cells[WAVE_SIDE * WAVE_SIDE + CURRENT_SIDE * CURRENT_SIDE + i.y * CURRENT_SIDE + i.x].y);
 }
