@@ -925,6 +925,36 @@ fn walker(t: Terrain, x: f64, z: f64) -> Someone {
     s
 }
 
+/// How far someone goes on in the second after letting go of W, having held
+/// it for two, on a floor of `c`; and how far they'd got in the first fifth.
+fn coasts(c: Colour) -> (f64, f64) {
+    let mut t = Terrain::new(1);
+    for (x, z) in (-4..4).flat_map(|x| (-40..8).map(move |z| (x, z))) {
+        let at = I64Vec3::new(x * 20, FLOOR - 12, z * 20);
+        t.put("brick_2x2", c, at);
+    }
+    let mut s = walker(t, 3.0, 14.0);
+    let from = s.at().z;
+    s.keys(&[Key::W]).go(0.2);
+    let off = from - s.at().z;
+    s.go(1.8);
+    let there = s.at().z;
+    s.keys(&[]).go(2.0);
+    let on = there - s.at().z;
+    let end = s.at().z;
+    s.go(1.0);
+    assert!((s.at().z - end).abs() < 1e-6, "it ends");
+    (off, on)
+}
+
+#[test]
+fn one_slides_on_ice_and_is_slow_to_get_going() {
+    let (off, on) = coasts(colour::ICE);
+    let (firm_off, firm_on) = coasts(colour::ROCK);
+    assert!(on > 50.0 && firm_on < 3.0, "{on} on ice, {firm_on} on rock");
+    assert!(off < 0.3 * firm_off, "{off} on ice, {firm_off} on rock");
+}
+
 /// A way through to the north, so many units high, under a wall.
 fn gap(high: i64) -> Terrain {
     let mut t = floor();

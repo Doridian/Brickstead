@@ -23,7 +23,7 @@ use super::drive::Driver;
 use super::ground::{self, Blocks, Ground, Missing, Solid, Wet};
 use super::limbs::Limb;
 use super::pools::Pools;
-use super::solid::face;
+use super::solid::{ICY, face};
 use super::units::{Origin, UNITS_PER_METRE, extents, gv, rv};
 use super::{BodyId, GRAVITY, SUBSTEPS};
 
@@ -408,6 +408,11 @@ impl Yard {
                         .user_data(COVERED + b.1 as u128)
                         .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS);
                 }
+                if b.1 & ICY != 0 {
+                    collider = collider
+                        .friction(ICE_FRICTION)
+                        .friction_combine_rule(CoefficientCombineRule::Min);
+                }
                 now.push(self.rapier.insert_collider(collider, None));
             }
             for (_, h) in was {
@@ -544,9 +549,18 @@ impl Yard {
     }
 }
 
-/// The `user_data` of ground some of whose faces are covered: which, added
-/// to this.
+/// The `user_data` of ground some of whose faces are covered, or that's icy:
+/// which, added to this.
 const COVERED: u128 = 0x100;
+
+/// How well anything holds on ice, of how it does elsewhere. (Real ice is
+/// about as slippery; wheels still get a car going, slowly.)
+pub const ICE_FRICTION: f32 = 0.08;
+
+/// Whether a collider with this `user_data` is icy ground.
+pub fn is_icy(user_data: u128) -> bool {
+    user_data >= COVERED && user_data as u8 & ICY != 0
+}
 
 /// Keeps what slides over the ground from catching on its seams: where a
 /// body's edge has sunk in a hair, the side of the next box looks as good a

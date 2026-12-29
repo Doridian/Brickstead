@@ -9,6 +9,7 @@ use crate::sound::{Ground, Sound};
 use std::f32::consts::FRAC_PI_2;
 
 use brickstead_common::lattice::UNITS_PER_STUD;
+use brickstead_common::shape::Colour;
 use brickstead_common::water::Fluid;
 use glam::camera::rh::{proj::directx, view};
 use glam::{DVec3, Mat4, Quat, Vec3, Vec4};
@@ -110,6 +111,9 @@ const CRAWLING: (f64, f32, f64) = (0.25, 0.25, 0.6);
 pub const BEND: f64 = 9.0;
 /// A gamepad's B crouches; held for this long (seconds) it lies down.
 const LIE: f32 = 0.35;
+/// On ice the legs change how one goes by only this much (units/s²): it
+/// takes a second or so to get going, and as long to stop.
+const ICE_HOLD: f64 = 130.0;
 /// Ledges up to one brick high are stepped onto without jumping.
 const STEP: f64 = 12.0;
 /// The view takes about this long (seconds) to follow a step, and is never
@@ -206,6 +210,10 @@ pub struct FlyController {
     /// second).
     was_up: bool,
     went: DVec3,
+    /// How fast the legs have us going, and whether that's on ice, or in the
+    /// air off some: there it changes only slowly.
+    skid: DVec3,
+    on_ice: bool,
     /// How they hold themselves, and how they'd like to without Shift (B or
     /// a gamepad change that, and it stays so).
     posture: Posture,
@@ -262,6 +270,8 @@ impl Default for FlyController {
             pad: Input::default(),
             was_up: false,
             went: DVec3::ZERO,
+            skid: DVec3::ZERO,
+            on_ice: false,
             posture: Posture::Standing,
             low: Posture::Standing,
             risen: false,
@@ -555,7 +565,7 @@ impl FlyController {
                 self.walking = true;
                 self.fall = 0.0;
                 self.on_ground = false;
-                self.went = DVec3::ZERO;
+                (self.went, self.skid) = (DVec3::ZERO, DVec3::ZERO);
             } else {
                 self.gear.aloft(t, camera.pos, &held.wants, dt as f64);
             }
@@ -758,7 +768,7 @@ impl FlyController {
             self.wet = physics::wet(t, carried.at);
             self.aloft = if self.on_ground { 0.0 } else { STEPPING };
             self.lag *= (-dt / GLIDE).exp();
-            self.went = DVec3::ZERO;
+            (self.went, self.skid) = (DVec3::ZERO, DVec3::ZERO);
             (self.aboard, self.thrown) = (None, DVec3::ZERO);
             return;
         }
@@ -785,10 +795,21 @@ impl FlyController {
         };
         // What's left of a swing or a leap carries on, and leaves less for
         // the legs to do.
-        self.gear.fade(self.on_ground || wet, dt);
+        if wet || self.on_ground {
+            let ice = brickstead_common::colour::is_slippery;
+            let feet = DVec3::new(camera.pos.x, body.min.y + 1.0, camera.pos.z);
+            self.on_ice = !wet && self.aboard.is_none() && under(t, feet).is_some_and(ice);
+        }
+        self.gear.fade((self.on_ground && !self.on_ice) || wet, dt);
         let kept = self.gear.momentum;
         let legs = 1.0 - 0.7 * (kept.length() / WALK_SPEED).min(1.0);
-        self.went = dir * speed * legs + kept;
+        let most = if self.on_ice {
+            ICE_HOLD * dt
+        } else {
+            f64::INFINITY
+        };
+        self.skid += (dir * speed * legs - self.skid).clamp_length_max(most);
+        self.went = self.skid + kept;
         let mut step = (self.went + waves.with_y(0.0)) * dt;
         if self.posture != Posture::Standing
             && self.on_ground
@@ -796,7 +817,11 @@ impl FlyController {
             && !held.up
             && self.thrown == DVec3::ZERO
         {
-            step = kept_on(t, &body, step);
+            let kept = kept_on(t, &body, step);
+            if kept != step {
+                // (It holds on there, on ice too.)
+                (step, self.skid) = (kept, DVec3::ZERO);
+            }
             // (All the sideways speed they have, they give up there.)
             self.gear.momentum = DVec3::ZERO;
         }
@@ -822,6 +847,7 @@ impl FlyController {
             for a in [0, 2] {
                 if blocked[a] {
                     self.gear.momentum[a] = 0.0;
+                    self.skid[a] = 0.0;
                 }
             }
         }
@@ -871,7 +897,8 @@ impl FlyController {
             self.sounds.push((Sound::Splash, v));
         }
         self.wet = wet;
-        if self.on_ground || wet {
+        // (Sliding on isn't a step.)
+        if wet || (self.on_ground && !(self.on_ice && dir == DVec3::ZERO)) {
             self.stride += (moved * DVec3::new(1.0, 0.0, 1.0)).length();
             if self.stride > if wet { STROKE } else { STRIDE * shorter } {
                 self.stride = 0.0;
@@ -966,11 +993,16 @@ fn step_up(t: &Terrain, body: Aabb, step: DVec3, moved: DVec3) -> Option<DVec3> 
     best
 }
 
+/// What the brick just under `feet` is made of.
+fn under(terrain: &Terrain, feet: DVec3) -> Option<Colour> {
+    let hit = terrain.raycast_firm(feet, DVec3::NEG_Y, 12.0);
+    hit.map(|(b, ..)| b.kind.colour)
+}
+
 /// What's under feet at `feet`, by what it's made of.
 fn ground_at(terrain: &Terrain, feet: DVec3) -> Ground {
     use brickstead_common::colour as c;
-    let under = terrain.raycast_firm(feet, DVec3::NEG_Y, 12.0);
-    match under.map(|(b, ..)| b.kind.colour) {
+    match under(terrain, feet) {
         Some(c::TURF | c::TURF_DARK | c::TURF_PALE | c::TURF_DRY | c::SOIL) => Ground::Grass,
         Some(c::SAND | c::RED_SAND | c::ASH) => Ground::Sand,
         Some(c::SNOW) => Ground::Snow,

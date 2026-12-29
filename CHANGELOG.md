@@ -2,6 +2,10 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
+## Next
+
+- **Ice is slippery**: on foot it takes a moment to get going and to stop, wheels spin, and what you push slides on.
+
 ## 0.4.5 (2026-12-28)
 
 - **Accounts are safer**: adding a passkey takes having signed in just before, or one of the passkeys you have. Your account's page can sign you out in all other browsers, and changing your e-mail address does so too.

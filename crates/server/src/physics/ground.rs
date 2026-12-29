@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use brickstead_common::colour;
 use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
 use brickstead_common::quick::{Map, Set};
 use brickstead_common::shape::ShapeRegistry;
@@ -166,18 +167,23 @@ impl Wet {
 
 /// What's solid in block `at`, in order of `key`.
 fn solid_in(reg: &ShapeRegistry, world: &World, at: IVec3) -> Vec<Solid> {
-    let mut boxes = Vec::new();
+    let (mut firm, mut icy) = (Vec::new(), Vec::new());
     world.query(reg, with_beside(at), |_, b| {
         if !soft(reg, &b) {
-            boxes.extend(world_boxes(reg, &b));
+            let of = if colour::is_slippery(b.kind.colour) {
+                &mut icy
+            } else {
+                &mut firm
+            };
+            of.extend(world_boxes(reg, &b));
         }
     });
-    let mut boxes = solid::ground(block_box(at), boxes);
+    let mut boxes = solid::ground(block_box(at), firm, icy);
     boxes.sort_unstable_by_key(key);
     boxes
 }
 
-/// Something solid, and which of its faces are covered.
+/// Something solid, which of its faces are covered, and if it's icy.
 pub type Solid = (WorldBox, Covered);
 
 /// What a block's solids are in order of.

@@ -6,7 +6,7 @@ use glam::{DVec3, Vec3};
 use rapier3d::prelude::*;
 
 use super::units::{UNITS_PER_METRE, gv, rv, to_r};
-use super::yard::{Around, Yard};
+use super::yard::{Around, ICE_FRICTION, Yard, is_icy};
 use super::{BodyId, GRAVITY};
 
 /// A driven vehicle floats on springs at its bottom corners, each pushing
@@ -365,10 +365,10 @@ impl Yard {
                             true,
                             filter,
                         )
-                        .map(|(_, toi)| toi as f64 * UNITS_PER_METRE - start + rim)
+                        .map(|(c, toi)| (toi as f64 * UNITS_PER_METRE - start + rim, c))
                 })
-                .reduce(f64::min);
-            let Some(gap) = ground else {
+                .reduce(|a, b| if b.0 < a.0 { b } else { a });
+            let Some((gap, on)) = ground else {
                 continue;
             };
             let squeeze = ((reach - gap) / UNITS_PER_METRE).max(0.0) as f32;
@@ -382,7 +382,9 @@ impl Yard {
             }
             let load = load.max(0.0);
             if load > 0.0 {
-                contacts.push((i, w, at, load));
+                let icy = is_icy(self.rapier.colliders[on].user_data);
+                let grip = if icy { ICE_FRICTION } else { WHEEL_FRICTION };
+                contacts.push((i, w, at, load, grip));
             }
         }
         let dt = self.rapier.integration_parameters.dt;
@@ -391,7 +393,7 @@ impl Yard {
         let share = mass / n;
         let (kp, kd) = (share * STICK * STICK, share * 2.0 * STICK);
         let mut sticks = vec![None; wheels.len()];
-        for (i, w, at, load) in contacts {
+        for (i, w, at, load, grip) in contacts {
             let axis = (rot * w.axis).as_vec3();
             // Rolling at ω about its axis, its bottom stands still on the
             // ground when it moves along axis × up at ω r.
@@ -403,7 +405,7 @@ impl Yard {
             let mut stuck = d.sticks.get(i).copied().flatten().unwrap_or(here)
                 + along * want.unwrap_or(0.0) * dt;
             let off = here - stuck;
-            let grip = WHEEL_FRICTION * load;
+            let grip = grip * load;
             let mut hold = |dir: Vec3, speed: f32, limit: f32| {
                 let f = -kp * off.dot(dir) - kd * (v.dot(dir) - speed);
                 if f.abs() > limit {

@@ -750,6 +750,11 @@ pub fn is_glass(c: Colour) -> bool {
     c == GLASS || c == ICE || c == BLUE_GLASS || c == TEAL_GLASS || c == FIBER_OFF
 }
 
+/// Whether feet, wheels and what's pushed over it slide on `c`.
+pub fn is_slippery(c: Colour) -> bool {
+    c == ICE
+}
+
 /// Whether bricks of this colour glow and light what's around them:
 /// lamps, and the crystals that light caves.
 pub fn is_lamp(c: Colour) -> bool {

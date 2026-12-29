@@ -170,20 +170,42 @@ pub fn face(axis: usize, high: bool) -> Covered {
     1 << (2 * axis + high as usize)
 }
 
-/// A block of the world's ground, `within`, of which `boxes` are all that's
-/// in it or beside it: in few boxes, and which of their faces are covered.
-/// What's covered all round can't be touched, and is left out.
-pub fn ground(within: WorldBox, boxes: Vec<WorldBox>) -> Vec<(WorldBox, Covered)> {
-    let (on, off): (Vec<_>, Vec<_>) = boxes.iter().partition(|b| on_grid(b));
+/// The bits of all its faces.
+const ALL_FACES: Covered = 0b11_1111;
+
+/// The bit of a box that's slippery.
+pub const ICY: Covered = 1 << 6;
+
+/// A block of the world's ground, `within`, of which `firm` boxes and `icy`
+/// ones are all that's in it or beside it: in few boxes, which of their faces
+/// are covered, and whether they're `ICY`. What's covered all round can't be
+/// touched, and is left out.
+pub fn ground(
+    within: WorldBox,
+    firm: Vec<WorldBox>,
+    icy: Vec<WorldBox>,
+) -> Vec<(WorldBox, Covered)> {
+    let split = |boxes: Vec<WorldBox>| -> (Vec<WorldBox>, Vec<WorldBox>) {
+        boxes.into_iter().partition(on_grid)
+    };
+    let ((firm, firm_off), (icy, icy_off)) = (split(firm), split(icy));
     let round = WorldBox {
         min: within.min - CELL,
         max: within.max + CELL,
     };
-    let cells = Cells::new(round, &on);
-    let beside = cells.clone();
-    let mut out: Vec<(WorldBox, Covered)> = (cells.boxes(within).into_iter())
-        .map(|b| {
-            let mut covered = 0;
+    let cells = Cells::new(round, &firm);
+    let mut beside = cells.clone();
+    let mut cut: Vec<(WorldBox, Covered)> = Vec::new();
+    if !icy.is_empty() {
+        let ice = Cells::new(round, &icy);
+        for (full, &ice) in beside.full.iter_mut().zip(&ice.full) {
+            *full |= ice;
+        }
+        cut.extend(ice.boxes(within).into_iter().map(|b| (b, ICY)));
+    }
+    cut.extend(cells.boxes(within).into_iter().map(|b| (b, 0)));
+    let mut out: Vec<(WorldBox, Covered)> = (cut.into_iter())
+        .map(|(b, mut covered)| {
             for axis in 0..3 {
                 for high in [false, true] {
                     let mut next = b;
@@ -201,14 +223,16 @@ pub fn ground(within: WorldBox, boxes: Vec<WorldBox>) -> Vec<(WorldBox, Covered)
             }
             (b, covered)
         })
-        .filter(|(_, covered)| *covered != 0b11_1111)
+        .filter(|(_, covered)| covered & ALL_FACES != ALL_FACES)
         .collect();
     // (What sticks out of the block is the next one's.)
-    let off = off.into_iter().filter_map(|b| {
-        let (min, max) = (b.min.max(within.min), b.max.min(within.max));
-        min.cmplt(max).all().then_some(WorldBox { min, max })
-    });
-    out.extend(joined(off.collect()).into_iter().map(|b| (b, 0)));
+    for (off, bits) in [(firm_off, 0), (icy_off, ICY)] {
+        let off = off.into_iter().filter_map(|b| {
+            let (min, max) = (b.min.max(within.min), b.max.min(within.max));
+            min.cmplt(max).all().then_some(WorldBox { min, max })
+        });
+        out.extend(joined(off.collect()).into_iter().map(|b| (b, bits)));
+    }
     out
 }
 

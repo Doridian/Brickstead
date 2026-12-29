@@ -232,6 +232,66 @@ fn weak_motors_pull_away_slower() {
     assert!(speed(&weak) > 20.0, "{weak:?}");
 }
 
+/// A floor of plates of `colour` a long way ahead, and one of `kind` let go
+/// on it.
+fn on_a_floor(colour: Colour) -> (Scene, BodyId) {
+    let reg = ShapeRegistry::builtin();
+    let mut world = World::new();
+    for i in -3..3 {
+        for j in -14..4 {
+            let mut b = plate(&reg, [i * 60, 0, j * 60]);
+            b.kind.colour = colour;
+            world.place(&reg, b).unwrap();
+        }
+    }
+    let mut p = Scene::new(world);
+    let centre = I64Vec3::new(0, 7, 0);
+    let bricks = [plate(&reg, [-30, 5, -30])];
+    let h = p.add_body(&reg, &bricks, centre, DVec3::ZERO, DVec3::ZERO);
+    (p, h)
+}
+
+#[test]
+fn what_is_pushed_slides_on_over_ice_and_not_over_rock() {
+    use brickstead_common::colour::{ICE, ROCK};
+    let slides = |colour| {
+        let (mut p, h) = on_a_floor(colour);
+        for _ in 0..30 {
+            p.step();
+        }
+        let (from, _) = p.pose(h);
+        let r = p.loose(h).handle;
+        let yard = p.yard_mut(h);
+        yard.rapier.bodies[r].set_linvel(Vec3::NEG_Z * 1.5, true);
+        for _ in 0..90 {
+            p.step();
+        }
+        from.z - p.pose(h).0.z
+    };
+    let (ice, rock) = (slides(ICE), slides(ROCK));
+    assert!(ice > 80.0 && rock < 20.0, "{ice} on ice, {rock} on rock");
+}
+
+/// Ice laid among rock is cut apart from it, and the rest as ever.
+#[test]
+fn ice_and_rock_side_by_side_stay_two_boxes() {
+    let (cell, side) = (super::solid::CELL, 16 * 10);
+    let within = WorldBox {
+        min: I64Vec3::ZERO,
+        max: I64Vec3::splat(side),
+    };
+    let half = |x: i64| WorldBox {
+        min: I64Vec3::new(x, 0, 0),
+        max: I64Vec3::new(x + side / 2, cell.y, side),
+    };
+    let got = super::solid::ground(within, vec![half(0)], vec![half(side / 2)]);
+    let icy: Vec<bool> = got.iter().map(|b| b.1 & super::solid::ICY != 0).collect();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(icy.contains(&true) && icy.contains(&false), "{got:?}");
+    let both = super::solid::ground(within, vec![half(0), half(side / 2)], Vec::new());
+    assert_eq!(both.len(), 1, "{both:?}");
+}
+
 /// Each wheel holds up its own corner: a car leans as the ground
 /// under it does, and isn't stood level.
 #[test]
