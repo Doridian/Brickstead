@@ -152,7 +152,7 @@ pub struct Lighthouse {
 /// How fast its motor, as it's built, turns the hood (radians a second), and
 /// how far a lamp of its kind throws light with a mirror behind it.
 const SPEED: f32 = -std::f32::consts::TAU * 1.5 / kinetic::TURNTABLE_RATIO;
-const REACH: u16 = 9192;
+const REACH: u16 = 4596;
 
 impl Lighthouse {
     /// The one whose lamp's middle is at `at`, turned a quarter `turn` times.

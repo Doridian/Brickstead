@@ -23,8 +23,9 @@ use crate::world::{Brick, World};
 const CLOSE: i64 = 20;
 /// How far a beam goes from a side of a lamp one stud wide and a brick high.
 const REACH: f64 = 1300.0;
-/// How much further a mirror throws it, and no beam goes further than this.
-const MIRROR: f64 = 5.0;
+/// How much further a mirror throws it, and no beam goes further than this. A
+/// lighthouse's goes 46 m: at twice that it swept over half of what one sees.
+const MIRROR: f64 = 2.5;
 pub const FURTHEST: u16 = 9200;
 
 /// How a beam goes round: about a world axis (0 x, 1 y, 2 z), so many radians

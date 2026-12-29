@@ -57,7 +57,7 @@ fn glass_shuts_nothing_in_and_a_mirror_throws_it_further() {
         boxed(c::ROCK, c::ROCK, &[AHEAD]).unwrap(),
         boxed(c::ROCK, c::METAL, &[AHEAD]).unwrap(),
     );
-    assert!(mirror.reach > 4 * plain.reach);
+    assert!(mirror.reach > 2 * plain.reach);
 }
 
 /// What's in front of it matters no less than what's round it.
@@ -107,7 +107,7 @@ fn a_hood_turns_the_beam_of_the_lamp_in_it() {
             speed: 0.0
         })
     );
-    assert!(b.reach > 7000);
+    assert!(b.reach > 4000);
     // A quarter of its turn later it points a quarter of the way round.
     let speed = std::f32::consts::TAU / 8.0;
     let b = Beam {
