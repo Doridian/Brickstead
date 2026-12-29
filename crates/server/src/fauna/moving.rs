@@ -20,6 +20,15 @@ impl Animal {
         self.went_at = tick;
         let dt = ticks as f64 / TICK_HZ as f64;
         match self.mode {
+            // (In a tank, or on what was the bottom of one.)
+            Mode::Under
+                if let Some(s) = &self.stray
+                    && (s.dry || s.pool.is_some()) =>
+            {
+                if let Some(pool) = s.pool {
+                    self.swim_in(pool, dt);
+                }
+            }
             Mode::Foot | Mode::Under => self.walk(map, ticks, tick),
             Mode::Air if self.fight.is_some() => self.hover(map, dt),
             Mode::Air => self.fly(map, dt),
@@ -62,8 +71,17 @@ impl Animal {
                 Some(b) if !self.way.is_empty() => b.half + 5.0,
                 _ => 5.0,
             };
+            // (Right under it or over it, one of the sea has yet to get there.)
+            let high = (self.sea().and(here.water)).is_some_and(|w| {
+                let y = aim
+                    .y
+                    .clamp(here.ground + 6.0, w.max(here.ground + 11.0) - 5.0);
+                (y - self.at.y).abs() > 5.0
+            });
             if left < near + self.speed * dt {
-                if self.way.is_empty() {
+                if high {
+                    want = 0.0;
+                } else if self.way.is_empty() {
                     self.aim = None;
                 } else {
                     self.way.remove(0);
@@ -171,9 +189,18 @@ impl Animal {
         let here = look.at(self.at).unwrap_or(here);
         self.afloat = here.depth() > 5.0 && (under || self.species.swims());
         if under {
-            let (lo, hi) = (here.ground + 6.0, here.water.unwrap_or(here.ground) - 5.0);
+            // (A starfish sits; the others swim over it, and as steeply as
+            // they need to.)
+            let sits = self.sea().is_some_and(|k| k.swims().is_none());
+            let low = here.ground + if sits { 0.0 } else { 6.0 };
+            let top = here.water.unwrap_or(here.ground).min(here.roof);
+            let (lo, hi) = (low, top - 5.0);
+            let steep = match self.aim.and(self.sea()) {
+                Some(_) => 30.0_f64.max(0.6 * self.speed).max(0.7 * self.pace),
+                None => 30.0,
+            };
             let y = self.aim.map_or(self.at.y, |a| a.y).clamp(lo.min(hi), hi);
-            self.at.y += (y - self.at.y).clamp(-30.0 * dt, 30.0 * dt);
+            self.at.y += (y - self.at.y).clamp(-steep * dt, steep * dt);
             self.at.y = self.at.y.clamp(lo.min(hi), hi);
         } else {
             let mut y = here.footing(self.species.swims());

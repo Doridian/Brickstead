@@ -292,6 +292,20 @@ impl Terrain {
         }
     }
 
+    /// Have water be there, from corner to corner (units, whole studs).
+    #[cfg(test)]
+    pub fn have_water(&mut self, b: WorldBox) {
+        use brickstead_common::water::{Fluid, Q};
+        let stud = brickstead_common::lattice::UNITS_PER_STUD as i64;
+        let (lo, hi) = (b.min.y * Q, b.max.y * Q);
+        for x in b.min.x / stud..b.max.x / stud {
+            for z in b.min.z / stud..b.max.z / stud {
+                let all = [(lo, hi, false, Fluid::Water)];
+                self.world.set_fluid(x, z, lo, hi, &all);
+            }
+        }
+    }
+
     #[cfg(test)]
     pub fn is_idle(&self) -> bool {
         !self.columns.is_empty()
@@ -470,6 +484,8 @@ impl Terrain {
             | ServerMsg::Bolt(_)
             | ServerMsg::Blows(_)
             | ServerMsg::Animals(..)
+            | ServerMsg::Bands(_)
+            | ServerMsg::Line(_)
             | ServerMsg::Standing(_)
             | ServerMsg::Dedicated(_)
             | ServerMsg::People(_)

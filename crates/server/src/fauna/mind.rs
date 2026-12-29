@@ -463,14 +463,16 @@ impl Fauna {
                 continue;
             }
             let near = match self.animals[i].species {
-                Species::Fish | Species::Duck | Species::Butterfly => 5,
+                Species::Fish | Species::Sea | Species::Duck | Species::Butterfly => 5,
                 Species::Fairy => 5,
                 Species::Hive => 900,
                 _ => 7,
             };
             let a = &mut self.animals[i];
             a.think_at = now.tick + if a.far { 24 } else { near };
-            if a.pet.is_some() {
+            if a.species == Species::Sea {
+                self.stray(i, now);
+            } else if a.pet.is_some() {
                 self.pet(i, now);
             } else if let Some(mut g) = self.groups.remove(&a.group) {
                 if a.fight.is_some() {
@@ -568,7 +570,7 @@ impl Fauna {
             Mind::Bee => self.bee(i, g, now),
             Mind::Butterfly => self.butterfly(i, g, now),
             Mind::Fairy => self.fairy(i, g, now),
-            Mind::Foe | Mind::None => {}
+            Mind::Foe | Mind::Stray | Mind::None => {}
         }
     }
 

@@ -156,14 +156,18 @@ pub(super) fn hidden() -> Option<(u32, u32)> {
 }
 
 /// The inventory, closed; BRICKSTEAD_INVENTORY=1 opens it (for
-/// screenshots), or =x,y opens it with the pointer at that pixel.
+/// screenshots), or =x,y opens it with the pointer at that pixel, and =x,y,s
+/// moved down by s.
 pub(super) fn inventory() -> crate::ui::inventory::Inventory {
     let mut inv = crate::ui::inventory::Inventory::default();
     if let Ok(v) = std::env::var("BRICKSTEAD_INVENTORY") {
         inv.set_open(true);
         let xy: Vec<f32> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
-        if let [x, y] = xy[..] {
+        if let [x, y, ..] = xy[..] {
             inv.cursor = Some(glam::Vec2::new(x, y));
+        }
+        if let Some(down) = xy.get(2) {
+            inv.drag(*down);
         }
     }
     inv
@@ -295,7 +299,15 @@ impl App {
                 self.held = held.filter(|_| self.held.is_none());
             }
             "M" => self.click(MouseButton::Middle),
+            // Till something's on the hook.
+            "BITE" if self.session.line().is_none_or(|l| !l.bite) => {
+                self.dev.wait_until = Some(now + Duration::from_millis(50));
+                self.dev.actions.push_front(action);
+            }
+            "BITE" => {}
             "LIE" => self.fly.lie(),
+            "USE" if self.fly.gear.held().is_some_and(|t| t.angles()) => self.angle(false),
+            "USE2" if self.fly.gear.held().is_some_and(|t| t.angles()) => self.angle(true),
             "USE" => self.fly.gear.toggle_button(false),
             "USE2" => self.fly.gear.toggle_button(true),
             "D" => self.debug = !self.debug,
@@ -306,6 +318,9 @@ impl App {
             "Z" => self.undo(false),
             "Y" => self.undo(true),
             "E" if self.aimed_animal.is_some() => self.greet(),
+            "E" if self.aimed_sea.is_some() || self.holds_on.is_some() => {
+                self.greet_sea();
+            }
             "E" if self.aimed_bed().is_some() => {
                 self.use_aimed();
             }
@@ -382,6 +397,26 @@ impl App {
                 if let (Some(Ok(yaw)), Some(Ok(pitch))) = (it.next(), it.next()) {
                     self.camera.yaw = yaw.to_radians();
                     self.camera.pitch = pitch.to_radians();
+                }
+            }
+            // SEA=herring: look at the nearest of those, or by the number after
+            // it so far (units) from it, too.
+            "SEA" => {
+                let (name, far) = with.split_once(';').unwrap_or((with, ""));
+                if let Some(at) = self.sealife.nearest(name, self.camera.pos) {
+                    let way = (at - self.camera.pos).normalize_or(DVec3::NEG_Z);
+                    if let Ok(far) = far.parse::<f64>() {
+                        self.camera.pos = at - way * far;
+                    }
+                    self.camera.yaw = (-way.x).atan2(-way.z) as f32;
+                    self.camera.pitch = way.y.asin() as f32;
+                }
+            }
+            // SHOT=name: a picture now, too, next to the one at the end.
+            #[cfg(not(target_arch = "wasm32"))]
+            "SHOT" => {
+                if let (Some(path), Some(r)) = (&self.dev.picture, &mut self.renderer) {
+                    r.save_next_frame(path.with_file_name(format!("{with}.png")));
                 }
             }
             "REPORT" => self.ask_report(false, with.to_string()),

@@ -23,7 +23,7 @@ use brickstead_common::threads::Mutex;
 use brickstead_common::water::{Fluid, Q};
 use brickstead_common::{colour, compress, encode, protocol};
 use brickstead_worldgen::realms::{Isle, Isles, isle_at};
-use brickstead_worldgen::{WorldGen, realms};
+use brickstead_worldgen::{SEA_LEVEL, WorldGen, realms};
 use glam::{DVec3, I64Vec3, IVec2};
 
 const STUD: i64 = 10;
@@ -37,6 +37,8 @@ const WIDE: i64 = SIDE + OVER;
 const LOW: i64 = 20;
 /// How deep (units) wells of aether are, as animals see them.
 const WELL: i32 = 12;
+/// What sea life likes to be near (`band::sea::Kind::likes`).
+const GROWTHS: [&str; 3] = ["coral_fan", "dome_2x2", "seaweed"];
 /// Most flowers, trunks and perches kept per tile.
 const MOST: usize = 48;
 
@@ -74,6 +76,8 @@ pub struct Tile {
     /// Other places to look out from: the tops of posts, and the edges of
     /// roofs.
     pub lookouts: Vec<I64Vec3>,
+    /// Some of what grows in the sea: where its foot is, and its shape's name.
+    pub growths: Vec<(I64Vec3, &'static str)>,
     /// Somebody's dug or built here.
     pub touched: bool,
 }
@@ -108,6 +112,7 @@ impl Tile {
             trunks: Vec::new(),
             perches: Vec::new(),
             lookouts: Vec::new(),
+            growths: Vec::new(),
             touched: false,
         }
     }
@@ -206,6 +211,7 @@ struct Stuff {
     /// Water, and other fluids: the same, and whether it's water.
     fluids: Vec<(u16, i32, i32, bool)>,
     flowers: Vec<I64Vec3>,
+    growths: Vec<(I64Vec3, &'static str)>,
     touched: bool,
 }
 
@@ -346,6 +352,7 @@ fn survey(
         standing: Vec::new(),
         fluids: Vec::new(),
         flowers: Vec::new(),
+        growths: Vec::new(),
         touched: !given.is_empty(),
     };
     let mut cavern = (slab.0 == Layer::Hell).then(Cavern::new);
@@ -431,6 +438,14 @@ fn look(
             continue;
         };
         let local = b.pos.get();
+        if b.flags.contains(BrickFlags::NATURAL)
+            && let Some(name) = GROWTHS.into_iter().find(|n| *n == shape.name)
+        {
+            let foot = pos.origin() + local.as_i64vec3();
+            if foot.y < SEA_LEVEL {
+                out.growths.push((foot, name));
+            }
+        }
         // (Up there small crystals grow where flowers don't, and do as well.)
         let blooms =
             shape.name.starts_with("flower") || land.is_some() && shape.name.starts_with("crystal");
@@ -659,10 +674,10 @@ fn put_together(slab: Slab, level: i64, parts: &[Arc<Stuff>]) -> Tile {
         }
     }
     // A fair share of the rest, from all over.
-    let thin = |v: Vec<I64Vec3>| {
+    fn thin<T>(v: Vec<T>) -> Vec<T> {
         let by = v.len().div_ceil(MOST).max(1);
-        v.into_iter().step_by(by).collect::<Vec<_>>()
-    };
+        v.into_iter().step_by(by).collect()
+    }
     let mut flowers = parts[0].flowers.clone();
     if sky {
         // (Not those on another island.)
@@ -682,6 +697,7 @@ fn put_together(slab: Slab, level: i64, parts: &[Arc<Stuff>]) -> Tile {
         trunks,
         perches: thin(perches),
         lookouts: [thin(posts), thin(edges)].concat(),
+        growths: thin(parts[0].growths.clone()),
         touched: parts.iter().any(|p| p.touched),
     }
 }

@@ -123,7 +123,17 @@ Tools are on the last page of the hotbar (Shift Q from the first), and under Too
 - **Climbing**: face a wall and hold a mouse button to hang there. WASD climbs, Space jumps off, and letting go falls. They catch a fall too. Ice picks hold in ice, snow, rock, soil and wood; climbing claws in plain bricks as well; gecko gloves on anything, but a little slower.
 - **Grappling hook**: right click throws it, up to 30 m. Once it's caught, hold right to be pulled in or left to let out rope, swing with WASD, and let go with Space.
 - **Glider**: right click in the air spreads it, and right click or Space folds it. It banks towards where you look, and goes faster downwards. Rising air lifts it: over volcanoes, windy hillsides, warm land by day (look for circling buzzards) and growing storm clouds.
+- **Fishing net**: swim up to a fish and right click. They mind you less when you've fed them (E with nothing in hand).
+- **Fishing rod**: right click at water casts the line. When the float goes under, right click again, before it's off.
 - **Compass**: the letter at the red mark is the way you face, and the number is your height over the sea in metres.
+
+## Life in the water
+
+Look at something that lives in water, and it says what it is and what you can do with it. E feeds it, picks it up if it sits on the bottom (crabs, starfish, seahorses), or holds on to a manta or a turtle, which takes you up for air and along until you press E again. With a net or a rod you catch fish.
+
+What you've caught is among the tools in your inventory. With it in hand, right click at water lets it go, and there it lives from then on, in the sea or in a tank of yours that's a brick deep or more; left click eats it when you're hurt, in survival. You can keep 40 of them.
+
+Jellyfish and stingrays sting whoever touches them, and where there are foes a hungry shark comes for swimmers, but not in calm country: hit it and it leaves you alone. None of that is so in creative.
 
 ## Machines and vehicles
 

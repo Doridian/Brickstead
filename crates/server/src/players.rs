@@ -142,6 +142,7 @@ fn does_something(msg: &ClientMsg) -> bool {
         | ClientMsg::Rise
         | ClientMsg::Make(_)
         | ClientMsg::Hit(_)
+        | ClientMsg::Touch(_)
         | ClientMsg::HitFoe(_) => true,
     }
 }
@@ -378,6 +379,7 @@ impl Server {
                 | ClientMsg::Untie { .. }
                 | ClientMsg::Push { .. }
                 | ClientMsg::Greet { .. }
+                | ClientMsg::Touch(_)
         );
         if acts && !self.alive(i) {
             return;
@@ -520,6 +522,7 @@ impl Server {
             ClientMsg::HitFoe(id) => self.hit_foe(i, id),
             ClientMsg::Admin(ask) => self.run(i, ask),
             ClientMsg::Work(said) => self.hear_work(i, said),
+            ClientMsg::Touch(touch) => self.touch(i, touch),
         }
     }
 

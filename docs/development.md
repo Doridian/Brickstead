@@ -100,7 +100,7 @@ Those that name something with a `?` can be given in the page's address there. `
 | `BRICKSTEAD_FOES="wrecker,30"` | Singleplayer: a wall of all sorts before the start camera, and that many foes of that kind who go through it 8 seconds later; with `,me` there's no wall and they go for you (with `BRICKSTEAD_MODE=survival`). Best high up in the air: `BRICKSTEAD_CAMERA="@0,1500,0,-150,-20"`. It changes the world, so not in one you care for |
 | `BRICKSTEAD_FLOCKS=1` | Birds overhead all the time, and bats in every cave |
 | `BRICKSTEAD_SEALIFE="x,y,z"` | One of each kind of sea life in rows from there |
-| `BRICKSTEAD_INVENTORY=1` | Open the inventory; `=x,y` has the pointer at that pixel |
+| `BRICKSTEAD_INVENTORY=1` | Open the inventory; `=x,y` has the pointer at that pixel, `=x,y,s` it moved down by `s` |
 | `BRICKSTEAD_WHO=1` | Hold up the list of who's here. `?who=1` in the browser |
 | `BRICKSTEAD_TOUCH=1` | Show the touch controls from the start. `?touch=1` in the browser |
 | `BRICKSTEAD_NO_GHOST=1` | Leave out the ghost of what would be placed |
@@ -141,6 +141,8 @@ BRICKSTEAD_SAVES=DIR cargo test --release -p brickstead-server -- --ignored --no
 | Action | What it does |
 |---|---|
 | `W` | Wait half a second |
+| `SHOT=name` | Take a picture now as well, `name.png` next to `BRICKSTEAD_SCREENSHOT`, and go on |
+| `BITE` | Wait till something's on the hook |
 | `P`, `B`, `M` | Place, break, pick |
 | `MINE` | Hold the left button to mine, or let it go |
 | `1`–`8`, `9` | Choose from the hotbar, or the empty hand |
@@ -187,6 +189,7 @@ Menus and screens:
 | `CLICK=x;y` | Click there in a menu |
 | `ENTER` | Press Enter in a menu |
 | `TYPE=text` | Type in the library of plans |
+| `SEA=name`, `SEA=name;far` | Look at the nearest sea creature called that ("manta"); from so far (units) off |
 | `MAKE=name` | Open what can be made, with that chosen; `MAKE=name;` makes it |
 | `GOALS=name` | Open the goals, with that chosen |
 | `REPORT`, `REPORT=text` | Open the dialog for reports |

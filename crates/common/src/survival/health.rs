@@ -102,6 +102,18 @@ impl Health {
         !self.alive()
     }
 
+    /// Whether there's anything to mend.
+    pub fn is_hurt(&self) -> bool {
+        self.alive() && self.halves < MOST
+    }
+
+    /// Mend `halves` at once.
+    pub fn mend(&mut self, halves: u8) {
+        if self.alive() {
+            self.halves = self.halves.saturating_add(halves).min(MOST);
+        }
+    }
+
     /// `dt` seconds go by. True if it's better.
     pub fn rest(&mut self, dt: f32) -> bool {
         if !self.alive() || self.halves >= MOST {

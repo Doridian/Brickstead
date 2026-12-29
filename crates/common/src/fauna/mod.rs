@@ -2,15 +2,18 @@
 //! are told of them (`telling.rs`). What they do is the server's business
 //! (`fauna` there), how they look the client's (`animals/`).
 
+pub mod band;
 mod blows;
 mod bolts;
 mod kinds;
 mod telling;
+mod touch;
 
 pub use blows::{Blow, Blows, GIVES, Given, How, MOST_TOLD, On, SPREAD};
 pub use bolts::{Bolt, BoltKind};
 pub use kinds::Kind;
 pub use telling::{Info, Known, News, Place, SEEN, crowd, told_every};
+pub use touch::{Deed, Line, Touch, Who};
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, bitcode::Encode, bitcode::Decode,
@@ -71,6 +74,9 @@ pub enum Species {
     /// A hill of boulders with a tree on it that gets up: rare, far out, and
     /// alone.
     Colossus,
+    /// One by itself of those that live in the water in bands (`band/sea.rs`):
+    /// its variant says which kind.
+    Sea,
 }
 
 /// How many grades there are of each foe: plain, hardened and dread ones.
@@ -151,7 +157,7 @@ impl Body {
 }
 
 impl Species {
-    pub const ALL: [Species; 38] = [
+    pub const ALL: [Species; 39] = [
         Self::Bear,
         Self::Wolf,
         Self::Coyote,
@@ -190,6 +196,7 @@ impl Species {
         Self::Scarecrow,
         Self::Snowman,
         Self::Colossus,
+        Self::Sea,
     ];
 
     /// What its variants are called, in order.
@@ -199,6 +206,9 @@ impl Species {
 
     /// What one is called.
     pub fn called(self, variant: u8, young: bool) -> &'static str {
+        if self == Self::Sea {
+            return band::sea_kind(variant).name();
+        }
         let kind = self.kind();
         (kind.young.filter(|_| young))
             .or_else(|| kind.variants.get(variant as usize).copied())
@@ -235,8 +245,11 @@ impl Species {
     }
 
     /// Times it has to be fed before it's somebody's; none if it never is.
-    pub fn trusts_after(self) -> Option<u8> {
-        self.kind().trusts_after
+    pub fn trusts_after(self, variant: u8) -> Option<u8> {
+        match self {
+            Self::Sea => band::sea_kind(variant).trusts_after(),
+            _ => self.kind().trusts_after,
+        }
     }
 
     /// How large the young are drawn, next to the grown.

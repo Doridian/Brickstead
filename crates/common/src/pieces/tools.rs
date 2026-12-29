@@ -201,3 +201,135 @@ pub(super) fn trowel(name: &str, blade: Colour, handle: Colour) -> BrickShape {
     parts.push((bx(9, 4, 19, 11, 6, 20), c::BLACK));
     tool(name, (2 * S, 8, 2 * S), parts)
 }
+
+/// A net lying on its side: a hoop with mesh in it, and its pole.
+pub(super) fn fishing_net() -> BrickShape {
+    let mut parts = vec![
+        (bx(9, 2, 20, 11, 4, 40), c::PLANKS_DARK),
+        (bx(5, 1, 0, 15, 5, 2), c::METAL),
+        (bx(5, 1, 18, 15, 5, 20), c::METAL),
+        (bx(1, 1, 4, 3, 5, 16), c::METAL),
+        (bx(17, 1, 4, 19, 5, 16), c::METAL),
+    ];
+    for (x, z) in [(3, 2), (15, 2), (3, 16), (15, 16)] {
+        parts.push((bx(x, 1, z, x + 2, 5, z + 2), c::METAL));
+    }
+    for k in [6, 9, 12] {
+        parts.push((bx(k, 0, 2, k + 1, 1, 18), c::WHITE));
+        parts.push((bx(3, 0, k, 17, 1, k + 1), c::WHITE));
+    }
+    tool("fishing_net", (2 * S, 8, 4 * S), parts)
+}
+
+/// A rod leaning up, its line hanging from it with a float.
+pub(super) fn fishing_rod() -> BrickShape {
+    let mut parts: Vec<_> = (0..6)
+        .map(|k| {
+            let (z, y) = (34 - 6 * k, 4 + 5 * k);
+            let colour = if k == 0 { c::BLACK } else { c::REDDISH_BROWN };
+            (bx(9, y, z, 11, y + 6, z + 6), colour)
+        })
+        .collect();
+    parts.push((bx(7, 6, 26, 13, 11, 30), c::METAL));
+    parts.push((bx(9, 14, 3, 10, 34, 4), c::WHITE));
+    parts.push((bx(8, 11, 2, 11, 14, 5), c::RED));
+    parts.push((bx(8, 8, 2, 11, 11, 5), c::WHITE));
+    tool("fishing_rod", (2 * S, 36, 4 * S), parts)
+}
+
+/// What's caught, as it's kept in a bag: one of each kind that can be.
+pub(super) fn fish() -> impl Iterator<Item = BrickShape> {
+    use crate::fauna::band::sea::Kind;
+    Kind::ALL.into_iter().filter_map(|kind| {
+        let name = kind.piece()?;
+        Some(match kind {
+            Kind::Starfish => starfish(name),
+            Kind::Seahorse => seahorse(name),
+            Kind::Crab => crab(name),
+            _ => {
+                // Its back, belly and fins; and how high it is.
+                let (back, belly, fin, tall) = match kind {
+                    Kind::Anthias => (c::ORANGE, c::YELLOW, c::ORANGE, 6),
+                    Kind::Tang => (c::YELLOW, c::YELLOW, c::YELLOW, 10),
+                    Kind::Idol => (c::WHITE, c::YELLOW, c::BLACK, 12),
+                    Kind::Tuna => (c::DARK_BLUE, c::LIGHT_GREY, c::YELLOW, 9),
+                    Kind::Minnow => (c::SAND_GREEN, c::WHITE, c::CREAM, 4),
+                    Kind::Perch => (c::DARK_GREEN, c::CREAM, c::ORANGE, 8),
+                    Kind::Lantern => (c::BLACK, c::LAMP, c::DARK_GREY, 5),
+                    Kind::Clown => (c::ORANGE, c::ORANGE, c::WHITE, 7),
+                    _ => (c::DARK_BLUE, c::WHITE, c::LIGHT_GREY, 5),
+                };
+                one_fish(name, (back, belly, fin), tall)
+            }
+        })
+    })
+}
+
+/// A fish swimming towards -x, its side to who looks at it.
+fn one_fish(name: &str, (back, belly, fin): (Colour, Colour, Colour), tall: i32) -> BrickShape {
+    let (y, mid) = (3, 3 + tall / 2);
+    let parts = vec![
+        (bx(5, mid, 8, 19, y + tall, 12), back),
+        (bx(5, y, 8, 19, mid, 12), belly),
+        (bx(2, y + 1, 8, 5, y + tall - 1, 12), back),
+        (bx(19, y + 1, 9, 23, y + tall - 1, 11), back),
+        (bx(23, y - 1, 9, 27, y + 1, 11), fin),
+        (bx(23, y + tall - 1, 9, 27, y + tall + 1, 11), fin),
+        (bx(22, y + 1, 9, 25, y + tall - 1, 11), fin),
+        (bx(9, y + tall, 9, 17, y + tall + 2, 11), fin),
+        (bx(11, y - 2, 9, 15, y, 11), fin),
+        (
+            bx(12, y, 7, 14, y + tall, 13),
+            if fin == c::LIGHT_GREY { back } else { fin },
+        ),
+        (bx(4, mid, 7, 6, mid + 2, 13), c::BLACK),
+    ];
+    tool(name, (3 * S, tall + 6, 2 * S), parts)
+}
+
+fn starfish(name: &str) -> BrickShape {
+    let parts = vec![
+        (bx(7, 0, 7, 13, 5, 13), c::ORANGE),
+        (bx(8, 0, 1, 12, 3, 7), c::ORANGE),
+        (bx(1, 0, 6, 7, 3, 10), c::ORANGE),
+        (bx(13, 0, 6, 19, 3, 10), c::ORANGE),
+        (bx(3, 0, 13, 8, 3, 18), c::ORANGE),
+        (bx(12, 0, 13, 17, 3, 18), c::ORANGE),
+        (bx(9, 5, 9, 11, 6, 11), c::YELLOW),
+    ];
+    tool(name, (2 * S, 8, 2 * S), parts)
+}
+
+fn seahorse(name: &str) -> BrickShape {
+    let parts = vec![
+        (bx(3, 19, 8, 9, 22, 11), c::YELLOW),
+        (bx(8, 17, 7, 14, 24, 12), c::YELLOW),
+        (bx(9, 20, 6, 11, 22, 13), c::BLACK),
+        (bx(10, 24, 9, 12, 27, 10), c::ORANGE),
+        (bx(8, 8, 7, 14, 17, 12), c::YELLOW),
+        (bx(7, 9, 8, 8, 15, 11), c::CREAM),
+        (bx(14, 10, 9, 17, 15, 10), c::ORANGE),
+        (bx(10, 3, 8, 14, 8, 11), c::YELLOW),
+        (bx(6, 1, 8, 12, 3, 11), c::YELLOW),
+        (bx(5, 3, 8, 7, 5, 11), c::YELLOW),
+    ];
+    tool(name, (2 * S, 28, 2 * S), parts)
+}
+
+fn crab(name: &str) -> BrickShape {
+    let mut parts = vec![
+        (bx(5, 3, 7, 15, 8, 15), c::CORAL),
+        (bx(7, 8, 9, 13, 9, 14), c::CORAL),
+        (bx(7, 8, 6, 8, 11, 7), c::BLACK),
+        (bx(12, 8, 6, 13, 11, 7), c::BLACK),
+        (bx(1, 4, 1, 6, 8, 5), c::ORANGE),
+        (bx(14, 4, 1, 19, 8, 5), c::ORANGE),
+        (bx(2, 4, 5, 5, 6, 8), c::CORAL),
+        (bx(15, 4, 5, 18, 6, 8), c::CORAL),
+    ];
+    for z in [9, 12, 15] {
+        parts.push((bx(1, 0, z, 5, 4, z + 1), c::CORAL));
+        parts.push((bx(15, 0, z, 19, 4, z + 1), c::CORAL));
+    }
+    tool(name, (2 * S, 12, 2 * S), parts)
+}

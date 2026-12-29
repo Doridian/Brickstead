@@ -16,6 +16,7 @@ use winit::window::Window;
 
 mod act;
 mod aim;
+mod angling;
 mod book;
 mod cabling;
 mod copy;
@@ -170,6 +171,9 @@ struct App {
     tool_parts: usize,
     tools_known: Vec<Tool>,
     aimed_animal: Option<u16>,
+    aimed_sea: Option<crate::sealife::Aimed>,
+    /// The one of the sea they hold on to.
+    holds_on: Option<crate::sealife::Aimed>,
     /// How much daylight there is about the eye, easing.
     eye_open: Option<f32>,
     icons_shown: Option<book::Icons>,

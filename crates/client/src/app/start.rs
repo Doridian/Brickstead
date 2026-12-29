@@ -174,6 +174,8 @@ impl App {
             tool_parts: 0,
             tools_known: Vec::new(),
             aimed_animal: None,
+            aimed_sea: None,
+            holds_on: None,
             icons_shown: None,
             book: Default::default(),
             makes: None,

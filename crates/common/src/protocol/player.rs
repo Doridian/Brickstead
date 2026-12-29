@@ -66,6 +66,9 @@ pub enum Holding {
     Tool(Tool),
     /// The sword they strike with, if there's one in their kit.
     Sword,
+    /// What they catch fish with.
+    Net,
+    Rod,
 }
 
 /// What lights the way for a player, in their left hand: the right one's

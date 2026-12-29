@@ -24,7 +24,7 @@ use super::App;
 use crate::build::REACH;
 use crate::input::bindings::Act;
 use crate::sound::Sound;
-use crate::tools::{show, struck};
+use crate::tools::{Tool, show, struck};
 use crate::ui::hearts;
 use crate::ui::inventory::display_name;
 
@@ -118,6 +118,9 @@ fn takes(reg: &ShapeRegistry, kind: BrickKind) -> String {
                 .map(|(p, n)| format!("{n} {}", display_name(p)));
             let all: Vec<_> = all.into_iter().map(part).chain(parts).collect();
             all.join(" and ")
+        }
+        _ if shape.is_some_and(|s| Tool::of(&s.name) == Some(Tool::Fish)) => {
+            "catching: with a net, a rod or by hand".into()
         }
         _ => "finding: it can't be made".into(),
     }
@@ -599,6 +602,8 @@ impl App {
         let word = if bag.enough_for(reg, kind) > 0 {
             self.session.make(shape);
             format!("made: {called}, of {needs}")
+        } else if Tool::of(&name) == Some(Tool::Fish) {
+            format!("you've no {called}: catch one with a net, a rod or by hand")
         } else {
             format!("{called}: making it takes {needs}")
         };

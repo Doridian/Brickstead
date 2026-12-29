@@ -399,6 +399,12 @@ const fn kind(species: Species) -> Kind {
             swims: true,
             ..KIND
         },
+        Species::Sea => Kind {
+            variants: &super::band::sea::NAMES,
+            // (Each kind has its own: `band::sea::Kind::swims`.)
+            traits: traits(6.0, 8.0, 40.0, 150.0, (0, 0, 4000), 0.0),
+            ..KIND
+        },
         Species::Bee | Species::Hive | Species::Butterfly => insect(species),
         Species::RustHound | Species::Cinder | Species::Wrecker | Species::Witch => foe(species),
         Species::Bramble | Species::Scarecrow | Species::Snowman | Species::Colossus => {

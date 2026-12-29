@@ -165,6 +165,7 @@ impl App {
         self.flocks.clear();
         self.whales.clear();
         self.sealife.clear();
+        self.holds_on = None;
         self.early.clear();
         if let Some(r) = &mut self.renderer {
             r.clear_world();

@@ -11,7 +11,7 @@ use brickstead_common::survival::material;
 use glam::{DQuat, DVec3, Vec3};
 
 use super::hook::hand;
-use super::{Gear, Tool, compass, ease, kit, light, smooth, turned_aside};
+use super::{Gear, Tool, compass, ease, fishing, kit, light, smooth, turned_aside};
 use crate::avatar::{ARMS, MIDDLE_AT, Model, PALM};
 use crate::camera::Camera;
 use crate::mesh::SectionMesh;
@@ -33,8 +33,13 @@ const SACK: usize = 10;
 const TROWEL: usize = 11;
 const LIGHT: usize = TROWEL + 3;
 const COMPASS: usize = LIGHT + light::PARTS;
+/// A net and a rod, and that one's line and float.
+const NET: usize = COMPASS + compass::PARTS;
+const ROD: usize = NET + 1;
+const LINE: usize = NET + 2;
+const FLOAT: usize = NET + 3;
 /// Better tools, swords and armour (`kit.rs`).
-pub(super) const KIT: usize = COMPASS + compass::PARTS;
+pub(super) const KIT: usize = NET + 4;
 
 /// A pick's tip, from where it's held; and what touches the wall of a claw
 /// and a glove, from the palm.
@@ -68,6 +73,12 @@ pub fn parts() -> Vec<SectionMesh> {
         ])
         .chain(light::parts())
         .chain(compass::parts())
+        .chain([
+            fishing::net(),
+            fishing::rod(),
+            line(0.13, c::WHITE),
+            fishing::float(),
+        ])
         .chain(kit::parts())
         .map(|m| m.0)
         .collect()
@@ -267,15 +278,20 @@ fn hook() -> Model {
 }
 
 fn rope() -> Model {
+    line(0.42, c::TAN)
+}
+
+/// A piece of rope or line, so thick.
+fn line(thick: f32, colour: Colour) -> Model {
     let mut m = Model::default();
     // (Overlapping the next a little, so it doesn't gape where it bends.)
     let end = PIECE as f32 / 2.0 + 0.3;
     m.tube(
         &[
-            (Vec3::new(0.0, 0.0, end), 0.42),
-            (Vec3::new(0.0, 0.0, -end), 0.42),
+            (Vec3::new(0.0, 0.0, end), thick),
+            (Vec3::new(0.0, 0.0, -end), thick),
         ],
-        c::TAN,
+        colour,
     );
     m
 }
@@ -420,8 +436,8 @@ pub(super) fn facing(dir: DVec3) -> DQuat {
 }
 
 /// Rope from `a` to `b`, `length` of it: straight if that's no more than
-/// it takes, else hanging.
-fn strung(first: usize, a: DVec3, b: DVec3, length: f64) -> Vec<Placed> {
+/// it takes, else hanging. `part` is what it's of.
+fn strung(part: usize, a: DVec3, b: DVec3, length: f64) -> Vec<Placed> {
     let far = a.distance(b);
     if far < 1.0 {
         return Vec::new();
@@ -442,9 +458,69 @@ fn strung(first: usize, a: DVec3, b: DVec3, length: f64) -> Vec<Placed> {
         let m = (p.distance(q) / PIECE).ceil().max(1.0) as usize;
         for j in 0..m {
             let mid = p.lerp(q, (j as f64 + 0.5) / m as f64);
-            out.push(placed(first + ROPE, mid, facing(q - p), 1.0));
+            out.push(placed(part, mid, facing(q - p), 1.0));
         }
     }
+    out
+}
+
+/// Where hand `k` (right, left) has its tool while nothing else has a say,
+/// from the eye, and how it's turned: `back` as far as it strikes, and `chop`
+/// the same at nothing but air.
+fn at_rest(tool: Tool, k: usize, back: f64, chop: f64, breath: f64) -> (DVec3, DQuat) {
+    let side = if k == 0 { 1.0 } else { -1.0 };
+    match tool {
+        Tool::Picks | Tool::Claws | Tool::Gloves => {
+            let at = DVec3::new(side * 11.0, -13.0 + breath + 4.0 * chop, -17.5 - 4.0 * chop);
+            let turned =
+                DQuat::from_rotation_y(side * 0.25) * DQuat::from_rotation_x(-0.35 - 0.6 * chop);
+            (at, turned)
+        }
+        Tool::Hook => {
+            let at = DVec3::new(side * 8.0, -9.0 + breath, -17.0);
+            let out = back * if k == 0 { 6.0 } else { 0.0 };
+            (at - DVec3::Z * out, facing(DVec3::new(0.0, -0.5, -1.0)))
+        }
+        Tool::Compass
+        | Tool::Flashlight
+        | Tool::Trowel
+        | Tool::SteelTrowel
+        | Tool::GoldenTrowel => {
+            let at = DVec3::new(side * 7.2, -10.0 + breath, -17.0);
+            (at, DQuat::IDENTITY)
+        }
+        Tool::Net | Tool::Rod | Tool::Fish => {
+            let out = back * if k == 0 { 1.0 } else { 0.0 };
+            let at = DVec3::new(side * 8.5, -10.5 + breath + 2.0 * out, -18.0 - 5.0 * out);
+            let tip = match tool {
+                Tool::Net => 0.45 - 1.1 * out,
+                Tool::Rod => 0.1 + 0.6 * out,
+                _ => 0.0,
+            };
+            (at, DQuat::from_rotation_x(tip))
+        }
+        Tool::Glider => {
+            let at = DVec3::new(side * 6.5, -9.5 + breath, -17.0);
+            (at, DQuat::IDENTITY)
+        }
+    }
+}
+
+/// A line from the tip of a rod, and its float.
+fn line_out(first: usize, tip: DVec3, float: DVec3, bites: bool, time: f64) -> Vec<Placed> {
+    // Drawn under, and up again, when something has it.
+    let dip = if bites {
+        6.0 + 5.0 * (time * 13.0).sin()
+    } else {
+        0.8 * (time * 2.1).sin()
+    };
+    let there = float - DVec3::Y * dip;
+    let slack = if bites { 1.0 } else { 1.0002 };
+    // (A piece is as long as it is, and mustn't stick out over the tip.)
+    let tip = tip + (float - tip).normalize_or_zero() * 0.45 * PIECE;
+    let end = there + DVec3::Y * 7.0;
+    let mut out = strung(first + LINE, tip, end, slack * tip.distance(end));
+    out.push(placed(first + FLOAT, there, DQuat::IDENTITY, 1.6));
     out
 }
 
@@ -493,13 +569,19 @@ pub fn in_hands(
                 .map(|s| placed(first + KIT + s, at, carried(turned), 1.0))
                 .collect()
         }
+        Holding::Net | Holding::Rod => {
+            let (at, _) = hands[0];
+            let part = if holding == Holding::Net { NET } else { ROD };
+            let turned = ahead * DQuat::from_rotation_x(-0.2);
+            vec![placed(first + part, at, turned, 1.0)]
+        }
         Holding::Hook(None) => {
             let (at, turned) = hands[0];
             vec![placed(first + HOOK, at, turned * facing(DVec3::NEG_Y), 1.0)]
         }
         Holding::Hook(Some(at)) => {
             let from = hands[0].0;
-            let mut out = strung(first, from, at, 0.0);
+            let mut out = strung(first + ROPE, from, at, 0.0);
             out.push(placed(first + HOOK, at, facing(at - from), 1.0));
             out
         }
@@ -552,7 +634,7 @@ const ASIDE: f64 = 1.4;
 const STRIKE: f64 = 0.2;
 /// The player's own hands are drawn this much nearer, and as much
 /// smaller: they look the same, and never go into a wall in front.
-pub(super) const NEARER: f64 = 0.4;
+pub(crate) const NEARER: f64 = 0.4;
 
 impl Hands {
     /// Hand `k` (right, left) strikes now.
@@ -638,34 +720,7 @@ impl Gear {
                 *s += dt;
             }
             let (t, back) = swing(h.since[k]);
-            let rest = match tool {
-                Tool::Picks | Tool::Claws | Tool::Gloves => {
-                    // (At the air, a strike is a chop.)
-                    let chop = back * (1.0 - h.planted);
-                    let at =
-                        DVec3::new(side * 11.0, -13.0 + breath + 4.0 * chop, -17.5 - 4.0 * chop);
-                    let turned = DQuat::from_rotation_y(side * 0.25)
-                        * DQuat::from_rotation_x(-0.35 - 0.6 * chop);
-                    (at, turned)
-                }
-                Tool::Hook => {
-                    let at = DVec3::new(side * 8.0, -9.0 + breath, -17.0);
-                    let out = back * if k == 0 { 6.0 } else { 0.0 };
-                    (at - DVec3::Z * out, facing(DVec3::new(0.0, -0.5, -1.0)))
-                }
-                Tool::Compass
-                | Tool::Flashlight
-                | Tool::Trowel
-                | Tool::SteelTrowel
-                | Tool::GoldenTrowel => {
-                    let at = DVec3::new(side * 7.2, -10.0 + breath, -17.0);
-                    (at, DQuat::IDENTITY)
-                }
-                Tool::Glider => {
-                    let at = DVec3::new(side * 6.5, -9.5 + breath, -17.0);
-                    (at, DQuat::IDENTITY)
-                }
-            };
+            let rest = at_rest(tool, k, back, back * (1.0 - h.planted), breath);
             let rest = (eye + look * rest.0, look * rest.1);
             *hold = rest;
             if let (true, Some(c)) = (tool.climbs(), &self.climb) {
@@ -724,7 +779,7 @@ impl Gear {
                         // hands: it goes to something in the world.
                         let from = hand(eye) + look * DVec3::new(2.0, 0.0, -12.0);
                         let (there, along, length) = hook.shown(from);
-                        world = strung(first, from, there, length);
+                        world = strung(first + ROPE, from, there, length);
                         world.push(placed(first + HOOK, there, facing(along), 1.0));
                         // Both hands on it.
                         let way = (there - from).normalize_or(DVec3::NEG_Z);
@@ -744,6 +799,17 @@ impl Gear {
                 let (at, turned) = hold[0];
                 let turned = turned * DQuat::from_rotation_y(0.35) * DQuat::from_rotation_x(0.25);
                 near(placed(first + TROWEL + which, at, turned, 1.0));
+            }
+            Tool::Net => near(placed(first + NET, hold[0].0, hold[0].1, 0.6)),
+            // (What it is, is put there by whoever knows how they look.)
+            Tool::Fish => {}
+            Tool::Rod => {
+                let (at, turned) = hold[0];
+                near(placed(first + ROD, at, turned, 0.8));
+                if let Some((float, bites)) = self.float {
+                    let tip = at + turned * fishing::ROD_TIP * 0.8;
+                    world = line_out(first, tip, float, bites, h.time);
+                }
             }
             Tool::Compass => {
                 let feet = eye.y - crate::camera::EYE;
@@ -769,7 +835,14 @@ impl Gear {
         }
         let show_arms = match tool {
             Tool::Glider => h.spread > 0.02,
-            Tool::Compass | Tool::Hook | Tool::Trowel | Tool::SteelTrowel | Tool::GoldenTrowel
+            Tool::Compass
+            | Tool::Hook
+            | Tool::Trowel
+            | Tool::SteelTrowel
+            | Tool::GoldenTrowel
+            | Tool::Net
+            | Tool::Rod
+            | Tool::Fish
                 if self.hook.is_none() =>
             {
                 // Only the hand that throws (or holds it).

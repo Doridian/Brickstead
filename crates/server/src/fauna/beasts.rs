@@ -69,7 +69,7 @@ impl Fauna {
         }
         // Someone who's stood still a good while is worth a closer look.
         if let Some((there, d, still)) = nearest
-            && species.trusts_after().is_some()
+            && species.trusts_after(0).is_some()
             && !young
             && rank == 0
             && !g.mood.lies()

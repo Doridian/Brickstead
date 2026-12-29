@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use brickstead_common::auth::{CertHash, Key};
+use brickstead_common::fauna::Line;
+use brickstead_common::fauna::band::BandNews;
 use brickstead_common::goals::{GOALS, Progress};
 use brickstead_common::lattice::SectionPos;
 use brickstead_common::protocol::{
@@ -131,6 +133,10 @@ pub struct Session {
     waves: Vec<brickstead_common::protocol::Push>,
     /// What the server's said of the animals, till it's taken.
     animals: Vec<AnimalNews>,
+    /// What it's said of shoals.
+    bands: Vec<BandNews>,
+    /// The line they've cast.
+    line: Option<Line>,
     /// Where it said they were (what it says next goes by that).
     animals_known: brickstead_common::fauna::Known,
     /// How an animal's just shoved us, till it's taken.
@@ -243,6 +249,8 @@ impl Session {
             chat: Vec::new(),
             waves: Vec::new(),
             animals: Vec::new(),
+            bands: Vec::new(),
+            line: None,
             animals_known: Default::default(),
             shove: None,
             rules: Rules::default(),
@@ -615,6 +623,15 @@ impl Session {
                 }
                 self.animals.push((news, moves));
             }
+            ServerMsg::Bands(news) => {
+                // (Nobody's drawing. What's new of those not known is let
+                // be, and they come again when somebody's gone and back.)
+                if self.bands.len() > 1 << 12 {
+                    self.bands.clear();
+                }
+                self.bands.push(news);
+            }
+            ServerMsg::Line(line) => self.line = line,
             ServerMsg::Players(list) => {
                 let old = std::mem::take(&mut self.players);
                 self.players = list
@@ -786,6 +803,15 @@ impl Session {
     /// What the server's said of the animals since last asked.
     pub fn take_animals(&mut self) -> Vec<AnimalNews> {
         std::mem::take(&mut self.animals)
+    }
+
+    pub fn take_bands(&mut self) -> Vec<BandNews> {
+        std::mem::take(&mut self.bands)
+    }
+
+    /// The line they've cast, if it's out.
+    pub fn line(&self) -> Option<Line> {
+        self.line
     }
 
     /// How the sea's surface moves now, for who's in it.

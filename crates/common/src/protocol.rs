@@ -122,6 +122,8 @@ pub enum ClientMsg {
     Admin(running::Admin),
     /// Building much at once.
     Work(works::Work),
+    /// Feed, catch, hit or hold on to an animal, fish, or let one go.
+    Touch(crate::fauna::Touch),
 }
 
 /// How far a player's hands reach from their eye, in units.
@@ -386,6 +388,10 @@ pub enum ServerMsg {
     Waves(Vec<Push>),
     /// What's new of the animals (§15) near the client.
     Animals(crate::fauna::News),
+    /// What's new of the shoals and such near the client (`fauna/band/`).
+    Bands(crate::fauna::band::BandNews),
+    /// How the client's fishing line does; none: it's in.
+    Line(Option<crate::fauna::Line>),
     /// An animal has given the player a shove: how fast that sends them off
     /// (units per second). Where they are is their client's business, so
     /// it's for that to have them go no further than bricks let them, and

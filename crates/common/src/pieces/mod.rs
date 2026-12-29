@@ -154,6 +154,8 @@ pub fn all() -> Vec<BrickShape> {
     all.extend(plumbing::all());
     all.push(spool("hose_spool", c::DARK_GREEN));
     all.push(lamp_hood("lamp_hood"));
+    all.extend([fishing_net(), fishing_rod()]);
+    all.extend(fish());
     // (Newer ones go here.)
     all
 }

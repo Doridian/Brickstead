@@ -178,6 +178,9 @@ pub fn display_name(name: &str) -> String {
     } else {
         name
     };
+    if let Some(kind) = brickstead_common::fauna::band::sea::Kind::of_piece(name) {
+        return kind.name().into();
+    }
     name.replace('_', " ")
 }
 

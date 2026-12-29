@@ -75,6 +75,10 @@ impl Server {
                 }
             }
         }
+        if tell {
+            self.show_hulls();
+        }
+        self.fauna.days = self.days();
         let now = self.fauna_now();
         self.brief_foes();
         self.stage();
@@ -90,13 +94,15 @@ impl Server {
                 );
             }
         }
+        self.see_to_sea();
         // (Not all of them in the same tick.)
         for c in &mut self.clients {
             if (self.ticks + c.id as u64).is_multiple_of(PLAYERS_INTERVAL)
                 && let (Some(pos), Some(player)) = (c.pos, c.player)
-                && let Some(msg) = self.fauna.tell(c.id, player, pos, self.ticks)
             {
-                c.send(msg);
+                let bands = self.fauna.tell_bands(c.id, pos, self.ticks);
+                let news = self.fauna.tell(c.id, player, pos, self.ticks);
+                bands.into_iter().chain(news).for_each(|msg| c.send(msg));
             }
         }
     }

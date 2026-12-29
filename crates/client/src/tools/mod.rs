@@ -8,6 +8,7 @@
 //! uses, so nothing it does can take them through a wall.
 
 mod compass;
+mod fishing;
 mod glider;
 mod hook;
 pub mod kit;
@@ -16,6 +17,7 @@ mod picks;
 pub mod show;
 
 use brickstead_common::colour::{self, Finish};
+use brickstead_common::fauna::band::sea::Kind;
 use brickstead_common::lattice::WorldBox;
 use brickstead_common::protocol::{HandLight, Holding};
 use brickstead_common::section::BrickFlags;
@@ -47,10 +49,15 @@ pub enum Tool {
     Trowel,
     SteelTrowel,
     GoldenTrowel,
+    /// To catch fish with (`app/angling.rs`).
+    Net,
+    Rod,
+    /// One that's been caught: any of them, by what piece it is.
+    Fish,
 }
 
 impl Tool {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Picks,
         Self::Claws,
         Self::Gloves,
@@ -61,9 +68,12 @@ impl Tool {
         Self::Trowel,
         Self::SteelTrowel,
         Self::GoldenTrowel,
+        Self::Net,
+        Self::Rod,
+        Self::Fish,
     ];
 
-    /// Its piece.
+    /// Its piece (one of them, of fish).
     pub fn name(self) -> &'static str {
         match self {
             Tool::Picks => "ice_picks",
@@ -76,18 +86,31 @@ impl Tool {
             Tool::Trowel => "trowel",
             Tool::SteelTrowel => "steel_trowel",
             Tool::GoldenTrowel => "golden_trowel",
+            Tool::Net => "fishing_net",
+            Tool::Rod => "fishing_rod",
+            Tool::Fish => "fish_herring",
         }
     }
 
     /// The tool that piece `name` is, if it's one.
     pub fn of(name: &str) -> Option<Self> {
+        if Kind::of_piece(name).is_some() {
+            return Some(Self::Fish);
+        }
         Self::ALL.into_iter().find(|t| t.name() == name)
     }
 
     /// What to do with it, for who hasn't held one before.
-    pub fn hint(self, keys: &Bindings) -> String {
+    pub fn hint(self, keys: &Bindings, touch: bool) -> String {
         let (grip, ways) = (keys.grip(), keys.ways());
-        let (first, second) = (keys.click(Act::Place), keys.click(Act::Break));
+        let (first, second, uses) = match touch {
+            true => ("Place".into(), "Break".into(), "Use".into()),
+            false => (
+                keys.click(Act::Place),
+                keys.click(Act::Break),
+                keys.name(Act::Use),
+            ),
+        };
         let up = keys.name(Act::Up);
         match self {
             Tool::Picks => format!(
@@ -120,6 +143,18 @@ impl Tool {
                  hold. It stays on while you build and mine",
                 keys.name(Act::Flashlight)
             ),
+            Tool::Net => format!(
+                "fishing net: swim up to a fish and {first} to catch it. Feed them first ({uses} \
+                 with an empty hand) and they come to you"
+            ),
+            Tool::Rod => format!(
+                "fishing rod: {first} at water casts the line. When the float goes under, \
+                 {first} again, quickly"
+            ),
+            Tool::Fish => format!(
+                "{first} at water lets it go, and it lives there: in the sea, a pond or a \
+                 tank. {second} eats it, if it's one to eat and you're hurt"
+            ),
             Tool::Trowel | Tool::SteelTrowel | Tool::GoldenTrowel => {
                 let t = trowel::TROWELS.iter().find(|t| t.name == Some(self.name()));
                 format!(
@@ -137,6 +172,12 @@ impl Tool {
     /// Whether it's a trowel.
     pub fn lays(self) -> bool {
         matches!(self, Tool::Trowel | Tool::SteelTrowel | Tool::GoldenTrowel)
+    }
+
+    /// Whether it does its work each time a button's pressed, and that's not
+    /// moving about: `app/angling.rs`.
+    pub fn angles(self) -> bool {
+        matches!(self, Tool::Net | Tool::Rod | Tool::Fish)
     }
 
     /// Whether it's for climbing walls.
@@ -359,6 +400,8 @@ pub struct Gear {
     /// What lights the way, and whether the flashlight's switched on.
     light: HandLight,
     flashlight: bool,
+    /// Where the float of their line is, and whether something's on it.
+    pub float: Option<(DVec3, bool)>,
 }
 
 impl Gear {
@@ -441,7 +484,7 @@ impl Gear {
 
     /// Whether it's in use, or about to be: nobody crouches with it then.
     pub fn busy(&self) -> bool {
-        let idle = |t| matches!(t, Tool::Compass | Tool::Flashlight) || t.lays();
+        let idle = |t| matches!(t, Tool::Compass | Tool::Flashlight) || t.lays() || t.angles();
         (self.right || self.left) && self.held.is_some_and(|t| !idle(t))
             || self.climb.is_some()
             || self.mantle.is_some()
@@ -649,6 +692,16 @@ impl Gear {
         std::mem::take(&mut self.chips)
     }
 
+    /// The hand that holds it swings.
+    pub fn swing(&mut self) {
+        self.hands.strike(0);
+    }
+
+    /// Where the right hand is as last drawn, and how it's turned.
+    pub fn hand(&self) -> Option<(DVec3, glam::DQuat)> {
+        self.hands.now[0]
+    }
+
     /// They strike somebody: what they strike with is out for a moment.
     pub fn strikes(&mut self) {
         self.fights = kit::OUT;
@@ -671,6 +724,9 @@ impl Gear {
             Some(Tool::Hook) => Holding::Hook(self.hook.as_ref().and_then(|h| h.caught())),
             Some(Tool::Glider) => Holding::Glider(self.glide.is_some()),
             Some(Tool::Compass) => Holding::Compass,
+            Some(Tool::Net) => Holding::Net,
+            Some(Tool::Rod) => Holding::Rod,
+            Some(Tool::Fish) => Holding::Nothing,
         }
     }
 }

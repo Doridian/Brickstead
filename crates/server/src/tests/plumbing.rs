@@ -315,6 +315,62 @@ fn signals_saved_before_there_was_plumbing_still_load() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// (Pumped out, it lies on the floor, and swims again in new water.)
+#[test]
+fn a_fish_let_go_in_a_pumped_aquarium_stays_in_it_and_lives() {
+    use brickstead_common::fauna::Touch;
+    let (mut server, a) = start();
+    (server.fauna.on, server.fauna.wild) = (true, false);
+    // (Animals are only where the ground's known.)
+    let layer = crate::fauna::layer_of(DVec3::new(60.0, Y as f64, 60.0));
+    for k in 0..9 {
+        let c = glam::IVec2::new(k % 3 - 1, k / 3 - 1);
+        let tile = crate::ground::Tile::made(c, |_, _| (Y - 900, None));
+        server.fauna.map.tiles.insert((layer, c), tile);
+    }
+    let mut it = Aquarium::build(&mut server, 10, 5);
+    let water = 100 * 4 * CELL;
+    fill(&mut server, &it.tank, water);
+    run(&mut server, 1500);
+    let (low, high) = it.level(&server);
+    assert!(low > 0 && high - low <= 16, "from {low} to {high}");
+    let piece = server.reg.by_name("fish_clown").unwrap().0;
+    let at = [60.0, Y as f64 + 14.0, 60.0];
+    drain(&a);
+    a.send(ClientMsg::Touch(Touch::Free { piece, at })).unwrap();
+    server.tick();
+    let msgs = drain(&a);
+    assert_eq!(server.fauna.animals.len(), 1, "{msgs:?}");
+    let glass = |p: DVec3| p.x > 10.0 && p.x < 110.0 && p.z > 10.0 && p.z < 110.0;
+    let mut been = (DVec3::MAX, DVec3::MIN);
+    for k in 0..3600 {
+        server.tick();
+        let p = server.fauna.animals[0].at;
+        assert!(glass(p) && server.world.wet_at(p), "{p} after {k}");
+        been = (been.0.min(p), been.1.max(p));
+    }
+    assert!(
+        (been.1 - been.0).length() > 40.0,
+        "it swims about: {been:?}"
+    );
+    it.turn_round(&mut server);
+    for _ in 0..2500 {
+        server.tick();
+    }
+    assert_eq!(it.level(&server).1, 0);
+    let p = server.fauna.animals[0].at;
+    assert!(
+        glass(p) && (p.y - Y as f64).abs() < 12.0,
+        "on the floor: {p}"
+    );
+    it.turn_round(&mut server);
+    for _ in 0..2500 {
+        server.tick();
+    }
+    let p = server.fauna.animals[0].at;
+    assert!(glass(p) && server.world.wet_at(p), "{p}");
+}
+
 /// With nobody near the pool isn't there to be filled, and the pump waits.
 #[test]
 fn a_pump_waits_while_its_pool_is_not_loaded() {

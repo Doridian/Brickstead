@@ -25,6 +25,8 @@ pub enum Mind {
     /// Those that mean harm (`foes/`).
     Foe,
     Fairy,
+    /// One out of a shoal (`bands/strays.rs`).
+    Stray,
     /// Nothing: it only hangs there.
     None,
 }
@@ -254,6 +256,10 @@ impl Kind for Species {
             Self::Fish => &Ways {
                 mind: Mind::Fish,
                 lots: 2,
+                ..BEAST
+            },
+            Self::Sea => &Ways {
+                mind: Mind::Stray,
                 ..BEAST
             },
             Self::Crab => &Ways {

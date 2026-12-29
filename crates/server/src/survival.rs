@@ -210,7 +210,7 @@ pub(crate) struct AtWork {
     /// likely put wrong.
     built: VecDeque<BrickKey>,
     /// The bag's changed since they were told.
-    bag_unsent: bool,
+    pub bag_unsent: bool,
     /// When they were last told that it's full.
     full_told: Option<u64>,
     /// Where they last were, and when.
@@ -238,6 +238,8 @@ pub(crate) struct AtWork {
     pub danger: u8,
     /// The tick that was looked at.
     pub danger_seen: Option<u64>,
+    /// The line they've cast (`angling.rs`).
+    pub line: Option<crate::angling::Cast>,
 }
 
 impl AtWork {

@@ -21,6 +21,7 @@ use glam::{DVec3, IVec2};
 
 use crate::ground::Tile;
 
+pub mod bands;
 mod beasts;
 mod birds;
 mod body;
@@ -44,11 +45,12 @@ mod visits;
 pub(crate) mod way;
 
 use crate::{PLAYERS_INTERVAL, TICK_HZ};
+use bands::{Bands, Stray};
 use body::Fit;
 use crowd::{Crowd, Peek};
 use manners::Charge;
 use needs::Needs;
-use pets::{PETS_MAGIC, SavedPet};
+use pets::SavedPet;
 use telling::Told;
 use way::{Finder, Look, Map, Medium, Spot, tile_of};
 
@@ -295,6 +297,8 @@ pub struct Animal {
     /// When it was last fed, if it has been.
     fed: Option<u64>,
     pub pet: Option<Pet>,
+    /// What one of the sea by itself has besides (`bands/strays.rs`).
+    pub stray: Option<Box<Stray>>,
     /// What a foe has besides (`foes/`).
     fight: Option<Box<foes::Fight>>,
     /// Which change (`Fauna::changes`) the last in what players know of it
@@ -409,21 +413,17 @@ pub struct Fauna {
     /// Blows not told of yet: whose client, and how they're pushed.
     shoves: Vec<(u32, DVec3)>,
     pub foes: foes::Foes,
+    pub bands: Bands,
+    /// How many days this world's been going (`Server::days`).
+    pub days: f64,
 }
 
 impl Fauna {
     pub fn new(seed: u64, pets: Option<Vec<u8>>) -> Self {
-        let away = match pets.as_deref().map(|d| d.strip_prefix(PETS_MAGIC)) {
-            Some(Some(rest)) => bitcode::decode(rest).unwrap_or_else(|err| {
-                log::error!("reading pets: {err}");
-                Vec::new()
-            }),
-            Some(None) => {
-                log::error!("reading pets: not a list of them");
-                Vec::new()
-            }
-            None => Vec::new(),
-        };
+        let (away, fished) = pets::read(pets.as_deref()).unwrap_or_else(|err| {
+            log::error!("reading pets: {err}");
+            Default::default()
+        });
         Self {
             on: false,
             wild: true,
@@ -451,6 +451,8 @@ impl Fauna {
             peeks: Crowd::default(),
             shoves: Vec::new(),
             foes: Default::default(),
+            bands: Bands::with(fished),
+            days: 0.0,
         }
     }
 
@@ -461,7 +463,8 @@ impl Fauna {
             Some(w) => {
                 let far = seen.feet.distance(w.feet);
                 if far > 600.0 {
-                    // Put there: that's not moving.
+                    // Put there: that's not moving, but like coming anew.
+                    w.since = tick;
                     (w.speed, w.still, w.going) = (0.0, 0.0, DVec3::ZERO);
                 } else {
                     let (dt, k) = (dt.max(1e-3), (dt * 5.0).min(1.0));
@@ -524,6 +527,7 @@ impl Fauna {
         }
         self.think(now);
         self.foes_tick(now);
+        self.bands_tick(now);
         if let Some((who, way)) = self.finder.step(&self.map)
             && let Some(&i) = self.slots.get(&who)
         {
@@ -665,6 +669,7 @@ impl Fauna {
     pub fn keep_clients(&mut self, here: impl Fn(u32) -> bool) {
         self.watchers.retain(|w| here(w.client));
         self.told.retain(|c, _| here(*c));
+        self.bands.keep_clients(here);
     }
 }
 
@@ -677,6 +682,7 @@ pub fn layer_of(p: DVec3) -> Layer {
 fn medium(species: Species) -> Medium {
     match species {
         Species::Fish => Medium::Water { deep: 14.0 },
+        Species::Sea => Medium::Water { deep: 4.0 },
         s => Medium::land(s.traits(), s.swims()),
     }
 }
@@ -684,7 +690,7 @@ fn medium(species: Species) -> Medium {
 /// How high up `species` is at `s`, standing or swimming there.
 fn surface(species: Species, s: &Spot) -> f64 {
     match species {
-        Species::Fish => s.ground + 0.5 * s.depth(),
+        Species::Fish | Species::Sea => s.ground + 0.5 * s.depth(),
         Species::Duck | Species::Gull => s.footing(true),
         Species::Bee | Species::Butterfly | Species::Moth => s.ground + 20.0,
         Species::Fairy => s.ground + 30.0,

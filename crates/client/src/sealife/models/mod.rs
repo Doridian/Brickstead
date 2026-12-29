@@ -8,10 +8,10 @@
 use std::f32::consts::TAU;
 
 use brickstead_common::colour as c;
+use brickstead_common::fauna::band::sea::Kind;
 use brickstead_common::shape::Colour;
 use glam::{DVec3, Vec3};
 
-use super::kinds::Kind;
 use crate::animals::models::{Build, Ring, v};
 use crate::avatar::Model;
 
@@ -27,16 +27,14 @@ pub struct Shape {
     pub size: f64,
 }
 
-impl Kind {
-    /// How many looks it has.
-    pub fn looks(self) -> usize {
-        match self {
-            Kind::Anthias | Kind::Tang | Kind::Octopus => 2,
-            Kind::Starfish => 3,
-            // (By day, and the same glowing.)
-            Kind::Jelly => 6,
-            _ => 1,
-        }
+/// How many looks each is drawn with: its own, and what else becomes of it.
+pub fn looks(kind: Kind) -> usize {
+    match kind {
+        // (At ease, and in a fright.)
+        Kind::Octopus => 2,
+        // (By day, and the same glowing.)
+        Kind::Jelly => 6,
+        k => k.looks() as usize,
     }
 }
 
@@ -48,6 +46,7 @@ pub fn shape(kind: Kind, look: usize) -> Shape {
     match kind {
         Kind::Herring => of(&HERRING, 0.62),
         Kind::Anthias => of(&[ANTHIAS, ANTHIAS_PINK][look], 0.62),
+        Kind::Clown => clown(),
         Kind::Tang => of(&[TANG, TANG_PURPLE][look], 0.75),
         Kind::Idol => idol(),
         Kind::Tuna => tuna(),
@@ -311,6 +310,24 @@ fn idol() -> Shape {
         parts: vec![(DVec3::ZERO, b), tail(&f)],
         size: 0.8,
     }
+}
+
+/// A clownfish: orange, with three white bands.
+fn clown() -> Shape {
+    let f = Fish {
+        long: 7.0,
+        tall: 3.9,
+        wide: 2.1,
+        back: c::ORANGE,
+        belly: c::ORANGE,
+        fin: c::ORANGE,
+        tail: 3.4,
+    };
+    let mut parts = fish(&f);
+    for t in [-0.52, 0.02, 0.56] {
+        band(&mut parts[0].1, &f, t, 0.1, 0.2, c::WHITE);
+    }
+    Shape { parts, size: 0.68 }
 }
 
 fn perch() -> Shape {
@@ -763,7 +780,7 @@ mod tests {
     #[test]
     fn their_models_are_small_and_whole() {
         for kind in Kind::ALL {
-            let parts: Vec<usize> = (0..kind.looks())
+            let parts: Vec<usize> = (0..looks(kind))
                 .map(|look| {
                     let s = shape(kind, look);
                     let faces: usize = s.parts.iter().map(|p| p.1.0.free.len()).sum();

@@ -1,106 +1,124 @@
-//! Of the whole: in the sea as it's generated.
+//! Of sea life as it's shown: from what the server says of it.
+
+use brickstead_common::fauna::band::{Change, Lead, sea_variant};
 
 use super::*;
 use crate::camera::Camera;
-use brickstead_worldgen::biome::Ocean;
 
-const SEED: u64 = 154415763;
-
-fn now(eye: DVec3, day: f64) -> Now {
+fn now(eye: DVec3) -> Now {
     Now {
-        day,
+        day: 0.5,
         view: View::new(&Camera::new(eye), 1.78),
-        eye,
     }
 }
 
-/// The sea about where a player found it empty, `y` up, `round` sections of
-/// it.
-fn sea(y: f64, round: i32) -> (Terrain, DVec3) {
-    let eye = DVec3::new(15781.0, y, 48059.0);
-    let mut t = Terrain::new(SEED);
-    t.lay_land(eye.as_i64vec3(), round);
-    (t, eye)
+/// `many` of `kind` at `at`, off along x for a minute.
+fn band(kind: Kind, at: DVec3, many: usize) -> Band {
+    let what = (Species::Sea, sea_variant(kind, 0));
+    let mut b = Band::new(what, 7, at, many, 60.0);
+    for k in 0..20 {
+        let secs = k as f64 * 3.0;
+        let lead = Lead {
+            at: at + DVec3::X * 60.0 * secs,
+            vel: DVec3::X * 60.0,
+            clear: 400.0,
+            down: 300.0,
+            up: 300.0,
+            alarm: 0.0,
+        };
+        b.change(Change::Knot(b.knot(100 + k * 90, &lead)));
+    }
+    b
+}
+
+fn come(tick: u32, all: Vec<(u16, Band)>) -> BandNews {
+    BandNews {
+        tick,
+        come: all,
+        ..BandNews::default()
+    }
 }
 
 #[test]
-fn the_sea_is_full_of_life_and_none_of_it_leaves_the_water() {
-    let (t, eye) = sea(-731.0, 2);
-    let (mut all, meshes) = SeaLife::new(3, 1);
-    let mut kinds = Vec::new();
-    for k in 0..30 * 30 {
-        // (Somebody swims along.)
-        let at = eye + DVec3::X * k as f64 * 0.3;
-        all.step(1.0 / 30.0, &now(at, 0.5), &t, std::iter::once(at));
-        for g in &all.groups {
-            let (kind, places): (Kind, Vec<DVec3>) = match &g.life {
-                Life::Shoal(s) => (s.kind, s.all.iter().map(|f| f.at).collect()),
-                Life::Colony(c) => (c.kind, c.all.iter().map(|d| d.at + DVec3::Y).collect()),
-            };
-            if !kinds.contains(&kind) {
-                kinds.push(kind);
-            }
-            for p in places {
-                assert!(
-                    p.y < SEA_LEVEL as f64 && p.y > t.ground(p.x, p.z) - 12.0,
-                    "{kind:?} at {p}"
-                );
-            }
-        }
+fn a_shoal_is_drawn_where_the_server_has_it_and_faces_where_it_goes() {
+    let (mut all, meshes) = SeaLife::new(3);
+    let eye = DVec3::new(0.0, -500.0, 0.0);
+    let b = band(Kind::Herring, eye - DVec3::Z * 300.0, 40);
+    all.told(come(200, vec![(5, b.clone())]), eye);
+    for _ in 0..90 {
+        all.step(1.0 / 30.0, &now(eye), None, &[], std::iter::empty());
     }
-    let many: usize = all.groups.iter().map(|g| g.life.many()).sum();
-    assert!(kinds.len() >= 3 && many > 40, "{many} of {kinds:?}");
-    assert!(many < MOST + 80, "{many}");
-    all.pose(&now(eye, 0.5).view);
+    assert!((all.clock - 290.0).abs() < 1e-6);
+    for (k, m) in all.groups[0].all.iter().enumerate().take(40) {
+        assert_eq!(Some(m.at), b.place(k, all.clock));
+        // To +X, that is.
+        assert!(
+            wrapped(m.yaw + TAU / 4.0).abs() < 0.6,
+            "{k} faces {}",
+            m.yaw
+        );
+    }
+    all.pose(&now(eye).view);
     let parts = 3..3 + meshes.len();
-    assert!(all.placed().count() > 0);
+    assert!(all.placed().count() >= 40);
     assert!(all.placed().all(|p| parts.contains(&p.0)));
+    // It's what's aimed at, and its server's told which it was, and when.
+    let at = all.groups[0].all[4].at;
+    let hit = all
+        .aimed((eye, (at - eye).normalize()), (480.0, 6.0), |_| true)
+        .unwrap();
+    assert!(matches!(hit.who, Who::Member { band: 5, when, .. } if when == all.clock));
+    assert!(all.aimed((eye, DVec3::Z), (480.0, 6.0), |_| true).is_none());
+    all.told(
+        BandNews {
+            tick: 291,
+            gone: vec![5],
+            ..BandNews::default()
+        },
+        eye,
+    );
+    assert!(all.groups.is_empty());
 }
 
 #[test]
-fn nothing_lives_where_theres_no_water_by_nature() {
-    let mut t = Terrain::new(SEED);
-    // (Somewhere it's dry all round.)
-    let dry = |x: f64, z: f64| {
-        (0..100).all(|k| {
-            let (i, j) = ((k % 10 - 5) as f64 * 500.0, (k / 10 - 5) as f64 * 500.0);
-            water::level(&t, x + i, z + j).is_none()
-        })
+fn the_clock_keeps_to_the_servers_without_a_jump() {
+    let (mut all, _) = SeaLife::new(0);
+    let eye = DVec3::ZERO;
+    all.told(come(1000, Vec::new()), eye);
+    let mut last = all.clock;
+    for k in 0..200 {
+        // (Word of it comes now sooner, now later.)
+        let late = [0, 2, 1][k % 3];
+        all.step(0.1, &now(eye), None, &[], std::iter::empty());
+        all.told(come(1003 + 3 * k as u32 - late, Vec::new()), eye);
+        let gone = all.clock - last;
+        assert!((2.0..4.0).contains(&gone), "{gone}");
+        last = all.clock;
+    }
+    assert!((all.clock - 1600.0).abs() < 3.0, "{}", all.clock);
+}
+
+#[test]
+fn one_by_itself_is_drawn_like_the_rest() {
+    let (mut all, _) = SeaLife::new(0);
+    let eye = DVec3::ZERO;
+    let stray = |x: f64| Stray {
+        id: 9,
+        variant: sea_variant(Kind::Clown, 0),
+        at: DVec3::new(x, 0.0, -100.0),
+        yaw: 0.0,
+        flees: false,
     };
-    let x = (0..400).map(|k| k as f64 * 900.0).find(|&x| dry(x, 0.0));
-    let x = x.expect("dry land");
-    let ground = t.ground(x, 0.0);
-    let at = DVec3::new(x, ground + 40.0, 0.0);
-    t.lay_land(at.as_i64vec3(), 1);
-    let (mut all, _) = SeaLife::new(0, 1);
-    for _ in 0..200 {
-        all.step(1.0 / 30.0, &now(at, 0.5), &t, std::iter::empty());
+    for k in 0..30 {
+        let s = stray(k as f64);
+        all.step(1.0 / 30.0, &now(eye), None, &[], std::iter::once(s));
     }
-    assert!(all.squares.is_empty() && all.homes.is_empty() && all.groups.is_empty());
-}
-
-#[test]
-fn they_come_to_be_out_of_sight() {
-    let (t, eye) = sea(-731.0, 3);
-    let (mut all, _) = SeaLife::new(0, 1);
-    all.was = eye;
-    all.fresh = 0.0;
-    let now = now(eye, 0.5);
-    let mut seen = Vec::new();
-    for _ in 0..600 {
-        all.step(1.0 / 30.0, &now, &t, std::iter::empty());
-        for g in &all.groups {
-            if !seen.contains(&g.key) {
-                seen.push(g.key);
-                let at = g.life.home();
-                let far = at.distance(eye);
-                // (An anchor may be some way off from where it was looked for.)
-                let hidden = far > UNSEEN.0 - 400.0 || !now.view.shows(at, 0.0);
-                assert!(hidden, "{far} off, in view");
-            }
-        }
-    }
-    assert!(!seen.is_empty());
+    let (at, vel) = all.where_is(Who::One(9)).unwrap();
+    assert!(at.x == 29.0 && (vel.x - 30.0).abs() < 1.0);
+    all.pose(&now(eye).view);
+    assert!(all.placed().count() == 2);
+    all.step(0.1, &now(eye), None, &[], std::iter::empty());
+    assert!(all.where_is(Who::One(9)).is_none());
 }
 
 /// Run with `cargo test --release -p brickstead-client --lib -- --ignored
@@ -108,39 +126,47 @@ fn they_come_to_be_out_of_sight() {
 #[test]
 #[ignore = "a measurement"]
 fn what_sealife_costs() {
-    let warm = Ocean::Warm.nearest(SEED, 0.0, 0.0);
-    let (warm_x, warm_z) = warm.expect("a warm ocean");
-    let places = [
-        ("where it was empty", DVec3::new(15781.0, -731.0, 48059.0)),
-        ("a warm ocean", DVec3::new(warm_x, -700.0, warm_z)),
-        ("on land", DVec3::new(0.0, 200.0, 0.0)),
+    let eye = DVec3::new(0.0, -500.0, 0.0);
+    let (mut all, _) = SeaLife::new(0);
+    let kinds = [
+        (Kind::Herring, 60),
+        (Kind::Herring, 50),
+        (Kind::Anthias, 30),
+        (Kind::Minnow, 26),
+        (Kind::Jelly, 12),
+        (Kind::Lantern, 28),
+        (Kind::Herring, 64),
+        (Kind::Tuna, 11),
+        (Kind::Tang, 10),
+        (Kind::Manta, 3),
+        (Kind::Shark, 1),
+        (Kind::Anthias, 25),
     ];
-    println!("where | in groups | step, µs (99%, most) | pose, µs | parts");
-    for (name, eye) in places {
-        let mut t = Terrain::new(SEED);
-        t.lay_land(eye.as_i64vec3(), 3);
-        let (mut all, _) = SeaLife::new(0, 1);
-        let at = now(eye, 0.5);
-        let mut steps = Vec::new();
-        let (mut pose, mut parts) = (0.0, 0);
-        for k in 0..3600 {
-            let from = std::time::Instant::now();
-            all.step(1.0 / 60.0, &at, &t, std::iter::once(eye));
-            if k > 600 {
-                steps.push(from.elapsed().as_secs_f64() * 1e6);
-            }
-            let from = std::time::Instant::now();
-            all.pose(&at.view);
-            pose += from.elapsed().as_secs_f64() * 1e6 / 3600.0;
-            parts = all.placed().count();
-        }
-        let mean = steps.iter().sum::<f64>() / steps.len() as f64;
-        steps.sort_by(f64::total_cmp);
-        let (p99, most) = (steps[steps.len() * 99 / 100], steps[steps.len() - 1]);
-        let many: usize = all.groups.iter().map(|g| g.life.many()).sum();
-        println!(
-            "{name} | {many} in {} | {mean:.0} ({p99:.0}, {most:.0}) | {pose:.0} | {parts}",
-            all.groups.len()
-        );
+    let bands = kinds.iter().enumerate().map(|(k, &(kind, many))| {
+        let a = k as f64;
+        let at = eye + DVec3::new(500.0 * a.sin(), 0.0, 500.0 * a.cos());
+        (k as u16, band(kind, at, many))
+    });
+    all.told(come(100, bands.collect()), eye);
+    let at = now(eye);
+    let (mut step, mut pose, mut parts) = (Vec::new(), 0.0, 0);
+    for _ in 0..3000 {
+        let from = std::time::Instant::now();
+        all.step(1.0 / 60.0, &at, None, &[eye], std::iter::empty());
+        step.push(from.elapsed().as_secs_f64() * 1e6);
+        let from = std::time::Instant::now();
+        all.pose(&at.view);
+        pose += from.elapsed().as_secs_f64() * 1e6 / 3000.0;
+        parts = parts.max(all.placed().count());
     }
+    let mean = step.iter().sum::<f64>() / step.len() as f64;
+    step.sort_by(f64::total_cmp);
+    let many: usize = all.groups.iter().map(|g| g.band.many()).sum();
+    println!("in groups | step, µs (99%, most) | pose, µs | parts, most");
+    println!(
+        "{many} in {} | {mean:.0} ({:.0}, {:.0}) | {pose:.0} | {parts}",
+        all.groups.len(),
+        step[step.len() * 99 / 100],
+        step[step.len() - 1]
+    );
 }

@@ -22,6 +22,7 @@ use crate::physics::Surface;
 use brickstead_common::shape::Colour;
 
 use crate::renderer::Placed;
+use crate::sealife::Stray;
 use crate::sound::Sound;
 use crate::terrain::Terrain;
 
@@ -478,7 +479,11 @@ impl Animals {
                     Species::Rabbit => a.acting > 0.35,
                     s => s == Species::Squirrel,
                 };
-            if hidden || small(500.0) || !view.shows(a.at, SHADOW + 3.0 * rig.top) {
+            if hidden
+                || a.info.species == Species::Sea
+                || small(500.0)
+                || !view.shows(a.at, SHADOW + 3.0 * rig.top)
+            {
                 continue;
             }
             match rig.stiff.filter(|_| small(STIFF)).and_then(|s| a.stiff(s)) {
@@ -489,10 +494,28 @@ impl Animals {
         self.drawn.iter().copied()
     }
 
+    /// Those that came out of a shoal, which are drawn with those in it.
+    pub fn strays(&self) -> impl Iterator<Item = Stray> {
+        let sea = self.all.values().filter(|a| a.info.species == Species::Sea);
+        sea.map(|a| Stray {
+            id: a.info.id,
+            variant: a.info.variant,
+            at: a.at,
+            yaw: a.yaw,
+            flees: a.act == Act::Flee,
+        })
+    }
+
     /// The nearest one looked at from `eye` along `dir`, within reach.
     pub fn aimed(&self, eye: DVec3, dir: DVec3, within: f64) -> Option<u16> {
-        let tame = |i: &Info| i.species.eats() || i.bond == Bond::Yours;
+        let tame =
+            |i: &Info| i.species != Species::Sea && (i.species.eats() || i.bond == Bond::Yours);
         self.nearest(eye, dir, within, tame)
+    }
+
+    /// What's known of animal `id`.
+    pub fn info(&self, id: u16) -> Option<&Info> {
+        self.all.get(&id).map(|a| &a.info)
     }
 
     /// The nearest foe there, still to be beaten.

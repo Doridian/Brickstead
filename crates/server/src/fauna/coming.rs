@@ -119,18 +119,8 @@ impl Fauna {
             if shore && !b.frozen() && !b.sandy() && vast < 0.3 && self.rng.chance(0.5) {
                 return Some((Duck, 0));
             }
-            if s.depth() < 30.0 {
-                return None;
-            }
-            let warm = biome::warm_water(seed, p.x, p.z);
-            return Some((
-                Fish,
-                match (sea, warm) {
-                    (true, true) => self.rng.below(2) as u8,
-                    (true, false) => 3,
-                    (false, _) => 2,
-                },
-            ));
+            // (Fish and such come in shoals: `bands/`.)
+            return None;
         }
         if s.roof - s.ground < 40.0 {
             return None;
@@ -422,6 +412,8 @@ impl Fauna {
             Gull => (vec![variant; two(rng, 3, 6)], two(rng, 0, 2)),
             Bee | Hive => (vec![0; two(rng, 4, 6)], 0),
             Butterfly => (vec![variant; two(rng, 2, 4)], 0),
+            // (In bands: `summon_band`.)
+            Sea => return None,
             RustHound => (vec![variant; two(rng, 3, 4)], 0),
             Cinder => (vec![variant; two(rng, 1, 3)], 0),
             Wrecker | Witch | Colossus => (vec![variant], 0),
@@ -606,7 +598,7 @@ impl Fauna {
             // Not all at once.
             think_at: now.tick + id as u64 % 12,
             mode: match species {
-                Species::Fish => Mode::Under,
+                Species::Fish | Species::Sea => Mode::Under,
                 Species::Bee | Species::Hive | Species::Butterfly => Mode::Air,
                 Species::Cinder | Species::Witch => Mode::Air,
                 Species::Moth | Species::Fairy => Mode::Air,
@@ -639,6 +631,7 @@ impl Fauna {
             spent: 0,
             fed: None,
             pet: None,
+            stray: (species == Species::Sea).then(Default::default),
             fight,
             rev: 0,
             far: false,
@@ -716,6 +709,7 @@ impl Fauna {
 
     /// Nobody's here: nor is anything else.
     pub(super) fn put_away_all(&mut self) {
+        self.bands.clear();
         if self.animals.is_empty() {
             return;
         }
@@ -740,6 +734,13 @@ impl Fauna {
         let Some(w) = self.watchers.iter().find(|w| w.client == client).cloned() else {
             return "there are no animals here".into();
         };
+        if species == Species::Sea {
+            let n = self.summon_band(client, variant.unwrap_or(0), now);
+            return n.map_or_else(
+                || format!("no place for a {what} in front of you: it takes deep water"),
+                |n| format!("{n}: {what}"),
+            );
+        }
         let m = medium(species);
         for far in [300.0, 400.0, 220.0, 550.0, 800.0, 1100.0, 1500.0] {
             for turn in [0.0, 0.3, -0.3, 0.7, -0.7] {

@@ -305,6 +305,10 @@ pub fn graded(species: Species, look: u8, grade: u8) -> Shape {
 
 /// How many looks `species` has.
 pub fn looks(species: Species) -> usize {
+    if species == Species::Sea {
+        // (Drawn with the rest of sea life: `sealife/`.)
+        return 1;
+    }
     species.variants().len() + own_young(species) as usize
 }
 
@@ -312,6 +316,9 @@ pub fn looks(species: Species) -> usize {
 pub fn look(species: Species, variant: u8, young: bool) -> usize {
     if young && own_young(species) {
         return species.variants().len();
+    }
+    if species == Species::Sea {
+        return 0;
     }
     // (Cubs have no manes.)
     if young && species == Species::Lion {
@@ -358,7 +365,7 @@ pub fn shape(species: Species, look: u8, lit: bool) -> Shape {
         Species::Skunk => small::skunk(),
         Species::Deer => beasts::deer(look),
         Species::Duck => birds::duck(look),
-        Species::Fish => others::fish(look),
+        Species::Fish | Species::Sea => others::fish(look),
         Species::Crab => others::crab(look),
         Species::Parrot => birds::parrot(look),
         Species::Songbird => birds::songbird(look),

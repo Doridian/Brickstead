@@ -56,6 +56,8 @@ impl Kind for Species {
                 cries: &[(Act::Warn, Sound::Growl), (Act::Charge, Sound::BearRoar)],
                 ..BEAST
             },
+            // (Drawn with the rest of sea life: `sealife/`.)
+            Self::Sea => BEAST,
             Self::Wolf => Ways {
                 reach: -0.95,
                 tail: -0.95,

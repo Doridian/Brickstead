@@ -1,6 +1,7 @@
 //! What a player carries: material by colour, counted in 1 × 1 plates of
 //! it, and parts by number.
 
+use crate::fauna::band::sea::Kind;
 use std::collections::BTreeMap;
 
 use super::material::{Material, bulk};
@@ -99,6 +100,7 @@ fn recipe(name: &str) -> Vec<(Colour, u32)> {
         (&["jet_engine"], &[(METAL, 24), (COPPER, 8), (GOLD, 2)]),
         (&["wheel", "small_wheels"], &[(METAL, 2), (BLACK, 8)]),
         (&["rope_spool", "belt"], &[(PLANKS, 2)]),
+        (&["fishing_"], &[(PLANKS, 8), (METAL, 2)]),
         (&["compass"], &[(METAL, 2), (GLASS, 1)]),
         (&["torch"], &[(BARK, 1)]),
         // (With the battery in it.)
@@ -167,7 +169,9 @@ pub fn parts_for(name: &str) -> &'static [(&'static str, u32)] {
 
 /// Whether one of them's all there's any use for: gear, and what's held.
 pub fn makes_once(name: &str) -> bool {
-    const HELD: [&str; 12] = [
+    const HELD: [&str; 14] = [
+        "fishing_net",
+        "fishing_rod",
         "ice_picks",
         "climbing_claws",
         "gecko_gloves",
@@ -187,6 +191,7 @@ pub fn makes_once(name: &str) -> bool {
 pub fn cost(shape: &BrickShape) -> Cost {
     match shape.name.as_str() {
         "coin" | "gold_bar" | HEARTSTONE => Cost::Found,
+        name if Kind::of_piece(name).is_some() => Cost::Found,
         // ("crystal_tools" aren't a crystal to build with.)
         name if plain(name) && super::gear::of(name).is_none() => Cost::Own(bulk(shape)),
         name => Cost::Recipe(recipe(name)),
@@ -383,6 +388,15 @@ impl Bag {
                 self.parts.remove(name);
             }
         }
+    }
+
+    /// Take one such part out, if there is one.
+    pub fn take_one(&mut self, name: &str) -> bool {
+        let there = self.holds(name);
+        if there {
+            self.take_part(kept_as(name), 1);
+        }
+        there
     }
 
     /// Whether there's such a part in it, ready made.
@@ -646,6 +660,8 @@ mod tests {
             // (But a lamp hood is one, and plumbing is made of them.)
             .filter(|s| s.name != "lamp_hood" && crate::plumb::fixture(&s.name).is_none())
             .filter(|s| s.name != "hose_spool")
+            // (Nor what's caught, or caught with.)
+            .filter(|s| !s.name.starts_with("fish"))
             .collect();
         assert!(new.len() > 100);
         for s in new {

@@ -1,10 +1,12 @@
 //! Animals that are somebody's: feeding one until it is, what it does then,
 //! and how they're saved.
 
+use brickstead_common::fauna::band::sea_kind;
 use brickstead_common::fauna::{Act, REACH, Species};
 use brickstead_common::protocol::PlayerId;
 use glam::DVec3;
 
+use super::bands::{Fished, wet_beside};
 use super::mind::{act, face, go, halt};
 use super::way::{self, Map, ahead};
 use super::*;
@@ -13,19 +15,49 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
 pub struct SavedPet {
     /// By name, so that kinds can come and go.
-    kind: String,
+    pub(super) kind: String,
     variant: u8,
-    name: Option<String>,
+    pub(super) name: Option<String>,
     owner: PlayerId,
     stay: bool,
-    at: [f64; 3],
+    pub(super) at: [f64; 3],
 }
 
-pub(super) const PETS_MAGIC: &[u8] = b"SBA1";
+/// Pets, and how many fish are missing where (`bands/fished.rs`).
+const PETS_MAGIC: &[u8] = b"SBA2";
+/// Pets only, till 0.4.5.
+const PETS_MAGIC_1: &[u8] = b"SBA1";
+
+/// What's in `pets.bin`, of either form.
+pub(super) fn read(data: Option<&[u8]>) -> Result<(Vec<SavedPet>, Fished), String> {
+    let Some(data) = data else {
+        return Ok(Default::default());
+    };
+    if let Some(rest) = data.strip_prefix(PETS_MAGIC) {
+        let (pets, fished) = bitcode::decode(rest).map_err(|e| e.to_string())?;
+        return Ok((pets, Fished::of(fished)));
+    }
+    let Some(rest) = data.strip_prefix(PETS_MAGIC_1) else {
+        return Err("not a list of them".into());
+    };
+    let pets = bitcode::decode(rest).map_err(|e| e.to_string())?;
+    Ok((pets, Fished::default()))
+}
+
 /// One player's pets, at most.
 const MOST_PETS: usize = 12;
 /// A pet left this far behind comes after its owner in one go.
 const LEFT_BEHIND: f64 = 2400.0;
+
+impl SavedPet {
+    /// Whether it's a fish or such that `player` let go somewhere.
+    pub(super) fn is_kept_by(&self, player: PlayerId) -> bool {
+        self.owner == player
+            && Species::by_name(&self.kind).map(|s| s.0) == Some(Species::Sea)
+            && sea_kind(self.variant).trusts_after().is_none()
+    }
+}
+
 impl Fauna {
     /// Bring back the pets whose owner's here, or that wait where someone's
     /// come; and those left behind, to their owner.
@@ -36,10 +68,16 @@ impl Fauna {
             if p.stay {
                 let near = self.watchers.iter().any(|w| w.feet.distance(at) < 4000.0);
                 if near && let Some(s) = self.map.at(at) {
-                    back.push((i, at.with_y(s.ground)));
+                    // (Those of the sea are as high as the water has them.)
+                    let sea = p.kind == format!("{:?}", Species::Sea);
+                    back.push((i, if sea { at } else { at.with_y(s.ground) }));
                 }
             } else if let Some(w) = self.watchers.iter().find(|w| w.player == p.owner)
-                && let Some(to) = beside(&self.map, w, i)
+                && let Some(to) = if p.kind == format!("{:?}", Species::Sea) {
+                    wet_beside(&way::Look::new(&self.map, w.feet.y), w)
+                } else {
+                    beside(&self.map, w, i)
+                }
             {
                 back.push((i, to));
             }
@@ -69,11 +107,16 @@ impl Fauna {
             let far = a.at.distance(w.feet);
             if (far > LEFT_BEHIND || (far > 700.0 && a.stuck > 90))
                 && w.speed < PASSING
-                && let Some(to) = beside(&self.map, w, i)
+                && let sea = a.sea().is_some()
+                && let Some(to) = if sea {
+                    wet_beside(&way::Look::new(&self.map, w.feet.y), w)
+                } else {
+                    beside(&self.map, w, i)
+                }
             {
                 let a = &mut self.animals[i];
                 (a.at, a.aim, a.stuck) = (to, None, 0);
-                a.mode = Mode::Foot;
+                a.mode = if sea { Mode::Under } else { Mode::Foot };
                 a.way.clear();
             }
         }
@@ -91,7 +134,8 @@ impl Fauna {
         if a.at.distance(w.feet) > REACH + 150.0 {
             return Some(format!("the {called} is too far off"));
         }
-        if let Some(p) = &mut a.pet {
+        let kept = a.is_kept();
+        if let Some(p) = a.pet.as_mut().filter(|_| !kept) {
             let name = p.name.clone().unwrap_or_else(|| format!("the {called}"));
             if p.owner != w.player {
                 return Some(format!("{name} is somebody else's"));
@@ -107,7 +151,7 @@ impl Fauna {
                 format!("{name} comes along")
             });
         }
-        if !a.species.eats() {
+        if !a.species.eats() || a.sea().is_some_and(|k| !k.eats()) {
             return Some(format!("the {called} has better things to do"));
         }
         if a.fed_within(now, 90) {
@@ -119,7 +163,9 @@ impl Fauna {
         a.fright.1 = 0;
         let to = way::towards(w.feet - a.at);
         (a.yaw, a.course) = (to, to);
-        let Some(need) = a.species.trusts_after().filter(|_| !a.young) else {
+        self.keeps_busy(i, now);
+        let a = &mut self.animals[i];
+        let Some(need) = a.species.trusts_after(a.variant).filter(|_| !a.young) else {
             // Nobody's pet, but the word gets round that there's food.
             let around = w.feet + (a.at - w.feet).normalize_or_zero() * 60.0;
             if let Some(g) = self.groups.get_mut(&a.group) {
@@ -144,8 +190,10 @@ impl Fauna {
                 _ => format!("the {called} takes it, and looks at you"),
             });
         }
-        let own = |a: &&Animal| a.pet.as_ref().is_some_and(|p| p.owner == w.player);
-        let away = self.away.iter().filter(|p| p.owner == w.player).count();
+        let own = |a: &&Animal| !a.is_kept() && a.pet.as_ref().is_some_and(|p| p.owner == w.player);
+        let away = (self.away.iter())
+            .filter(|p| p.owner == w.player && !p.is_kept_by(w.player))
+            .count();
         if self.animals.iter().filter(own).count() + away >= MOST_PETS {
             return Some("you've as many pets as you can look after".into());
         }
@@ -346,11 +394,12 @@ impl Fauna {
         let all: Vec<SavedPet> = (self.animals.iter().filter_map(saved))
             .chain(self.away.iter().cloned())
             .collect();
-        if all.is_empty() && self.saved.is_empty() {
+        let fished = self.bands.fished.to_save();
+        if all.is_empty() && fished.is_empty() && self.saved.is_empty() {
             return None;
         }
         let mut data = PETS_MAGIC.to_vec();
-        data.extend(bitcode::encode(&all));
+        data.extend(bitcode::encode(&(all, fished)));
         (data != self.saved).then_some(data)
     }
 

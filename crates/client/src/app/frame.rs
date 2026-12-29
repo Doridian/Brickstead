@@ -275,6 +275,7 @@ impl App {
             // (They get out as they are then, not onto where they stood on
             // it as they got in, turned as far as it has since.)
             self.fly.settle();
+            self.let_go_of_it();
         } else if self.session.is_playing() && !self.is_dead() {
             let pad = self.pad_on_foot();
             self.fly.set_pad(pad);
@@ -285,6 +286,7 @@ impl App {
             if let Some(push) = self.fly.pushing() {
                 self.session.push(push);
             }
+            self.drawn_along(dt as f64);
         }
     }
 
@@ -324,6 +326,7 @@ impl App {
     fn move_loose(&mut self, dt: f32) {
         let secs = self.weather_clock().map_or(0.0, |c| c.0);
         let plumbing = self.plumbing_label();
+        let sea = self.sea_label();
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -331,6 +334,7 @@ impl App {
             self.animals
                 .labels(self.aimed_animal, self.camera.pos)
                 .into_iter()
+                .chain(sea)
                 .chain(
                     self.session.players().map(|(id, at)| {
                         (at.eye + DVec3::Y * LABEL_ABOVE_EYE, self.session.name(id))
@@ -468,6 +472,9 @@ impl App {
         for (news, moves) in self.session.take_animals() {
             self.animals.told(news, moves, self.camera.pos);
         }
+        for news in self.session.take_bands() {
+            self.sealife.told(news, self.camera.pos);
+        }
         self.show_zoo();
         let secs = self.weather_clock().map_or(0.0, |c| c.0);
         if let Some(seed) = self.session.terrain().map(|t| t.seed()) {
@@ -492,6 +499,8 @@ impl App {
         self.show_thrown(dt);
         self.show_sealife(&view, dt);
         self.aimed_animal = self.look_at_animal();
+        self.aimed_sea = self.look_at_sea().filter(|_| self.aimed_animal.is_none());
+        self.show_line();
         // What the player sees of themselves, and what of them only casts a
         // shadow.
         let (own_body, own_shade) = match self.figures.get(&OWN_FIGURE) {
@@ -505,6 +514,7 @@ impl App {
         if self.view == View::First && !riding && self.session.is_playing() {
             let view = self.view_camera();
             own_hands = (self.fly.gear).first_person(&view, self.tool_parts, self.kit(), dt);
+            own_hands.extend(self.shown_fish(&view));
         }
         let tool_parts = self.tool_parts;
         let going = self.going();
@@ -584,17 +594,17 @@ impl App {
     /// What lives in the water about `view`.
     fn show_sealife(&mut self, view: &Camera, dt: f64) {
         let day = self.day();
-        let (Some(terrain), Some(renderer)) = (self.session.terrain(), &self.renderer) else {
+        let Some(renderer) = &self.renderer else {
             return;
         };
         let now = crate::sealife::Now {
             day,
             view: crate::animals::View::new(view, renderer.aspect()),
-            eye: view.pos,
         };
         // (Who only looks on frightens nobody.)
-        let people = self.figures.values().map(|f| f.eye());
-        self.sealife.step(dt, &now, terrain, people);
+        let people: Vec<_> = self.figures.values().map(|f| f.eye()).collect();
+        let (terrain, strays) = (self.session.terrain(), self.animals.strays());
+        self.sealife.step(dt, &now, terrain, &people, strays);
         self.sealife.pose(&now.view);
     }
 

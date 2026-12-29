@@ -2,6 +2,7 @@
 //! once, are in `session.rs`.)
 
 use brickstead_common::cable::Cable;
+use brickstead_common::fauna::Touch;
 use brickstead_common::power::Input;
 use brickstead_common::protocol::{ClientMsg, Kept, WireBrick};
 use brickstead_common::shape::ShapeId;
@@ -41,6 +42,11 @@ impl Session {
     /// Hold out food to an animal, or have a word with it if it's ours.
     pub fn greet(&self, animal: u16) {
         self.send(ClientMsg::Greet { animal });
+    }
+
+    /// Do something to one of the sea, with what's caught, or with a line.
+    pub fn touch(&self, touch: Touch) {
+        self.send(ClientMsg::Touch(touch));
     }
 
     /// Say `line` in the chat.

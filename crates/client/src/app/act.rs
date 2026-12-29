@@ -48,7 +48,7 @@ impl App {
         if self.builder.empty() && button != MouseButton::Middle && !mines {
             return;
         }
-        if mines && self.hit_foe() {
+        if mines && (self.hit_foe() || self.hit_sea()) {
             self.spent_press();
             return;
         }
@@ -293,7 +293,7 @@ impl App {
         } else if self.aimed_animal.is_some() {
             self.greet();
         } else {
-            return false;
+            return self.greet_sea();
         }
         true
     }
@@ -360,7 +360,7 @@ impl App {
         }
         if self.fly.gear.hold(Some(tool)) && !self.tools_known.contains(&tool) {
             self.tools_known.push(tool);
-            self.chat.push(tool.hint(self.keys()));
+            self.chat.push(tool.hint(self.keys(), self.touch.on));
         }
         if let Some(why) = self.fly.gear.take_word() {
             self.chat.push(why);
@@ -409,6 +409,9 @@ impl App {
 
     /// A mouse button pressed or let go with a tool in hand.
     pub(super) fn tool_button(&mut self, button: MouseButton, down: bool) {
+        if down && self.fly.gear.held().is_some_and(|t| t.angles()) {
+            self.angle(button == MouseButton::Left);
+        }
         match button {
             MouseButton::Right => self.fly.gear.button(false, down),
             MouseButton::Left => self.fly.gear.button(true, down),
