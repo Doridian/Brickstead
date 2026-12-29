@@ -26,6 +26,7 @@ mod shapes;
 mod tests;
 mod tools;
 
+pub use electric::mirror;
 use electric::*;
 use machines::*;
 use plants::*;
@@ -150,6 +151,7 @@ pub fn all() -> Vec<BrickShape> {
         trowel("golden_trowel", c::GOLD, c::DARK_BLUE),
     ]);
     all.extend(building::all());
+    all.push(lighthouse_lamp());
     // (Newer ones go here.)
     all
 }

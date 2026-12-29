@@ -478,6 +478,11 @@ impl Terrain {
         &self.spins
     }
 
+    /// Whether the server says the lamp at `p` is lit.
+    pub fn is_lit(&self, p: I64Vec3) -> bool {
+        self.power.is_lit(p)
+    }
+
     /// The world as it's generated.
     pub fn generated(&self) -> &brickstead_worldgen::WorldGen {
         &self.ctx.wg

@@ -41,7 +41,7 @@ mod water;
 pub use key::key_glyph;
 use key::label_strips;
 use side::{Emitter, Planes, Rect, Scratch, faces, mesh_side};
-pub use turning::{Turner, turning};
+pub use turning::{Sweep, Turner, turning};
 pub use water::RIVER_SEED;
 pub(crate) use water::cell_share;
 use water::{Shares, top_bits, washed, water_faces};
@@ -195,6 +195,7 @@ fn box_colours(sh: &BrickShape, colour: Colour, state: u32) -> Vec<Option<Colour
                     p.boxes[i]
                 },
             ),
+            None if p.boxes[i] == brickstead_common::colour::LAMP => Some(p.as_lit(i, colour)),
             None => p.colour_of(i, look),
         })
         .collect()
@@ -333,7 +334,7 @@ impl Collected {
             });
             let own = sh.face_own.get(i).copied().flatten();
             let colour = match (paint, sh.face_paint.get(i)) {
-                (Some(p), Some(&k)) => p.boxes[k as usize],
+                (Some(p), Some(&k)) => p.as_lit(k as usize, brick.kind.colour),
                 _ => own.unwrap_or(base),
             };
             let mut plant = 0;
@@ -412,6 +413,9 @@ pub fn mesh_section_with(
             continue;
         }
         faces.add(&brick, sh);
+        if sh.sweeps && !still_only {
+            faces.add(&brick, turning::mirror());
+        }
     }
     let Collected {
         mut layers,

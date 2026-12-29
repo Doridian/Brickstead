@@ -11,7 +11,8 @@ use brickstead_common::cable::{self, Cable, CableKind, Mooring};
 use brickstead_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD, WorldBox};
 use brickstead_common::layer::Layer;
 use brickstead_common::orientation::Dir;
-use brickstead_worldgen::Berth;
+use brickstead_worldgen::swell::{SURGE, Sea};
+use brickstead_worldgen::{Berth, weather};
 use glam::{DVec3, I64Vec3, IVec2};
 
 use crate::Server;
@@ -22,6 +23,11 @@ use crate::sections::sections_round;
 
 /// How often (ticks) boats are put out and away.
 pub const INTERVAL: u64 = 6;
+
+/// How near (units) somebody has to be for a boat at its berth to rock on a
+/// calm sea: further off, its few centimetres can't be told from none. A city's
+/// port has twenty boats, which take 1.4 ms of the tick.
+pub const ROCKS: f64 = 1600.0;
 
 pub struct Berths {
     /// Whether there are any: tests of other things do without.
@@ -163,6 +169,13 @@ impl Server {
         self.constructs[k].berth = Some(b.at);
         self.moor(k, ropes);
         true
+    }
+
+    /// Whether the swell at `at` is hardly any, as in fair weather.
+    pub(crate) fn lies_calm(&self, at: DVec3) -> bool {
+        let (secs, forced) = (self.weather_secs(), self.forced.map(|f| f.0));
+        let look = weather::at(self.seed, at.x, at.z, secs, forced);
+        Sea::felt(self.seed, at.x, at.z, look).most() < 3.0 * SURGE
     }
 
     fn is_out(&self, at: (i64, i64)) -> bool {

@@ -119,6 +119,10 @@ pub struct BrickShape {
     /// Colours some of `faces` have whatever it's placed in (a flower's
     /// green stem); empty, or None, for the brick's own.
     pub face_own: Vec<Option<Colour>>,
+    /// A lamp whose light goes out in a beam that sweeps round by the clock
+    /// about its Y axis, the mirror behind it turning along
+    /// (`pieces::mirror`, drawn apart).
+    pub sweeps: bool,
     /// How it turns, if it's a turning part (§5.5).
     pub kinetic: Option<crate::kinetic::Kinetic>,
     /// A plant that gives way ([`BrickShape::is_soft`]), and how it bends.
@@ -175,6 +179,15 @@ pub struct Paint {
 impl Paint {
     pub fn base(&self) -> Colour {
         self.boxes[0]
+    }
+
+    /// The colour of box `i` of a brick that's `colour`: what's a lamp in it
+    /// goes on and off with the brick.
+    pub fn as_lit(&self, i: usize, colour: Colour) -> Colour {
+        match self.boxes[i] {
+            crate::colour::LAMP if colour == crate::colour::LAMP_OFF => colour,
+            own => own,
+        }
     }
 
     /// How box `i` is drawn for a part that looks `look`: in what colour,
@@ -299,6 +312,7 @@ impl BrickShape {
             paint: None,
             face_paint: Vec::new(),
             face_own: Vec::new(),
+            sweeps: false,
             kinetic: None,
             sway: None,
             gaps: 0,

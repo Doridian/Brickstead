@@ -301,6 +301,7 @@ impl App {
     /// Bring what isn't fixed to the world up to now: labels, loose
     /// constructs, ropes and what turns.
     fn move_loose(&mut self, dt: f32) {
+        let secs = self.weather_clock().map_or(0.0, |c| c.0);
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -333,6 +334,7 @@ impl App {
         }
         if let Some(t) = self.session.terrain() {
             renderer.turn(dt as f64, t.spins());
+            renderer.sweep(self.camera.pos, secs, |p| t.is_lit(p));
         }
     }
 

@@ -122,6 +122,7 @@ fn category(name: &str) -> usize {
         8
     } else if starts(&[
         "lamp",
+        "lighthouse_lamp",
         "solar_",
         "battery_",
         "wire",

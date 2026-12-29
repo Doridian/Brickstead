@@ -51,4 +51,5 @@ LDraw is the open format that programs for real brick models share (`.ldr`, `.mp
 ## 5. Pieces that do something
 
 - **Doors** (`shape.rs`, `DOORS`) are two shapes, shut and open, one for the other when used. The frame stays where it is. One doesn't move if a brick or somebody is where it would go, and they're only used in the world, not aboard what's loose.
+- **The lighthouse lamp** needs power like any lamp: stand it on a battery, with a panel somewhere that touches. While it's lit its beam goes round once in 12 seconds, about whichever way the lamp stands, and shows at night and in thick weather. A light pipe or a switch turns it off as it does others (tech-design.md, 5.2).
 - **Studs on the side**, and those of jumper plates, aren't where the grid of whole studs has them. A piece is put on such studs if it fits nowhere as it is (`client/src/build.rs`, `onto_studs`).

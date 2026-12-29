@@ -279,7 +279,7 @@ fn built_lamps_have_power() {
     };
     for (what, seed, (x, z), at_least) in [
         ("the city", 1, IN_CITY, 30),
-        ("the lighthouse", SEED, (480, 3360), 2),
+        ("the lighthouse", SEED, (480, 3360), 1),
     ] {
         let wg = WorldGen::new(seed, &reg);
         let (world, _) = build_around(&reg, &wg, x, z);
@@ -580,4 +580,22 @@ fn runways_are_clear_from_end_to_end() {
         }
     }
     assert!(strips > 2, "only {strips} strips");
+}
+
+/// Where the lighthouses are round a few places, for pictures: `SEED=…
+/// cargo test -p brickstead-worldgen list_lighthouses -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore]
+fn list_lighthouses() {
+    let seed = std::env::var("SEED").map_or(SEED, |s| s.parse().expect("a number"));
+    let wg = WorldGen::new(seed, &ShapeRegistry::builtin());
+    for (x, z) in [(1088, 92_073), (-9329, 129_776), (0, 0)] {
+        let r = 12_000;
+        wg.beacons((x - r, x + r), (z - r, z + r), |b| {
+            if b.strength == crate::LIGHTHOUSE {
+                println!("{}", b.at);
+            }
+        });
+    }
 }

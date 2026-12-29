@@ -390,8 +390,9 @@ fn pine(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> 
     Some(())
 }
 
-/// A tower in red and white bands on a stone plinth, with a lamp behind
-/// glass on a battery, under a copper cap with solar panels and red cones.
+/// A tower in red and white bands on a stone plinth, with a gallery round the
+/// top and a sweeping lamp behind glass on a battery, under a copper cap with
+/// solar panels and red cones.
 fn lighthouse(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> {
     let g = flat(wg, x, z, 8, 8, COURSE)?;
     light_tower(b, (x, g, z), h);
@@ -412,16 +413,26 @@ pub(super) fn light_tower(b: &mut Build, (x, g, z): (i64, i64, i64), h: u64) {
         b.ring((tx, y, tz), (6, 6), 2, 0, band);
         y += COURSE;
     }
-    b.fill((tx, y, tz), (6, 6), true, colour::DARK_GREY);
+    // The gallery, as wide as the plinth, with a railing round it.
+    b.fill((x, y, z), (8, 8), true, colour::DARK_GREY);
     y += PLATE;
-    for k in 0..3 {
-        let (shape, c) = if k == 0 {
-            ("battery_2x2", colour::BLACK)
-        } else {
-            ("brick_2x2", colour::LAMP)
-        };
-        b.put(shape, tx + 2 * STUD, y, tz + 2 * STUD, 0, c);
-        b.ring((tx + STUD, y, tz + STUD), (4, 4), 1, 0, colour::GLASS);
+    for far in [0, 7] {
+        let edge = (x + far * STUD, z + far * STUD);
+        for i in [0, 4] {
+            b.put("fence_1x4", x + i * STUD, y, edge.1, 0, colour::WHITE);
+        }
+        b.put("fence_1x4", edge.0, y, z + 2 * STUD, 1, colour::WHITE);
+        for (j, k) in [(1, 0), (1, 1), (6, 0), (6, 1)] {
+            let at = (y + k * COURSE, z + j * STUD);
+            b.put("round_brick_1x1", edge.0, at.0, at.1, 0, colour::WHITE);
+        }
+    }
+    // The lamp room: glass from the battery up.
+    let (lx, lz) = (tx + 2 * STUD, tz + 2 * STUD);
+    b.put("battery_2x2", lx, y, lz, 0, colour::BLACK);
+    b.put("lighthouse_lamp", lx, y + COURSE, lz, 0, colour::LAMP);
+    for c in [colour::RED, colour::GLASS, colour::GLASS] {
+        b.ring((tx + STUD, y, tz + STUD), (4, 4), 1, 0, c);
         y += COURSE;
     }
     b.fill((tx + STUD, y, tz + STUD), (4, 4), true, colour::COPPER);

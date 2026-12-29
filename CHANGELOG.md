@@ -4,6 +4,10 @@ What's new for those who play, or run a server. Versions with only small fixes a
 
 ## Next
 
+Players and servers have to update together: this version and older ones can't play with each other.
+
+- **Lighthouses are real ones**: a mirror turns behind the lamp, and its beam sweeps over land and sea at night and in thick weather, seen from far away. They have a gallery with a railing, too. You can build with the lamp yourself: the lighthouse lamp is among the electrical pieces, and needs power like any lamp.
+- **Cargo ships in ports float**, tied to their pier with ropes, as the small boats do. Untie one and it's yours. In places where somebody has built already, the old ones stay as they are.
 - **Ice is slippery**: on foot it takes a moment to get going and to stop, wheels spin, and what you push slides on.
 
 ## 0.4.5 (2026-12-28)

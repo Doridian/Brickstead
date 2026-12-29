@@ -34,9 +34,11 @@ pub fn of(reg: &ShapeRegistry, world: &World) -> Vec<Lamps> {
             let Some(shape) = reg.get(b.kind.shape) else {
                 continue;
             };
-            let own = shape.paint.as_ref().map(|p| &p.boxes);
+            let own = shape.paint.as_ref();
             for (i, s) in shape.placed_solid(b.orient).enumerate() {
-                let c = own.and_then(|o| o.get(i)).copied();
+                let c = own
+                    .filter(|o| i < o.boxes.len())
+                    .map(|o| o.as_lit(i, b.kind.colour));
                 if crate::light::burns(c.unwrap_or(b.kind.colour)) {
                     let at = pos.origin() + b.pos.get().as_i64vec3();
                     all.extend(one(reg, world, at, s));

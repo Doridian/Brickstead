@@ -89,3 +89,71 @@ fn harbour_boats_hang_together_and_are_tied_at_both_ends() {
     }
     assert!(n > 20, "{n} boats");
 }
+
+/// Whatever a ship or boat carries, it holds together, and floats level: the
+/// middle of its weight is over the middle of what's under water. A
+/// freighter's hold is dry, and its sides well over the water.
+#[test]
+fn ships_float_level_whatever_they_carry() {
+    use brickstead_common::world::World;
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(1, &reg);
+    let mut cargos = std::collections::HashSet::new();
+    for (kind, hash) in [Kind::Rowing, Kind::Sailing, Kind::Fishing, Kind::Freighter]
+        .into_iter()
+        .flat_map(|kind| (0..40).map(move |k| (kind, rnd(5, k))))
+    {
+        let boat = Boat {
+            x: 0,
+            z: 0,
+            kind,
+            hash,
+        };
+        let mut b = Build::new(&wg.structures);
+        boat.build(&mut b);
+        let bricks: Vec<Brick> = (b.out.iter())
+            .map(|&(pos, shape, orient, colour)| Brick {
+                kind: BrickKind { shape, colour },
+                pos,
+                orient,
+                flags: Default::default(),
+                state: 0,
+            })
+            .collect();
+        let mut world = World::new();
+        for &brick in &bricks {
+            world.place(&reg, brick).expect("room for it");
+        }
+        let whole = brickstead_common::connect::unsupported(&reg, &world, &bricks);
+        assert_eq!(whole.len(), 1, "{kind:?} in one piece");
+        // The middles of all of it, and of what's under water.
+        let deep = draught(&reg, &bricks) as i64;
+        let boxes: Vec<_> = (bricks.iter())
+            .filter_map(|b| Some((b, reg.get(b.kind.shape)?)))
+            .flat_map(|(b, s)| s.placed_boxes(b.orient).map(|x| x.to_world(b.pos)))
+            .collect();
+        let low = boxes.iter().map(|b| b.min.y).min().unwrap();
+        let middle = |top: i64| {
+            let (mut sum, mut all) = (glam::DVec3::ZERO, 0.0);
+            for b in &boxes {
+                let max = b.max.with_y(b.max.y.min(top)).as_dvec3();
+                let (min, size) = (b.min.as_dvec3(), max - b.min.as_dvec3());
+                if size.y > 0.0 {
+                    sum += (min + max) / 2.0 * size.element_product();
+                    all += size.element_product();
+                }
+            }
+            sum / all
+        };
+        let (weight, lift) = (middle(i64::MAX), middle(low + deep));
+        let off = (weight - lift) / STUD as f64;
+        let long = kind.size().1 as f64;
+        if kind == Kind::Freighter {
+            assert!(off.x.abs() < 0.01, "lists by {off}");
+            assert!(off.z.abs() < 0.02 * long, "down at one end by {off}");
+            assert!(deep + 3 < 3 * COURSE + PLATE, "a wet hold: {deep}");
+            cargos.insert(boat.cargo());
+        }
+    }
+    assert_eq!(cargos.len(), 3);
+}

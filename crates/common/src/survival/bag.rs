@@ -74,6 +74,7 @@ fn recipe(name: &str) -> Vec<(Colour, u32)> {
     type Row = (&'static [&'static str], &'static [(Colour, u32)]);
     let table: &[Row] = &[
         (&["solar_"], &[(GLASS, 8), (COPPER, 4), (GOLD, 1)]),
+        (&["lighthouse_lamp"], &[(METAL, 6), (GLASS, 4), (GOLD, 1)]),
         (&["battery_"], &[(METAL, 6), (COPPER, 6)]),
         (&["wire_connector", "wire_spool"], &[(COPPER, 2)]),
         (&["fiber", "pipe_"], &[(GLASS, 3)]),
@@ -631,6 +632,8 @@ mod tests {
         let from = reg.by_name("golden_trowel").unwrap().0 + 1;
         let new: Vec<_> = (from..reg.len() as u16)
             .map(|k| reg.get(crate::shape::ShapeId(k)).unwrap())
+            // (But a lighthouse's lamp is one.)
+            .filter(|s| !s.sweeps)
             .collect();
         assert!(new.len() > 100);
         for s in new {

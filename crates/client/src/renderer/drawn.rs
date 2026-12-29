@@ -74,7 +74,7 @@ impl World {
         });
         let turners = self.turners.iter().flat_map(|(pos, ts)| {
             let origin = pos.origin().as_dvec3();
-            ts.iter().map(move |(at, pivot, axis, g)| {
+            ts.iter().map(move |(at, pivot, axis, _, g)| {
                 let turned = self.turned.get(at).copied().unwrap_or(0.0);
                 let rot = DQuat::from_axis_angle(*axis, turned);
                 ((*pivot + rot * (origin - *pivot), rot), g)

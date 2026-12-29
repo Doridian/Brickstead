@@ -1,6 +1,7 @@
 //! Drawing: what the game gives there is to draw, and the passes that draw
 //! it each frame ([`Renderer::render`]).
 
+mod beams;
 mod capture;
 mod constructs;
 mod device;
@@ -66,6 +67,8 @@ pub struct Renderer {
     clouds: crate::clouds::Clouds,
     sky_gpu: crate::sky_gpu::SkyGpu,
     far_lights: crate::far_lights::FarLights,
+    /// The beams of lighthouses.
+    beams: beams::Beams,
     times: Option<crate::gpu_times::GpuTimes>,
 
     world: world::World,
@@ -200,6 +203,7 @@ impl Renderer {
                 SCENE,
                 depth,
             ),
+            beams: beams::Beams::new(&device, &layouts),
             times: crate::gpu_times::GpuTimes::new(&device, &queue),
             surface,
             device,
@@ -449,6 +453,10 @@ impl Renderer {
             let times = f.times.as_mut();
             self.clouds
                 .draw_over_water(&mut f.encoder, scene, &self.shared.bind, depth, times);
+        }
+        // (Fog's lit by them as the clouds are, but nothing in the depths.)
+        if !under && !deep {
+            self.draw_beams(f);
         }
         let hot = || deep || self.crater.is_some() || drawn.seen().any(|(_, g)| g.lava);
         let soft = !under && self.graphics.far_blur;

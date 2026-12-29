@@ -3,16 +3,16 @@
 //! pier's end. Cities have such docks along their shores (`city`), and
 //! harbour towns theirs (`towns`).
 //!
-//! A freighter is built with its pier. The smaller boats aren't part of the
-//! world's bricks: they're constructs, afloat and tied up (`Berth`), which
-//! the server puts out when someone comes near.
+//! Ships and boats aren't part of the world's bricks: they're constructs,
+//! afloat and tied up (`Berth`), which the server puts out when someone comes
+//! near.
 //!
 //! A stretch of docks is laid out by itself, its front (z = 0) along the
 //! shore, in studs, then turned to face the way it should.
 
 use glam::{I64Vec3, IVec3};
 
-use super::features::{Build, Piece, light_tower};
+use super::features::{Build, FILL, Piece, light_tower};
 use super::kept::Kept;
 use super::noise::{chance, pick, rnd};
 use super::structures::column_top;
@@ -110,27 +110,42 @@ enum Kind {
 }
 
 impl Kind {
-    /// Width, length, and how many courses are under water.
+    /// Width, length, and how many courses of water it needs.
     fn size(self) -> (i64, i64, i64) {
         match self {
             Kind::Rowing => (4, 8, 1),
             Kind::Sailing => (6, 12, 1),
             Kind::Fishing => (6, 16, 1),
-            Kind::Freighter => (12, 40, 2),
+            Kind::Freighter => (12, 40, 4),
         }
     }
 
-    /// Whether it's a construct afloat, not built with the docks.
-    fn floats(self) -> bool {
-        self != Kind::Freighter
+    /// How many courses its sides are high: ropes are tied no higher.
+    fn sides(self) -> i64 {
+        if self == Kind::Freighter { 5 } else { 3 }
     }
 
-    /// How far off a jetty's edge it lies: with room for the fenders, if
-    /// it moves.
-    fn off(self) -> i64 {
-        if self.floats() { 2 } else { 1 }
+    /// Where along it (of its length) ropes are tied, bow first.
+    fn tied(self) -> &'static [f64] {
+        if self == Kind::Freighter {
+            &[0.0, 0.3, 0.7, 1.0]
+        } else {
+            &[0.0, 1.0]
+        }
+    }
+
+    /// Where along it fenders are.
+    fn fended(self) -> &'static [f64] {
+        if self == Kind::Freighter {
+            &[0.15, 0.4, 0.65, 0.9]
+        } else {
+            &[0.25, 0.75]
+        }
     }
 }
+
+/// How far off a jetty's edge a boat lies: with room for the fenders.
+const OFF: i64 = 2;
 
 /// A part of a deck: its corner and size.
 #[derive(Clone, Copy, Debug)]
@@ -288,13 +303,10 @@ impl Docks {
             if freight {
                 // A ship along it, or fishing boats if there's no room, and
                 // a crane to load it.
-                let side = |kind: Kind| x + wide + kind.off();
+                let side = x + wide + OFF;
                 let berth = |kind: Kind| {
                     let far = (at.d - kind.size().1).min(end + 4);
-                    (2..=far)
-                        .rev()
-                        .step_by(2)
-                        .find(|&z| floats(side(kind), z, kind))
+                    (2..=far).rev().step_by(2).find(|&z| floats(side, z, kind))
                 };
                 let mut there = false;
                 for (k, kind) in [Kind::Freighter, Kind::Fishing].into_iter().enumerate() {
@@ -303,7 +315,7 @@ impl Docks {
                         && (k > 0 || long >= 28)
                     {
                         out.boats.push(Boat {
-                            x: side(kind),
+                            x: side,
                             z,
                             kind,
                             hash: h,
@@ -331,9 +343,9 @@ impl Docks {
                     let (w, l, _) = kind.size();
                     z -= l + 2;
                     let bx = if side == 0 {
-                        x - w - kind.off()
+                        x - w - OFF
                     } else {
-                        x + wide + kind.off()
+                        x + wide + OFF
                     };
                     if z < 1 {
                         break;
@@ -352,7 +364,7 @@ impl Docks {
                             kind,
                             hash: hb,
                         });
-                        room = room.max(if side == 1 { w + kind.off() } else { 0 });
+                        room = room.max(if side == 1 { w + OFF } else { 0 });
                     }
                 }
             }
@@ -409,12 +421,11 @@ impl Docks {
             f(at + I64Vec3::new(STUD, COURSE, STUD) / 2, 1.0);
         }
         if let Some((x, z)) = self.light {
-            let (x, z) = self.at.place(x + 4, z + 4);
-            let up = light_tower_top(self.hash);
-            f(
-                I64Vec3::new(x * STUD, self.y + up - 3 * COURSE, z * STUD),
-                3.0,
-            );
+            // Its middle, which its beam goes by, is between the two studs.
+            let (a, b) = (self.at.place(x + 3, z + 3), self.at.place(x + 4, z + 4));
+            let up = light_tower_top(self.hash) - PLATE - COURSE;
+            let at = I64Vec3::new(a.0.max(b.0) * STUD, self.y + up, a.1.max(b.1) * STUD);
+            f(at, super::LIGHTHOUSE);
         }
     }
 
@@ -430,25 +441,22 @@ impl Docks {
             ));
         };
         let sea = SEA_LEVEL - COURSE;
-        // (Not the boats afloat: whether they're there isn't known here.)
-        for b in self.boats.iter().filter(|b| !b.kind.floats()) {
+        // (Only ships: the boats are too small to be missed.)
+        for b in self.boats.iter().filter(|b| b.kind == Kind::Freighter) {
             let (w, l, _) = b.kind.size();
+            let (dark, white) = (colour::DARK_GREY, colour::WHITE);
             put(
                 (b.x, b.z),
                 (w, l),
                 (sea, sea + 3 * COURSE),
                 b.colour(),
-                colour::DARK_GREY,
+                dark,
             );
-            let box_ = pick(b.hash, 3, CRATES);
-            put(
-                (b.x + 2, b.z + 4),
-                (8, 20),
-                (sea, sea + 7 * COURSE),
-                box_,
-                box_,
-            );
-            let white = colour::WHITE;
+            for (j, stacks) in b.cargo().into_iter().enumerate() {
+                let c = b.crate_colour(j, 0, stacks - 1);
+                let top = sea + (1 + 2 * stacks) * COURSE;
+                put((b.x + 2, b.z + 5 + 8 * j as i64), (8, 8), (sea, top), c, c);
+            }
             put(
                 (b.x + 1, b.z + 30),
                 (10, 6),
@@ -591,21 +599,6 @@ impl Docks {
                 at += up;
             }
         }
-        for boat in self.boats.iter().filter(|b| !b.kind.floats()) {
-            let (w, l, deep) = boat.kind.size();
-            // (A ship rests on posts under water: it's only to look at.)
-            for z in [2, l - 4] {
-                let to = SEA_LEVEL - deep * COURSE;
-                pile(
-                    &mut b,
-                    boat.x + w / 2 - 1,
-                    boat.z + z,
-                    to,
-                    colour::DARK_GREY,
-                );
-            }
-            boat.build(&mut b);
-        }
         self.at.turn(&mut b);
         b.out
     }
@@ -622,16 +615,17 @@ impl Docks {
             .map(|(_, at)| at)
     }
 
-    /// Where the fenders are: two by each boat afloat.
+    /// Where the fenders are: some by each boat.
     fn fenders(&self) -> Vec<(i64, i64)> {
         let mut out = Vec::new();
-        for boat in self.boats.iter().filter(|b| b.kind.floats()) {
+        for boat in &self.boats {
             let Some((x, d)) = self.beside(boat) else {
                 continue;
             };
             let x = x + (boat.x - x).signum();
             let (_, l, _) = boat.kind.size();
-            for z in [boat.z + l / 4, boat.z + l - 1 - l / 4] {
+            for part in boat.kind.fended() {
+                let z = boat.z + ((l - 1) as f64 * part).round() as i64;
                 // (Not where a rope comes down.)
                 let z = z + d.bollards().any(|b| b == z) as i64;
                 if z < d.z + d.d {
@@ -645,7 +639,6 @@ impl Docks {
     /// The boats afloat at its jetties, tied to their bollards.
     pub fn berths(&self, wg: &WorldGen, reg: &ShapeRegistry) -> Vec<Berth> {
         (self.boats.iter())
-            .filter(|b| b.kind.floats())
             .filter_map(|b| self.berth(wg, reg, b))
             .collect()
     }
@@ -654,11 +647,12 @@ impl Docks {
         let mut b = Build::new(&wg.structures);
         boat.build(&mut b);
         let own = b.out.len();
-        // The bollards nearest its bow and its stern, on the edge it's at.
+        // The bollards nearest where it's tied, on the edge it's at.
         let (w, l, _) = boat.kind.size();
         let (x, d) = self.beside(boat)?;
-        for end in [boat.z, boat.z + l - 1] {
-            let z = d.bollards().min_by_key(|z| (z - end).abs())?;
+        for part in boat.kind.tied() {
+            let by = boat.z + ((l - 1) as f64 * part) as i64;
+            let z = d.bollards().min_by_key(|z| (z - by).abs())?;
             let at = (x * STUD, self.y, z * STUD);
             b.put("round_brick_1x1", at.0, at.1, at.2, 0, colour::BLACK);
         }
@@ -682,9 +676,9 @@ impl Docks {
                 ..*b
             })
             .collect();
-        // Each tied to a stud near that end of it, low enough to be on its
+        // Each tied to a stud near there, low enough to be on its
         // side, not its roof, with nothing on it.
-        let top = low - down + 3 * COURSE;
+        let top = low - down + boat.kind.sides() * COURSE;
         let boxes: Vec<_> = (hull.iter())
             .filter_map(|b| Some((b, reg.get(b.kind.shape)?)))
             .flat_map(|(b, s)| s.placed_boxes(b.orient).map(|x| x.to_world(b.pos)))
@@ -707,17 +701,18 @@ impl Docks {
         let middle = I64Vec3::new(middle(|p| p.x), 0, middle(|p| p.z));
         let along_x = self.at.turn % 2 == 1;
         let along = |p: I64Vec3| (p - middle).dot(if along_x { I64Vec3::X } else { I64Vec3::Z });
-        let ends = if self.at.turn == 0 || self.at.turn == 1 {
-            [-1, 1]
-        } else {
-            [1, -1]
-        };
-        let ropes = (bollards.iter().zip(ends))
-            .filter_map(|(bollard, end)| {
+        let sign = if self.at.turn < 2 { 1.0 } else { -1.0 };
+        let ropes = (bollards.iter().zip(boat.kind.tied()))
+            .filter_map(|(bollard, part)| {
+                // (Bow and stern anywhere in that quarter of it.)
+                let from = sign * (part - 0.5) * (l * STUD) as f64;
+                let by = |p: I64Vec3| match part {
+                    0.0 | 1.0 => along(p) as f64 * from.signum() >= (l * STUD / 4) as f64,
+                    _ => (along(p) as f64 - from).abs() <= (2 * STUD) as f64,
+                };
                 let a = *cable::exits_of(reg, bollard, CableKind::Rope)?.first()?;
-                let quarter = l * STUD / 4;
                 let b = (studs.iter())
-                    .filter(|s| along(s.0) * end >= quarter)
+                    .filter(|s| by(s.0))
                     .min_by_key(|s| (s.0 - a.0).length_squared())?;
                 let dips = DIPS + DIPS_FAR * vast;
                 Some(Mooring {
@@ -827,8 +822,23 @@ impl Boat {
         pick(self.hash, 2, list)
     }
 
+    /// How many containers high each row of a freighter's cargo is, the bow's
+    /// first. (High there, for the bridge at its stern to weigh against, and
+    /// never so high that it tips.)
+    fn cargo(&self) -> [i64; 3] {
+        pick(self.hash, 5, &[[2, 1, 1], [2, 2, 1], [2, 1, 2]])
+    }
+
+    fn crate_colour(&self, row: usize, side: i64, up: i64) -> Colour {
+        let h = rnd(self.hash, (20 + row as i64 * 2 + side) as u64);
+        pick(h, 1 + up as u64, CRATES)
+    }
+
     fn build(&self, b: &mut Build) {
-        let (w, l, deep) = self.kind.size();
+        if self.kind == Kind::Freighter {
+            return self.freighter(b);
+        }
+        let (_, _, deep) = self.kind.size();
         let y = SEA_LEVEL - deep * COURSE;
         let c = self.colour();
         let put = |b: &mut Build, (x, k, z): (i64, i64, i64), size: (i64, i64), plate, c| {
@@ -914,48 +924,83 @@ impl Boat {
                 floor(b, (2, 2, 9), (2, 2));
                 floor(b, (1, 2, 12), (4, 3));
             }
-            Kind::Freighter => {
-                fill((1, 0, 1), (10, 38), colour::DARK_RED);
-                for k in 1..4 {
-                    // (Every other course in from the other end.)
-                    fill((0, k, 2 + k % 2 * 2), (w, l - 6), c);
-                    if k % 2 == 1 {
-                        fill((0, k, 2), (w, 2), c);
-                    } else {
-                        fill((0, k, l - 4), (w, 2), c);
-                    }
-                    fill((2, k, 0), (w - 4, 2), c);
-                }
-                // Its rail, on the bow and the hull both.
-                fill((2, 4, 0), (w - 4, 4), c);
-                // Containers in two rows, and the bridge at the stern.
-                for j in 0..3 {
-                    for i in 0..2 {
-                        let h = rnd(self.hash, (20 + j * 2 + i) as u64);
-                        for k in 0..2 * (1 + (rnd(h, 0) % 2) as i64) {
-                            let c = pick(h, 1 + k as u64 / 2, CRATES);
-                            fill((2 + 4 * i, 4 + k, 5 + 8 * j), (4, 8), c);
-                        }
-                    }
-                }
-                for k in 4..9 {
-                    let c = if k == 7 {
-                        colour::BLUE_GLASS
-                    } else {
-                        colour::WHITE
-                    };
-                    fill((1, k, 30), (10, 1), c);
-                    fill((1, k, 35), (10, 1), c);
-                    fill((1, k, 31), (1, 4), c);
-                    fill((10, k, 31), (1, 4), c);
-                }
-                fill((1, 9, 30), (10, 6), colour::WHITE);
-                let (x, z) = ((self.x + 5) * STUD, (self.z + 32) * STUD);
-                for k in 10..13 {
-                    let c = if k == 11 { colour::WHITE } else { c };
-                    b.put("round_brick_2x2", x, y + k * COURSE, z, 0, c);
+            Kind::Freighter => unreachable!("built by itself"),
+        }
+    }
+
+    /// A cargo ship. It floats with half of its bricks' volume under water:
+    /// what's under is solid, and what's over it is an open hold with thin
+    /// sides, containers in it, and the bridge.
+    fn freighter(&self, b: &mut Build) {
+        let (w, l, deep) = self.kind.size();
+        let y = SEA_LEVEL - deep * COURSE;
+        let c = self.colour();
+        // Its outline, `inset` studs in: narrower towards the bow.
+        let hull = |inset: i64| -> Vec<bool> {
+            let within = |x: i64, z: i64| {
+                let narrow = (4 - 2 * z).max(0);
+                (narrow..w - narrow).contains(&x) && (0..l - 1).contains(&z)
+            };
+            (0..w * l)
+                .map(|i| {
+                    let (x, z) = (i % w, i / w);
+                    [(0, 0), (inset, 0), (-inset, 0), (0, inset), (0, -inset)]
+                        .iter()
+                        .all(|(i, j)| within(x + i, z + j))
+                })
+                .collect()
+        };
+        // A course of the cells `open`, those before `cut` by themselves, so
+        // that its seams aren't over those below.
+        let mut lay = |up: i64, open: &[bool], cut: i64, kind: &str, c: Colour| {
+            for before in [true, false] {
+                let mut open: Vec<bool> = (open.iter().enumerate())
+                    .map(|(i, open)| *open && (i as i64 / w < cut) == before)
+                    .collect();
+                let at = (self.x * STUD, y + up, self.z * STUD);
+                b.cover(at, (w, l), &mut open, (kind, FILL), c);
+            }
+        };
+        let (whole, inside) = (hull(0), hull(1));
+        let sides: Vec<bool> = (whole.iter().zip(&inside)).map(|(a, b)| *a && !b).collect();
+        lay(0, &inside, 0, "brick", colour::DARK_RED);
+        lay(COURSE, &whole, 5, "brick", colour::DARK_RED);
+        lay(2 * COURSE, &whole, 3, "brick", c);
+        lay(3 * COURSE, &sides, 5, "brick", c);
+        // (The bow's end is held by what's over it.)
+        let rail: Vec<bool> = (sides.iter().enumerate())
+            .map(|(i, side)| *side && i as i64 / w > 1)
+            .collect();
+        lay(4 * COURSE, &rail, 3, "brick", c);
+        // The hold's floor, a plate up: the sea is drawn through whatever's
+        // below its surface.
+        lay(3 * COURSE, &inside, 0, "plate", colour::DARK_GREY);
+        let bow = ((self.x + 2) * STUD, y + 4 * COURSE, self.z * STUD);
+        b.fill(bow, (8, 2), false, c);
+        let floor = y + 3 * COURSE + PLATE;
+        let at =
+            |x: i64, k: i64, z: i64| ((self.x + x) * STUD, floor + k * COURSE, (self.z + z) * STUD);
+        for (row, stacks) in self.cargo().into_iter().enumerate() {
+            for side in 0..2 {
+                for k in 0..2 * stacks {
+                    let c = self.crate_colour(row, side, k / 2);
+                    b.fill(at(2 + 4 * side, k, 5 + 8 * row as i64), (4, 8), false, c);
                 }
             }
+        }
+        for k in 0..7 {
+            let c = if k == 5 {
+                colour::BLUE_GLASS
+            } else {
+                colour::WHITE
+            };
+            b.ring(at(1, k, 30), (10, 6), 1, 0, c);
+        }
+        b.fill(at(1, 7, 30), (10, 6), false, colour::WHITE);
+        for k in 8..11 {
+            let c = if k == 9 { colour::WHITE } else { c };
+            let (x, y, z) = at(5, k, 32);
+            b.put("round_brick_2x2", x, y, z, 0, c);
         }
     }
 }

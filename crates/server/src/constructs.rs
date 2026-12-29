@@ -12,6 +12,7 @@ use brickstead_common::shape::ShapeRegistry;
 use brickstead_common::world::Brick;
 use glam::{DVec3, I64Vec3};
 
+use crate::berths;
 use crate::driving::Driving;
 use crate::physics::{BodyId, Physics};
 use crate::rotor;
@@ -407,7 +408,11 @@ impl Server {
             let off = |p: Option<DVec3>| p.map_or(0.0, |p| (p - at).with_y(0.0).length());
             if c.ride.is_some() || c.rotor.is_some() {
                 self.physics.let_go(c.body);
-            } else if !self.clients.iter().any(|c| off(c.pos) < WATCHED) {
+            } else if !self.clients.iter().any(|c| off(c.pos) < WATCHED)
+                || c.berth.is_some()
+                    && !self.clients.iter().any(|c| off(c.pos) < berths::ROCKS)
+                    && self.lies_calm(at)
+            {
                 self.physics.hold(c.body);
             } else if self.physics.is_held(c.body) {
                 let nearest = self.clients.iter().map(|c| off(c.pos));

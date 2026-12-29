@@ -19,6 +19,8 @@ pub(super) struct Layouts {
     pub(super) water: BindGroupLayout,
     /// The scene's depth alone.
     pub(super) depth: BindGroupLayout,
+    /// The lighthouses' beams (`beams.rs`).
+    pub(super) beams: BindGroupLayout,
     /// One picture to read texel by texel: the ambient occlusion found, or
     /// the ghost's mask.
     pub(super) texels: BindGroupLayout,
@@ -121,6 +123,7 @@ impl Layouts {
             near: layout("water near", &[depth(0), texels(1), texels(2), depth(3)]),
             water: layout("water", &[depth(0), texels(1)]),
             depth: layout("depth", &[depth(0)]),
+            beams: layout("beams", &[storage(0, ShaderStages::VERTEX_FRAGMENT)]),
             texels: layout("texels", &[texels(0)]),
         }
     }

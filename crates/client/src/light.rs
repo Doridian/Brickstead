@@ -240,8 +240,13 @@ impl Grid {
             let at = b.pos.get() + offset;
             let own = shape.paint.as_ref().map_or(&[][..], |p| &p.boxes);
             for (i, s) in shape.placed_solid(b.orient).enumerate() {
-                // (Only a torch's flame lights of itself.)
+                // (Only a torch's flame lights of itself, and of a
+                // lighthouse's lamp the bulb.)
                 match own.get(i) {
+                    Some(&c) if shape.sweeps => {
+                        let c = if i == 0 { b.kind.colour } else { c };
+                        self.raster(s.translate(at), kind(c), c)
+                    }
                     Some(&c) if c == colour::FLAME => self.raster(s.translate(at), LAMP, c),
                     _ => self.raster(s.translate(at), flag, base),
                 }

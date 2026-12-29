@@ -139,6 +139,11 @@ impl Power {
         }
     }
 
+    /// Whether the lamp at `p` is lit.
+    pub fn is_lit(&self, p: I64Vec3) -> bool {
+        self.lamps.contains(&p)
+    }
+
     /// The lit lamps within `space`, in order.
     pub fn lamps_in(&self, space: WorldBox) -> Vec<I64Vec3> {
         let within = |p: &&I64Vec3| p.cmpge(space.min).all() && p.cmplt(space.max).all();

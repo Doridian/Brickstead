@@ -37,9 +37,9 @@ pub(super) struct Far {
 }
 
 /// A turning part (§5.5) standing in the world: its brick's position, the
-/// pivot and axis it turns about, and its mesh (relative to its section's
-/// origin).
-pub(super) type Turner = (I64Vec3, DVec3, DVec3, GpuSection);
+/// pivot and axis it turns about, which way it throws a beam if it does, and
+/// its mesh (relative to its section's origin).
+pub(super) type Turner = (I64Vec3, DVec3, DVec3, Option<DVec3>, GpuSection);
 
 #[derive(Default)]
 pub(super) struct World {
@@ -62,6 +62,10 @@ pub(super) struct World {
     /// position.
     pub(super) turners: Map<SectionPos, Vec<Turner>>,
     pub(super) turned: Map<I64Vec3, f64>,
+    /// Where there are lighthouses' lamps on each node of far terrain.
+    pub(super) lighthouses: Map<LodKey, Vec<DVec3>>,
+    /// The beams of the lighthouses about, this frame (`beams.rs`).
+    pub(super) beams: Vec<super::beams::Beam>,
     /// Players' and animals' figures: the meshes of their parts, and which
     /// to draw where, sorted by mesh.
     pub(super) figure_parts: Vec<GpuSection>,
@@ -112,6 +116,8 @@ impl World {
         self.lods.clear();
         self.turners.clear();
         self.turned.clear();
+        self.beams.clear();
+        self.lighthouses.clear();
         self.constructs.clear();
         self.moorings.clear();
         self.posts.clear();
@@ -185,7 +191,16 @@ impl Renderer {
         let gpu: Vec<_> = turners
             .into_iter()
             .filter(|t| !t.mesh.is_empty())
-            .map(|t| (t.at, t.pivot, t.axis, self.meshes.take_moving(&t.mesh)))
+            .map(|t| {
+                let along = t.sweep.map(|s| s.along);
+                (
+                    t.at,
+                    t.pivot,
+                    t.axis,
+                    along,
+                    self.meshes.take_moving(&t.mesh),
+                )
+            })
             .collect();
         if gpu.is_empty() {
             self.world.turners.remove(&pos);
@@ -279,6 +294,11 @@ impl Renderer {
             cells as f64 * lod.scale as f64,
             key.span() as f64 * SECTION_SIZE as f64,
         );
+        let lighthouses = (lod.lights.iter())
+            .filter(|l| l[3] == brickstead_worldgen::LIGHTHOUSE)
+            .map(|&[x, y, z, _]| lod.origin + glam::Vec3::new(x, y, z).as_dvec3())
+            .collect();
+        self.world.lighthouses.insert(key, lighthouses);
         self.world.lods.insert(
             key,
             Far {
@@ -312,6 +332,7 @@ impl Renderer {
 
     pub fn remove_lod(&mut self, key: LodKey) {
         self.world.lods.remove(&key);
+        self.world.lighthouses.remove(&key);
         self.far_lights.remove(key);
     }
 

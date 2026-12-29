@@ -6,11 +6,22 @@ use super::*;
 /// standing on posts.
 const HARBOUR: DVec3 = DVec3::new(-117526.0, -58.0, 279672.0);
 
+/// A city's port, with cargo ships at its piers, and its seed.
+const PORT: (u64, DVec3) = (154415763, DVec3::new(-9329.0, -13.0, 129776.0));
+
+/// How many bricks at least a ship has.
+const SHIP: usize = 100;
+
 /// A server with boats at `HARBOUR`, and someone there to see them.
 fn harbour(saves: Option<Box<dyn Saves>>) -> (Server, ClientEnd) {
-    let mut server = Server::new(55, saves);
+    boats_at((55, HARBOUR), saves)
+}
+
+/// The same anywhere.
+fn boats_at((seed, at): (u64, DVec3), saves: Option<Box<dyn Saves>>) -> (Server, ClientEnd) {
+    let mut server = Server::new(seed, saves);
     server.berths.on = true;
-    let a = join(&mut server, HARBOUR);
+    let a = join(&mut server, at);
     wait_for_boats(&mut server, &a);
     (server, a)
 }
@@ -32,16 +43,23 @@ fn at_berths(server: &Server) -> Vec<(i64, i64)> {
     all
 }
 
-/// How the boats at `HARBOUR` fare in `weather` for a minute and a half:
-/// how upright the worst of them stays (1 is quite), how far the furthest
-/// gets, and how much further than its rope lets it (units).
-fn moored(weather: brickstead_common::weather::Weather) -> (f64, f64, f64) {
-    let (mut server, a) = harbour(None);
+/// How the boats `at` a place fare in `weather` for a minute and a half, of
+/// those with as many `bricks`: how upright the worst of them stays (1 is
+/// quite), how far the furthest gets, and how much further than its rope lets
+/// it (units).
+fn moored(
+    weather: brickstead_common::weather::Weather,
+    at: (u64, DVec3),
+    bricks: std::ops::Range<usize>,
+) -> (f64, f64, f64) {
+    let (mut server, a) = boats_at(at, None);
     server.forced = Some((weather.into(), u64::MAX));
     let start: HashMap<u32, DVec3> = (server.constructs.iter())
         .map(|c| (c.id, server.physics.pose(c.body).0))
         .collect();
-    assert!(start.len() >= 6, "{} boats", start.len());
+    let of = |c: &&Construct| bricks.contains(&c.bricks.len());
+    let count = server.constructs.iter().filter(of).count();
+    assert!(count > 0, "{count} boats of {}", start.len());
     let (mut upright, mut far, mut over) = (1.0f64, 0.0f64, 0.0f64);
     let mut took = Vec::new();
     for _ in 0..TICK_HZ * 90 {
@@ -50,7 +68,7 @@ fn moored(weather: brickstead_common::weather::Weather) -> (f64, f64, f64) {
         took.push(began.elapsed().as_secs_f64() * 1e3);
         drain(&a);
         assert_eq!(server.constructs.len(), start.len(), "none lost");
-        for c in &server.constructs {
+        for c in server.constructs.iter().filter(of) {
             let (at, rot) = server.physics.pose(c.body);
             upright = upright.min((rot * DVec3::Y).y);
             far = far.max((at - start[&c.id]).with_y(0.0).length());
@@ -61,7 +79,7 @@ fn moored(weather: brickstead_common::weather::Weather) -> (f64, f64, f64) {
     }
     took.sort_by(f64::total_cmp);
     eprintln!(
-        "{weather:?}: {} boats, a tick takes {:.2} ms (at worst {:.1}); up {upright:.3}, {far:.0} off, ropes {over:.1} over",
+        "{weather:?}: {count} of {} boats, a tick takes {:.2} ms (at worst {:.1}); up {upright:.3}, {far:.0} off, ropes {over:.1} over",
         start.len(),
         took[took.len() / 2],
         took[took.len() - 1],
@@ -74,10 +92,45 @@ fn moored(weather: brickstead_common::weather::Weather) -> (f64, f64, f64) {
 #[test]
 fn harbour_boats_float_upright_and_stay_moored() {
     use brickstead_common::weather::Weather;
-    let (upright, far, over) = moored(Weather::Clear);
+    let (upright, far, over) = moored(Weather::Clear, (55, HARBOUR), 0..SHIP);
     assert!(upright > 0.93 && far < 60.0 && over < 5.0);
-    let (upright, far, over) = moored(Weather::Storm);
+    let (upright, far, over) = moored(Weather::Storm, (55, HARBOUR), 0..SHIP);
     assert!(upright > 0.4 && far < 160.0 && over < 10.0);
+}
+
+/// So do cargo ships at a city's piers, hardly leaning.
+#[test]
+fn ships_lie_at_their_piers_in_any_weather() {
+    use brickstead_common::weather::Weather;
+    let (upright, far, over) = moored(Weather::Clear, PORT, SHIP..usize::MAX);
+    assert!(upright > 0.995 && far < 30.0 && over < 5.0);
+    let (upright, far, over) = moored(Weather::Storm, PORT, SHIP..usize::MAX);
+    assert!(upright > 0.95 && far < 60.0 && over < 10.0);
+}
+
+/// On a calm sea boats at their berths rock only while somebody's near enough
+/// to see it, and cost nothing else.
+#[test]
+fn boats_at_their_berths_lie_still_till_someone_comes() {
+    use brickstead_common::weather::Weather;
+    let (mut server, a) = harbour(None);
+    let still = |s: &Server| {
+        let mut all = s.constructs.iter();
+        all.all(|c| s.physics.asleep(c.body))
+    };
+    let off = HARBOUR + DVec3::X * 1.8 * berths::ROCKS;
+    for (weather, at, rests) in [
+        (Weather::Clear, HARBOUR, false),
+        (Weather::Clear, off, true),
+        (Weather::Storm, off, false),
+        (Weather::Clear, HARBOUR, false),
+    ] {
+        server.forced = Some((weather.into(), u64::MAX));
+        a.send(ClientMsg::Position(at)).unwrap();
+        wait_for_boats(&mut server, &a);
+        assert!(server.constructs.len() >= 6);
+        assert_eq!(still(&server), rests, "{weather:?}");
+    }
 }
 
 /// Boats nobody has touched are put away once everyone's gone, not saved,
@@ -217,4 +270,48 @@ fn a_loose_boat_far_from_everyone_is_held_still() {
     wait_for_boats(&mut server, &a);
     let after = where_is(&server);
     assert!(!after.1 && after.0 != before.0, "afloat again");
+}
+
+/// What a tick costs where boats lie, in clear weather, with all of them,
+/// without the ships, with none, and with all of them and nobody near:
+/// `cargo test --release -p brickstead-server what_harbours_cost --
+/// --ignored --nocapture`.
+#[test]
+#[ignore]
+fn what_harbours_cost() {
+    use brickstead_common::weather::Weather;
+    for (what, at) in [("harbour", (55, HARBOUR)), ("port", PORT)] {
+        for (most, off) in [(usize::MAX, 0.0), (SHIP, 0.0), (0, 0.0), (usize::MAX, 2.2)] {
+            let (mut server, a) = boats_at(at, None);
+            server.forced = Some((Weather::Clear.into(), u64::MAX));
+            server.berths.on = false;
+            for k in (0..server.constructs.len()).rev() {
+                if server.constructs[k].bricks.len() >= most {
+                    let c = server.constructs.remove(k);
+                    server.take_away(&c);
+                }
+            }
+            a.send(ClientMsg::Position(at.1 + DVec3::X * off * berths::ROCKS))
+                .unwrap();
+            let mut took = Vec::new();
+            for t in 0..TICK_HZ * 40 {
+                let began = std::time::Instant::now();
+                server.tick();
+                if t > TICK_HZ * 10 {
+                    took.push(began.elapsed().as_secs_f64() * 1e3);
+                }
+                drain(&a);
+            }
+            took.sort_by(f64::total_cmp);
+            let asleep = (server.constructs.iter())
+                .filter(|c| server.physics.asleep(c.body))
+                .count();
+            eprintln!(
+                "{what}: {} boats ({asleep} still), a tick {:.2} ms (at worst {:.1})",
+                server.constructs.len(),
+                took[took.len() / 2],
+                took[took.len() - 1],
+            );
+        }
+    }
 }

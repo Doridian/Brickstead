@@ -60,7 +60,7 @@ use brickstead_common::shape::{Colour, ShapeRegistry};
 use ground::{Pattern, Pieces};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 3;
+pub const GEN_VERSION: u16 = 4;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -114,6 +114,9 @@ pub struct Far {
     pub colour: Colour,
 }
 
+/// How strong a lighthouse's lamp is, of a street lamp: nothing else is.
+pub const LIGHTHOUSE: f32 = 3.0;
+
 /// A light that shows from afar at night.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Beacon {
@@ -134,7 +137,12 @@ impl WorldGen {
             if inside && (fire || colour == colour::LAMP) {
                 emit(Beacon {
                     at: (min + max) / 2,
-                    strength: 1.0,
+                    // (No other lamp's as tall.)
+                    strength: if !fire && max.y - min.y == 2 * COURSE {
+                        LIGHTHOUSE
+                    } else {
+                        1.0
+                    },
                     fire,
                 });
             }
@@ -148,7 +156,7 @@ impl WorldGen {
         };
         roads::lights_in(self, x, z, |at| lamp(at, 1.0));
         city::lamps(self.seed, x, z, &mut lamp);
-        features::lights_in(self, x, z, |at| lamp(at, 3.0));
+        features::lights_in(self, x, z, |at| lamp(at, LIGHTHOUSE));
     }
 
     pub fn seed(&self) -> u64 {
