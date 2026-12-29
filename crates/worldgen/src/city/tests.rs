@@ -115,7 +115,7 @@ fn every_part_of_a_city_stands() {
                 Use::Square(_) => add("square".into(), b.at.middle()),
                 Use::Harbour => {
                     if let Some(docks) = docks(SEED, b) {
-                        add(format!("{:?}", docks.trade()), b.at.middle());
+                        add(format!("{:?}", docks.plain().trade()), b.at.middle());
                     }
                 }
                 _ => {}
@@ -340,7 +340,7 @@ fn ports_stand() {
         for k in 0..36 {
             let d = plan::district(Site::above(seed), i + k % 6 - 2, j + k / 6 - 2);
             for b in d.blocks.iter().filter(|b| b.used == Use::Harbour) {
-                let port = docks(seed, b).is_some_and(|d| d.trade() == Trade::Freight);
+                let port = docks(seed, b).is_some_and(|d| d.plain().trade() == Trade::Freight);
                 if !port || n >= 3 {
                     continue;
                 }

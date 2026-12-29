@@ -168,7 +168,7 @@ pub(super) fn harbour(wg: &WorldGen, b: &mut Build, t: &Town) {
         turn: (docks_at.turn + 2) % 4,
     }
     .turn(b);
-    b.out.extend(docks.build(wg));
+    b.out.extend(docks.docks(wg.seed).build(wg));
 }
 
 /// What's on the quay: lamps, stalls, crates and a boat hauled out.

@@ -627,6 +627,7 @@ impl Server {
                 .collect(),
         };
         self.clients[i].send(lit);
+        self.clients[i].send(self.beams.all());
         for c in &self.constructs {
             for msg in c.spawned_msgs(&self.physics) {
                 self.clients[i].send(msg);

@@ -468,7 +468,7 @@ mod tests {
                     let done = loop {
                         match t.jobs.poll() {
                             // (Far terrain may still be on its way.)
-                            Some(Done::Lod(..)) => {}
+                            Some(Done::Lod(..) | Done::Lights(..)) => {}
                             Some(done) => break done,
                             None => std::thread::sleep(Duration::from_millis(1)),
                         }

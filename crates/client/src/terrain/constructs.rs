@@ -25,7 +25,8 @@ pub(super) struct Loose {
     /// Its jets that are running: where their nozzles are, as it was built,
     /// and which way what comes out goes.
     pub jets: Vec<(DVec3, DVec3)>,
-    /// What its lamps light about it.
+    /// The beams its lamps throw, and what the others light about it.
+    pub beams: Vec<brickstead_common::beam::Beam>,
     pub lamps: Vec<lamps::Lamps>,
     /// Whether the server's said where it is since.
     pub told: bool,
@@ -68,6 +69,7 @@ impl Terrain {
                 offset: glam::DVec3::ZERO,
                 rot: glam::DQuat::IDENTITY,
                 jets: Vec::new(),
+                beams: Vec::new(),
                 lamps: Vec::new(),
                 told: false,
             },
@@ -199,7 +201,8 @@ impl Terrain {
             let section = said.recolour(reg, pos, section);
             drawn.insert_section(pos, section);
         }
-        let lamps = lamps::of(reg, &drawn);
+        let (heads, beams) = super::beams::of_construct(reg, &drawn);
+        let lamps = lamps::of(reg, &drawn, &heads);
         let sections: Vec<SectionPos> = drawn.sections().map(|(pos, _)| pos).collect();
         let meshes = sections
             .iter()
@@ -263,7 +266,9 @@ impl Terrain {
             .map(|mut t| {
                 // Its ratio about its own (drawn) axis, not the world's.
                 let sign = (t.axis.x + t.axis.y + t.axis.z).signum() as f32;
-                t.train = trains.get(&t.at).map(|&(root, r)| (root, r * sign));
+                // (A hood stands as it's built: its beam does.)
+                let train = trains.get(&t.at).filter(|_| !t.hood);
+                t.train = train.map(|&(root, r)| (root, r * sign));
                 t.spin = props
                     .iter()
                     .find(|p| {
@@ -296,7 +301,7 @@ impl Terrain {
         let centre = c.centre.as_i64vec3();
         let centre_at = c.centre;
         if let Some(c) = self.constructs.get_mut(&id) {
-            (c.jets, c.lamps) = (jets, lamps);
+            (c.jets, c.lamps, c.beams) = (jets, lamps, beams);
         }
         let bounds = bounds.unwrap_or(WorldBox {
             min: centre,
@@ -393,6 +398,7 @@ impl Terrain {
                         at,
                         dir: c.rot * l.dir.normalize_or(DVec3::Y),
                     },
+                    soon: c.rot * l.dir,
                     by: at,
                 }
             })

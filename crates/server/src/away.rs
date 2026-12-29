@@ -320,6 +320,7 @@ impl Server {
     /// to see it move.
     pub(crate) fn fetch(&mut self, it: Stored) {
         self.constructs_unsaved = true;
+        self.beams.back(it.id);
         let saved = match it.read(&self.reg) {
             Ok(saved) => saved,
             Err(err) => {
@@ -371,6 +372,7 @@ impl Server {
             }
             most -= 1;
             let c = self.constructs.remove(k);
+            self.leave_beams(&c);
             self.away.put(c.stored(&self.physics, &self.reg));
             self.take_away(&c);
             self.constructs_unsaved = true;

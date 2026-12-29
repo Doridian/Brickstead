@@ -123,7 +123,6 @@ fn category(name: &str) -> usize {
         8
     } else if starts(&[
         "lamp",
-        "lighthouse_lamp",
         "solar_",
         "battery_",
         "wire",
@@ -657,7 +656,15 @@ impl Layout {
         let colour_name = |c: u16| display_name(COLOURS[c as usize].name);
         let shape_name = |id| reg.get(id).map_or(String::new(), |s| display_name(&s.name));
         let (text, rgb) = match hover {
+            Some(Target::Shape(id)) if reg.by_name("lamp_hood") == Some(id) => {
+                let how = "on a motor, it turns the beam of the lamp in it";
+                (format!("{}: {how}", shape_name(id)), WHITE)
+            }
             Some(Target::Shape(id)) => (shape_name(id), WHITE),
+            Some(Target::Colour(c)) if c == colour::LAMP.0 => {
+                let how = "with bricks on all sides but one, it throws a beam";
+                (format!("{}: {how}", colour_name(c)), WHITE)
+            }
             Some(Target::Colour(c)) => (colour_name(c), WHITE),
             Some(Target::Ready(k)) => (
                 format!("a {}, ready to go: sets one down", ready::NAMES[k]),

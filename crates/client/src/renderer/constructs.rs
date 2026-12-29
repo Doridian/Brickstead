@@ -43,8 +43,6 @@ pub(super) struct Part {
     /// a motor's shaft, a gear), and how fast per turn of that.
     pub(super) follows: Option<(usize, f64)>,
     pub(super) angle: f64,
-    /// A lighthouse lamp's mirror, which turns by the clock.
-    pub(super) sweep: Option<crate::mesh::Sweep>,
     pub(super) mesh: GpuSection,
 }
 
@@ -270,7 +268,6 @@ impl Renderer {
                 still: f32::MAX,
                 follows: None,
                 angle: 0.0,
-                sweep: t.sweep,
                 mesh: self.meshes.take_moving(&t.mesh),
             })
             .collect();

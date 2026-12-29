@@ -35,6 +35,13 @@ pub enum Source {
     /// Lamps on a vehicle: how strong, and how much of it goes the one way
     /// (0 all round to 1).
     Lamp(f32, f32),
+    /// One that throws a beam (`terrain/beams.rs`): how far, whether by a
+    /// mirror, and whether it turns.
+    Beam {
+        reach: f32,
+        mirror: bool,
+        turns: bool,
+    },
 }
 
 /// A light held, or on a vehicle: what, where, and which way it shines.
@@ -58,6 +65,10 @@ impl Shines {
                 (Vec3::new(1.0, 0.68, 0.36) * 1.5 * flicker, 170.0, 1000.0)
             }
             Source::Flashlight => (Vec3::new(1.0, 0.95, 0.84) * 1.9, 700.0, 4500.0),
+            Source::Beam { reach, mirror, .. } => {
+                let much = if mirror { 2.8 } else { 1.5 };
+                (Vec3::new(1.0, 0.90, 0.68) * much, 0.35 * reach, reach)
+            }
             Source::Lamp(much, _) => (Vec3::new(1.0, 0.86, 0.6) * 2.4 * much, 320.0, 1800.0),
         }
     }
@@ -68,7 +79,27 @@ impl Shines {
 
     /// Whether it's all in a beam.
     pub fn beam(&self) -> bool {
-        self.what == Source::Flashlight
+        matches!(self.what, Source::Flashlight | Source::Beam { .. })
+    }
+
+    /// How far round a beam's middle it ends (a cosine).
+    pub fn edge(&self) -> f32 {
+        match self.what {
+            Source::Beam { mirror: true, .. } => 0.99,
+            Source::Beam { .. } => 0.93,
+            _ => 0.90,
+        }
+    }
+
+    /// Half as wide as what's looked at of a beam's way is, a unit off: the
+    /// beam, and as far as one that turns comes till it's looked at again.
+    pub fn wide(&self) -> f32 {
+        match self.what {
+            Source::Beam { turns: true, .. } => 0.37,
+            Source::Beam { mirror: true, .. } => 0.16,
+            Source::Beam { .. } => 0.42,
+            _ => 0.5,
+        }
     }
 }
 

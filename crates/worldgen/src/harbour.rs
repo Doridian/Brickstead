@@ -12,8 +12,9 @@
 
 use glam::{I64Vec3, IVec3};
 
-use super::features::{Build, FILL, Piece, light_tower};
+use super::features::{self, Build, FILL, Piece, light_tower};
 use super::kept::Kept;
+use super::lighthouses::Pier;
 use super::noise::{chance, pick, rnd};
 use super::structures::column_top;
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen, biome, roads, towns};
@@ -413,20 +414,23 @@ impl Docks {
             .map(move |d| (d.x + 1, d.z + if d.w > 8 { 3 } else { d.d - 3 }))
     }
 
-    /// Where its lamps are, and how strong: the lighthouse's is stronger.
-    pub fn lamps(&self, mut f: impl FnMut(I64Vec3, f32)) {
+    /// Where its lamps are, but for a lighthouse's.
+    pub fn lamps(&self, mut f: impl FnMut(I64Vec3)) {
         for (x, z) in self.posts() {
             let (x, z) = self.at.place(x, z);
             let at = I64Vec3::new(x * STUD, self.y + towns::LAMP_UP, z * STUD);
-            f(at + I64Vec3::new(STUD, COURSE, STUD) / 2, 1.0);
+            f(at + I64Vec3::new(STUD, COURSE, STUD) / 2);
         }
-        if let Some((x, z)) = self.light {
-            // Its middle, which its beam goes by, is between the two studs.
-            let (a, b) = (self.at.place(x + 3, z + 3), self.at.place(x + 4, z + 4));
-            let up = light_tower_top(self.hash) - PLATE - COURSE;
-            let at = I64Vec3::new(a.0.max(b.0) * STUD, self.y + up, a.1.max(b.1) * STUD);
-            f(at, super::LIGHTHOUSE);
-        }
+    }
+
+    /// The middle of its lighthouse's lamp, and how it's turned.
+    pub fn lighthouse(&self) -> Option<(I64Vec3, u8)> {
+        let (x, z) = self.light?;
+        // It's between two studs.
+        let (a, b) = (self.at.place(x + 3, z + 3), self.at.place(x + 4, z + 4));
+        let up = features::light_tower_lamp(self.hash);
+        let at = I64Vec3::new(a.0.max(b.0) * STUD, self.y + up, a.1.max(b.1) * STUD);
+        Some((at, self.at.turn))
     }
 
     /// What of it is seen from afar over its decks.
@@ -476,7 +480,7 @@ impl Docks {
             );
         }
         if let Some((x, z)) = self.light {
-            let top = self.y + light_tower_top(self.hash);
+            let top = self.y + features::light_tower_top(self.hash);
             put(
                 (x + 1, z + 1),
                 (6, 6),
@@ -754,11 +758,6 @@ fn draught(reg: &ShapeRegistry, bricks: &[Brick]) -> f64 {
     (y - low) as f64
 }
 
-/// How high over its foot a lighthouse's top is.
-fn light_tower_top(h: u64) -> i64 {
-    (1 + 14 + (h >> 20) as i64 % 5 + 3) * COURSE + 2 * PLATE
-}
-
 const CRATES: &[Colour] = &[
     colour::RED,
     colour::BLUE,
@@ -1006,7 +1005,7 @@ impl Boat {
 }
 
 /// Docks as they're laid out, once each: by their corner.
-pub static KEPT: Kept<Option<std::sync::Arc<Docks>>> = Kept::new(512);
+pub(super) static KEPT: Kept<Option<std::sync::Arc<Pier>>> = Kept::new(512);
 
 #[cfg(test)]
 mod tests;

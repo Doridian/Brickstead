@@ -191,6 +191,14 @@ fn lone_feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
     Some(pieces)
 }
 
+/// Whether something else has the place of a feature in cell (cx, cz).
+pub(crate) fn taken(wg: &WorldGen, cx: i64, cz: i64) -> bool {
+    kept_clear(wg, cx, cz)
+        || !super::groves::grove(wg, cx, cz).pieces.is_empty()
+        || plan(wg, cx, cz).is_some()
+        || rock_plan(wg, cx, cz).is_some()
+}
+
 /// The feature that really stands in cell (cx, cz), clear of all else.
 pub(crate) fn standing(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Piece> {
     if kept_clear(wg, cx, cz) || !super::groves::grove(wg, cx, cz).pieces.is_empty() {

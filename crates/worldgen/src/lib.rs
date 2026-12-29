@@ -30,6 +30,7 @@ mod groves;
 mod harbour;
 pub use harbour::Berth;
 pub mod kept;
+pub mod lighthouses;
 mod make;
 pub mod noise;
 pub mod realms;
@@ -131,18 +132,18 @@ impl WorldGen {
     /// The lights above ground in an area as generated: lamps and fires in
     /// towns, street lamps along roads, and lighthouses.
     pub fn beacons(&self, x: (i64, i64), z: (i64, i64), mut emit: impl FnMut(Beacon)) {
+        let mut lights = Vec::new();
+        lighthouses::each(self, x, z, |l| lights.push(l.at()));
         towns::boxes_in(self, x, z, |min, max, colour| {
             let fire = colour == colour::FLAME;
             let inside = (x.0..x.1).contains(&min.x) && (z.0..z.1).contains(&min.z);
-            if inside && (fire || colour == colour::LAMP) {
+            let at = (min + max) / 2;
+            // (A harbour's lighthouse is a stronger one, below.)
+            let lamp = colour == colour::LAMP && !lights.contains(&at);
+            if inside && (fire || lamp) {
                 emit(Beacon {
-                    at: (min + max) / 2,
-                    // (No other lamp's as tall.)
-                    strength: if !fire && max.y - min.y == 2 * COURSE {
-                        LIGHTHOUSE
-                    } else {
-                        1.0
-                    },
+                    at,
+                    strength: 1.0,
                     fire,
                 });
             }
@@ -156,7 +157,7 @@ impl WorldGen {
         };
         roads::lights_in(self, x, z, |at| lamp(at, 1.0));
         city::lamps(self.seed, x, z, &mut lamp);
-        features::lights_in(self, x, z, |at| lamp(at, LIGHTHOUSE));
+        lights.into_iter().for_each(|at| lamp(at, LIGHTHOUSE));
     }
 
     pub fn seed(&self) -> u64 {

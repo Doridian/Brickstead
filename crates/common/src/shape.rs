@@ -119,10 +119,6 @@ pub struct BrickShape {
     /// Colours some of `faces` have whatever it's placed in (a flower's
     /// green stem); empty, or None, for the brick's own.
     pub face_own: Vec<Option<Colour>>,
-    /// A lamp whose light goes out in a beam that sweeps round by the clock
-    /// about its Y axis, the mirror behind it turning along
-    /// (`pieces::mirror`, drawn apart).
-    pub sweeps: bool,
     /// How it turns, if it's a turning part (§5.5).
     pub kinetic: Option<crate::kinetic::Kinetic>,
     /// A plant that gives way ([`BrickShape::is_soft`]), and how it bends.
@@ -328,7 +324,6 @@ impl BrickShape {
             paint: None,
             face_paint: Vec::new(),
             face_own: Vec::new(),
-            sweeps: false,
             kinetic: None,
             sway: None,
             gaps: 0,

@@ -1,23 +1,24 @@
-// The beams of lighthouses' lamps in the air, and the lamps glaring at whom
+// The beams lamps throw in the air, and the lamps glaring at whom
 // they point at (renderer/beams.rs). Each is a long narrow cone from its lamp,
 // and what's seen of it is worked out along the ray through each pixel, up to
 // where that meets the scene or the sea.
 // (Its parts: shaders.rs.)
 
 struct Beam {
-    // Camera-relative.
+    // Camera-relative, and how far it goes (units).
     at: vec4<f32>,
+    // And how much wider it gets for each unit on.
     along: vec4<f32>,
+    // Which of the lights that move about it is, whose map says what's in its
+    // way; -1 if none.
+    light: vec4<f32>,
 };
 @group(1) @binding(0) var<storage, read> beams: array<Beam>;
 @group(2) @binding(0) var scene_depth: texture_depth_2d;
 
-// How far it goes (units), how wide it is to begin with (to where a seventh
-// of its brightness is left) and how much wider for each unit on. Twice that
-// is as far as it's looked for.
-const LONG = 9000.0;
+// How wide it is to begin with (units, to where a seventh of its brightness is
+// left). Twice that is as far as it's looked for.
 const NARROW = 7.0;
-const WIDENS = 0.03;
 const EDGE = 1.7;
 // How many times the ray is looked at in it.
 const LOOKS = 10;
@@ -70,9 +71,9 @@ fn vs_air(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32) -> Ai
         side = select(tri + on, 0u, k % 3u == 0u);
     }
     let round = f32(side % 6u) * TAU / 6.0;
-    let s = select(0.0, LONG, far);
+    let s = select(0.0, b.at.w, far);
     // (The hexagon's flats are nearer than its corners.)
-    let r = (NARROW + WIDENS * s) * EDGE * 1.16;
+    let r = (NARROW + b.along.w * s) * EDGE * 1.16;
     let to = beside(b.along.xyz);
     var out: AirOut;
     out.rel = b.at.xyz + b.along.xyz * s + to * (vec2(cos(round), sin(round)) * r);
@@ -95,16 +96,27 @@ fn scene_off(pix: vec2<i32>, dir: vec3<f32>) -> f32 {
     return off;
 }
 
+// How much of beam `b` gets to `p`, `s` along it. (Its map may begin only past
+// what's round the lamp.)
+fn reached(b: Beam, p: vec3<f32>, s: f32) -> f32 {
+    if b.light.x < 0.0 || s < 60.0 {
+        return 1.0;
+    }
+    return sight(u32(b.light.x), p, -normalize(p - b.at.xyz));
+}
+
 @fragment
 fn fs_air(in: AirOut) -> @location(0) vec4<f32> {
     let b = beams[in.i];
     let a = b.along.xyz;
     let c = b.at.xyz;
+    let long = b.at.w;
+    let widens = b.along.w;
     let dir = normalize(in.rel);
     // The ray's in the cone where (off its axis)² <= (its radius there)².
     let along = dot(dir, a);
     let foot = -dot(c, a);
-    let k = WIDENS * EDGE;
+    let k = widens * EDGE;
     let m = NARROW * EDGE + k * foot;
     let qa = 1.0 - along * along * (1.0 + k * k);
     let qb = along * dot(c, a) - dot(dir, c) - k * along * m;
@@ -121,7 +133,7 @@ fn fs_air(in: AirOut) -> @location(0) vec4<f32> {
     }
     // And between its ends.
     if abs(along) > 1e-5 {
-        let ends = vec2(-foot, LONG - foot) / along;
+        let ends = vec2(-foot, long - foot) / along;
         near = max(near, min(ends.x, ends.y));
         far = min(far, max(ends.x, ends.y));
     }
@@ -136,11 +148,12 @@ fn fs_air(in: AirOut) -> @location(0) vec4<f32> {
         let t = near + (f32(n) + jitter) * step;
         let p = dir * t - c;
         let s = max(dot(p, a), 0.0);
-        let wide = NARROW + WIDENS * s;
+        let wide = NARROW + widens * s;
         let off2 = max(dot(p, p) - s * s, 0.0) / (wide * wide);
         // It thins as it widens, and is lost in the end.
-        let left = 1.0 - s / LONG;
-        sum += exp(-2.0 * off2) * NARROW / wide * exp(-s / 3000.0) * left * left;
+        let left = 1.0 - s / long;
+        let much = exp(-2.0 * off2) * NARROW / wide * exp(-3.0 * s / long) * left * left;
+        sum += much * reached(b, dir * t, s);
     }
     // For how wide it is, as much whichever way it's looked through (but no
     // end of it along its middle).
@@ -170,15 +183,19 @@ fn vs_glare(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32) -> 
     out.pos = vec4(0.0, 0.0, -2.0, 1.0);
     let b = beams[i];
     let far = length(b.at.xyz);
-    let at_us = max(dot(b.along.xyz, -b.at.xyz / max(far, 1.0)), 0.0);
+    let at_us = dot(b.along.xyz, -b.at.xyz / max(far, 1.0));
+    // How strong a lamp it is, a lighthouse's being 1.
+    let strong = sqrt(b.at.w / 9200.0);
     let clip = g.view_proj * vec4(b.at.xyz, 1.0);
-    let much = pow(at_us, 90.0) * shown() * (1.0 - haze(b.at.xyz));
+    // (And a little of it from about anywhere before it, so that one far off
+    // shows between times.)
+    let much = (pow(max(at_us, 0.0), 90.0) + 0.05 * smoothstep(-0.4, 0.3, at_us)) * strong * shown() * (1.0 - haze(b.at.xyz));
     if much <= 0.004 || clip.w <= 1.0 {
         return out;
     }
     let middle = (clip.xy / clip.w * vec2(0.5, -0.5) + 0.5) * g.screen.xy;
     let pixel = clip.w * 2.0 / (g.screen.y * length(vec3(g.view_proj[0].y, g.view_proj[1].y, g.view_proj[2].y)));
-    let half = max(70.0 / pixel, g.screen.y * 0.028);
+    let half = max(70.0 / pixel, g.screen.y * 0.028) * strong;
     let corner = array(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(1.0, 1.0))[vi % 6u];
     out.pos = vec4(clip.xy + corner * half * 2.0 / g.screen.xy * clip.w, 0.5 * clip.w, clip.w);
     out.uv = corner;

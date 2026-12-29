@@ -356,8 +356,8 @@ impl App {
             renderer.set_posts(posts.collect());
         }
         if let Some(t) = self.session.terrain() {
-            renderer.turn(dt as f64, t.spins());
-            renderer.sweep(self.camera.pos, secs, |p| t.is_lit(p));
+            renderer.turn(dt as f64, secs, t.spins());
+            renderer.set_beams(self.camera.pos, t.beams(secs));
         }
     }
 
@@ -512,6 +512,7 @@ impl App {
             .map(|at| crate::tools::show::left_lying(tool_parts, at, going))
             .collect();
         let bolts: Vec<_> = self.animals.thrown.placed().collect();
+        let secs = self.weather_clock().map_or(0.0, |c| c.0);
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -542,9 +543,11 @@ impl App {
         let mut lights: Vec<Light> = (self.figures.iter())
             .filter(|&(&id, _)| id != OWN_FIGURE || outside)
             .filter_map(|(&id, f)| {
+                let shines = f.shines()?;
                 Some(Light {
                     whose: Whose::Player(id),
-                    shines: f.shines()?,
+                    shines,
+                    soon: shines.dir,
                     by: f.eye(),
                 })
             })
@@ -554,12 +557,14 @@ impl App {
             lights.extend(own.map(|shines| Light {
                 whose: Whose::Own,
                 shines,
+                soon: shines.dir,
                 by: view.pos,
             }));
         }
         drop(air);
         if let Some(terrain) = self.session.terrain_mut() {
             lights.extend(terrain.lamps());
+            lights.extend(terrain.beams(secs).filter_map(|b| b.light()));
             let far = |l: &Light| l.shines.at.distance_squared(view.pos);
             lights.retain(|l| far(l) < LIGHTS_SEEN * LIGHTS_SEEN);
             lights.sort_by(|a, b| far(a).total_cmp(&far(b)));

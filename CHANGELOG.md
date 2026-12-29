@@ -6,7 +6,9 @@ What's new for those who play, or run a server. Versions with only small fixes a
 
 Players and servers have to update together: this version and older ones can't play with each other.
 
-- **Lighthouses are real ones**: a mirror turns behind the lamp, and its beam sweeps over land and sea at night and in thick weather, seen from far away. They have a gallery with a railing, too. You can build with the lamp yourself: the lighthouse lamp is among the electrical pieces, and needs power like any lamp.
+- **Lamps throw beams**: shut a lamp in with bricks on all sides but one, and its light goes out there in a beam that lights what it falls on, at night and in thick weather. Give your car headlamps, or a building a searchlight; a brick in the metal colour behind the lamp throws the beam much further. The hovercraft and the buggy have headlamps built so.
+- **Lighthouses are real ones**, built of just that: a lamp, and round it a hood with a mirror, turned by a motor (the lamp hood is among the electrical pieces). The beam sweeps over land, sea and houses and lights them. They have a gallery with a railing, too, and no two are close together any more, where one city could have eight.
+- **Everybody sees what you do to a beam, from however far away**: a lighthouse you break or switch off is dark from across the sea, and one you build shines there.
 - **Cargo ships in ports float**, tied to their pier with ropes, as the small boats do. Untie one and it's yours. In places where somebody has built already, the old ones stay as they are.
 - **Ice is slippery**: on foot it takes a moment to get going and to stop, wheels spin, and what you push slides on.
 - **Tornadoes do what they look like**: where storms damage, they tear roofs, walls and trees off along their way, in cities nobody has touched as well, and lift and throw boats, vehicles and whatever else is loose. Heavy things get less far.

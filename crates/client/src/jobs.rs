@@ -15,6 +15,8 @@ use brickstead_common::threads::{self, Mutex};
 use brickstead_common::world::World;
 use brickstead_common::{compress, encode};
 use brickstead_worldgen::WorldGen;
+use brickstead_worldgen::lighthouses::{self, Lighthouse};
+use glam::IVec2;
 
 use crate::light::{self, Roof, Roofs};
 use crate::lit::{Extents, Lights};
@@ -45,6 +47,8 @@ pub enum Job {
     Lod(LodKey),
     /// How far a light sees.
     Sight(Box<Ask>),
+    /// The seed's lighthouses in a square (`lighthouses::SQUARE`).
+    Lights(IVec2),
 }
 
 /// How a section that's been meshed is to be lit again: not at all, as it
@@ -78,6 +82,7 @@ pub enum Done {
     ),
     Lod(LodKey, LodMesh),
     Sight(Traced),
+    Lights(IVec2, Vec<Lighthouse>),
 }
 
 /// What every job needs, shared by all workers.
@@ -98,7 +103,7 @@ impl Context {
             Job::Decode(..) => Some(1),
             Job::Mesh(..) | Job::Again(..) => Some(2),
             Job::Lod(..) => Some(3),
-            Job::Sight(..) => None,
+            Job::Sight(..) | Job::Lights(..) => None,
         };
         let done = self.do_job(job);
         if let Some(kind) = kind {
@@ -142,6 +147,7 @@ impl Context {
             }
             Job::Lod(key) => Done::Lod(key, lod::mesh(&self.wg, key)),
             Job::Sight(ask) => Done::Sight(sight::trace(&self.reg, &self.solids, *ask)),
+            Job::Lights(at) => Done::Lights(at, lighthouses::in_square(&self.wg, at)),
         }
     }
 

@@ -26,14 +26,18 @@ pub struct Lamps {
     pub count: f64,
 }
 
-/// The lights of construct `world`, its lamps recoloured as they're lit.
-pub fn of(reg: &ShapeRegistry, world: &World) -> Vec<Lamps> {
+/// The lights of construct `world`, its lamps recoloured as they're lit, but
+/// for the lamps at `heads`, which throw beams.
+pub fn of(reg: &ShapeRegistry, world: &World, heads: &[I64Vec3]) -> Vec<Lamps> {
     let mut all = Vec::new();
     for (pos, section) in world.sections() {
         for (_, b) in section.iter() {
             let Some(shape) = reg.get(b.kind.shape) else {
                 continue;
             };
+            if heads.contains(&(pos.origin() + b.pos.get().as_i64vec3())) {
+                continue;
+            }
             let own = shape.paint.as_ref();
             for (i, s) in shape.placed_solid(b.orient).enumerate() {
                 let c = own
@@ -138,7 +142,7 @@ mod tests {
             };
             world.place(&reg, brick).unwrap();
         }
-        of(&reg, &world)
+        of(&reg, &world, &[])
     }
 
     #[test]

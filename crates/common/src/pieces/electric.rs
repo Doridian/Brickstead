@@ -684,105 +684,95 @@ pub(super) fn tap(name: &str, spring: bool) -> BrickShape {
     s
 }
 
-/// How big a lighthouse's lamp is: two studs across, two bricks tall.
-const HOUSE_LAMP: IVec3 = IVec3::new(2 * S, 2 * B, 2 * S);
-
-/// A lighthouse's lamp: a bulb on a foot, for a battery to stand on. The
-/// mirror behind it ([`mirror`]) turns.
-pub(super) fn lighthouse_lamp() -> BrickShape {
-    let IVec3 { x: w, y: h, .. } = HOUSE_LAMP;
-    let parts = [
-        // The bulb first: it's a lamp by that.
-        (0, vec![(9, 2), (11, 4), (15, 4), (18, 2)]),
-        (1, vec![(0, 9), (2, 9), (3, 6)]),
-        (2, vec![(3, 3), (9, 3)]),
+/// A lamp hood: a cup four studs across, open on one side (its local +Y), with
+/// a mirror inside and an axle socket in its floor. There's room in it for a
+/// lamp two studs across, and what turns its axle turns it round the lamp,
+/// slowly, through the worm drive of a turntable.
+pub(super) fn lamp_hood(name: &str) -> BrickShape {
+    const M: i32 = super::machines::M;
+    // Round it from one edge of the opening to the other, in and out.
+    #[rustfmt::skip]
+    const IN: [(i32, i32); 11] = [
+        (-14, 10), (-17, 3), (-16, -4), (-13, -11), (-7, -15), (0, -17),
+        (7, -15), (13, -11), (16, -4), (17, 3), (14, 10),
     ];
+    #[rustfmt::skip]
+    const OUT: [(i32, i32); 11] = [
+        (-16, 11), (-19, 3), (-18, -5), (-15, -12), (-8, -17), (0, -19),
+        (8, -17), (15, -12), (18, -5), (19, 3), (16, 11),
+    ];
+    let (w, floor, high) = (2 * M, P, 2 * M - 2);
+    let at = |(x, y): (i32, i32), z: i32| IVec3::new(M + x, M + y, z);
     let (mut faces, mut paints) = (Vec::new(), Vec::new());
-    for (paint, rings) in parts {
-        let rings: Vec<_> = (rings.into_iter())
-            .map(|(y, r)| (y, round(S, S, r)))
-            .collect();
-        faces.extend(loft(S, S, &rings));
-        paints.resize(faces.len(), paint);
-    }
-    let mut s = special(
-        "lighthouse_lamp",
-        vec![bx(0, 0, 0, w, h, w)],
-        // (Its light starts from these: as big as a cell of it.)
-        vec![bx(4, 9, 4, 16, 18, 16), bx(0, 0, 0, w, 2, w)],
-        faces,
-        connectors(2, 2, None, true),
-    );
-    s.face_paint = paints;
-    s.sweeps = true;
-    s.paint = Some(own_colours(vec![c::LAMP, c::DARK_GREY, c::METAL]));
-    s
-}
-
-/// The mirror of a [`lighthouse_lamp`], in the same place, when its light
-/// goes towards its +Z: a hollow half round on the other side of the bulb, in
-/// a frame, on arms from the foot.
-pub fn mirror() -> BrickShape {
-    let IVec3 { x: w, y: h, .. } = HOUSE_LAMP;
-    // Round behind it from one side to the other, in and out.
-    const IN: [(i32, i32); 7] = [
-        (-8, 1),
-        (-7, -3),
-        (-5, -6),
-        (0, -8),
-        (5, -6),
-        (7, -3),
-        (8, 1),
-    ];
-    const OUT: [(i32, i32); 7] = [
-        (-9, 1),
-        (-8, -4),
-        (-6, -7),
-        (0, -9),
-        (6, -7),
-        (8, -4),
-        (9, 1),
-    ];
-    let at = |(x, z): (i32, i32), y: i32| IVec3::new(S + x, y, S + z);
-    let (low, high) = (5, h - 2);
-    let (mut faces, mut paints) = (Vec::new(), Vec::new());
+    let round = super::shapes::round(M, M, 19);
+    super::machines::prism((M, M), &round, floor, 1, 1, &mut faces, &mut paints);
     let mut face = |corners: [IVec3; 4], out: IVec3, paint: u8| {
         faces.push(ShapeFace::facing(corners, 0, out));
         paints.push(paint);
     };
     for k in 0..IN.len() - 1 {
         let (i, j, o, p) = (IN[k], IN[k + 1], OUT[k], OUT[k + 1]);
-        let away = IVec3::new(o.0 + p.0, 0, o.1 + p.1);
-        // The glass, and the back of it.
-        face([at(i, low), at(j, low), at(j, high), at(i, high)], -away, 0);
-        face([at(o, low), at(p, low), at(p, high), at(o, high)], away, 1);
-        for (y, up) in [(low, IVec3::NEG_Y), (high, IVec3::Y)] {
-            face([at(i, y), at(j, y), at(p, y), at(o, y)], up, 1);
-        }
-    }
-    for (i, o) in [(IN[0], OUT[0]), (IN[6], OUT[6])] {
+        let away = IVec3::new(o.0 + p.0, o.1 + p.1, 0);
+        // The mirror, and the back of it.
         face(
-            [at(i, low), at(o, low), at(o, high), at(i, high)],
+            [at(i, floor), at(j, floor), at(j, high), at(i, high)],
+            -away,
+            0,
+        );
+        face(
+            [at(o, floor), at(p, floor), at(p, high), at(o, high)],
+            away,
+            1,
+        );
+        face(
+            [at(i, high), at(j, high), at(p, high), at(o, high)],
             IVec3::Z,
             1,
         );
     }
-    // What it stands on: a ring round the lamp's foot.
-    let ring: Vec<_> = [(3, 8), (5, 8)].map(|(y, r)| (y, round(S, S, r))).into();
-    for f in loft(S, S, &ring) {
-        faces.push(f);
-        paints.push(1);
+    for (i, o) in [(IN[0], OUT[0]), (IN[10], OUT[10])] {
+        face(
+            [at(i, floor), at(o, floor), at(o, high), at(i, high)],
+            IVec3::Y,
+            1,
+        );
+    }
+    let mut on = super::machines::axle_ends((M, M), P);
+    on.truncate(1);
+    for (x, y) in [(-5, -5), (5, -5), (-5, 5), (5, 5)] {
+        on.push(Connector {
+            pos: at((x, y), P),
+            dir: Dir::PosZ,
+            kind: ConnectorKind::Stud,
+        });
     }
     let mut s = special(
-        "lighthouse_mirror",
-        vec![bx(0, 0, 0, w, h, w)],
-        vec![bx(4, 3, 4, 16, 5, 16)],
+        name,
+        vec![
+            bx(0, 0, 0, w, w, P),
+            bx(0, 0, P, S, w, w),
+            bx(3 * S, 0, P, w, w, w),
+            bx(S, 0, P, 3 * S, S, w),
+            bx(S, 3 * S, P, 3 * S, w, w),
+        ],
+        // The mirror's back first: it's metal by that.
+        vec![
+            bx(S, 2, P, 3 * S, 5, high),
+            bx(2, 10, P, 5, 28, high),
+            bx(35, 10, P, 38, 28, high),
+            bx(7, 7, 0, 33, 33, P),
+        ],
         faces,
-        Vec::new(),
+        on,
     );
     s.face_paint = paints;
-    s.paint = Some(own_colours(vec![c::METAL, c::DARK_GREY]));
-    s
+    s.paint = Some(own_colours(vec![
+        c::METAL,
+        c::DARK_GREY,
+        c::METAL,
+        c::DARK_GREY,
+    ]));
+    super::machines::kinetic(s, crate::kinetic::KineticKind::Hood, (M, M), true)
 }
 
 /// Colours of its own for a shape that's drawn in `faces`.

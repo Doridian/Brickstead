@@ -53,6 +53,7 @@ fn torch(at: DVec3, by: DVec3) -> Light {
             at,
             dir: DVec3::X,
         },
+        soon: DVec3::X,
         by,
     }
 }
@@ -69,6 +70,7 @@ fn traced(reg: &ShapeRegistry, world: &World, light: Light) -> Traced {
 
 /// How far it is in the direction of a map nearest `d`.
 fn along_way(t: &Traced, d: Vec3, beam: Option<Vec3>) -> f32 {
+    let beam = beam.map(|b| (b, t.look.wide));
     let near = |i: usize| way(i % SIDE, i / SIDE, beam).dot(d.normalize());
     let i = (0..SIDE * SIDE).max_by(|&a, &b| near(a).total_cmp(&near(b)));
     t.map[i.unwrap()]
@@ -161,5 +163,64 @@ fn how_long_sights_take() {
             std::hint::black_box(trace(&reg, &cache, ask));
             println!("{what:?}: {:?}", start.elapsed());
         }
+    }
+}
+
+/// How long a lighthouse's beam going round takes to trace, over a city that's
+/// all loaded: `cargo test --release -p brickstead-client a_turn_of_a_beam --
+/// --ignored --nocapture`.
+#[test]
+#[ignore]
+fn a_turn_of_a_beam_over_a_city() {
+    let reg = ShapeRegistry::builtin();
+    let wg = brickstead_worldgen::WorldGen::new(4, &reg);
+    let at = DVec3::new(7880.0, 94.0, -25_200.0);
+    let home = SectionPos::containing(at.as_i64vec3()).0;
+    let mut world = World::new();
+    for k in 0..11 * 5 * 11 {
+        let d = IVec3::new(k % 11 - 5, k / 11 % 5 - 1, k / 55 - 5);
+        let pos = SectionPos(home + d);
+        world.insert_section(pos, wg.generate(&reg, pos));
+    }
+    let cache = Cache::default();
+    for turn in 0..2 {
+        let (mut most, mut sum) = (Duration::ZERO, Duration::ZERO);
+        let mut gather = Duration::ZERO;
+        for k in 0..51 {
+            let dir = glam::DQuat::from_rotation_y(k as f64 * 0.1225) * DVec3::Z;
+            let what = Source::Beam {
+                reach: 9192.0,
+                mirror: true,
+                turns: true,
+            };
+            let shines = Shines { what, at, dir };
+            let start = Instant::now();
+            let world = about(&world, &shines);
+            gather += start.elapsed();
+            let light = Light {
+                whose: Whose::Own,
+                shines,
+                soon: dir,
+                by: at + dir * 45.0,
+            };
+            let start = Instant::now();
+            trace(
+                &reg,
+                &cache,
+                Ask {
+                    slot: 0,
+                    ticket: 1,
+                    light,
+                    world,
+                },
+            );
+            sum += start.elapsed();
+            most = most.max(start.elapsed());
+        }
+        println!(
+            "turn {turn}: {:?} each, {most:?} at most; {:?} on the main thread",
+            sum / 51,
+            gather / 51
+        );
     }
 }

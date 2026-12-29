@@ -4,11 +4,8 @@
 // torch with its map doesn't show in the frame's 3.3 ms (2560 x 1440, a Radeon
 // RX 7900 XTX).
 
-// How far round the beam's middle it's bright, and where it ends (cosines).
-const BEAM = vec2(0.90, 0.972);
-// Directions along a map's side, and half as wide as a beam's is, a unit off.
+// Directions along a map's side.
 const SIGHT_SIDE = 64;
-const SIGHT_WIDE = 0.5;
 // How much nearer the light than a surface what's hidden it must be, and how
 // far before it (units): bricks are only known to a stud and a plate.
 const SIGHT_SLACK = 14.0;
@@ -20,10 +17,10 @@ fn sight_beside(d: vec3<f32>) -> mat2x3<f32> {
 }
 
 // The way direction `c` of a map goes: `way` in sight/mod.rs.
-fn sight_way(c: vec2<i32>, beam: bool, along: vec3<f32>, beside: mat2x3<f32>) -> vec3<f32> {
+fn sight_way(c: vec2<i32>, beam: bool, along: vec3<f32>, beside: mat2x3<f32>, wide: f32) -> vec3<f32> {
     let uv = (vec2<f32>(c) + 0.5) * 2.0 / f32(SIGHT_SIDE) - 1.0;
     if beam {
-        return normalize(along + beside * uv * SIGHT_WIDE);
+        return normalize(along + beside * uv * wide);
     }
     let z = 1.0 - abs(uv.x) - abs(uv.y);
     let fold = max(-z, 0.0);
@@ -41,6 +38,10 @@ fn sight(i: u32, rel: vec3<f32>, n: vec3<f32>) -> f32 {
     let d = to / max(far, 1e-3);
     let beam = g.hand_dir[i].w > 0.0;
     let along = g.seen_along[i].xyz;
+    // Half as wide as its map is, a unit off, and what's between two places
+    // of it that far off.
+    let wide = g.seen_along[i].w;
+    let slack = SIGHT_SLACK + select(0.0, 0.02 * wide * far, beam);
     var beside = mat2x3<f32>();
     var uv: vec2<f32>;
     if beam {
@@ -49,7 +50,7 @@ fn sight(i: u32, rel: vec3<f32>, n: vec3<f32>) -> f32 {
         if ahead < 0.1 {
             return 0.0;
         }
-        uv = d * beside / (ahead * SIGHT_WIDE);
+        uv = d * beside / (ahead * wide);
         if max(abs(uv.x), abs(uv.y)) > 1.0 {
             return 0.0;
         }
@@ -85,9 +86,9 @@ fn sight(i: u32, rel: vec3<f32>, n: vec3<f32>) -> f32 {
         }
         let cell = start + c.y * SIGHT_SIDE + c.x;
         let hit = wave_cells[cell >> 2u][cell & 3];
-        var hidden = hit < far - SIGHT_SLACK;
+        var hidden = hit < far - slack;
         if hidden && facing {
-            hidden = dot(n, sight_way(c, beam, along, beside)) * hit - plane > SIGHT_SLACK;
+            hidden = dot(n, sight_way(c, beam, along, beside, wide)) * hit - plane > slack;
         }
         let w = select(1.0 - part, part, step == vec2(1));
         sum += select(w.x * w.y, 0.0, hidden);
@@ -117,7 +118,10 @@ fn hand_lights(rel: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>) -> vec3<f32> {
         var much = 0.12 + 0.88 * max(dot(n, way), 0.0);
         let beam = g.hand_dir[i];
         if beam.w > 0.0 {
-            much *= 0.02 + 0.98 * smoothstep(BEAM.x, BEAM.y, -dot(beam.xyz, way));
+            // It ends `w` (a cosine) round its middle. (Of one in a hand a
+            // little goes everywhere.)
+            let round = smoothstep(beam.w, mix(beam.w, 1.0, 0.72), -dot(beam.xyz, way));
+            much *= mix(round, 1.0, select(0.0, 0.02, beam.w < 0.91));
         } else {
             // (Lamps that shine one way, `-w` of what they give.)
             much *= mix(1.0, smoothstep(-0.2, 0.7, -dot(beam.xyz, way)), -beam.w);

@@ -21,6 +21,7 @@ impl Server {
             } else if let Some(s) = self.load_saved(pos) {
                 self.modified.insert(pos);
                 self.grid.set(&self.reg, pos, Some(&s));
+                self.beams.look_at(pos);
             } else {
                 if let Some(ahead) = &mut self.ahead {
                     ahead.ask(Job::Built(pos));
@@ -34,6 +35,7 @@ impl Server {
         let changes = self
             .grid
             .update(self.day(), self.ticks.is_multiple_of(grid::GATE_TICKS));
+        self.tend_beams(&changes);
         if changes.is_empty() {
             return;
         }

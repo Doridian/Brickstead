@@ -1,82 +1,31 @@
-//! The beams of lighthouses' lamps, sweeping round over all else: which
-//! there are and which way each points, which the clock says, so everybody
-//! sees them alike and the server needn't; and drawing them
-//! (shaders/beams.wgsl). They light the air, not what they fall on: that
-//! would want what each sees worked out anew every frame.
+//! Drawing the beams lamps throw (`terrain/beams.rs`) in the air
+//! (shaders/beams.wgsl). What they fall on, the nearest of them light as other
+//! lights that move about do (`sight/`).
 
-use std::f64::consts::TAU;
-
-use brickstead_common::lattice::SectionPos;
-use brickstead_common::layer::slab;
-use glam::{DQuat, DVec3, I64Vec3};
+use glam::DVec3;
 
 use super::Renderer;
 use super::frame::{Frame, over};
 use super::layouts::Layouts;
-use super::world::World;
 use crate::post::SCENE;
+use crate::terrain::Thrown;
+use crate::tools::light::{Shines, Source};
 
-/// How many are drawn at most, the nearest: `MOST` lamps in one place cover
-/// the screen as often.
-const MOST: usize = 16;
+/// How many are drawn at most, those that look the largest: `MOST` lamps in
+/// one place cover the screen as often.
+const MOST: usize = 32;
 /// Further off than this (units) they aren't: fog has all of them there.
-const SEEN: f64 = 30_000.0;
-/// Seconds a turn takes.
-const TURN: f64 = 12.0;
+const SEEN: f64 = 38_000.0;
+/// How much wider they get for each unit on, thrown by a mirror and not.
+const WIDENS: [f32; 2] = [0.03, 0.2];
 
-/// One of them: from where, and which way.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Beam {
-    at: DVec3,
-    along: DVec3,
-}
-
-/// How far round the lamp at `at` (as built) is after `secs`: each starts
-/// somewhere else, or those along a coast would all turn as one.
-fn turned(at: DVec3, secs: f64) -> f64 {
-    let from = (at.x * 0.0137 + at.z * 0.0311).rem_euclid(1.0);
-    (secs / TURN + from).fract() * TAU
-}
-
-impl World {
-    /// Turn the lamps' mirrors to where they are at `secs`, those that are
-    /// `lit`, and find the beams `eye` may see.
-    fn sweep(&mut self, eye: DVec3, secs: f64, lit: impl Fn(I64Vec3) -> bool) {
-        self.beams.clear();
-        for &(at, pivot, axis, along, _) in self.turners.values().flatten() {
-            if let Some(along) = along.filter(|_| lit(at)) {
-                let angle = turned(pivot, secs);
-                self.turned.insert(at, angle);
-                let along = DQuat::from_axis_angle(axis, angle) * along;
-                self.beams.push(Beam { at: pivot, along });
-            }
-        }
-        for c in self.constructs.values_mut() {
-            for p in &mut c.parts {
-                if let Some(s) = p.sweep.filter(|s| s.lit) {
-                    p.angle = turned(p.pivot, secs);
-                    let (at, rot) = c.glide.place(p.pivot);
-                    let along = rot * DQuat::from_axis_angle(p.axis, p.angle) * s.along;
-                    self.beams.push(Beam { at, along });
-                }
-            }
-        }
-        // Those too far off for their bricks. A node may be there along with
-        // those it's made way for.
-        for &at in self.lighthouses.values().flatten() {
-            let there = slab(SectionPos::containing(at.as_i64vec3()));
-            let had = |b: &Beam| (b.at - at).with_y(0.0).length() < 1.0;
-            if self.whole.contains(&there) || self.beams.iter().any(had) {
-                continue;
-            }
-            let along = DQuat::from_rotation_y(turned(at, secs)) * DVec3::Z;
-            self.beams.push(Beam { at, along });
-        }
-        let off = |b: &Beam| b.at.distance(eye);
-        self.beams.retain(|b| off(b) < SEEN);
-        self.beams.sort_by(|a, b| off(a).total_cmp(&off(b)));
-        self.beams.truncate(MOST);
-    }
+/// Of `all`, those to draw for `eye`, the ones that look the largest first.
+fn seen(eye: DVec3, all: impl Iterator<Item = Thrown>) -> Vec<Thrown> {
+    let large = |b: &Thrown| b.reach / b.at.distance(eye).max(1.0);
+    let mut out: Vec<_> = all.filter(|b| b.at.distance(eye) < SEEN).collect();
+    out.sort_by(|a, b| large(b).total_cmp(&large(a)));
+    out.truncate(MOST);
+    out
 }
 
 pub(super) struct Beams {
@@ -91,7 +40,7 @@ impl Beams {
     pub(super) fn new(device: &wgpu::Device, layouts: &Layouts) -> Self {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("beams"),
-            size: (MOST * size_of::<[[f32; 4]; 2]>()) as u64,
+            size: (MOST * size_of::<[[f32; 4]; 3]>()) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -165,21 +114,36 @@ impl Beams {
 }
 
 impl Renderer {
-    /// Turn lighthouses' lamps to where they are at `secs`, by the clock all
-    /// go by; `lit` says which of those standing in the world are.
-    pub fn sweep(&mut self, eye: DVec3, secs: f64, lit: impl Fn(I64Vec3) -> bool) {
-        self.world.sweep(eye, secs, lit);
+    /// Draw the beams of `all` that `eye` may see.
+    pub fn set_beams(&mut self, eye: DVec3, all: impl Iterator<Item = Thrown>) {
+        self.world.beams = seen(eye, all);
         if self.world.beams.is_empty() {
             return;
         }
-        let of = |b: &Beam| {
+        // Which of the lights drawn it is, if it's one.
+        let lights = &self.world.hand_lights;
+        let light = |b: &Thrown| {
+            let is = |l: &Option<_>| {
+                let (l, _): &(Shines, _) = l.as_ref()?;
+                let beam = matches!(l.what, Source::Beam { .. });
+                (beam && l.at.distance(b.at) < 20.0 && l.dir.dot(b.along) > 0.9).then_some(())
+            };
+            lights.iter().position(|l| is(l).is_some())
+        };
+        let of = |b: &Thrown| {
             let ([x, y, z], [i, j, k]) = (
                 (b.at - eye).as_vec3().to_array(),
                 b.along.as_vec3().to_array(),
             );
-            [[x, y, z, 0.0], [i, j, k, 0.0]]
+            let widens = WIDENS[usize::from(!b.mirror)];
+            let light = light(b).map_or(-1.0, |i| i as f32);
+            [
+                [x, y, z, b.reach as f32],
+                [i, j, k, widens],
+                [light, 0.0, 0.0, 0.0],
+            ]
         };
-        let all: Vec<[[f32; 4]; 2]> = self.world.beams.iter().map(of).collect();
+        let all: Vec<[[f32; 4]; 3]> = self.world.beams.iter().map(of).collect();
         (self.queue).write_buffer(&self.beams.buffer, 0, bytemuck::cast_slice(&all));
     }
 
@@ -204,35 +168,23 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lod::LodKey;
+    use crate::sight::Whose;
 
     #[test]
-    fn a_lamp_turns_once_in_its_time_and_not_as_its_neighbours() {
-        let at = DVec3::new(1080.0, 60.0, -92_073.0);
-        let by = |a: f64, b: f64| (a - b).rem_euclid(TAU);
-        assert!((by(turned(at, 1e6 + TURN / 4.0), turned(at, 1e6)) - TAU / 4.0).abs() < 1e-6);
-        let other = at + DVec3::X * 1900.0;
-        assert!(by(turned(at, 0.0), turned(other, 0.0)) > 0.01);
-    }
-
-    #[test]
-    fn a_lighthouse_far_off_has_one_beam_till_its_bricks_are_here() {
-        let mut world = World::default();
-        let at = DVec3::new(9000.0, 200.0, 300.0);
-        let there = slab(SectionPos::containing(at.as_i64vec3()));
-        let key = |level| LodKey {
-            layer: there.0,
-            level,
-            x: 0,
-            z: 0,
+    fn many_small_lamps_near_do_not_hide_a_lighthouse_far_off() {
+        let one = |x: f64, reach| Thrown {
+            whose: Whose::Own,
+            at: DVec3::X * x,
+            along: DVec3::Z,
+            soon: DVec3::Z,
+            speed: 0.0,
+            reach,
+            mirror: reach > 5000.0,
         };
-        world.lighthouses.insert(key(3), vec![at]);
-        world.lighthouses.insert(key(4), vec![at]);
-        world.sweep(DVec3::ZERO, 5.0, |_| true);
-        assert_eq!(world.beams.len(), 1);
-        assert!(world.beams[0].along.y.abs() < 1e-9);
-        world.whole.insert(there);
-        world.sweep(DVec3::ZERO, 5.0, |_| true);
-        assert!(world.beams.is_empty(), "its own lamp says if it's lit");
+        let far = one(20_000.0, 9000.0);
+        let near = (0..100).map(|i| one(4000.0 + i as f64, 1300.0));
+        let all = seen(DVec3::ZERO, near.chain([far, one(50_000.0, 9000.0)]));
+        assert_eq!(all.len(), MOST);
+        assert!(all.contains(&far));
     }
 }

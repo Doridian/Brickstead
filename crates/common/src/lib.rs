@@ -4,6 +4,7 @@
 //! See `docs/tech-design.md` for the design behind these modules.
 
 pub mod auth;
+pub mod beam;
 pub mod cable;
 pub mod colour;
 pub mod compress;

@@ -430,6 +430,30 @@ pub enum ServerMsg {
         you: u32,
         all: Vec<Present>,
     },
+    /// Lamps anywhere in the world that throw a beam (`beam.rs`), however far
+    /// from the client, where that's not as the seed alone has it: all of them
+    /// on joining, then what changes.
+    Beams(Vec<(BeamOf, Shining)>),
+}
+
+/// Whose beam it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, bitcode::Encode, bitcode::Decode)]
+pub enum BeamOf {
+    /// The lamp of this brick.
+    Lamp([i64; 3]),
+    /// One of those of a construct that's too far from everyone for clients to
+    /// have, and which of them.
+    Away(u32, u8),
+}
+
+/// What there is of a beam.
+#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub enum Shining {
+    Beam(crate::beam::Beam),
+    /// Nothing, though the seed has a lighthouse there.
+    Dark,
+    /// What the seed has: a lighthouse as generated, or nothing.
+    AsSeeded,
 }
 
 /// Where a driver sits in their vehicle, in the construct's own frame:

@@ -26,6 +26,7 @@ use super::features::{Build, Piece};
 use super::footing;
 use super::harbour::{self, Docks, Frame, Trade};
 use super::kept::Kept;
+use super::lighthouses::{self, Pier};
 use super::noise::{chance, gradient2, hash2, pick, range, rnd};
 use super::structures::{Tree, column_top};
 use super::towns::{self, Town};
@@ -164,7 +165,7 @@ pub fn spot(seed: u64, x: i64, z: i64) -> Option<Spot> {
 
 /// The docks of a block that's in the sea: along the side of it with a
 /// street by it.
-fn docks(seed: u64, b: &Block) -> Option<Arc<Docks>> {
+fn docks(seed: u64, b: &Block) -> Option<Arc<Pier>> {
     if b.used != Use::Harbour {
         return None;
     }
@@ -206,8 +207,9 @@ fn docks(seed: u64, b: &Block) -> Option<Arc<Docks>> {
                 Trade::Fishing
             };
             let light = chance(b.hash, 72, 15);
-            let docks = Docks::plan(seed, frame, y, trade, light, b.hash);
-            (!docks.is_empty()).then(|| Arc::new(docks))
+            let plan = |light| Docks::plan(seed, frame, y, trade, light, b.hash);
+            let pier = Pier::new(light, rnd(b.hash, 73), plan);
+            (!pier.plain().is_empty()).then(|| Arc::new(pier))
         })
     })
 }
@@ -215,12 +217,15 @@ fn docks(seed: u64, b: &Block) -> Option<Arc<Docks>> {
 fn block_spot(site: Site, b: &Block, x: i64, z: i64) -> Option<Spot> {
     match b.used {
         Use::Wild => None,
-        Use::Harbour => docks(site.seed, b)?.deck(x, z).map(|(h, colour)| Spot {
-            deck: Some(h),
-            colour,
-            built: true,
-            ..TURF
-        }),
+        Use::Harbour => docks(site.seed, b)?
+            .docks(site.seed)
+            .deck(x, z)
+            .map(|(h, colour)| Spot {
+                deck: Some(h),
+                colour,
+                built: true,
+                ..TURF
+            }),
         Use::Lots => {
             let lot = b.lots.iter().find(|l| l.at.holds(x, z))?;
             Some(Spot {
@@ -429,7 +434,7 @@ pub fn top_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Option<i64> {
             blocks
                 .filter_map(|b| match b.used {
                     Use::Wild => None,
-                    Use::Harbour => docks(seed, b).map(|d| d.top()),
+                    Use::Harbour => docks(seed, b).map(|d| d.docks(seed).top()),
                     _ => Some(b.top),
                 })
                 .max()
@@ -446,7 +451,7 @@ pub fn masses(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(Mass)) 
                 l.masses(&mut f);
             }
             if let Some(d) = docks(seed, b) {
-                d.seen(|(min, max, wall, roof)| {
+                d.docks(seed).seen(|(min, max, wall, roof)| {
                     f(Mass {
                         min,
                         max,
@@ -471,7 +476,7 @@ pub fn berths(
     for d in districts_in(Site::above(wg.seed), xs, zs) {
         for b in d.blocks.iter().filter(|b| b.at.meets(xs, zs)) {
             if let Some(docks) = docks(wg.seed, b) {
-                out.extend(docks.berths(wg, reg));
+                out.extend(docks.docks(wg.seed).berths(wg, reg));
             }
         }
     }
@@ -492,14 +497,33 @@ pub fn lamps(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(I64Vec3,
         }
         for b in d.blocks.iter().filter(|b| b.at.meets(xs, zs)) {
             if let Some(d) = docks(seed, b) {
-                d.lamps(|at, strength| {
+                d.docks(seed).lamps(|at| {
                     if (x.0..x.1).contains(&at.x) && (z.0..z.1).contains(&at.z) {
-                        f(at, strength);
+                        f(at, 1.0);
                     }
                 });
             }
         }
     }
+}
+
+/// The docks in an area (units).
+pub(super) fn each_pier(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(&Pier)) {
+    let (xs, zs) = around(x, z, 0);
+    for d in districts_in(Site::above(seed), xs, zs) {
+        let blocks = d.blocks.iter().filter(|b| b.at.meets(xs, zs));
+        blocks.filter_map(|b| docks(seed, b)).for_each(|p| f(&p));
+    }
+}
+
+/// Where docks in an area may have a lighthouse.
+pub(super) fn light_sites(
+    seed: u64,
+    x: (i64, i64),
+    z: (i64, i64),
+    f: &mut impl FnMut(lighthouses::Site),
+) {
+    each_pier(seed, x, z, |p| p.site().into_iter().for_each(&mut *f));
 }
 
 fn each_lamp(site: Site, s: &Street, mut f: impl FnMut(i64, i64, i64)) {
@@ -660,7 +684,7 @@ pub fn for_each(
 fn build(wg: &WorldGen, b: &Block) -> Vec<Piece> {
     match b.used {
         Use::Wild => Vec::new(),
-        Use::Harbour => docks(wg.seed, b).map_or(Vec::new(), |d| d.build(wg)),
+        Use::Harbour => docks(wg.seed, b).map_or(Vec::new(), |d| d.docks(wg.seed).build(wg)),
         Use::Lots => b.lots.iter().flat_map(|l| lots::build(wg, l)).collect(),
         Use::Square(y) => lots::square(wg, b.at, y, b.hash),
         Use::Green | Use::Park(_) => {

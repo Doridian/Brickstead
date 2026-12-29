@@ -50,6 +50,7 @@ impl Server {
                 Done::Berths(col, list) => self.berths.learn(col, list),
                 Done::Ground(col, tile) => self.fauna.learn(col, tile),
                 Done::Sun(of, points) => self.seen(of, &points),
+                Done::Lights(at, list) => self.learn_lights(at, list),
             }
         }
     }

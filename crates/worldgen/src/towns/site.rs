@@ -284,8 +284,9 @@ fn by_sea(seed: u64, (ox, oz): (i64, i64), biome: Biome, h: u64) -> Option<Town>
             d: out,
             turn,
         };
-        let docks = Docks::plan(seed, frame, ground, Trade::Fishing, rnd(hk, 2) % 5 < 2, hk);
-        if docks.jetties() < 2 {
+        let plan = |light| Docks::plan(seed, frame, ground, Trade::Fishing, light, hk);
+        let docks = Pier::new(rnd(hk, 2) % 5 < 2, rnd(hk, 5), plan);
+        if docks.plain().jetties() < 2 {
             return None;
         }
         Some(Town {

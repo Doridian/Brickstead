@@ -582,6 +582,122 @@ fn runways_are_clear_from_end_to_end() {
     assert!(strips > 2, "only {strips} strips");
 }
 
+/// Where the lighthouses in an area are, asked for in pieces from the far end,
+/// which must come to the same.
+fn lighthouses(wg: &WorldGen, (x, z): (i64, i64), r: i64) -> Vec<(i64, i64)> {
+    let piece = r / 4;
+    let ask = |i: usize| {
+        let (i, j) = (7 - i as i64 % 8, 7 - i as i64 / 8);
+        let (x, z) = (x - r + i * piece, z - r + j * piece);
+        let mut out = Vec::new();
+        wg.beacons((x, x + piece), (z, z + piece), |b| {
+            if b.strength == crate::LIGHTHOUSE {
+                out.push((b.at.x, b.at.z));
+            }
+        });
+        out
+    };
+    let mut all: Vec<_> = on_each(&Vec::from_iter(0..64usize), |&i| ask(i))
+        .into_iter()
+        .flatten()
+        .collect();
+    all.sort_unstable();
+    all
+}
+
+/// What the seed alone says of a lighthouse's light, which is all that's known
+/// of one far off, is what its bricks come to: its lamp has power, and the
+/// hood round it is turned by its motor.
+#[test]
+fn lighthouses_shine_as_the_seed_says() {
+    use brickstead_common::power::{self, Role};
+    use brickstead_common::{beam, kinetic};
+    let reg = ShapeRegistry::builtin();
+    let roles = power::Roles::new(&reg);
+    let mut seen = [0; 2];
+    for (seed, at) in [(4, (8338, -18_481)), (SEED, (0, 0))] {
+        let wg = WorldGen::new(seed, &reg);
+        for at in lighthouses(&wg, at, 24_000) {
+            let mut found = Vec::new();
+            let (x, z) = ((at.0, at.0 + 1), (at.1, at.1 + 1));
+            crate::lighthouses::each(&wg, x, z, |l| found.push(l));
+            let [l] = found[..] else {
+                panic!("{seed}: {} at {at:?}", found.len())
+            };
+            let (world, _) = build_around(&reg, &wg, at.0, at.1);
+            let mut lamp = None;
+            world.query(
+                &reg,
+                brickstead_common::lattice::WorldBox {
+                    min: l.at(),
+                    max: l.at() + 1,
+                },
+                |_, b| lamp = Some(b),
+            );
+            let lamp = lamp.expect("a lamp");
+            assert_eq!(
+                (lamp.pos, lamp.kind.colour),
+                (l.lamp, brickstead_common::colour::LAMP)
+            );
+            let (mut thrown, by) = beam::thrown(&reg, &world, &lamp).expect("a beam");
+            let by = by.expect("it's turned");
+            let parts: Vec<power::Part> = (world.sections())
+                .flat_map(|(pos, s)| {
+                    power::parts(&reg, &roles, pos.origin(), s.iter().map(|b| b.1))
+                })
+                .collect();
+            let (of, nets) = power::networks(&parts, |_| true);
+            let on = |i: usize| nets[of[i]].panels >= 20.0;
+            let i = parts
+                .iter()
+                .position(|p| p.pos == lamp.pos)
+                .expect("a part");
+            assert!(on(i), "no power at {at:?}");
+            let turning: Vec<_> = (parts.iter().enumerate())
+                .filter_map(|(i, p)| match p.role {
+                    Role::Turning(t) => Some((i, p.pos, t)),
+                    _ => None,
+                })
+                .collect();
+            let only: Vec<_> = turning.iter().map(|t| t.2).collect();
+            let speeds = kinetic::solve_with(&only, &[], |k| on(turning[k].0).then_some(1.0));
+            let k = turning.iter().position(|t| t.1 == by).expect("a hood");
+            let speed = kinetic::seen_speed(turning[k].2.kind, speeds[k].expect("it turns"));
+            thrown.turn.as_mut().unwrap().speed = speed;
+            assert!(thrown.is_like(&l.beam), "{thrown:?}, not {:?}", l.beam);
+            seen[usize::from(l.beam.along != [0.0, 0.0, 1.0])] += 1;
+        }
+    }
+    println!("{seen:?}");
+    assert!(seen[0] > 1, "{seen:?}");
+}
+
+/// Of all sorts together, on piers and on beaches: a city's shore once had
+/// eight.
+#[test]
+fn lighthouses_keep_their_distance() {
+    let reg = ShapeRegistry::builtin();
+    let mut most = 0;
+    for (seed, at) in [
+        (4, (8338, -18_481)),
+        (1, (0, 0)),
+        (SEED, (0, 0)),
+        (54, (30_000, -140_000)),
+        (55, (0, 0)),
+    ] {
+        let all = lighthouses(&WorldGen::new(seed, &reg), at, 24_000);
+        let near = |a: &(i64, i64), b: &(i64, i64)| (a.0 - b.0).pow(2) + (a.1 - b.1).pow(2);
+        let least = (all.iter().enumerate())
+            .flat_map(|(i, a)| all[i + 1..].iter().map(move |b| near(a, b)))
+            .min()
+            .map_or(i64::MAX, i64::isqrt);
+        println!("{seed}: {} lighthouses, {least} apart at least", all.len());
+        assert!(least >= 0, "{seed}: {least} apart");
+        most = most.max(all.len());
+    }
+    assert!(most >= 3, "there are some");
+}
+
 /// Where the lighthouses are round a few places, for pictures: `SEED=…
 /// cargo test -p brickstead-worldgen list_lighthouses -- --ignored
 /// --nocapture`.
@@ -590,7 +706,7 @@ fn runways_are_clear_from_end_to_end() {
 fn list_lighthouses() {
     let seed = std::env::var("SEED").map_or(SEED, |s| s.parse().expect("a number"));
     let wg = WorldGen::new(seed, &ShapeRegistry::builtin());
-    for (x, z) in [(1088, 92_073), (-9329, 129_776), (0, 0)] {
+    for (x, z) in [(1088, 92_073), (-9329, 129_776), (0, 0), (8338, -18_481)] {
         let r = 12_000;
         wg.beacons((x - r, x + r), (z - r, z + r), |b| {
             if b.strength == crate::LIGHTHOUSE {

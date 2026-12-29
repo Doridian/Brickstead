@@ -35,6 +35,9 @@ fn special_pieces_are_well_formed() {
                 s.name
             );
         }
+        // (Meshing asks for a colour for each.)
+        let coloured = s.paint.as_ref().map_or(usize::MAX, |p| p.boxes.len());
+        assert!(coloured >= s.solid.len(), "{}", s.name);
         for b in &s.solid {
             assert!(
                 s.boxes

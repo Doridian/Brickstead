@@ -5,7 +5,7 @@ use super::*;
 pub(super) const M: i32 = crate::kinetic::MODULE;
 
 /// Axle ends at both faces of a part `len` long whose axis is at `c`.
-fn axle_ends(c: (i32, i32), len: i32) -> Vec<Connector> {
+pub(super) fn axle_ends(c: (i32, i32), len: i32) -> Vec<Connector> {
     [(0, Dir::NegZ), (len, Dir::PosZ)]
         .into_iter()
         .map(|(z, dir)| Connector {
@@ -16,7 +16,7 @@ fn axle_ends(c: (i32, i32), len: i32) -> Vec<Connector> {
         .collect()
 }
 
-fn kinetic(
+pub(super) fn kinetic(
     mut s: BrickShape,
     kind: crate::kinetic::KineticKind,
     c: (i32, i32),

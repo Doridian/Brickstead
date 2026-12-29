@@ -81,3 +81,22 @@ fn what_is_made_up_is_not_sound() {
     let off = |c: &mut Craft| c.cables[0] = c.cables[0].moved(|p| p + I64Vec3::X, |d| d);
     assert!(!with(&off), "a cable from nowhere");
 }
+
+/// They're lamps shut in by ordinary bricks, and light the way they go.
+#[test]
+fn a_hovercraft_and_a_buggy_have_headlamps_that_shine_ahead() {
+    let reg = ShapeRegistry::builtin();
+    for (name, bricks, ..) in ready::vehicles(&reg, I64Vec3::ZERO).into_iter().take(2) {
+        let mut world = crate::world::World::new();
+        for b in &bricks {
+            world.place(&reg, *b).unwrap();
+        }
+        let lamps = bricks
+            .iter()
+            .filter(|b| b.kind.colour == crate::colour::LAMP);
+        let ways: Vec<_> = lamps
+            .map(|l| crate::beam::thrown(&reg, &world, l).map(|b| b.0.along))
+            .collect();
+        assert_eq!(ways, [Some([0.0, 0.0, -1.0]); 2], "{name}");
+    }
+}

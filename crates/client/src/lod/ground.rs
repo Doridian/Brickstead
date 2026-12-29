@@ -122,6 +122,10 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     let mut lights = Vec::new();
     let size = key.span() as i64 * SECTION_SIZE as i64;
     wg.beacons((ox, ox + size), (oz, oz + size), |b| {
+        // (A lighthouse may have been changed since: `terrain/beams.rs`.)
+        if b.strength == brickstead_worldgen::LIGHTHOUSE {
+            return;
+        }
         // Over the land as it's drawn, which is coarser than it is.
         let (i, j) = ((b.at.x - ox) / cell, (b.at.z - oz) / cell);
         let ground = (land.h(i, j) as i64 + base) * cell;

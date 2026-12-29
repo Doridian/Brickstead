@@ -155,6 +155,41 @@ impl Kit<'_> {
     }
 }
 
+/// Headlamps of the hovercraft, one stud each, on the front of its deck:
+/// shut in by bricks on all sides but the front (-z), which is all it takes
+/// to throw a beam.
+fn deck_lamps(kit: &Kit, b: &mut Vec<Brick>) {
+    let across = facing(Dir::NegX);
+    let mut add = |name: &str, colour, turned, x: i64, y, z| {
+        b.push(piece(kit.reg, name, colour, turned, kit.v(x, y, z)));
+    };
+    for x in [0, 50] {
+        add("brick_1x1", c::LAMP, across, x + 10, 4, 0);
+        add("brick_1x1", c::WHITE, across, x + 10, 4, 10);
+        // (Two deep, so that they hold.)
+        add("brick_1x2", c::WHITE, Orientation::IDENTITY, x, 4, 0);
+        add("brick_1x2", c::WHITE, Orientation::IDENTITY, x + 20, 4, 0);
+        add("plate_2x3", c::WHITE, across, x, 16, 0);
+    }
+}
+
+/// The buggy's, on plates under the front of its chassis. The motors behind
+/// close their backs. (No bigger, as a front wheel comes off in a fall that
+/// much sooner the more is near it.)
+fn front_lamps(kit: &Kit, b: &mut Vec<Brick>) {
+    let across = facing(Dir::NegX);
+    let mut add = |name: &str, colour, x: i64, y| {
+        b.push(piece(kit.reg, name, colour, across, kit.v(x, y, -10)));
+    };
+    for x in [0, 50] {
+        add("plate_2x3", c::COPPER, x, 12);
+        add("brick_1x1", c::YELLOW, x, 16);
+        add("brick_1x1", c::LAMP, x + 10, 16);
+        add("brick_1x1", c::YELLOW, x + 20, 16);
+        add("plate_1x3", c::YELLOW, x, 28);
+    }
+}
+
 /// A hovercraft: a copper deck with a seat and a windscreen, and at its
 /// back two motors on pillars, each turning a propeller that pushes it.
 /// Each pillar is copper, topped with a wire connector the motor takes
@@ -310,6 +345,7 @@ fn hovercraft(kit: &Kit) -> Vehicle {
         fiber(side(&d, out_l), side(&inv, inv_in)),
         fiber(side(&inv, inv_out), input(&left, in_l, 0)),
     ];
+    deck_lamps(kit, &mut b);
     ("hovercraft", b, cables, seat)
 }
 
@@ -411,13 +447,6 @@ fn buggy(kit: &Kit) -> Vehicle {
             c::BLACK,
         ));
     }
-    b.push(piece(
-        kit.reg,
-        "slope_2x2",
-        c::YELLOW,
-        Orientation::IDENTITY,
-        kit.v(10, 48, 0),
-    ));
     // And one on the chassis, for the key sensors.
     b.push(piece(
         kit.reg,
@@ -426,6 +455,7 @@ fn buggy(kit: &Kit) -> Vehicle {
         Orientation::IDENTITY,
         kit.v(30, 20, 50),
     ));
+    front_lamps(kit, &mut b);
     ("buggy", b, cables, seat)
 }
 

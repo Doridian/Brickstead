@@ -102,7 +102,7 @@ To make a plan, press O and right click two corners of a box. Hold the right but
 
 P opens your plans, to search, rename, export and set down, and to see what each takes. Export saves a plan as an LDraw model. Drop an LDraw or Studio model, or a plan's file, on the window to import it.
 
-The last row of the inventory, Vehicles, has some that are ready to go: a hovercraft, a buggy, a cart, a helicopter and a jet.
+The last row of the inventory, Vehicles, has some that are ready to go: a hovercraft, a buggy, a cart, a helicopter and a jet. The hovercraft and the buggy have headlamps.
 
 ## Survival
 

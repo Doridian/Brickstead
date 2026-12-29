@@ -26,6 +26,7 @@ mod admin;
 mod ahead;
 mod apart;
 mod away;
+mod beams;
 mod beds;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod behind;
@@ -190,6 +191,8 @@ pub struct Server {
     constructs_unsaved: bool,
     /// Power and logic: which lamps and light pipes are lit.
     grid: grid::Grid,
+    /// The beams that lamps throw.
+    beams: beams::Beams,
     /// Signals changed since they were last saved.
     signals_unsaved: bool,
     /// Gaps water may flow into.
@@ -275,11 +278,13 @@ impl Server {
             .collect();
         let mut grid = grid::Grid::new(&reg, lit_pipes, fills);
         grid.put_tanks((signals.tanks.into_iter()).map(|(p, a)| (I64Vec3::from_array(p), a)));
+        let beams = beams::Beams::load(&mut saves);
         let physics = Physics::new(TICK_HZ);
         let mut server = Self {
             grid,
             plumber: plumbing::Plumber::new(signals.mouths),
             signals_unsaved: false,
+            beams,
             seen,
             kept,
             seen_unsaved: false,

@@ -324,6 +324,7 @@ impl Server {
         self.grid
             .set(&self.reg, section, self.world.section(section));
         self.grid.changed_over(section);
+        self.beams.look_at(section);
     }
 
     /// The rest of it, for each change.

@@ -23,6 +23,7 @@ use super::*;
 mod afloat;
 mod apart;
 mod away;
+mod beams;
 mod constructs;
 mod contraptions;
 mod crafts;

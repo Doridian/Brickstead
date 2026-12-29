@@ -12,11 +12,11 @@
 use glam::{I64Vec3, IVec3};
 
 use super::biome::{self, Biome};
-use super::noise::hash2;
+use super::noise::{hash2, rnd};
 use super::structures::{CELL, Shapes, column_top};
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use brickstead_common::colour;
-use brickstead_common::orientation::Orientation;
+use brickstead_common::orientation::{Dir, Orientation};
 use brickstead_common::shape::{Colour, ShapeId};
 
 pub type Piece = (I64Vec3, ShapeId, Orientation, Colour);
@@ -191,32 +191,41 @@ fn coast(wg: &WorldGen, mid: (i64, i64), ground: i64) -> bool {
         })
 }
 
-/// Of a hundred coasts, how many have a lighthouse.
+/// Of a hundred coasts, how many may have a lighthouse: which of them do is up
+/// to those around (`lighthouses`).
 const LIGHTHOUSES: u64 = 12;
 
-/// The lighthouses in an area: where each one's light is.
-pub fn lights_in(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut emit: impl FnMut(I64Vec3)) {
-    for cz in z.0.div_euclid(CELL)..=(z.1 - 1).div_euclid(CELL) {
-        for cx in x.0.div_euclid(CELL)..=(x.1 - 1).div_euclid(CELL) {
-            if (hash2(wg.seed ^ SALT, cx, cz) >> 50) % 100 >= LIGHTHOUSES {
-                continue;
-            }
-            let mid = (cx * CELL + CELL / 2, cz * CELL + CELL / 2);
-            let ground = wg.surface_height(mid.0, mid.1);
-            if ground < SEA_LEVEL + super::BEACH_HEIGHT || !coast(wg, mid, ground) {
-                continue;
-            }
-            // (Few get this far, and only the pieces say if it fits, and
-            // how tall it is.)
-            for (p, _, _, colour) in super::structures::standing(wg, cx, cz) {
-                if colour == colour::LAMP && (x.0..x.1).contains(&p.x) && (z.0..z.1).contains(&p.z)
-                {
-                    emit(p + I64Vec3::new(STUD, COURSE, STUD));
-                    break;
-                }
-            }
-        }
+/// How the lighthouse of cell (cx, cz) ranks among others, if it may have one.
+pub(super) fn light_rank(wg: &WorldGen, cx: i64, cz: i64) -> Option<u64> {
+    let h = hash2(wg.seed ^ SALT, cx, cz);
+    ((h >> 50) % 100 < LIGHTHOUSES).then(|| rnd(h, 1))
+}
+
+/// Where a lighthouse could stand in cell (cx, cz): the middle of its lamp.
+pub(super) fn light_site(wg: &WorldGen, cx: i64, cz: i64) -> Option<(i64, i64)> {
+    let mid = (cx * CELL + CELL / 2, cz * CELL + CELL / 2);
+    let ground = wg.surface_height(mid.0, mid.1);
+    if ground < SEA_LEVEL + super::BEACH_HEIGHT
+        || !coast(wg, mid, ground)
+        || wg.by_river(mid.0, mid.1)
+        || super::structures::taken(wg, cx, cz)
+    {
+        return None;
     }
+    let mut b = Build::new(&wg.structures);
+    let h = hash2(wg.seed ^ SALT, cx, cz);
+    let (x, z) = spot((cx, cz), h, 8, 2);
+    lighthouse(wg, &mut b, (x, z), h)?;
+    clear_of_ground(wg, &wg.structures, &b.out).then_some((x + 4 * STUD, z + 4 * STUD))
+}
+
+/// Where in cell (cx, cz) something `size` studs across is, by its hash.
+fn spot((cx, cz): (i64, i64), h: u64, size: i64, k: u32) -> (i64, i64) {
+    let room = (CELL / STUD - size - 2).max(1) as u64;
+    (
+        cx * CELL + (1 + ((h >> k) % room) as i64) * STUD,
+        cz * CELL + (1 + ((h >> (k + 10)) % room) as i64) * STUD,
+    )
 }
 
 /// The feature in structure cell (cx, cz), if one stands there.
@@ -224,14 +233,7 @@ pub fn feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
     let h = hash2(wg.seed ^ SALT, cx, cz);
     let s = &wg.structures;
     let mid = (cx * CELL + CELL / 2, cz * CELL + CELL / 2);
-    // Where in the cell: a corner leaving `room` studs.
-    let spot = |size: i64, k: u32| {
-        let room = (CELL / STUD - size - 2).max(1) as u64;
-        (
-            cx * CELL + (1 + ((h >> k) % room) as i64) * STUD,
-            cz * CELL + (1 + ((h >> (k + 10)) % room) as i64) * STUD,
-        )
-    };
+    let spot = |size: i64, k: u32| spot((cx, cz), h, size, k);
     let roll = (h >> 50) % 100;
     let pick = |list: &[Colour], k: u32| list[((h >> k) % list.len() as u64) as usize];
     let ground_mid = wg.surface_height(mid.0, mid.1);
@@ -274,7 +276,7 @@ pub fn feature(wg: &WorldGen, cx: i64, cz: i64) -> Option<Vec<Piece>> {
     {
         return None;
     }
-    if roll < LIGHTHOUSES && coast(wg, mid, ground_mid) {
+    if super::lighthouses::on_coast(wg, cx, cz) {
         lighthouse(wg, &mut b, spot(8, 2), h)?;
         return clear_of_ground(wg, s, &b.out).then_some(b.out);
     }
@@ -391,31 +393,105 @@ fn pine(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> 
 }
 
 /// A tower in red and white bands on a stone plinth, with a gallery round the
-/// top and a sweeping lamp behind glass on a battery, under a copper cap with
-/// solar panels and red cones.
+/// top and a lamp behind glass, under a copper cap with solar panels.
 fn lighthouse(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64), h: u64) -> Option<()> {
     let g = flat(wg, x, z, 8, 8, COURSE)?;
     light_tower(b, (x, g, z), h);
     Some(())
 }
 
-/// A lighthouse on 8 × 8 studs at `g`.
+/// How high over its foot a lighthouse's gallery is.
+fn gallery(h: u64) -> i64 {
+    (1 + 14 + (h >> 20) as i64 % 5) * COURSE + PLATE
+}
+
+/// How high over its foot the middle of a lighthouse's lamp is, and its top.
+pub(super) fn light_tower_lamp(h: u64) -> i64 {
+    gallery(h) + LAMP + COURSE / 2
+}
+
+pub(super) fn light_tower_top(h: u64) -> i64 {
+    gallery(h) + ROOM + 2 * PLATE + 2 * COURSE
+}
+
+/// How high the lamp room is, and over its floor the lamp.
+const ROOM: i64 = 3 * COURSE + PLATE;
+const LAMP: i64 = COURSE + PLATE;
+
+/// A lighthouse on 8 × 8 studs at `g`. Its light is nothing but a lamp hung
+/// from the cap into a hood that a motor turns (`beam` in common): the motor
+/// stands in the top of the tower on a wire connector and a battery, and
+/// copper takes the power there from the panels on the cap: down the lamp
+/// room's corners, the gallery, and the inside of the tower's wall.
 pub(super) fn light_tower(b: &mut Build, (x, g, z): (i64, i64, i64), h: u64) {
     b.fill((x, g, z), (8, 8), false, colour::DARK_GREY);
     let (tx, tz) = (x + STUD, z + STUD);
     let mut y = g + COURSE;
-    for c in 0..14 + (h >> 20) as i64 % 5 {
+    let up = (gallery(h) - PLATE) / COURSE - 1;
+    for c in 0..up {
         let band = if (c / 2) % 2 == 0 {
             colour::WHITE
         } else {
             colour::RED
         };
-        b.ring((tx, y, tz), (6, 6), 2, 0, band);
+        match c - (up - 6) {
+            // What the battery stands on, and the copper round it all.
+            0 => b.fill((tx, y, tz), (6, 6), false, band),
+            1.. => {
+                b.ring((tx, y, tz), (6, 6), 1, 0, band);
+                b.ring((tx + STUD, y, tz + STUD), (4, 4), 1, 0, colour::COPPER);
+            }
+            _ => b.ring((tx, y, tz), (6, 6), 2, 0, band),
+        }
         y += COURSE;
     }
-    // The gallery, as wide as the plinth, with a railing round it.
-    b.fill((x, y, z), (8, 8), true, colour::DARK_GREY);
-    y += PLATE;
+    let (lx, lz) = (tx + 2 * STUD, tz + 2 * STUD);
+    let works = y - 5 * COURSE;
+    b.put("plate_2x2", lx, works, lz, 0, colour::COPPER);
+    b.put("battery_2x2", lx, works + PLATE, lz, 0, colour::BLACK);
+    let on = works + PLATE + COURSE;
+    b.put("wire_connector", lx, on, lz, 0, colour::DARK_GREY);
+    // Stood on end, its front up; and what it turns open to high z.
+    let stood = |front: Dir| {
+        let is = |o: &Orientation| {
+            o.apply_dir(front) == Dir::PosY && o.apply_dir(Dir::PosY) == Dir::PosZ
+        };
+        Orientation::all().find(is).expect("it can be turned so")
+    };
+    let mut stand = |name: &str, x: i64, y: i64, z: i64, front: Dir, colour: Colour| {
+        let shape = b.s.get(name);
+        b.out
+            .push((I64Vec3::new(x, y, z), shape, stood(front), colour));
+    };
+    stand(
+        "motor",
+        lx,
+        on + 2 * PLATE,
+        lz,
+        Dir::NegZ,
+        colour::DARK_GREY,
+    );
+    let floor = y + PLATE;
+    let hood = (lx - STUD, lz - STUD);
+    stand("lamp_hood", hood.0, floor, hood.1, Dir::PosZ, colour::METAL);
+    // The gallery, as wide as the plinth, round the motor's top, with a
+    // railing round it.
+    // (Its outer plates reach in over the wall, which holds them.)
+    let plates = [
+        (0, 0, 8, 2),
+        (0, 2, 8, 1),
+        (0, 5, 8, 1),
+        (0, 6, 8, 2),
+        (0, 3, 2, 2),
+        (2, 3, 1, 2),
+        (5, 3, 1, 2),
+        (6, 3, 2, 2),
+    ];
+    for (i, j, w, d) in plates {
+        let at = (x + i * STUD, y, z + j * STUD);
+        b.fill(at, (w, d), true, colour::COPPER);
+    }
+    y = floor;
     for far in [0, 7] {
         let edge = (x + far * STUD, z + far * STUD);
         for i in [0, 4] {
@@ -427,34 +503,34 @@ pub(super) fn light_tower(b: &mut Build, (x, g, z): (i64, i64, i64), h: u64) {
             b.put("round_brick_1x1", edge.0, at.0, at.1, 0, colour::WHITE);
         }
     }
-    // The lamp room: glass from the battery up.
-    let (lx, lz) = (tx + 2 * STUD, tz + 2 * STUD);
-    b.put("battery_2x2", lx, y, lz, 0, colour::BLACK);
-    b.put("lighthouse_lamp", lx, y + COURSE, lz, 0, colour::LAMP);
-    for c in [colour::RED, colour::GLASS, colour::GLASS] {
-        b.ring((tx + STUD, y, tz + STUD), (4, 4), 1, 0, c);
-        y += COURSE;
+    // The lamp room: glass between copper corners, on a red sill.
+    for k in 0..4 {
+        let (plate, c) = match k {
+            0 => (true, colour::RED),
+            _ => (false, colour::GLASS),
+        };
+        for far in [0, 5] {
+            b.fill((tx + STUD, y, tz + far * STUD), (4, 1), plate, c);
+            b.fill((tx + far * STUD, y, tz + STUD), (1, 4), plate, c);
+            for near in [0, 5] {
+                let at = (tx + near * STUD, y, tz + far * STUD);
+                b.fill(at, (1, 1), plate, colour::COPPER);
+            }
+        }
+        y += if plate { PLATE } else { COURSE };
     }
-    b.fill((tx + STUD, y, tz + STUD), (4, 4), true, colour::COPPER);
+    // The lamp, hung from the cap by some copper.
+    let lamp = floor + LAMP;
+    b.put("round_brick_2x2", lx, lamp, lz, 0, colour::LAMP);
+    b.put("brick_2x2", lx, lamp + COURSE, lz, 0, colour::COPPER);
+    b.fill((tx, y, tz), (6, 6), true, colour::COPPER);
     y += PLATE;
-    for (i, j) in [(0, 0), (1, 1)] {
-        b.put(
-            "solar_panel_2x2",
-            tx + (1 + 2 * i) * STUD,
-            y,
-            tz + (1 + 2 * j) * STUD,
-            0,
-            colour::DARK_BLUE,
-        );
-        b.put(
-            "cone_2x2",
-            tx + (3 - 2 * i) * STUD,
-            y,
-            tz + (1 + 2 * j) * STUD,
-            0,
-            colour::RED,
-        );
+    for (i, j) in [(0, 0), (4, 0), (0, 4), (4, 4)] {
+        let (x, z) = (tx + i * STUD, tz + j * STUD);
+        b.put("solar_panel_2x2", x, y, z, 0, colour::DARK_BLUE);
     }
+    b.put("round_brick_2x2", lx, y, lz, 0, colour::RED);
+    b.put("cone_2x2", lx, y + COURSE, lz, 0, colour::RED);
 }
 
 fn snowman(wg: &WorldGen, b: &mut Build, (x, z): (i64, i64)) -> Option<()> {

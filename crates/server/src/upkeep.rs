@@ -93,6 +93,10 @@ impl Server {
             return;
         }
         let far = (self.away).sift(|it| !(it.debris && rule.is_due(it.tended, now)));
+        if far > 0 {
+            self.beams
+                .only_of(self.away.all().map(|it| it.id).collect());
+        }
         let mut near = 0;
         for k in (0..self.constructs.len()).rev() {
             let c = &self.constructs[k];

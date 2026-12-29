@@ -13,6 +13,7 @@
 //! again. If a version doesn't match, the client asks for the column anew.
 
 mod again;
+mod beams;
 mod buried;
 mod constructs;
 mod edits;
@@ -57,6 +58,7 @@ use edits::{Change, Prediction};
 use holds::{HOLD_MAX, Hold};
 use turns::Turns;
 
+pub use beams::Thrown;
 pub use holds::SETTLE_GLIDE;
 
 pub enum TerrainEvent {
@@ -124,6 +126,8 @@ pub struct Terrain {
     jobs: Jobs,
     /// The lights that move about, and what they see.
     sights: Sights,
+    /// The beams lamps throw, near and far.
+    beams: beams::Beams,
     pub(crate) world: World,
     /// Top section of each column the server has announced.
     pub(crate) columns: Map<Slab, i32>,
@@ -231,6 +235,7 @@ impl Terrain {
         Self {
             jobs: Jobs::new(ctx.clone()),
             sights: Sights::default(),
+            beams: Default::default(),
             power: Power::new(&ctx.reg),
             spins: Map::default(),
             ctx,
@@ -323,6 +328,7 @@ impl Terrain {
                 self.unearthed(pos, &data);
                 self.incoming.push_back((pos, data));
             }
+            ServerMsg::Beams(news) => self.beams.told(news),
             ServerMsg::Lit {
                 reset,
                 lamps_on,
@@ -490,11 +496,6 @@ impl Terrain {
     /// The pumps that are pumping.
     pub fn pumps(&self) -> impl Iterator<Item = DVec3> {
         self.power.pumping().map(|p| p.as_dvec3())
-    }
-
-    /// Whether the server says the lamp at `p` is lit.
-    pub fn is_lit(&self, p: I64Vec3) -> bool {
-        self.power.is_lit(p)
     }
 
     /// The world as it's generated.
@@ -668,6 +669,7 @@ impl Terrain {
                 }
                 Done::Again(pos, mesh, light) => self.shown_again(pos, mesh, light, &mut emit),
                 Done::Sight(traced) => self.sights.traced(traced),
+                Done::Lights(at, all) => self.beams.seeded(at, all),
             }
         }
 
@@ -705,6 +707,9 @@ impl Terrain {
             self.update_whole();
         }
         self.update_lod(cam, &mut emit);
+        if let Some(at) = self.beams.want(cam) {
+            self.jobs.submit(Job::Lights(at));
+        }
         if !self.loaded {
             self.loaded = self.is_shown(0);
             self.along = self.along.max(self.so_far());

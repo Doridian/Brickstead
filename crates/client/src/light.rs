@@ -253,13 +253,8 @@ impl Grid {
             let tank =
                 (shape.paint.as_ref()).is_some_and(|p| p.looks.iter().any(|l| l.1 == Look::Level));
             for (i, s) in shape.placed_solid(b.orient).enumerate() {
-                // (Only a torch's flame lights of itself, and of a
-                // lighthouse's lamp the bulb.)
+                // (Only a torch's flame lights of itself.)
                 match own.get(i) {
-                    Some(&c) if shape.sweeps => {
-                        let c = if i == 0 { b.kind.colour } else { c };
-                        self.raster(s.translate(at), kind(c), c)
-                    }
                     // (Light goes through a tank's glass, and its water.)
                     Some(&c) if tank && c != colour::METAL => {
                         self.raster(s.translate(at), kind(colour::GLASS), colour::GLASS)

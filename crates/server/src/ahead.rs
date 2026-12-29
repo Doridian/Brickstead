@@ -17,6 +17,7 @@ use brickstead_common::section::Section;
 use brickstead_common::shape::ShapeRegistry;
 use brickstead_common::sunlight::Point;
 use brickstead_common::threads::{self, Mutex};
+use brickstead_worldgen::lighthouses::Lighthouse;
 use brickstead_worldgen::{Berth, WorldGen};
 use glam::IVec2;
 
@@ -39,6 +40,8 @@ pub enum Job {
     Ground(Slab),
     /// What's over some solar panels.
     Sun(Panels),
+    /// The lighthouses in a square (`beams.rs`).
+    Lights(IVec2),
 }
 
 /// Whose panels: a section's in the world, or a construct's (its id).
@@ -66,6 +69,7 @@ pub enum Done {
     Berths(IVec2, Vec<Berth>),
     Ground(Slab, Tile),
     Sun(Panels, Vec<Point>),
+    Lights(IVec2, Vec<Lighthouse>),
 }
 
 /// Most sections being made at once: what's asked for by someone who has
@@ -135,6 +139,9 @@ impl Ahead {
                         Job::Ground(slab) => {
                             Done::Ground(slab, ground::tile(&wg, &reg, &store, slab, changed))
                         }
+                        Job::Lights(at) => {
+                            Done::Lights(at, brickstead_worldgen::lighthouses::in_square(&wg, at))
+                        }
                         Job::Sun(of) => {
                             wg.shade(&reg, &mut up.points, &up.skip);
                             Done::Sun(of, up.points)
@@ -169,7 +176,7 @@ impl Ahead {
                 Job::Bounds(_) => queue.urgent.push_back(job),
                 // The latest first: that's where they are now.
                 Job::Whole(_) => queue.rest.push_front(job),
-                Job::Built(_) | Job::Berths(_) | Job::Ground(_) | Job::Sun(_) => {
+                Job::Built(_) | Job::Berths(_) | Job::Ground(_) | Job::Sun(_) | Job::Lights(_) => {
                     queue.rest.push_back(job)
                 }
             }

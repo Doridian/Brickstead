@@ -41,7 +41,7 @@ mod water;
 pub use key::key_glyph;
 use key::label_strips;
 use side::{Emitter, Planes, Rect, Scratch, faces, mesh_side};
-pub use turning::{Sweep, Turner, turning};
+pub use turning::{Turner, turning};
 pub use water::RIVER_SEED;
 pub(crate) use water::cell_share;
 use water::{Shares, top_bits, washed, water_faces};
@@ -431,9 +431,6 @@ pub fn mesh_section_with(
             continue;
         }
         faces.add(&brick, sh);
-        if sh.sweeps && !still_only {
-            faces.add(&brick, turning::mirror());
-        }
     }
     let Collected {
         mut layers,

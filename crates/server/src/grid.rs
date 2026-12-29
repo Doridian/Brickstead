@@ -976,7 +976,7 @@ impl Grid {
                     }
                 }
                 for (t, w) in g.turning.iter().zip(speeds) {
-                    let w = w.unwrap_or(0.0);
+                    let w = kinetic::seen_speed(t.2.kind, w.unwrap_or(0.0));
                     if w != 0.0 {
                         self.spinning.insert(t.0, w);
                         if t.2.kind == kinetic::KineticKind::Turntable {

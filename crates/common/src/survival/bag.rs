@@ -74,7 +74,7 @@ fn recipe(name: &str) -> Vec<(Colour, u32)> {
     type Row = (&'static [&'static str], &'static [(Colour, u32)]);
     let table: &[Row] = &[
         (&["solar_"], &[(GLASS, 8), (COPPER, 4), (GOLD, 1)]),
-        (&["lighthouse_lamp"], &[(METAL, 6), (GLASS, 4), (GOLD, 1)]),
+        (&["lamp_hood"], &[(METAL, 6)]),
         (&["battery_"], &[(METAL, 6), (COPPER, 6)]),
         (&["water_pump", "water_valve"], &[(METAL, 6), (COPPER, 4)]),
         (&["water_tank_2x2"], &[(GLASS, 16), (METAL, 8)]),
@@ -643,8 +643,8 @@ mod tests {
         let from = reg.by_name("golden_trowel").unwrap().0 + 1;
         let new: Vec<_> = (from..reg.len() as u16)
             .map(|k| reg.get(crate::shape::ShapeId(k)).unwrap())
-            // (But a lighthouse's lamp is one, and plumbing is made of them.)
-            .filter(|s| !s.sweeps && crate::plumb::fixture(&s.name).is_none())
+            // (But a lamp hood is one, and plumbing is made of them.)
+            .filter(|s| s.name != "lamp_hood" && crate::plumb::fixture(&s.name).is_none())
             .filter(|s| s.name != "hose_spool")
             .collect();
         assert!(new.len() > 100);

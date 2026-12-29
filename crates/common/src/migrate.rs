@@ -22,6 +22,8 @@ pub enum Became {
 /// Retired shapes, and what took their place, with its setting; or that
 /// nothing did.
 const SHAPES: &[(&str, Option<(&str, u32)>)] = &[
+    // (Only ever in development versions: its bulb is one of these.)
+    ("lighthouse_lamp", Some(("round_brick_2x2", 0))),
     #[cfg(test)]
     ("retired_sensor", Some(("key_sensor", 7))),
     #[cfg(test)]
@@ -67,6 +69,22 @@ pub fn brick(reg: &ShapeRegistry, name: &str, colour: Colour) -> Option<Became> 
 mod tests {
     use super::*;
     use crate::colour;
+
+    #[test]
+    fn a_lighthouse_lamp_of_old_is_a_lamp_that_fits_where_it_was() {
+        let reg = ShapeRegistry::builtin();
+        let now = brick(&reg, "lighthouse_lamp", colour::LAMP);
+        let Some(Became::Brick { shape, colour, .. }) = now else {
+            panic!("it's {now:?}");
+        };
+        assert_eq!(colour, colour::LAMP);
+        use crate::lattice::{UNITS_PER_BRICK, UNITS_PER_STUD};
+        let is = reg.get(shape).unwrap();
+        let is = is.placed_bounds(crate::orientation::Orientation::IDENTITY);
+        let (w, h) = (2 * UNITS_PER_STUD, 2 * UNITS_PER_BRICK);
+        assert_eq!(is.min, glam::IVec3::ZERO);
+        assert!(is.max.cmple(glam::IVec3::new(w, h, w)).all());
+    }
 
     #[test]
     fn retired_bricks_come_back_as_what_took_their_place() {

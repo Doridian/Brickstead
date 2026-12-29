@@ -55,7 +55,14 @@ pub const SKY: &str = wgsl!("parts/globals", "parts/air", "space", "sky");
 pub const WEATHER: &str = wgsl!("parts/globals", "weather");
 pub const BOLTS: &str = wgsl!("parts/globals", "bolts");
 pub const LIGHTS: &str = wgsl!("parts/globals", "parts/air", "lights");
-pub const BEAMS: &str = wgsl!("parts/globals", "parts/air", "beams");
+pub const BEAMS: &str = wgsl!(
+    "parts/globals",
+    "parts/noise",
+    "parts/air",
+    "parts/hand_lights",
+    "parts/sea",
+    "beams",
+);
 pub const AO: &str = wgsl!("parts/globals", "ao");
 pub const DOF: &str = wgsl!("parts/globals", "parts/behind", "dof");
 pub const HEAT: &str = wgsl!("parts/globals", "parts/noise", "parts/behind", "heat");

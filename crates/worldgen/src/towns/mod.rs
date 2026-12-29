@@ -16,6 +16,7 @@ use super::biome::{self, Biome};
 use super::features::{Build, Piece, palm, treasure};
 use super::harbour::{self, Docks, Frame, Trade};
 use super::kept::{Kept, Latest};
+use super::lighthouses::Pier;
 use super::noise::{hash2, pick, range, rnd};
 use super::underground::Hollow;
 use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
@@ -81,7 +82,7 @@ pub struct Town {
     /// high x and low z, low x and high z, high x and z.
     cut: [i64; 4],
     /// A harbour's docks, out in the sea off the square.
-    docks: Option<(Frame, Arc<Docks>)>,
+    docks: Option<(Frame, Arc<Pier>)>,
 }
 
 /// How many studs out to sea a harbour's jetties may go.
@@ -251,11 +252,38 @@ pub fn berths(
             if let Some(t) = town.as_ref()
                 && let Some((_, docks)) = t.docks.as_ref().filter(|_| t.meets(x, z))
             {
-                out.extend(docks.berths(wg, reg));
+                out.extend(docks.docks(wg.seed).berths(wg, reg));
             }
         }
     }
     out
+}
+
+/// The docks of harbours that reach into an area (units).
+pub(super) fn each_pier(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(&Pier)) {
+    // (They may go out past the cell of their town.)
+    let cells =
+        |(a, b): (i64, i64)| (a - OUT * STUD).div_euclid(TOWN)..=(b + OUT * STUD).div_euclid(TOWN);
+    for tz in cells(z) {
+        for tx in cells(x) {
+            let town = town(seed, tx, tz);
+            if let Some(t) = town.as_ref()
+                && let Some((_, pier)) = t.docks.as_ref().filter(|_| t.meets(x, z))
+            {
+                f(pier);
+            }
+        }
+    }
+}
+
+/// Where harbours in an area may have a lighthouse.
+pub(super) fn light_sites(
+    seed: u64,
+    x: (i64, i64),
+    z: (i64, i64),
+    f: &mut impl FnMut(super::lighthouses::Site),
+) {
+    each_pier(seed, x, z, |p| p.site().into_iter().for_each(&mut *f));
 }
 
 /// The top (units) of the highest town piece over x0..x1, z0..z1, if any

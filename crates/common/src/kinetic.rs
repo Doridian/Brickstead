@@ -124,6 +124,9 @@ pub enum KineticKind {
     /// [`TURNTABLE_RATIO`]), and carries round whatever is built on its
     /// front: a turning structure.
     Turntable,
+    /// A lamp hood: turns with its axis, as slowly as a turntable, round the
+    /// lamp in it, whose light goes out where it's open (`beam`).
+    Hood,
     /// Turns its front to the angle its signal (§5.3) sets and holds it
     /// there, while it has power: -100% a whole turn clockwise, +100% a
     /// whole turn anticlockwise (seen from the front), carrying round
@@ -143,6 +146,15 @@ impl KineticKind {
             self,
             KineticKind::Motor | KineticKind::Servo | KineticKind::Jet
         )
+    }
+}
+
+/// How fast (radians a second) a part of `kind` is seen to turn whose axle turns
+/// at `speed`. (Of a turntable it's what it carries that's slower.)
+pub fn seen_speed(kind: KineticKind, speed: f32) -> f32 {
+    match kind {
+        KineticKind::Hood => speed / TURNTABLE_RATIO,
+        _ => speed,
     }
 }
 

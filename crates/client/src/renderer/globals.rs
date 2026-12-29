@@ -340,7 +340,7 @@ impl Renderer {
             hand_dir: self.hand_lights(|l, _| {
                 let how = match l.what {
                     Source::Torch => 0.0,
-                    Source::Flashlight => 1.0,
+                    Source::Flashlight | Source::Beam { .. } => l.edge(),
                     Source::Lamp(_, lean) => -lean,
                 };
                 l.dir.as_vec3().extend(how).to_array()
@@ -351,7 +351,7 @@ impl Renderer {
                 })
             }),
             seen_along: self.hand_lights(|_, look| {
-                look.map_or([0.0; 4], |s| s.dir.as_vec3().extend(0.0).to_array())
+                look.map_or([0.0; 4], |s| s.dir.as_vec3().extend(s.wide).to_array())
             }),
             currents: match self.sea.currents {
                 Some((x, z)) => [
