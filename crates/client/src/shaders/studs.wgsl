@@ -24,9 +24,9 @@ struct VsOut {
     @location(3) @interpolate(flat) side: f32,
     @location(4) @interpolate(flat) origin: vec4<f32>,
     @location(5) @interpolate(flat) rot: vec4<f32>,
-    // Where in the section, for its finish. Then the axis it stands along.
+    // Where in the section, for its finish. Then the way it stands.
     @location(6) at: vec3<f32>,
-    @location(7) @interpolate(flat) axis: u32,
+    @location(7) @interpolate(flat) face: u32,
 };
 
 @vertex
@@ -84,9 +84,17 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     out.normal = normal;
     out.rot = d.rot;
     out.at = unpack_pos(s.pos) + unrotate(d.rot, p) / w;
-    out.axis = axis;
+    out.face = face;
     out.colour = s.face_colour >> 3u;
     return out;
+}
+
+// The light by it (`light_at`): its side's too is looked for over it, as for
+// what it stands on. Beside it there may be a wall, and its own cell counts as
+// solid if it's on a plate or two, so its side would have the light of what's
+// behind the wall.
+fn light_by(in: VsOut) -> vec4<f32> {
+    return light_at(in.rel, rotate(in.rot, face_normal(in.face)), in.origin);
 }
 
 fn colour(in: VsOut) -> vec3<f32> {
@@ -97,7 +105,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     // Lamps glow (see terrain.wgsl).
     if c.a > 1.5 {
         shaded = GLOW_SHADED;
-        _ = light_at(in.rel, normalize(in.normal), in.origin);
+        _ = light_by(in);
         var glow = c.rgb;
         if in.colour == MAGMA_COLOUR && in.side != 0.0 {
             glow = smoulder(glow, in.rel);
@@ -110,9 +118,9 @@ fn colour(in: VsOut) -> vec3<f32> {
     }
     let n = normalize(in.normal);
     // (Grained along itself: 0 is y, 1 x, 2 z.)
-    let grain = select(select(2u, 1u, in.axis == 0u), 0u, in.axis == 1u);
+    let grain = select(select(2u, 1u, in.face / 2u == 0u), 0u, in.face / 2u == 1u);
     var skin = skin_at(finish_of(c.a), in.at, unrotate(in.rot, n), grain, px);
-    let light = light_at(in.rel, n, in.origin);
+    let light = light_by(in);
     var base = grown(c.rgb, finish_of(c.a), in.rel);
     // (Lit as what they stand on is: their walls have it too.)
     let lies = snow_lying(in.rel, vec3(0.0, 1.0, 0.0), light.x, in.side) * smoothstep(-0.2, 0.4, n.y);
@@ -173,7 +181,7 @@ fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
         return ice_stud(c, in.rel, normalize(in.normal), in.clip.xy);
     }
     let n = normalize(in.normal);
-    return glass(c, in.rel, n, 1e6, vec3(0.0), light_at(in.rel, n, in.origin), in.clip.xy, nearest);
+    return glass(c, in.rel, n, 1e6, vec3(0.0), light_by(in), in.clip.xy, nearest);
 }
 
 // Crystal, as in terrain.wgsl.
@@ -184,6 +192,6 @@ fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
     if !is_crystal(base) || blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
-    _ = light_at(in.rel, normalize(in.normal), in.origin);
+    _ = light_by(in);
     return vec4(fogged_glow(crystal(base.rgb, in.rel, normalize(in.normal), 0.0, footprint, in.clip.xy), in.rel), 1.0);
 }
