@@ -139,6 +139,7 @@ impl App {
             shaping: Default::default(),
             chat: crate::ui::chat::Chat::default(),
             told_of_doors: false,
+            told_of_pumps: false,
             #[cfg(not(target_arch = "wasm32"))]
             backdrop_since: Instant::now(),
             fullscreen_set: None,

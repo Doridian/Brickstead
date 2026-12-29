@@ -83,7 +83,12 @@ pub struct Flow {
     tick: u32,
     /// Kept from tick to tick: looking takes most of the time.
     pub(crate) solid: Solid,
+    /// Whether to keep it though nothing's running: a pool's being worked.
+    pub(crate) keep: bool,
     changed: Map<SectionPos, BTreeSet<(usize, usize)>>,
+    /// Sections whose bricks changed since pools were last looked at
+    /// (`plumbing.rs`).
+    pub(crate) news: Vec<SectionPos>,
     /// Sections' water sent so far (to see when it's still).
     #[cfg(test)]
     pub sent: u64,
@@ -97,6 +102,9 @@ impl Flow {
 
     /// The bricks of section `pos` changed, or it was loaded or unloaded.
     pub fn bricks_changed(&mut self, pos: SectionPos) {
+        if self.news.last() != Some(&pos) {
+            self.news.push(pos);
+        }
         // They may reach into those after it.
         for k in 0..8 {
             let on = IVec3::new(k & 1, k >> 1 & 1, k >> 2);
@@ -116,11 +124,11 @@ impl Flow {
     }
 }
 
-fn section_of(c: Cell) -> SectionPos {
+pub(crate) fn section_of(c: Cell) -> SectionPos {
     SectionPos::containing(I64Vec3::new(c.0 * STUD, c.1 * PLATE, c.2 * STUD))
 }
 
-fn cell_box(c: Cell) -> WorldBox {
+pub(crate) fn cell_box(c: Cell) -> WorldBox {
     let min = I64Vec3::new(c.0 * STUD, c.1 * PLATE, c.2 * STUD);
     WorldBox {
         min,
@@ -129,14 +137,14 @@ fn cell_box(c: Cell) -> WorldBox {
 }
 
 /// The cells a box meets.
-fn cells(b: WorldBox) -> impl Iterator<Item = Cell> {
+pub(crate) fn cells(b: WorldBox) -> impl Iterator<Item = Cell> {
     let (x0, x1) = (b.min.x.div_euclid(STUD), (b.max.x - 1).div_euclid(STUD));
     let (y0, y1) = (b.min.y.div_euclid(PLATE), (b.max.y - 1).div_euclid(PLATE));
     let (z0, z1) = (b.min.z.div_euclid(STUD), (b.max.z - 1).div_euclid(STUD));
     (y0..=y1).flat_map(move |y| (z0..=z1).flat_map(move |z| (x0..=x1).map(move |x| (x, y, z))))
 }
 
-const BESIDE: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+pub(crate) const BESIDE: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
 impl Server {
     /// `b` left the world (or will have by the time the cells are worked
@@ -248,7 +256,7 @@ impl Server {
 
     /// Set cell `c` to hold `amount` of loose `fluid`, at its bottom (one
     /// that rises, at its top).
-    fn hold(&mut self, c: Cell, amount: i64, fluid: Fluid) {
+    pub(crate) fn hold(&mut self, c: Cell, amount: i64, fluid: Fluid) {
         let base = c.1 * CELL;
         let amount = amount.clamp(0, CELL);
         let from = if fluid.rises() {
@@ -346,7 +354,8 @@ impl Server {
     /// changed.
     pub(crate) fn flow(&mut self) {
         let mut solid = std::mem::take(&mut self.flow.solid);
-        if self.flow.queue.is_empty() || solid.values().map(Map::len).sum::<usize>() > MOST_SOLID {
+        let still = self.flow.queue.is_empty() && !self.flow.keep;
+        if still || solid.values().map(Map::len).sum::<usize>() > MOST_SOLID {
             solid.clear();
         }
         let mut budget = BUDGET;

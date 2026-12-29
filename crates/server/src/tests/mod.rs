@@ -38,6 +38,7 @@ mod killed;
 mod long_ticks;
 mod months;
 mod players;
+mod plumbing;
 mod power;
 mod raining;
 mod roster;

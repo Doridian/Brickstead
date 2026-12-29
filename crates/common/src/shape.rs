@@ -181,6 +181,15 @@ impl Paint {
         self.boxes[0]
     }
 
+    /// Box `i` of a part that looks `look`, `b` as it's placed: a tank's
+    /// water is only as high as it's full.
+    pub fn box_of(&self, i: usize, b: UnitBox, look: PartLook) -> UnitBox {
+        match self.looks.iter().find(|(k, _)| *k == i) {
+            Some((_, Look::Level)) => crate::plumb::filled(b, look.0).unwrap_or(b),
+            _ => b,
+        }
+    }
+
     /// The colour of box `i` of a brick that's `colour`: what's a lamp in it
     /// goes on and off with the brick.
     pub fn as_lit(&self, i: usize, colour: Colour) -> Colour {
@@ -204,6 +213,7 @@ impl Paint {
             } else {
                 crate::colour::RED
             }),
+            Look::Level => (look.0 != 0).then_some(self.boxes[i]),
         }
     }
 }
@@ -227,6 +237,8 @@ pub enum Cue {
     On(Signal),
     Power,
     Active,
+    /// A pipe is joined to something there (`plumb::Port::arm`).
+    Joint(u8),
 }
 
 /// How a box inside a logic part shows what it's doing.
@@ -239,6 +251,9 @@ pub enum Look {
     /// A little light, green with power and red without; it lights
     /// nothing.
     Led,
+    /// The water in a tank: as high as its level (`plumb::filled`), and not
+    /// there in an empty one.
+    Level,
 }
 
 /// What a logic part is doing, as drawn (§5.3): each [`Signal`]'s level
@@ -291,6 +306,7 @@ impl PartLook {
             Cue::On(s) => self.level(s) > 0,
             Cue::Power => self.0 & Self::POWER != 0,
             Cue::Active => self.0 & Self::ACTIVE != 0,
+            Cue::Joint(k) => self.0 >> k & 1 != 0,
         }
     }
 }

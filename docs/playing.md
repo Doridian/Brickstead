@@ -7,6 +7,7 @@
 - [Survival](#survival)
 - [Tools for getting about](#tools-for-getting-about)
 - [Machines and vehicles](#machines-and-vehicles)
+- [Pumps, pipes and tanks](#pumps-pipes-and-tanks)
 - [Chat commands](#chat-commands)
 - [Reporting a problem](#reporting-a-problem)
 - [Settings](#settings)
@@ -141,6 +142,24 @@ Other parts that do something:
 - **Fibre hubs** join fibres to each other, or to the end of a light pipe, which lies between the studs.
 - **Turntables** slowly turn what's built on them, and set it back down at a quarter turn when they stop.
 - **Springs** make water and **drains** swallow it. Each runs on its own, or, with a light pipe or fibre beside it, only while that's on.
+
+## Pumps, pipes and tanks
+
+To fill an aquarium, or anything else that holds water:
+
+1. Put a **mouth** in the sea, a lake or a pond, and another in what's to be filled. Water goes in and out at the blue rim.
+2. Join them with **water pipes**, which join by themselves when they're side by side at the same height or on top of each other, or with a **hose**: right click one end with the spool in hand, then the other. (Leave a stud between pipes that shouldn't join.)
+3. Put a **pump** between, its arrow the way the water's to go. E turns it round, which empties what it filled.
+4. Give it power: copper from a battery or solar panel against it, or a wire on top. The arrow is green while it pumps.
+
+Look at a pump and it says what it's up to, or what's missing.
+
+- **The sea, rivers and lakes** never run out. Any other water is only moved: what you take from a pond is gone from there.
+- **It rises evenly** up to the rim, and stays. Take a brick out of the wall and it runs out. What has no walls, or is more than 128 studs across, doesn't fill: the water just runs.
+- **Tanks** come in three sizes and show how full they are. Join pipes and hoses to them near the foot, on top or underneath. Break one and the water runs out.
+- **Without a pump** between, water finds its level: a tank runs out through a mouth lower down. A **valve** stops it; E opens and shuts it.
+- **Switching**: a pump or valve with a light pipe or fibre beside it works only while that's on. How strong the signal is is how hard a pump works, and one below zero turns it round.
+- Pools fill only while somebody is near; tanks do always. Pumps don't work on vehicles, and don't pump lava.
 
 ## Chat commands
 

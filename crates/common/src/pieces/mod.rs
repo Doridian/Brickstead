@@ -21,6 +21,7 @@ mod formed;
 pub mod gear;
 mod machines;
 mod plants;
+mod plumbing;
 mod shapes;
 #[cfg(test)]
 mod tests;
@@ -152,6 +153,8 @@ pub fn all() -> Vec<BrickShape> {
     ]);
     all.extend(building::all());
     all.push(lighthouse_lamp());
+    all.extend(plumbing::all());
+    all.push(spool("hose_spool", c::DARK_GREEN));
     // (Newer ones go here.)
     all
 }

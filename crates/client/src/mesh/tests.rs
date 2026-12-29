@@ -463,6 +463,40 @@ fn glass_comes_last_and_hides_only_see_through_faces() {
     assert_eq!(m.glass_studs, 2);
 }
 
+/// One sees the water in an aquarium from the side, through its glass, but
+/// not the side of water that ice stands against.
+#[test]
+fn water_shows_through_panes_but_not_through_ice() {
+    use brickstead_common::colour::{GLASS, ICE, RED, WATER};
+    let reg = ShapeRegistry::builtin();
+    let sides = |wall: Colour| {
+        let mut world = World::new();
+        for (x, z) in [(0, 1), (2, 1), (1, 0), (1, 2)] {
+            let brick = Brick {
+                kind: BrickKind {
+                    shape: reg.by_name("brick_1x1").unwrap(),
+                    colour: wall,
+                },
+                pos: I64Vec3::new(100 + 10 * x, 100, 100 + 10 * z),
+                orient: Orientation::IDENTITY,
+                flags: BrickFlags::default(),
+                state: 0,
+            };
+            world.place(&reg, brick).unwrap();
+        }
+        let q = brickstead_common::water::Q;
+        world.set_water(11, 11, 100 * q, 108 * q, &[(100 * q, 108 * q, false)]);
+        let m = mesh_section(&reg, &world, SectionPos::default());
+        let water = m.quads.iter().filter(|q| q.colour_index() == WATER.0);
+        let sides = water.filter(|q| !matches!(q.face(), 2 | 3));
+        // (It stands there, and doesn't fall.)
+        sides.inspect(|q| assert_ne!(q.colour >> 30 & 1, 0)).count()
+    };
+    assert_eq!(sides(GLASS), 4);
+    assert_eq!(sides(ICE), 0);
+    assert_eq!(sides(RED), 0);
+}
+
 /// A logic part's insides follow its look: with none, its shutter is
 /// at rest, its fibres dark and its power light red; looking powered
 /// with its input on, the shutter moves across, its input glows and

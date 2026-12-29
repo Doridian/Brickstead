@@ -339,6 +339,7 @@ impl App {
             "TOUCH" => self.touch.on = true,
             "STRIKE" => self.fly.gear.strikes(),
             "INV" => self.set_inventory(!self.inventory.is_open()),
+            "SCROLL" => drop(self.inventory.wheel(-10.0)),
             "G" => self.settle(),
             "COPY" => self.copy(false),
             "CUT" => self.copy(true),

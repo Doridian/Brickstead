@@ -481,6 +481,16 @@ impl Terrain {
         &self.spins
     }
 
+    /// How the server says the part at `p` looks.
+    pub fn look(&self, p: I64Vec3) -> brickstead_common::shape::PartLook {
+        self.power.look(p)
+    }
+
+    /// The pumps that are pumping.
+    pub fn pumps(&self) -> impl Iterator<Item = DVec3> {
+        self.power.pumping().map(|p| p.as_dvec3())
+    }
+
     /// Whether the server says the lamp at `p` is lit.
     pub fn is_lit(&self, p: I64Vec3) -> bool {
         self.power.is_lit(p)

@@ -2,12 +2,14 @@
 
 use brickstead_common::cable::Cable;
 use brickstead_common::orientation::Dir;
+use brickstead_common::plumb::{self, Fixture, Says};
 use brickstead_common::world::Brick;
 use glam::DVec3;
 
 use super::App;
 use crate::build::REACH;
 use crate::camera::Camera;
+use crate::input::bindings::Act;
 use crate::terrain::Terrain;
 
 /// Where the view is from (F5 goes round them): the player's eye, behind
@@ -175,6 +177,40 @@ impl App {
         let reg = self.session.terrain()?.registry();
         self.aimed_brick()
             .filter(|b| brickstead_common::power::toggled(reg, b.kind.shape).is_some())
+    }
+
+    /// What to write over the pump, valve or tank at the crosshair: what
+    /// it's up to, and what using it does.
+    pub(super) fn plumbing_label(&self) -> Option<(DVec3, String)> {
+        if !self.session.is_playing() {
+            return None;
+        }
+        let terrain = self.session.terrain()?;
+        let brick = self.aimed_brick()?;
+        let shape = terrain.registry().get(brick.kind.shape)?;
+        let look = terrain.look(brick.pos);
+        let key = self.keys().name(Act::Use);
+        let text = match plumb::fixture(&shape.name)? {
+            Fixture::Pump { .. } => match Says::of(look).text() {
+                "" => format!("{key}: pump the other way"),
+                says => format!("{says} ({key}: the other way)"),
+            },
+            Fixture::Valve { open: true } => format!("open ({key}: shut it)"),
+            Fixture::Valve { open: false } => format!("shut ({key}: open it)"),
+            Fixture::Tank(_) => match look.0 * 100 / plumb::LEVELS {
+                0 if look.0 > 0 => "nearly empty".into(),
+                0 => "empty".into(),
+                n => format!("{n}% full"),
+            },
+            _ => return None,
+        };
+        let b = shape.placed_bounds(brick.orient);
+        let over = DVec3::new(
+            0.5 * b.max.x as f64,
+            b.max.y as f64 + 8.0,
+            0.5 * b.max.z as f64,
+        );
+        Some((brick.pos.as_dvec3() + over, text))
     }
 
     /// The bed at the crosshair, one that stands in the world.

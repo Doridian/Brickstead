@@ -102,6 +102,7 @@ struct App {
     chat: crate::ui::chat::Chat,
     /// Whether it was said how a door's opened.
     told_of_doors: bool,
+    told_of_pumps: bool,
     #[cfg(not(target_arch = "wasm32"))]
     backdrop_since: Instant,
     /// What was last asked of the window.

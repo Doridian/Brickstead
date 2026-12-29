@@ -90,10 +90,12 @@ fn seen(shape: &BrickShape, to: impl Fn(IVec3) -> IVec3) -> Vec<[i32; 14]> {
                                 crate::shape::Cue::On(s) => 2 + s as i32,
                                 crate::shape::Cue::Power => 0,
                                 crate::shape::Cue::Active => 1,
+                                crate::shape::Cue::Joint(k) => 6 + k as i32,
                             };
                             10 + 2 * cue + on as i32
                         }
                         crate::shape::Look::Led => 5,
+                        crate::shape::Look::Level => 6,
                     });
                     colour(p.boxes.get(i).copied())
                         + 1000 * (1 + lit.map_or(-1, |l| l as i32))

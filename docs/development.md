@@ -181,6 +181,7 @@ Menus and screens:
 | Action | What it does |
 |---|---|
 | `INV` | Open or close the inventory |
+| `SCROLL` | Scroll it down by ten rows |
 | `MENU` | Open or close the pause menu |
 | `CLICK=x;y` | Click there in a menu |
 | `ENTER` | Press Enter in a menu |

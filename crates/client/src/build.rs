@@ -4,6 +4,7 @@ use brickstead_common::colour::COLOURS;
 use brickstead_common::connect;
 use brickstead_common::lattice::UNITS_PER_STUD;
 use brickstead_common::orientation::{Dir, Orientation};
+use brickstead_common::plumb::{PUMPS, VALVES};
 use brickstead_common::protocol::{EditOp, Hotbar, WireBrick};
 use brickstead_common::section::BrickFlags;
 use brickstead_common::shape::{
@@ -120,17 +121,16 @@ const PAGES: [[(&str, Colour); 8]; 10] = {
             ("servo", ORANGE),
             ("seat_2x2", BLACK),
         ],
-        // Water: a spring and a drain, what switches them, and bricks
-        // for a pool.
+        // Water: a pump and what's joined to it, and a spring and a drain.
         [
+            ("water_pump", DARK_GREY),
+            ("water_pipe_1x4", DARK_GREY),
+            ("water_pipe_1x1", DARK_GREY),
+            ("water_mouth", DARK_GREY),
+            ("hose_spool", DARK_GREEN),
+            ("water_tank_4x4", DARK_GREY),
             ("spring", MEDIUM_BLUE),
             ("drain", DARK_BLUE),
-            ("switch_off", DARK_GREY),
-            ("pipe_1x4", LIGHT_GREY),
-            ("gate_not", DARK_GREY),
-            ("brick_1x4", LIGHT_GREY),
-            ("plate_4x4", LIGHT_GREY),
-            ("tile_2x2", WHITE),
         ],
         // Tools to get about with (`tools`), and a few things to leave on
         // the way.
@@ -144,6 +144,22 @@ const PAGES: [[(&str, Colour); 8]; 10] = {
             ("torch", DARK_GREY),
             ("flashlight", DARK_GREY),
         ],
+    ]
+};
+/// Where the page of water is, and how it was handed out before there were
+/// pumps.
+const WATER: usize = 8;
+const WATER_BEFORE: [(&str, Colour); 8] = {
+    use brickstead_common::colour::*;
+    [
+        ("spring", MEDIUM_BLUE),
+        ("drain", DARK_BLUE),
+        ("switch_off", DARK_GREY),
+        ("pipe_1x4", LIGHT_GREY),
+        ("gate_not", DARK_GREY),
+        ("brick_1x4", LIGHT_GREY),
+        ("plate_4x4", LIGHT_GREY),
+        ("tile_2x2", WHITE),
     ]
 };
 /// The page of tools (the last) as it was handed out before: whoever still
@@ -308,8 +324,13 @@ impl Builder {
     /// start.
     pub fn restore(&mut self, reg: &ShapeRegistry, kept: &Hotbar) {
         let fresh = Self::new(reg);
-        let as_it_was = |page: &[(String, u16)]| {
-            TOOLS_BEFORE.iter().any(|old| {
+        let as_it_was = |p: usize, page: &[(String, u16)]| {
+            let before = match p {
+                WATER => std::slice::from_ref(&WATER_BEFORE),
+                p if p + 1 == PAGES.len() => &TOOLS_BEFORE[..],
+                _ => &[],
+            };
+            before.iter().any(|old| {
                 let old = old.iter().map(|&(name, colour)| (name, colour.0));
                 old.eq(page.iter().map(|(name, colour)| (name.as_str(), *colour)))
             })
@@ -324,7 +345,7 @@ impl Builder {
                     .map(|(i, &slot)| {
                         kept.pages
                             .get(p)
-                            .filter(|k| p + 1 < PAGES.len() || !as_it_was(k))
+                            .filter(|k| !as_it_was(p, k))
                             .and_then(|k| k.get(i))
                             .and_then(|(name, colour)| {
                                 let shape = reg.by_name(name)?;
@@ -432,10 +453,10 @@ impl Builder {
         let shape = on_wall
             .and_then(|_| reg.by_name(TORCH))
             .or_else(|| {
-                // (And one that's open a door.)
-                let is_open = |s: &&BrickShape| s.name == DOORS[1];
-                reg.get(brick.kind.shape).filter(is_open)?;
-                reg.by_name(DOORS[0])
+                // (And one that's open a door, and so on.)
+                let name = &reg.get(brick.kind.shape)?.name;
+                let two = [DOORS, PUMPS, VALVES];
+                reg.by_name(two.iter().find(|t| *name == t[1])?[0])
             })
             .unwrap_or(brick.kind.shape);
         let slot = (shape, colour);
@@ -1088,6 +1109,14 @@ mod tests {
             back.restore(&reg, &old);
             assert_eq!(back.kept(&reg), old);
         }
+
+        // And the page of water.
+        let mut old = kept.clone();
+        old.pages[WATER] = (WATER_BEFORE.iter())
+            .map(|&(name, colour)| (name.to_string(), colour.0))
+            .collect();
+        back.restore(&reg, &old);
+        assert_eq!(back.kept(&reg), kept);
 
         // A shape that's gone is as it starts.
         let mut odd = kept.clone();

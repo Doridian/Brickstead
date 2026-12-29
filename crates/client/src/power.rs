@@ -11,10 +11,11 @@ use std::sync::Arc;
 use brickstead_common::cable::{CableKind, LocalCable};
 use brickstead_common::colour;
 use brickstead_common::lattice::{SectionPos, WorldBox};
+use brickstead_common::plumb::Says;
 use brickstead_common::power::{Role, Roles};
 use brickstead_common::quick::{Map, Set};
 use brickstead_common::section::{Section, SectionBrick};
-use brickstead_common::shape::{Colour, ShapeId, ShapeRegistry};
+use brickstead_common::shape::{Colour, PartLook, ShapeId, ShapeRegistry};
 use glam::I64Vec3;
 
 /// What a section was when it was last looked at: its address, version
@@ -46,6 +47,8 @@ pub struct Power {
     levels: Map<I64Vec3, u8>,
     /// Logic parts not at rest, and how they look (`PartLook`).
     looks: Map<I64Vec3, u32>,
+    /// Of those, the pumps that are pumping.
+    pumping: Set<I64Vec3>,
     /// By shape: whether it's drawn as the server says it is.
     told: Vec<bool>,
     /// Each section as last drawn: what it was then, and how it looked. It's
@@ -70,6 +73,7 @@ impl Power {
             pipes: Map::default(),
             levels: Map::default(),
             looks: Map::default(),
+            pumping: Set::default(),
             drawn: Map::default(),
         }
     }
@@ -152,6 +156,16 @@ impl Power {
         all
     }
 
+    /// Where pumps are pumping.
+    pub fn pumping(&self) -> impl Iterator<Item = I64Vec3> {
+        self.pumping.iter().copied()
+    }
+
+    /// How the part at `p` looks.
+    pub fn look(&self, p: I64Vec3) -> PartLook {
+        PartLook(self.looks.get(&p).copied().unwrap_or(0))
+    }
+
     pub fn roles(&self) -> &Roles {
         &self.roles
     }
@@ -181,6 +195,7 @@ impl Power {
         if reset {
             changed.extend(self.looks.keys());
             self.looks.clear();
+            self.pumping.clear();
         }
         for (p, l) in looks {
             let p = I64Vec3::from_array(p);
@@ -190,6 +205,11 @@ impl Power {
                 self.looks.insert(p, l)
             };
             if was.unwrap_or(0) != l {
+                if Says::of(PartLook(l)) == Says::Pumping {
+                    self.pumping.insert(p);
+                } else {
+                    self.pumping.remove(&p);
+                }
                 changed.push(p);
             }
         }

@@ -155,7 +155,7 @@ Signals run on top of power (`common/src/power/`, `server/src/grid.rs`).
 - **Springs and drains** (water, below) are switched the way lamps are: one with no pipe or fibre beside it (on any side) runs, and one with any runs only while they're above 0. They need no power. Fibres plug into their four sides.
 - **Timing.** Every gate takes a gate delay (0.1 s, three server ticks) to answer, so loops oscillate or latch instead of hanging. The server runs the logic with the power (§5.2) and sends the pipes whose level changed in `ServerMsg::Lit` (in percent, 0 for none), so every player sees the same state, latches included. When the pieces change, signals carry over to the networks their pipes are now in. The lit pipes are saved with the world with their levels (`signals.bin`) and carry over the same way after a restart, so latches keep their state; a remembered pipe the server hasn't looked at again keeps its signal until it does.
 - **Range.** Signal networks reach as far as they go, loaded or not, as power networks do (§5.2), and so do power networks feeding logic. Dev aid: `BRICKSTEAD_DAY` fixes the time on the singleplayer server too, so sensors and solar power follow it.
-- **Testing.** The fourth hotbar page has the logic pieces, and the fifth the one-way pieces, the two light relays, a hub and a pipe; the ninth a spring and a drain, with a switch, pipe and NOT gate to work them. A dev test (`logic_demo` in the server's tests) builds a demo circuit into a save.
+- **Testing.** The fourth hotbar page has the logic pieces, and the fifth the one-way pieces, the two light relays, a hub and a pipe; the ninth pumps, pipes and a tank, a spring and a drain. A dev test (`logic_demo` in the server's tests) builds a demo circuit into a save.
 
 ### 5.4 Cables
 
@@ -194,6 +194,43 @@ Motors turn axles, and what's on an axle turns with it (`common/src/kinetic.rs`,
 - **Jet engines and wings.** A **jet engine** (`jet_engine`, two modules square and three long) isn't on an axle: it draws 8 W by its own wire sockets, and its fibre sockets, two on each side, are a motor's: forward, or back. On a vehicle it pushes along its axis at its own place (`server/src/physics/flight.rs`), up to 24 m/s, so one on each wing also steers. One standing up is held to the speeds of a propeller standing up. **Wings** are no piece of their own: `wings::area` counts the columns of a vehicle that are at most two plates thick. Lift goes with that area and the square of the speed forward; from the speed at which it carries the weight (`takeoff`) the pilot's Space climbs and Shift comes down, straight from the keys, and between them it holds its height. Slower than that it sinks, and with less than a third of its weight carried it falls. It leans into its turns and lifts its nose to climb by itself. On the ground Shift brakes.
 - **Turntables.** A **turntable** (`turntable`, a module cube: grey base, black ring, yellow top) has an axle socket and anti-studs at its back and studs on its front. It turns with what drives its back, and its front turns too, twelve times slower (a worm drive inside: a motor turns it once in 8 s), carrying round everything built on its front: windmills, cranes, doors. While the grid has it turning, the server lifts what's joined to its front (short of the turntable, at most 2048 bricks) out as a construct with a kinematic body (`server/src/rotor.rs`), moved about the turntable's axis every tick and pushing loose things aside; if anything of it is held by something else too (built down to the ground, or an anchor), it can't turn, and the turntable turns alone (it looks again once a second). When the turntable stops, the structure carries on the way it was going to the next quarter turn and is set back into the world there, exactly (turned about the axis through the middle of the turntable's front, which keeps the lattice), to be built on again; if something's in the way there it goes on to the next. Turning structures are saved as such (`constructs.bin`: shapes by name, so new shapes don't shift them, each construct's cables, and bricks' settings, §8.3) and carry on after a restart. They can't be settled with G or boarded.
 - **Not yet.** No steering wheels (only tank steering). Belts aren't drawn moving, can't cross over (a figure of eight, to turn the other way) and aren't carried by constructs. Propellers and jets don't push anything but the vehicle they're on; a turning structure sweeps through world bricks in its way (it only checks where it stops), turntables on constructs don't turn, and what turns on a turntable isn't powered or solved while it turns.
+
+### 5.6 Plumbing
+
+Pipes, hoses, pumps, valves, tanks and mouths (`common/src/plumb.rs`: pieces, ports and what joins what; `server/src/plumbing.rs`: what moves).
+
+**Two ways to hold water.**
+
+- *A tank* holds an amount: a number, kept with the network as a battery's charge is. No cells flow in it. The water drawn in its glass is as high as it's full, to the unit.
+- *A pool* is anything players build that holds water: ordinary water in cells (§14, running water), so one swims in it, fish live in it and it runs out of a hole. There's no "pool" piece and nothing is kept about one: it's found from where a mouth opens.
+
+**Amounts** are whole numbers of a sixteenth of a unit over one stud (a cell, a stud by a plate, is 64), the same in tanks, pools and mouths, so nothing is lost to rounding. Seas, rivers and lakes (water the land has by itself) are endless both ways: pumping from them makes water, pumping into them does away with it. All other water is only ever moved. A bucketful pumped round and round stays a bucketful.
+
+**Networks.** Pieces have ports, in the middle of a side; two ports that meet face to face join, and a hose joins the two it's plugged into. What's joined is a *line*, up to `MAX_LINE` pieces; past that its pumps stop and say so. Pumps and shut valves part lines. Lines are worked out with the electrical group they're in (`grid.rs`), so only when something in it changes, and a part of one that's far off or not loaded is looked at as wires are, without loading it. A line whose pieces aren't all looked at yet waits.
+
+**Pumps** move up to `RATE` (32 a tick: half a cell, so a 4 × 4 stud pool rises a brick in a little over three seconds) from the line behind to the line in front, never more than there's room for at one end or water at the other. They need power, and are switched as motors are: by the signal beside them, whose strength is how hard they pump and whose sign is which way; with nothing beside them they run. Without a pump, water in a line finds its level by itself, from the highest tank or pool to the lowest. A pump that isn't running is shut.
+
+**Filling a pool evenly.** Pouring through the cells would leave a hill at the mouth and keep the whole pool awake. Instead a mouth looks for the pool it opens on, from its own cell: down to the lowest layer that has room, and across that layer. The layer rises as a whole, a unit at a time (a wide one by less), and so does rain's pond (`rain.rs`): there's one form for water that's partly deep, a cell that's partly full, and cells level with each other stay asleep in `flow.rs`. What's come in and isn't enough to raise all of the layer yet waits in the mouth and is saved with it. Draining is the same from the top layer down.
+
+- The search goes on over ticks, `SEARCH` cells of it a tick for all mouths together, and so does raising a layer (`RAISE` columns a tick). Mouths in one pool share its layer: one looks for it, and they raise it one after the other. A changed brick in it makes the search start again; so does a cell that isn't as it was left.
+- A layer is at most `MAX_LAYER` (16,384 studs, 128 × 128). A bigger one, or one with no walls, isn't a pool: into it a mouth pours like a spring and the water runs as it will. What's said then is "open".
+- It stops at the rim: a layer that would run over a wall and down is full.
+- A hole in the wall is `flow.rs`'s business: the bricks' change wakes the cells beside it and the water runs out.
+- Rain leaves pools as it did: what's deeper than 3 plates or on a laid floor isn't rained on and doesn't dry up.
+
+**What it costs.** 200 pumps, 50 of them filling one pool of 100 × 100 studs (`plumbing::how_long`, release): 1.25 ms a tick, 4.3 at most, against 0.8 with the pumps off. With every mouth looking for its layer by itself it was 11.7 ms and 86 at most.
+
+**Water behind glass.** Glass doesn't hide the sides of water, as it does those of other glass; the mesher marks them as standing (`STANDS`), or they'd be drawn as a fall. How thick the water is there isn't known, so one sees at most `AQUARIUM` units of it. Ice does hide them.
+
+**Far off.** Pools are only pumped into or out of while a player is near enough to have them streamed: their sections aren't loaded for a pump's sake. The pump waits and says so. Tanks go on without anybody. Nothing moves unless both ends can be reached in the same tick, so a part that's not loaded can neither lose nor make water.
+
+**Lava** and aether aren't pumped: a mouth in either stops its pumps, which say it's too hot for them.
+
+**What players see.** Pipes show arms to what they're joined to, pumps an arrow that's lit while they run, and what's stopping a pump (`Says`) shows over it when it's looked at. All of it is in the part's look (`PartLook`), which is drawn into the section's mesh like any brick, so it's seen as far as bricks are.
+
+**On things that move** tanks keep what's in them and show it, and lines join; pumps don't run there and say so. They run again once it's a building.
+
+**Saving.** Tanks' and mouths' amounts are in `signals.bin` beside batteries' charge (form 2; form 1 is still read), a construct's in its `fills`.
 
 ## 6. Support, constructs and vehicles
 

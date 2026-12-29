@@ -435,6 +435,8 @@ pub enum Ambience {
     Underwater,
     /// Jet engines running.
     Jet,
+    /// Water pumps running.
+    Pump,
 }
 
 pub(super) const AMBIENCES: usize = Ambience::ALL.len();
@@ -443,7 +445,7 @@ pub(super) const AMBIENCES: usize = Ambience::ALL.len();
 pub type Mix = [f32; AMBIENCES];
 
 impl Ambience {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Patter,
         Self::Downpour,
         Self::Roof,
@@ -465,6 +467,7 @@ impl Ambience {
         Self::Heights,
         Self::Underwater,
         Self::Jet,
+        Self::Pump,
     ];
 
     /// Whether it's outdoors: heard dully from in a house.
@@ -478,6 +481,7 @@ impl Ambience {
                 | Self::Depths
                 | Self::Lava
                 | Self::Underwater
+                | Self::Pump
         )
     }
 
@@ -510,6 +514,7 @@ impl Ambience {
             Self::Heights => round!("heights"),
             Self::Underwater => round!("underwater"),
             Self::Jet => round!("jet"),
+            Self::Pump => round!("pump"),
         }
     }
 }

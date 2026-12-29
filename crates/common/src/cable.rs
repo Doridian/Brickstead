@@ -9,6 +9,7 @@ use glam::{I64Vec3, IVec3, Vec3};
 
 use crate::lattice::{SectionPos, WorldBox};
 use crate::orientation::Dir;
+use crate::plumb::Fixture;
 use crate::shape::{Colour, ConnectorKind, ShapeRegistry};
 use crate::world::{Brick, World};
 
@@ -31,6 +32,8 @@ pub enum CableKind {
     Belt,
     /// Carries nothing: string, tied from any stud to any other.
     Rope,
+    /// Carries water between the ports of plumbing (`plumb.rs`).
+    Hose,
 }
 
 impl CableKind {
@@ -40,6 +43,7 @@ impl CableKind {
             CableKind::Fiber => 1,
             CableKind::Belt => 2,
             CableKind::Rope => 3,
+            CableKind::Hose => 4,
         }
     }
 
@@ -49,6 +53,7 @@ impl CableKind {
             1 => Some(CableKind::Fiber),
             2 => Some(CableKind::Belt),
             3 => Some(CableKind::Rope),
+            4 => Some(CableKind::Hose),
             _ => None,
         }
     }
@@ -60,6 +65,7 @@ impl CableKind {
             CableKind::Fiber => "fiber_hub",
             CableKind::Belt => "pulley",
             CableKind::Rope => "stud",
+            CableKind::Hose => "water_pipe",
         }
     }
 
@@ -70,6 +76,7 @@ impl CableKind {
             CableKind::Fiber => 0.8,
             CableKind::Belt => 1.5,
             CableKind::Rope => 1.1,
+            CableKind::Hose => 2.2,
         }
     }
 
@@ -81,6 +88,7 @@ impl CableKind {
             CableKind::Fiber => (0.01, 0.3),
             CableKind::Belt => (0.0, 0.0),
             CableKind::Rope => (0.05, 0.4),
+            CableKind::Hose => (0.12, 2.0),
         }
     }
 
@@ -90,6 +98,7 @@ impl CableKind {
         match self {
             CableKind::Wire => 18.0,
             CableKind::Fiber => 40.0,
+            CableKind::Hose => 22.0,
             CableKind::Belt | CableKind::Rope => 0.0,
         }
     }
@@ -191,6 +200,18 @@ const JET_POWER: &[(IVec3, Dir)] = &[
     (IVec3::new(0, 20, 28), Dir::NegX),
 ];
 
+/// A pump's and a valve's inputs, on either side, and where a wire goes
+/// into a pump, on top.
+const PUMP_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(0, 10, 15), Dir::NegX),
+    (IVec3::new(10, 10, 15), Dir::PosX),
+];
+const PUMP_POWER: &[(IVec3, Dir)] = &[(IVec3::new(5, 16, 15), Dir::PosY)];
+const VALVE_EXITS: &[(IVec3, Dir)] = &[
+    (IVec3::new(0, 6, 5), Dir::NegX),
+    (IVec3::new(10, 6, 5), Dir::PosX),
+];
+
 /// Every set of exits a shape has, each for a kind of cable: its main
 /// one first.
 pub(crate) fn exit_sets(name: &str) -> Vec<(&'static [(IVec3, Dir)], CableKind)> {
@@ -200,6 +221,17 @@ pub(crate) fn exit_sets(name: &str) -> Vec<(&'static [(IVec3, Dir)], CableKind)>
     }
     if name == "jet_engine" {
         sets.push((JET_POWER, CableKind::Wire));
+    }
+    match crate::plumb::fixture(name) {
+        Some(Fixture::Pump { .. }) => {
+            sets.push((PUMP_EXITS, CableKind::Fiber));
+            sets.push((PUMP_POWER, CableKind::Wire));
+        }
+        Some(Fixture::Valve { .. }) => sets.push((VALVE_EXITS, CableKind::Fiber)),
+        _ => {}
+    }
+    if let Some(sockets) = crate::plumb::sockets(name) {
+        sets.push((sockets, CableKind::Hose));
     }
     sets
 }

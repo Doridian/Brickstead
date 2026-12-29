@@ -324,7 +324,7 @@ impl Server {
         let mut freed = connect::connected(&self.reg, &self.world, b);
         self.take_one_out(b, &mut site.at);
         self.unrest_above(b, &mut freed);
-        self.grid.take_fill(b.pos);
+        self.grid.broke(b.pos);
         run.freed.remove(&b.key());
         // (The land itself always holds.)
         freed.retain(|f| !f.flags.contains(BrickFlags::NATURAL));

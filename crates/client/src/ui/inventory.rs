@@ -8,6 +8,7 @@
 
 use brickstead_common::colour::{self, COLOURS};
 use brickstead_common::craft::ready;
+use brickstead_common::plumb::{PUMPS, VALVES};
 use brickstead_common::shape::{Colour, DOORS, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL};
 use brickstead_common::survival::bag::HEARTSTONE;
 use brickstead_common::survival::gear;
@@ -153,6 +154,8 @@ fn category(name: &str) -> usize {
         "rotor",
         "jet_",
         "turntable",
+        "water_",
+        "hose_",
     ]) {
         9
     } else if name == TORCH || name.ends_with("trowel") || crate::tools::Tool::of(name).is_some() {
@@ -162,13 +165,20 @@ fn category(name: &str) -> usize {
     }
 }
 
-/// A torch is one piece, wherever it goes, and a door one, open or shut.
+/// A torch is one piece, wherever it goes, and a door one, open or shut, as
+/// are a pump and a valve.
 fn is_left_out(name: &str) -> bool {
-    name == TORCH_ON_WALL || name == DOORS[1] || gear::of(name).is_some()
+    [TORCH_ON_WALL, DOORS[1], PUMPS[1], VALVES[1]].contains(&name) || gear::of(name).is_some()
 }
 
 /// A shape's or colour's name as shown: words, not identifiers.
 pub fn display_name(name: &str) -> String {
+    // (Which of its states a valve is in shows.)
+    let name = if VALVES.contains(&name) {
+        "water_valve"
+    } else {
+        name
+    };
     name.replace('_', " ")
 }
 

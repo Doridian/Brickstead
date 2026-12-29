@@ -16,10 +16,12 @@
 //! them lies within one group, so each group is worked out on its own,
 //! and a change works out again only the groups it touches.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use brickstead_common::kinetic::{self, Turning};
-use brickstead_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD};
+use brickstead_common::lattice::{SectionPos, UNITS_PER_STUD};
+use brickstead_common::plumb::Says;
 use brickstead_common::power::{self, Circuit, Flow, Part, Role, Roles, SLOTS, Tap};
 use brickstead_common::quick::{Many, Map, Set};
 use brickstead_common::section::Section;
@@ -28,6 +30,9 @@ use brickstead_common::sunlight::{self, Point};
 use glam::{I64Vec3, IVec3};
 
 mod far;
+mod plumbed;
+
+pub use plumbed::{Plumbed, Spill};
 
 /// Sections looked at per tick.
 pub const INDEX_PER_TICK: usize = 96;
@@ -109,6 +114,9 @@ struct Group {
     /// those change, which parts are live is worked out again.
     all: Vec<Part>,
     closed: std::collections::HashSet<usize>,
+    /// Its plumbing, if it has any, with these of its valves open.
+    plumbed: Option<Arc<Plumbed>>,
+    valves: Vec<bool>,
 }
 
 impl Group {
@@ -190,6 +198,16 @@ pub struct Grid {
     /// broke up, to be one store again with whatever they join; and those
     /// saved, for when they're looked at.
     fills: Map<I64Vec3, f32>,
+    /// What each tank holds, in steps of water (`plumb.rs`).
+    tanks: Map<I64Vec3, i64>,
+    /// What was in tanks that are gone.
+    spills: Map<I64Vec3, Spill>,
+    /// The plumbing of the groups in which something could move.
+    plumbed: BTreeMap<GroupId, Arc<Plumbed>>,
+    /// What each pump is up to.
+    says: Map<I64Vec3, Says>,
+    /// Tanks and pumps whose look isn't as it was last told.
+    relooked: Set<I64Vec3>,
     /// The time of day energy was last worked out to.
     last: Option<f64>,
 
@@ -238,6 +256,11 @@ impl Grid {
             looks: Map::default(),
             taps: Map::default(),
             fills,
+            tanks: Map::default(),
+            spills: Map::default(),
+            plumbed: BTreeMap::new(),
+            says: Map::default(),
+            relooked: Set::default(),
             last: None,
             tables: Map::default(),
             servos: Map::default(),
@@ -301,21 +324,34 @@ impl Grid {
         out
     }
 
-    /// Take how full the battery at `p` is (0 to 1), as it leaves: it's
-    /// carried off (in a construct). Call once its section has changed.
+    /// Take how full the battery at `p` is (0 to 1), or how much is in the
+    /// tank there (steps), as it leaves: it's carried off (in a construct).
+    /// Call once its section has changed.
     pub fn take_fill(&mut self, p: I64Vec3) -> Option<f32> {
-        self.fills.remove(&p)
+        // (Any amount a tank can hold is a whole number that fits.)
+        (self.fills.remove(&p))
+            .or_else(|| Some(self.spills.remove(&p)?.amount as f32))
+            .or_else(|| Some(self.tanks.remove(&p)? as f32).filter(|a| *a > 0.0))
     }
 
-    /// A player built `brick`: a battery starts empty (those the world
-    /// builds come charged).
+    /// The battery at `p` was broken, and its charge with it. (A tank's
+    /// water runs out: `take_spills`.)
+    pub fn broke(&mut self, p: I64Vec3) {
+        if !self.tanks.contains_key(&p) {
+            self.fills.remove(&p);
+        }
+    }
+
+    /// A player built `brick`: a battery or tank starts empty (batteries the
+    /// world builds come charged).
     pub fn built(&mut self, brick: &brickstead_common::world::Brick) {
-        if self.roles.is_battery(brick.kind.shape) {
+        if self.roles.holds(brick.kind.shape) {
             self.fills.insert(brick.pos, 0.0);
         }
     }
 
-    /// The battery at `p` (put there since, or about to be) is `fill` full.
+    /// The battery at `p` (put there since, or about to be) is `fill` full,
+    /// or the tank there holds that much.
     pub fn put_fill(&mut self, p: I64Vec3, fill: f32) {
         self.fills.insert(p, fill);
     }
@@ -487,6 +523,8 @@ impl Grid {
         for t in &group.taps {
             self.touched.insert(t.0);
         }
+        self.touched.extend(group.plumbing());
+        self.plumbed.remove(&g);
         // Its batteries keep their charge, to share with what they join.
         for &(p, i) in &group.batteries {
             self.touched.insert(p);
@@ -547,6 +585,10 @@ impl Grid {
             }
             self.loose.remove(&id);
             self.touched.insert(slot.part.pos);
+            let stays = |p: &Part| p.pos == slot.part.pos && p.role == slot.part.role;
+            if matches!(slot.part.role, Role::Plumb(..)) && !parts.iter().any(stays) {
+                self.unplumb(&slot.part);
+            }
             for c in Self::cells_of(&slot.part) {
                 if self.cells.get(&c) == Some(&id) {
                     self.cells.remove(&c);
@@ -655,27 +697,28 @@ impl Grid {
                 || matches!(p.role, Role::Turning(t) if t.kind.is_driver());
         }
         let cell = power::CELL;
-        let size = I64Vec3::splat(SECTION_SIZE as i64);
+        let mut awaits = Set::default();
         for (i, p) in all.iter().enumerate() {
+            let plumbing = matches!(p.role, Role::Plumb(..) | Role::Hose(_));
             if circuit.fiber[i].is_none()
                 && !(p.role.is_power() && rooted[of[i]])
                 && !matches!(p.role, Role::Turning(_))
+                && !plumbing
             {
                 continue;
             }
-            let lo = (p.lo * cell - cell - self.reach).div_euclid(size);
-            let hi = (p.hi * cell + cell + self.reach - 1).div_euclid(size);
-            if lo == hi {
+            let near = self.reached(p.lo * cell, p.hi * cell);
+            if near.len() == 1 {
                 continue;
             }
-            for z in lo.z..=hi.z {
-                for y in lo.y..=hi.y {
-                    for x in lo.x..=hi.x {
-                        self.want(SectionPos(IVec3::new(x as i32, y as i32, z as i32)));
-                    }
+            for s in near {
+                self.want(s);
+                if plumbing && !self.has(s) {
+                    awaits.insert(s);
                 }
             }
         }
+        self.fill_tanks(&all);
         // Signals carry over to the networks their pipes are in now.
         let mut signals = vec![0.0f32; circuit.signals];
         let mut pipes = Vec::new();
@@ -756,7 +799,9 @@ impl Grid {
                 Some((p.pos, t, top, by.clone()))
             })
             .collect();
-        Group {
+        let mut group = Group {
+            plumbed: None,
+            valves: Vec::new(),
             turning,
             belts,
             taps,
@@ -771,7 +816,12 @@ impl Grid {
             signals,
             all,
             closed,
+        };
+        group.plumb();
+        if let Some(p) = &mut group.plumbed {
+            Arc::make_mut(p).awaits = awaits.into_iter().collect();
         }
+        group
     }
 
     /// Move on to time of day `day`; `gate` when the logic takes a step,
@@ -831,7 +881,9 @@ impl Grid {
         // What was lit before, of everything that may have changed.
         let mut touched = std::mem::take(&mut self.touched);
         for &g in &self.stale {
-            let g = self.groups[g as usize].as_ref().expect("stale groups live");
+            let g = self.groups[g as usize].as_mut().expect("stale groups live");
+            g.plumb();
+            touched.extend(g.plumbing());
             touched.extend(g.lamps.iter().map(|l| l.0));
             touched.extend(g.pipes.iter().map(|p| p.0));
             touched.extend(g.turning.iter().map(|t| t.0));
@@ -841,7 +893,9 @@ impl Grid {
             touched.extend(g.circuit.relays.iter().map(|r| g.all[r.0].pos));
         }
         if touched.is_empty() {
-            return Changes::default();
+            let mut out = Changes::default();
+            self.tell_relooked(&mut out);
+            return out;
         }
         let before: Vec<(I64Vec3, bool, i8, f32, Option<u8>, PartLook)> = touched
             .iter()
@@ -867,7 +921,8 @@ impl Grid {
             self.servos.remove(p);
             self.taps.remove(p);
         }
-        for g in std::mem::take(&mut self.stale) {
+        let stale = std::mem::take(&mut self.stale);
+        for &g in &stale {
             let g = self.groups[g as usize].as_ref().expect("stale groups live");
             let signals = &g.signals;
             let on = |nets: &[usize]| nets.is_empty() || power::level(signals, nets) > 0.0;
@@ -931,6 +986,10 @@ impl Grid {
                 }
             }
         }
+        for g in stale {
+            self.show_plumbing(g);
+            self.keep_plumbed(g);
+        }
         let mut out = Changes::default();
         for (p, lamp, pipe, spin, level, look) in before {
             let now = self.looks.get(&p).copied().unwrap_or_default();
@@ -955,6 +1014,7 @@ impl Grid {
                 out.pipes.push((p, now));
             }
         }
+        self.tell_relooked(&mut out);
         out
     }
 }

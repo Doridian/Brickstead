@@ -159,7 +159,7 @@ impl Server {
                 .note_change(out.0, out.1, Change::Brick(region));
         }
         if let EditOp::Remove(w) = op {
-            self.grid.take_fill(w.position());
+            self.grid.broke(w.position());
         }
         Some(out)
     }

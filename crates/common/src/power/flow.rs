@@ -111,6 +111,7 @@ pub fn demand(
     let switched: std::collections::HashMap<usize, &Vec<usize>> =
         circuit.lamps.iter().map(|(i, n)| (*i, n)).collect();
     let drive = circuit.motor_drive(signals);
+    let pumps = circuit.asked(signals);
     for (i, p) in parts.iter().enumerate() {
         let draw = match p.role {
             r if r.is_logic() => LOGIC,
@@ -126,6 +127,9 @@ pub fn demand(
             }
             Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Jet => {
                 crate::kinetic::JET_LOAD * drive.get(&i).copied().unwrap_or(1.0).abs()
+            }
+            Role::Plumb(Fixture::Pump { .. }, _) => {
+                plumb::PUMP_LOAD * pumps.get(&i).copied().unwrap_or(1.0).abs()
             }
             _ => 0.0,
         };

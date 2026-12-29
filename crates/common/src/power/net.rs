@@ -86,6 +86,7 @@ pub fn cable_parts(cables: impl Iterator<Item = Cable>) -> Vec<Part> {
                     CableKind::Wire | CableKind::Rope => Role::Wire,
                     CableKind::Fiber => Role::Fiber,
                     CableKind::Belt => Role::Belt(c.b()),
+                    CableKind::Hose => Role::Hose([(c.a(), c.dir_a()), (c.b(), c.dir_b())]),
                 },
                 link: Some([a, b]),
             }

@@ -323,6 +323,7 @@ impl App {
     /// constructs, ropes and what turns.
     fn move_loose(&mut self, dt: f32) {
         let secs = self.weather_clock().map_or(0.0, |c| c.0);
+        let plumbing = self.plumbing_label();
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -335,6 +336,7 @@ impl App {
                         (at.eye + DVec3::Y * LABEL_ABOVE_EYE, self.session.name(id))
                     }),
                 )
+                .chain(plumbing)
                 .chain(self.gizmo_keys.iter().map(|(at, key)| (*at, key.clone()))),
         );
         renderer.advance(dt);
@@ -700,6 +702,8 @@ impl App {
         self.fly.gear.ambience(&mut mix);
         let jets = (self.session.terrain().into_iter()).flat_map(|t| t.jets());
         mix[Ambience::Jet as usize] = crate::soundscape::jets(self.camera.pos, jets);
+        let pumps = (self.session.terrain().into_iter()).flat_map(|t| t.pumps());
+        mix[Ambience::Pump as usize] = crate::soundscape::pumps(self.camera.pos, pumps);
         // (Not from in the water, which is one dull sound anyway.)
         self.audio.muffle(self.weather.shut_in());
         self.audio.ambience(mix);

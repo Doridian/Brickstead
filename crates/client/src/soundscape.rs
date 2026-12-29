@@ -108,6 +108,16 @@ pub fn jets(at: DVec3, jets: impl Iterator<Item = (DVec3, DVec3)>) -> f32 {
     0.8 * loud.sqrt().min(1.0)
 }
 
+/// The same of `pumps`, which are only heard close by.
+pub fn pumps(at: DVec3, pumps: impl Iterator<Item = DVec3>) -> f32 {
+    let loud: f32 = pumps
+        .map(|p| near(at.distance(p), 45.0))
+        .filter(|n| *n > 0.02)
+        .map(|n| n * n)
+        .sum();
+    0.5 * loud.sqrt().min(1.0)
+}
+
 /// How near something `far` units off is, half at `half`.
 fn near(far: f64, half: f64) -> f32 {
     (1.0 / (1.0 + (far / half).powi(2))) as f32

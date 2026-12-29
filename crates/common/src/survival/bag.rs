@@ -76,6 +76,14 @@ fn recipe(name: &str) -> Vec<(Colour, u32)> {
         (&["solar_"], &[(GLASS, 8), (COPPER, 4), (GOLD, 1)]),
         (&["lighthouse_lamp"], &[(METAL, 6), (GLASS, 4), (GOLD, 1)]),
         (&["battery_"], &[(METAL, 6), (COPPER, 6)]),
+        (&["water_pump", "water_valve"], &[(METAL, 6), (COPPER, 4)]),
+        (&["water_tank_2x2"], &[(GLASS, 16), (METAL, 8)]),
+        (&["water_tank_4x4"], &[(GLASS, 48), (METAL, 24)]),
+        (&["water_tank_6x6"], &[(GLASS, 96), (METAL, 48)]),
+        (&["water_pipe_1x4"], &[(METAL, 4)]),
+        (&["water_pipe_1x2", "water_mouth"], &[(METAL, 2)]),
+        (&["water_pipe_1x1"], &[(METAL, 1)]),
+        (&["hose_spool"], &[(METAL, 2)]),
         (&["wire_connector", "wire_spool"], &[(COPPER, 2)]),
         (&["fiber", "pipe_"], &[(GLASS, 3)]),
         (
@@ -159,7 +167,7 @@ pub fn parts_for(name: &str) -> &'static [(&'static str, u32)] {
 
 /// Whether one of them's all there's any use for: gear, and what's held.
 pub fn makes_once(name: &str) -> bool {
-    const HELD: [&str; 11] = [
+    const HELD: [&str; 12] = [
         "ice_picks",
         "climbing_claws",
         "gecko_gloves",
@@ -171,6 +179,7 @@ pub fn makes_once(name: &str) -> bool {
         "fiber_spool",
         "rope_spool",
         "belt_spool",
+        "hose_spool",
     ];
     HELD.contains(&name) || super::gear::of(name).is_some()
 }
@@ -190,6 +199,8 @@ fn kept_as(name: &str) -> &str {
     match name {
         "switch_on" => "switch_off",
         TORCH_ON_WALL => TORCH,
+        "water_pump_back" => "water_pump",
+        "water_valve_shut" => "water_valve_open",
         _ => name,
     }
 }
@@ -632,8 +643,9 @@ mod tests {
         let from = reg.by_name("golden_trowel").unwrap().0 + 1;
         let new: Vec<_> = (from..reg.len() as u16)
             .map(|k| reg.get(crate::shape::ShapeId(k)).unwrap())
-            // (But a lighthouse's lamp is one.)
-            .filter(|s| !s.sweeps)
+            // (But a lighthouse's lamp is one, and plumbing is made of them.)
+            .filter(|s| !s.sweeps && crate::plumb::fixture(&s.name).is_none())
+            .filter(|s| s.name != "hose_spool")
             .collect();
         assert!(new.len() > 100);
         for s in new {

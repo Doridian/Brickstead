@@ -132,7 +132,9 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
     let to_top = select(in.size.y - in.local.y, in.size.x - in.local.x, up_u) * in.scale;
     let past = in.face_edges_colour.x == 3u
         || (in.face_edges_colour.x != 2u && in.rel.y + to_top < 0.0);
-    if blended_out(in.side, in.rel, in.clip.xy) || (past && !front) {
+    // And from in an aquarium one looks out through its panes.
+    let stands = in.face_edges_colour.x != 2u && (in.under & 0x4000u) != 0u;
+    if blended_out(in.side, in.rel, in.clip.xy) || ((past || stands) && !front) {
         discard;
     }
     return WaterOut(c, vec4(length(in.rel), water_keep, 0.0, 0.0));
@@ -517,6 +519,10 @@ fn lying_still(in: VsOut) -> vec3<f32> {
     return in.rel - vec3(0.0, in.at.y, 0.0);
 }
 
+// How much water (units) one looks through at most from the side, through
+// glass: how thick it is there isn't known.
+const AQUARIUM = 140.0;
+
 // `footprint`: units a pixel covers here (`fwidth`, taken before any
 // branch).
 fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
@@ -527,6 +533,8 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // How churned up it is: foam on fast water, by falls and down them.
     var churn = 0.0;
     var wall = false;
+    // Behind a pane of glass (`STANDS` in mesh/side.rs) it stands still.
+    let stands = in.face_edges_colour.x != 2u && in.face_edges_colour.x != 3u && (in.under & 0x4000u) != 0u;
     // How far it's falling rather than lying there, 0 to 1.
     var fall = 0.0;
     // Waves on top faces only; walls of water stay flat.
@@ -535,6 +543,8 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
         n = top.n;
         churn = top.churn;
         fall = top.fall;
+    } else if stands {
+        wall = true;
     } else if in.face_edges_colour.x != 3u {
         // A wall of water facing the open is falling: white water,
         // streaks of it running down.
@@ -550,8 +560,10 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // Water has no corners: where a face meets no more water (an edge
     // the mesher marked open), it curves round over `ROUND` units, half
     // way on each face, so a top and the wall below it share their normal
-    // where they meet.
-    n = round_edges(n, in);
+    // where they meet. (Against glass it's as flat as that.)
+    if !stands {
+        n = round_edges(n, in);
+    }
     if !front && wall {
         n = -n;
     }
@@ -593,10 +605,14 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     if behind > 0.0 {
         thick = max(view_depth(behind) - z_surface, 0.0) * ray;
     }
+    // One sees the land through an aquarium, however far off it is.
+    if stands {
+        thick = min(thick, AQUARIUM);
+    }
     // Where far terrain takes over, its water lies just behind this: that's
     // not a shore, but the same deep water.
     let far = nearly_far(in.rel) > 0.95;
-    if far && thick < 6.0 + 0.012 * dist {
+    if far && !stands && thick < 6.0 + 0.012 * dist {
         thick = 1e5;
     }
     // And short of there it's harder and harder to see into, so there's no

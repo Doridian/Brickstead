@@ -22,7 +22,8 @@ use glam::I64Vec3;
 use crate::cable::{Cable, CableKind};
 use crate::colour;
 use crate::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
-use crate::orientation::Dir;
+use crate::orientation::{Dir, Orientation};
+use crate::plumb::{self, Fixture};
 use crate::quick::Map;
 use crate::section::SectionBrick;
 use crate::shape::{DOORS, PartLook, ShapeId, ShapeRegistry, Signal};
@@ -183,13 +184,19 @@ pub enum Role {
     /// A spring or drain: needs no power, and runs unless the light pipes
     /// beside it are off, as a lamp lights.
     Tap(Tap),
+    /// A piece of plumbing, turned this way (`plumb.rs`). Pumps take power,
+    /// and both they and valves are switched as a tap is.
+    Plumb(Fixture, Orientation),
+    /// A hose, by where it's plugged in and the way it leaves there.
+    Hose([(I64Vec3, Dir); 2]),
 }
 
 impl Role {
     /// Whether it carries and draws power.
     pub fn is_power(self) -> bool {
         match self {
-            Role::Fiber | Role::Belt(_) | Role::Tap(_) => false,
+            Role::Fiber | Role::Belt(_) | Role::Tap(_) | Role::Hose(_) => false,
+            Role::Plumb(f, _) => matches!(f, Fixture::Pump { .. }),
             Role::Pass(p, _) => matches!(p, Pass::Amplifier(_)),
             Role::Turning(t) => t.kind.is_driver(),
             _ => true,
@@ -212,13 +219,18 @@ impl Role {
 }
 
 /// The other state of a shape that has two: `switch_off` for `switch_on`
-/// and back, and a door open or shut.
+/// and back, a door open or shut, a valve too, and a pump either way round.
 pub fn toggled(reg: &ShapeRegistry, shape: ShapeId) -> Option<ShapeId> {
     let name = &reg.get(shape)?.name;
     match name.as_str() {
         "switch_off" => reg.by_name("switch_on"),
         "switch_on" => reg.by_name("switch_off"),
         name => {
+            for two in [plumb::PUMPS, plumb::VALVES] {
+                if let Some(k) = two.iter().position(|n| *n == name) {
+                    return reg.by_name(two[1 - k]);
+                }
+            }
             let k = DOORS.iter().position(|d| *d == name)?;
             reg.by_name(DOORS[1 - k])
         }
@@ -296,6 +308,11 @@ impl Roles {
                 shapes.insert(id, role);
             }
         }
+        for (name, f) in plumb::all() {
+            if let Some(id) = reg.by_name(name) {
+                shapes.insert(id, Role::Plumb(f, Orientation::IDENTITY));
+            }
+        }
         Self { shapes }
     }
 
@@ -312,12 +329,30 @@ impl Roles {
         matches!(self.shapes.get(&shape), Some(Role::Battery(_)))
     }
 
+    /// Whether bricks of `shape` hold something that isn't saved with them:
+    /// batteries their charge, tanks their water.
+    pub fn holds(&self, shape: ShapeId) -> bool {
+        matches!(
+            self.shapes.get(&shape),
+            Some(Role::Battery(_) | Role::Plumb(Fixture::Tank(_), _))
+        )
+    }
+
+    /// Which piece of plumbing bricks of `shape` are.
+    pub fn fixture(&self, shape: ShapeId) -> Option<Fixture> {
+        match self.shapes.get(&shape) {
+            Some(Role::Plumb(f, _)) => Some(*f),
+            _ => None,
+        }
+    }
+
     pub fn of(&self, b: &SectionBrick) -> Option<Role> {
         if let Some(&r) = self.shapes.get(&b.kind.shape) {
             Some(match r {
                 Role::Gate(g, d) => Role::Gate(g, b.orient.apply_dir(d)),
                 Role::Pass(p, d) => Role::Pass(p, b.orient.apply_dir(d)),
                 Role::Optic(o, d) => Role::Optic(o, b.orient.apply_dir(d)),
+                Role::Plumb(f, _) => Role::Plumb(f, b.orient),
                 r => r,
             })
         } else if b.kind.colour == colour::LAMP {

@@ -191,6 +191,16 @@ pub fn mesh_cable(
                 coil(out, p, d, c.colour());
             }
         }
+        CableKind::Hose => {
+            tube(out, &pts, &vec![r; pts.len()], c.colour(), true);
+            // A metal coupling at each end, with a ring round it.
+            for (p, d) in [(a, da), (b, db)] {
+                let coupling = [p - d * 0.5, p + d * 4.0];
+                tube(out, &coupling, &[3.0, 2.8], colour::METAL, true);
+                let ring = [p + d * 0.8, p + d * 2.2];
+                tube(out, &ring, &[3.5, 3.5], colour::DARK_GREY, true);
+            }
+        }
         CableKind::Fiber => {
             // The tips go into the holders' holes.
             pts.insert(0, a - da * 3.0);

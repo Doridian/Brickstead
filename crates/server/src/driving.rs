@@ -375,6 +375,7 @@ impl Server {
                     .collect()
             })
             .unwrap_or_default();
+        looks.extend(&c.still.looks);
         looks.sort_unstable();
         if lit == c.lit && levels == c.levels && looks == c.looks {
             return;

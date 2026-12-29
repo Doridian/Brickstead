@@ -85,6 +85,8 @@ pub struct Circuit {
     /// Springs and drains (their part index) and the signal networks that
     /// switch them.
     pub taps: Vec<(usize, Vec<usize>)>,
+    /// The same of pumps and valves.
+    pub valves: Vec<(usize, Vec<usize>)>,
 }
 
 /// Work out the circuit among `parts`.
@@ -158,6 +160,7 @@ pub fn circuit(parts: &[Part]) -> Circuit {
     let mut lamps = Vec::new();
     let mut relays = Vec::new();
     let mut taps = Vec::new();
+    let mut valves = Vec::new();
     let mut motors = Vec::new();
     for (i, p) in parts.iter().enumerate() {
         let mut alt = Vec::new();
@@ -214,6 +217,10 @@ pub fn circuit(parts: &[Part]) -> Circuit {
                 taps.push((i, beside(p, &Dir::ALL)));
                 continue;
             }
+            Role::Plumb(Fixture::Pump { .. } | Fixture::Valve { .. }, _) => {
+                valves.push((i, beside(p, &Dir::ALL)));
+                continue;
+            }
             _ => continue,
         };
         elements.push(Element {
@@ -232,6 +239,7 @@ pub fn circuit(parts: &[Part]) -> Circuit {
         relays,
         motors,
         taps,
+        valves,
     }
 }
 
@@ -349,7 +357,28 @@ impl Circuit {
                 .active(tap_runs(signals, by));
             out.push((*i, look));
         }
+        // A valve shows whether it's open, a pump whether it could run.
+        for (i, by) in &self.valves {
+            let look = PartLook::default()
+                .with(Signal::A, level(signals, by))
+                .powered(powered(*i))
+                .active(tap_runs(signals, by));
+            out.push((*i, look));
+        }
         out
+    }
+
+    /// How hard each pump and valve (by part index) is asked to run given
+    /// `signals`: the level beside it, or 1 with nothing there.
+    pub fn asked(&self, signals: &[f32]) -> HashMap<usize, f32> {
+        let of = |by: &[usize]| {
+            if by.is_empty() {
+                1.0
+            } else {
+                level(signals, by)
+            }
+        };
+        (self.valves.iter()).map(|(i, by)| (*i, of(by))).collect()
     }
 }
 

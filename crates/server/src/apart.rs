@@ -539,7 +539,7 @@ impl Server {
         }
         self.all_changed(at);
         for b in gone {
-            self.grid.take_fill(b.pos);
+            self.grid.broke(b.pos);
         }
         freed
     }

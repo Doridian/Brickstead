@@ -3,9 +3,10 @@
 
 use std::time::Duration;
 
+use brickstead_common::plumb::PUMPS;
 use brickstead_common::power;
 use brickstead_common::protocol::{EditOp, WireBrick};
-use brickstead_common::shape::{BrickKind, Colour, ShapeId, TORCH};
+use brickstead_common::shape::{BrickKind, BrickShape, Colour, ShapeId, TORCH};
 use web_time::Instant;
 use winit::event::MouseButton;
 
@@ -143,6 +144,7 @@ impl App {
         {
             self.shaping.put = Some(w);
             self.tell_of_door(op);
+            self.tell_of_pump(op);
         }
     }
 
@@ -158,6 +160,24 @@ impl App {
             let key = self.keys().name(Act::Use);
             self.chat
                 .push(format!("{key} on the door opens it, and shuts it"));
+        }
+    }
+
+    /// Say how a pump works, as the first one's put down.
+    fn tell_of_pump(&mut self, op: EditOp) {
+        let reg = self.session.terrain().map(|t| t.registry());
+        let shape = match (op, reg) {
+            (EditOp::Place(w), Some(reg)) => reg.get(ShapeId(w.shape)),
+            _ => None,
+        };
+        let is_pump = |s: &BrickShape| PUMPS.contains(&s.name.as_str());
+        if !self.told_of_pumps && shape.is_some_and(is_pump) {
+            self.told_of_pumps = true;
+            let key = self.keys().name(Act::Use);
+            self.chat.push(format!(
+                "it pumps the way of its arrow, and {key} turns that round. Join water pipes, a \
+                 tank or a hose to its ends, and power to it: copper beside it, or a wire on top"
+            ));
         }
     }
 

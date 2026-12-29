@@ -40,6 +40,8 @@ pub(super) struct Emitter {
 pub(super) struct Side {
     pub emit: Vec<Emitter>,
     pub hide: Vec<Rect>,
+    /// Where there's a pane of glass against it that it shows through.
+    pub glazed: Vec<Rect>,
     pub studs: Vec<(i32, i32, u16)>,
     pub carry: Vec<Rect>,
     /// How many of `emit`, its last, nothing hides.
@@ -161,6 +163,11 @@ pub(super) struct Scratch {
 }
 
 const EMPTY: u32 = u32::MAX;
+/// On a cell's face: it's water with a pane of glass against it.
+const BEHIND_GLASS: u32 = 1 << 30;
+/// In a wall of water's upper bits: it stands behind glass, so it doesn't
+/// fall (`stands` in fluids.wgsl).
+const STANDS: u16 = 0x4000;
 /// A cell of a face that carries studs but isn't drawn.
 const CARRIER: u32 = u32::MAX - 1;
 
@@ -213,7 +220,7 @@ fn cut_up(side: &Side, fluid: bool, gridded: bool, s: &mut Scratch) {
         });
         s.hide.extend(cut.filter(|r| r.u0 < r.u1 && r.v0 < r.v1));
     }
-    for r in &s.hide {
+    for r in s.hide.iter().chain(&side.glazed) {
         s.us.cut(r.u0);
         s.us.cut(r.u1);
         s.vs.cut(r.v0);
@@ -338,6 +345,21 @@ pub(super) fn mesh_side(
     if side.over == 0 {
         hide(&mut s.cells);
     }
+    let water = brickstead_common::colour::WATER.0;
+    let wet: Vec<u32> = (fluids.iter().filter(|f| f.0 == water).map(|f| f.2)).collect();
+    for r in side.glazed.iter().filter(|_| !wet.is_empty()) {
+        let across = s.us.span(r.u0, r.u1);
+        for iv in s.vs.span(r.v0, r.v1) {
+            for c in &mut s.cells[iv * nu..][across.clone()] {
+                if wet.contains(c) {
+                    *c |= BEHIND_GLASS;
+                }
+            }
+        }
+    }
+    if !side.glazed.is_empty() {
+        fluids.extend(wet.iter().map(|id| (water, STANDS, id | BEHIND_GLASS)));
+    }
 
     let axis = (face / 2) as usize;
     let (ua, va) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -400,7 +422,8 @@ pub(super) fn mesh_side(
                 s.cells[row * nu + iu..][..w].fill(EMPTY);
             }
 
-            let e = &side.emit[c as usize];
+            let e = &side.emit[(c & !BEHIND_GLASS) as usize];
+            let stands = if c & BEHIND_GLASS != 0 { STANDS } else { 0 };
             let (u0, u1, v0, v1) = (s.us.at[iu], s.us.at[iu + w], s.vs.at[iv], s.vs.at[iv + h]);
             let edges = if is_water {
                 // Open along the whole edge.
@@ -430,7 +453,7 @@ pub(super) fn mesh_side(
                     Some(share) if brickstead_common::colour::is_water(Colour(e.colour)) => {
                         share([(u0, v0), (u1, v0), (u1, v1), (u0, v1)]) & 0xffff
                     }
-                    _ => e.fluid as u32 | (e.grain as u32) << 1,
+                    _ => (e.fluid | stands) as u32 | (e.grain as u32) << 1,
                 },
             };
             out.quads.push(Quad {

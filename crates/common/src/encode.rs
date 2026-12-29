@@ -8,7 +8,7 @@
 //! kinds   := per brick: palette index varint
 //! meta    := per brick: orientation (5 bits) | flags << 5
 //! state   := count varint, then per cable (§5.4): a's sort key varint,
-//!            b - a as 3 zigzag varints, kind | da << 2 | db << 5 u8,
+//!            b - a as 3 zigzag varints, how it leaves them u8 ([`cable_byte`]),
 //!            colour varint
 //!            | count varint, then per brick with a setting, in order:
 //!            how many bricks on from the last varint, its setting varint
@@ -48,6 +48,27 @@ pub struct SectionMeta {
 }
 
 const FLAG_PRISTINE: u8 = 1;
+
+/// A cable's kind and the ways it leaves its ends in a byte: `kind | da << 2 |
+/// db << 5`. There are only two bits for the kind, so a hose is what's left
+/// over: a `da` of 6 or 7, which is no direction, and in the other five bits
+/// and that one its two directions as one number.
+fn cable_byte(kind: CableKind, da: u8, db: u8) -> u8 {
+    if kind == CableKind::Hose {
+        let n = da * 6 + db;
+        return n & 3 | (6 + (n >> 5)) << 2 | (n >> 2 & 7) << 5;
+    }
+    kind.index() | da << 2 | db << 5
+}
+
+fn cable_of(byte: u8) -> Option<(CableKind, u8, u8)> {
+    let (low, da, db) = (byte & 3, byte >> 2 & 7, byte >> 5);
+    if da >= 6 {
+        let n = low | db << 2 | (da - 6) << 5;
+        return (n < 36).then_some((CableKind::Hose, n / 6, n % 6));
+    }
+    (db < 6).then_some((CableKind::from_index(low)?, da, db))
+}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum DecodeError {
@@ -143,7 +164,7 @@ fn encode_with(
             let d = c.to_b[k] as i64;
             put_varint(&mut out, ((d << 1) ^ (d >> 63)) as u64);
         }
-        out.push(c.kind.index() | c.da << 2 | c.db << 5);
+        out.push(cable_byte(c.kind, c.da, c.db));
         put_varint(&mut out, c.colour.0 as u64);
     }
     let set: Vec<_> = bricks
@@ -238,11 +259,7 @@ pub fn decode(data: &[u8], reg: &ShapeRegistry) -> Result<(Section, SectionMeta)
             to_b[k] = i32::try_from(d).map_err(|_| DecodeError::Invalid("cable"))?;
         }
         let byte = r.bytes(1)?[0];
-        let kind = CableKind::from_index(byte & 3).ok_or(DecodeError::Invalid("cable kind"))?;
-        let (da, db) = (byte >> 2 & 7, byte >> 5);
-        if da >= 6 || db >= 6 {
-            return Err(DecodeError::Invalid("cable direction"));
-        }
+        let (kind, da, db) = cable_of(byte).ok_or(DecodeError::Invalid("cable"))?;
         let colour = u16::try_from(r.varint()?).map_err(|_| DecodeError::Invalid("colour"))?;
         cables.push(LocalCable {
             a,
@@ -509,6 +526,23 @@ pub(crate) mod tests {
         let (back, _) = decode(&blob, &reg).unwrap();
         assert_eq!(back.water().column(3, 5), s.water().column(3, 5));
         assert_eq!(back.water().columns().count(), 1);
+    }
+
+    #[test]
+    fn every_kind_of_cable_fits_its_byte_and_the_first_four_are_as_they_were() {
+        let mut seen = std::collections::HashSet::new();
+        for kind in (0..5).map(|k| CableKind::from_index(k).unwrap()) {
+            for (da, db) in (0..36).map(|n| (n / 6, n % 6)) {
+                let byte = cable_byte(kind, da, db);
+                assert!(seen.insert(byte));
+                assert_eq!(cable_of(byte), Some((kind, da, db)));
+                if kind != CableKind::Hose {
+                    assert_eq!(byte, kind.index() | da << 2 | db << 5);
+                }
+            }
+        }
+        let others = (0..=255).filter(|b| !seen.contains(b));
+        assert!(others.into_iter().all(|b| cable_of(b).is_none()));
     }
 
     #[test]

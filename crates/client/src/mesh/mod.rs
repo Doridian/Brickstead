@@ -173,6 +173,27 @@ impl Quad {
     }
 }
 
+/// How a part of colour `colour` with setting `state` looks, in a snapshot for
+/// drawing (`power::Said`).
+fn look_of(colour: Colour, state: u32) -> PartLook {
+    match colour {
+        brickstead_common::colour::LOOKED => PartLook(state),
+        _ => PartLook::default(),
+    }
+}
+
+/// `brick`'s solid boxes as they're drawn: a tank's water as high as it is.
+fn drawn_solid(
+    sh: &BrickShape,
+    orient: Orientation,
+    colour: Colour,
+    state: u32,
+) -> impl Iterator<Item = UnitBox> + '_ {
+    let look = look_of(colour, state);
+    let boxes = sh.placed_solid(orient).enumerate();
+    boxes.map(move |(i, b)| sh.paint.as_ref().map_or(b, |p| p.box_of(i, b, look)))
+}
+
 /// The colour each of a brick's solid boxes is drawn in, or None for one
 /// not drawn (a logic part's shutter moved away): a brick of colour
 /// `colour`, with setting `state`.
@@ -180,11 +201,7 @@ fn box_colours(sh: &BrickShape, colour: Colour, state: u32) -> Vec<Option<Colour
     let Some(p) = &sh.paint else {
         return vec![Some(colour); sh.solid.len()];
     };
-    let look = if colour == brickstead_common::colour::LOOKED {
-        PartLook(state)
-    } else {
-        PartLook::default()
-    };
+    let look = look_of(colour, state);
     (0..sh.solid.len())
         .map(|i| match p.gauge.iter().position(|&g| g == i) {
             // A battery's gauge, lit as far as it's full.
@@ -304,7 +321,8 @@ impl Collected {
         }
         let colours = box_colours(sh, brick.kind.colour, brick.state);
         let grain = grain_axis(sh, base, brick.orient);
-        for (i, b) in sh.placed_solid(brick.orient).enumerate() {
+        let boxes = drawn_solid(sh, brick.orient, brick.kind.colour, brick.state);
+        for (i, b) in boxes.enumerate() {
             let Some(colour) = colours[i] else { continue };
             // A glass case and what's inside it each go with their kind.
             let planes = &mut self.layers[layer(if drawn_as_boxes { colour } else { base })];
@@ -519,7 +537,8 @@ pub fn mesh_section_with(
 
 /// Take what's against a brick off the faces of `layers`: everything touching
 /// our bricks hides them, own bricks included. Opaque bricks hide any face
-/// against them; see-through ones only see-through faces.
+/// against them; see-through ones only see-through faces. (But one sees the
+/// water in an aquarium from the side. Not under or in ice.)
 fn hide_covered(
     reg: &ShapeRegistry,
     world: &World,
@@ -536,22 +555,29 @@ fn hide_covered(
         let gaps = (Dir::ALL.iter())
             .filter(|&&d| sh.gaps >> d as u8 & 1 != 0)
             .fold(0u8, |g, &d| g | 1 << face_of(brick.orient.apply_dir(d)));
-        for (b, colour) in sh.placed_solid(brick.orient).zip(colours) {
+        let boxes = drawn_solid(sh, brick.orient, brick.kind.colour, brick.state);
+        for (b, colour) in boxes.zip(colours) {
             // Opaque boxes hide any face against them, see-through ones
             // only see-through faces; one not drawn, none.
             let Some(colour) = colour else { continue };
             let hides = if is_clear(colour) || is_crystal(colour) {
-                1..
+                1
             } else {
-                0..
+                0
             };
             for (face, plane, rect) in faces(b.translate(at)) {
                 if gaps >> face & 1 != 0 {
                     continue;
                 }
-                for planes in &mut layers[hides.clone()] {
+                let pane = is_glass(colour) && colour != brickstead_common::colour::ICE;
+                let pane = pane && !matches!(face, 2 | 3);
+                for (k, planes) in layers.iter_mut().enumerate().skip(hides) {
                     if let Some(side) = planes.get_mut(face ^ 1, plane) {
-                        side.hide.push(rect);
+                        if pane && k == 1 {
+                            side.glazed.push(rect);
+                        } else {
+                            side.hide.push(rect);
+                        }
                     }
                 }
             }
@@ -598,7 +624,7 @@ fn falls_past(planes: &Planes, plane: i32, bit: u8, edge: i32, lo: i32, hi: i32)
     side.emit
         .iter()
         .any(|e| is_fluid(Colour(e.colour)) && at(&e.rect))
-        && !side.hide.iter().any(at)
+        && !side.hide.iter().chain(&side.glazed).any(at)
 }
 
 pub(crate) fn pack_pos(p: [i32; 3]) -> u32 {

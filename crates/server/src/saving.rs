@@ -217,7 +217,9 @@ pub(crate) const CONSTRUCTS_MAGIC: &[u8] = b"SBC2";
 /// Up to 0.2.6 ([`FirstConstructs`]).
 pub(crate) const FIRST_CONSTRUCTS_MAGIC: &[u8] = b"SBC1";
 pub(crate) const AWAY_MAGIC: &[u8] = b"SBA1";
-pub(crate) const SIGNALS_MAGIC: &[u8] = b"SBS1";
+pub(crate) const SIGNALS_MAGIC: &[u8] = b"SBS2";
+/// As it was without plumbing ([`SignalsBefore`]).
+pub(crate) const SIGNALS_BEFORE: &[u8] = b"SBS1";
 pub(crate) const LIVES_MAGIC: &[u8] = b"SBL2";
 /// From before there were goals.
 pub(crate) const LIVES_MAGIC_1: &[u8] = b"SBL1";
@@ -441,13 +443,42 @@ pub(crate) fn read_constructs(
 /// middle point and direction, how far it has turned and how fast last.
 pub(crate) type SavedRotor = ([i64; 3], [i64; 3], u8, f64, f32);
 
-/// `signals.bin`: the light pipes lit, and how full each battery is (0
-/// to 1).
+/// `signals.bin`: the light pipes lit, how full each battery is (0 to 1),
+/// and what water is in plumbing (steps, `plumb.rs`).
 #[derive(Default, bitcode::Encode, bitcode::Decode)]
 pub(crate) struct SavedSignals {
     /// Pipes carrying a signal, at what level (percent).
     pub pipes: Vec<([i64; 3], i8)>,
     pub batteries: Vec<([i64; 3], f32)>,
+    pub tanks: Vec<([i64; 3], i64)>,
+    /// What's waiting where lines open (`plumbing::Mouth`): by where that is
+    /// and which way it faces.
+    pub mouths: Vec<([i64; 3], u8, i64)>,
+}
+
+/// The form of it before plumbing.
+#[derive(bitcode::Encode, bitcode::Decode)]
+pub(crate) struct SignalsBefore {
+    pub pipes: Vec<([i64; 3], i8)>,
+    pub batteries: Vec<([i64; 3], f32)>,
+}
+
+pub(crate) fn read_signals(saves: &mut Option<Box<dyn Saves>>) -> SavedSignals {
+    let read = |data: &[u8]| {
+        if let Some(rest) = data.strip_prefix(SIGNALS_MAGIC) {
+            return bitcode::decode(rest).map_err(|e| e.to_string());
+        }
+        let Some(rest) = data.strip_prefix(SIGNALS_BEFORE) else {
+            return Err("it's of another version".into());
+        };
+        let old: SignalsBefore = bitcode::decode(rest).map_err(|e| e.to_string())?;
+        Ok(SavedSignals {
+            pipes: old.pipes,
+            batteries: old.batteries,
+            ..Default::default()
+        })
+    };
+    read_with(saves, SIGNALS_FILE, |s| s.load_signals(), read).unwrap_or_default()
 }
 
 /// Give the bricks saved in `list` the shapes `reg` has for the names in
@@ -597,6 +628,10 @@ impl Server {
                     .into_iter()
                     .map(|(p, f)| (p.to_array(), f))
                     .collect(),
+                tanks: (self.grid.saved_tanks().into_iter())
+                    .map(|(p, a)| (p.to_array(), a))
+                    .collect(),
+                mouths: self.plumber.saved(),
             };
             let mut data = SIGNALS_MAGIC.to_vec();
             data.extend(bitcode::encode(&saved));

@@ -14,11 +14,12 @@ use web_time::Instant;
 
 use super::*;
 
-const KINDS: [cable::CableKind; 4] = [
+const KINDS: [cable::CableKind; 5] = [
     cable::CableKind::Fiber,
     cable::CableKind::Wire,
     cable::CableKind::Belt,
     cable::CableKind::Rope,
+    cable::CableKind::Hose,
 ];
 
 /// Random numbers, the same each time.

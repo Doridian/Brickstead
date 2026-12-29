@@ -69,6 +69,7 @@ mod goals;
 mod gusts;
 mod landing;
 mod players;
+mod plumbing;
 mod post;
 mod power;
 mod rain;
@@ -95,8 +96,8 @@ use constructs::Construct;
 use players::Client;
 pub use saving::Saves;
 use saving::{
-    CLOCK_FILE, CLOCK_MAGIC, PLAYERS_FILE, PLAYERS_MAGIC, SIGNALS_FILE, SIGNALS_MAGIC, SavedClock,
-    SavedPlayer, SavedSignals, Seen, read_constructs, read_saved,
+    CLOCK_FILE, CLOCK_MAGIC, PLAYERS_FILE, PLAYERS_MAGIC, SavedClock, SavedPlayer, Seen,
+    read_constructs, read_saved, read_signals,
 };
 pub use upkeep::Upkeep;
 
@@ -193,6 +194,7 @@ pub struct Server {
     /// Gaps water may flow into.
     flow: flow::Flow,
     rain: rain::Rain,
+    plumber: plumbing::Plumber,
     physics: Physics,
     /// Where every player that has visited was last.
     seen: HashMap<PlayerId, Seen>,
@@ -257,10 +259,7 @@ impl Server {
         let ids = constructs.list.iter().chain(away.all()).map(|c| c.id);
         let ids = ids.chain(constructs.left.iter().map(|l| l.0));
         let next_construct = ids.max().unwrap_or(0);
-        let signals: SavedSignals = read_saved(&mut saves, SIGNALS_FILE, SIGNALS_MAGIC, |s| {
-            s.load_signals()
-        })
-        .unwrap_or_default();
+        let signals = read_signals(&mut saves);
         let lit_pipes: Map<I64Vec3, i8> = signals
             .pipes
             .into_iter()
@@ -271,9 +270,12 @@ impl Server {
             .into_iter()
             .map(|(p, f)| (I64Vec3::from_array(p), f))
             .collect();
+        let mut grid = grid::Grid::new(&reg, lit_pipes, fills);
+        grid.put_tanks((signals.tanks.into_iter()).map(|(p, a)| (I64Vec3::from_array(p), a)));
         let physics = Physics::new(TICK_HZ);
         let mut server = Self {
-            grid: grid::Grid::new(&reg, lit_pipes, fills),
+            grid,
+            plumber: plumbing::Plumber::new(signals.mouths),
             signals_unsaved: false,
             seen,
             kept,
@@ -416,6 +418,7 @@ impl Server {
         // as long to find the ground for it as it did to take it out.)
         self.let_fall();
         self.times.done("falls");
+        self.plumb();
         self.taps();
         self.rain();
         self.flow();

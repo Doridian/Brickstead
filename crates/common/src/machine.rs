@@ -82,6 +82,8 @@ impl Machine {
             .flat_map(|(pos, s)| power::parts(reg, &roles, pos.origin(), s.iter().map(|(_, b)| b)))
             .collect();
         parts.extend(power::cable_parts(cables.iter().copied()));
+        // (Its plumbing stands still, and takes no power.)
+        parts.retain(|p| !matches!(p.role, Role::Plumb(..) | Role::Hose(_)));
         let panels: Vec<(usize, f32, Vec<Point>)> = parts
             .iter()
             .enumerate()

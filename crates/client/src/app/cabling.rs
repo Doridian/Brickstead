@@ -23,6 +23,7 @@ impl App {
             "fiber_spool" => Some(CableKind::Fiber),
             "belt_spool" => Some(CableKind::Belt),
             "rope_spool" => Some(CableKind::Rope),
+            "hose_spool" => Some(CableKind::Hose),
             _ => None,
         }
     }
@@ -33,8 +34,8 @@ impl App {
         let t = self.session.terrain()?;
         let (brick, _, at) = t.raycast(eye, dir, REACH)?;
         let mut exits = cable::exits_of(t.registry(), &brick, kind)?;
-        if kind == CableKind::Rope {
-            // It ties to the very stud that's aimed at.
+        if matches!(kind, CableKind::Rope | CableKind::Hose) {
+            // It goes to the very stud, or side of a pipe, that's aimed at.
             let p = eye + dir * at;
             let far = |e: &(I64Vec3, Dir)| e.0.as_dvec3().distance_squared(p);
             exits.sort_by(|a, b| far(a).total_cmp(&far(b)));
@@ -52,9 +53,11 @@ impl App {
     ) -> Result<Cable, cable::Refused> {
         let t = self.session.terrain().ok_or(cable::Refused::InTheWay)?;
         let (reg, world) = (t.registry(), t.world());
-        // Rope comes in the colour that's picked.
+        // Rope and hoses come in the colour that's picked.
         let colour = match kind {
-            CableKind::Rope => brickstead_common::shape::Colour(self.builder.colour()),
+            CableKind::Rope | CableKind::Hose => {
+                brickstead_common::shape::Colour(self.builder.colour())
+            }
             _ => cable_colour(kind),
         };
         cable::string(from, to, kind, colour, |x, z, lo, hi| {
@@ -85,6 +88,7 @@ impl App {
                 CableKind::Fiber => "fibres go into fibre holders".into(),
                 CableKind::Belt => "belts go round pulleys".into(),
                 CableKind::Rope => "rope ties to studs".into(),
+                CableKind::Hose => "hoses go on water pipes, pumps, valves and tanks".into(),
             });
             return;
         };
@@ -129,5 +133,6 @@ pub(super) fn cable_colour(kind: CableKind) -> brickstead_common::shape::Colour 
         CableKind::Fiber => brickstead_common::colour::LIGHT_GREY,
         CableKind::Belt => brickstead_common::colour::DARK_GREY,
         CableKind::Rope => brickstead_common::colour::TAN,
+        CableKind::Hose => brickstead_common::colour::DARK_GREEN,
     }
 }

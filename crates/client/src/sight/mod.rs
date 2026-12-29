@@ -273,7 +273,12 @@ impl Solid {
                 if !crate::light::stops(base) {
                     return;
                 }
-                for s in shape.placed_solid(b.orient) {
+                let own = shape.paint.as_ref().map_or(&[][..], |p| &p.boxes);
+                for (i, s) in shape.placed_solid(b.orient).enumerate() {
+                    // (One sees through a tank's glass.)
+                    if own.get(i).is_some_and(|&c| !crate::light::stops(c)) {
+                        continue;
+                    }
                     let s = s.translate(b.pos.get() + off);
                     // Those whose middles are in it.
                     let ceil = |v: IVec3| -(-v).div_euclid(SUB);

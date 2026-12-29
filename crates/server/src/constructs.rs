@@ -6,11 +6,13 @@ use std::collections::{HashMap, HashSet};
 use brickstead_common::cable::{self, Cable, Mooring};
 use brickstead_common::lattice::UNITS_PER_STUD;
 use brickstead_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
+use brickstead_common::plumb::{self, Fixture, Says};
+use brickstead_common::power::{self, Role, Roles};
 use brickstead_common::protocol::{EditOp, FAR_MOVES, ServerMsg, WireBrick};
 use brickstead_common::quick::Set;
 use brickstead_common::rules::Storms;
-use brickstead_common::shape::ShapeRegistry;
-use brickstead_common::world::Brick;
+use brickstead_common::shape::{PartLook, ShapeRegistry};
+use brickstead_common::world::{Brick, World};
 use glam::{DVec3, I64Vec3};
 
 use crate::berths;
@@ -61,16 +63,72 @@ pub(crate) struct Construct {
     /// `bricks`), when its machine last stopped; and their gauges as
     /// players were last told.
     pub fills: HashMap<I64Vec3, f32>,
+    /// How its plumbing looks, which stays as it is while it's loose; and
+    /// its tanks, whose `fills` are what's in them.
+    pub still: Still,
     pub levels: Vec<([i64; 3], u8)>,
     /// How its logic parts look, as players were last told.
     pub looks: Vec<([i64; 3], u32)>,
+}
+
+/// What a construct's plumbing is and looks like.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Still {
+    pub looks: Vec<([i64; 3], u32)>,
+    tanks: HashSet<I64Vec3>,
+}
+
+impl Still {
+    fn of(
+        reg: &ShapeRegistry,
+        bricks: &[Brick],
+        cables: &[Cable],
+        fills: &HashMap<I64Vec3, f32>,
+    ) -> Self {
+        let roles = Roles::new(reg);
+        if !bricks.iter().any(|b| roles.fixture(b.kind.shape).is_some()) {
+            return Self::default();
+        }
+        let mut world = World::new();
+        for &b in bricks {
+            let _ = world.place(reg, b);
+        }
+        let mut parts: Vec<_> = (world.sections())
+            .flat_map(|(pos, s)| power::parts(reg, &roles, pos.origin(), s.iter().map(|(_, b)| b)))
+            .collect();
+        parts.extend(power::cable_parts(cables.iter().copied()));
+        let mut out = Self::default();
+        for (i, arms) in plumb::plumbing(&parts, |_| false).arms {
+            out.looks.push((parts[i].pos.to_array(), arms));
+        }
+        for p in &parts {
+            let look = match p.role {
+                Role::Plumb(f @ Fixture::Tank(_), _) => {
+                    out.tanks.insert(p.pos);
+                    plumb::tank_look(f, fills.get(&p.pos).map_or(0, |f| f.round() as i64))
+                }
+                Role::Plumb(Fixture::Pump { .. }, _) => Says::Aboard.on(PartLook::default()),
+                _ => continue,
+            };
+            if look != PartLook::default() {
+                out.looks.push((p.pos.to_array(), look.0));
+            }
+        }
+        out.looks.sort_unstable();
+        out
+    }
 }
 
 impl Construct {
     /// How full its batteries are now, by brick position.
     pub(crate) fn fills_now(&self) -> HashMap<I64Vec3, f32> {
         match &self.machine {
-            Some(m) => m.fills().into_iter().collect(),
+            // (What's in its tanks the machine doesn't know.)
+            Some(m) => {
+                let mut fills = self.fills.clone();
+                fills.extend(m.fills());
+                fills
+            }
             None => self.fills.clone(),
         }
     }
@@ -86,6 +144,7 @@ impl Construct {
             None => self
                 .fills
                 .iter()
+                .filter(|(p, _)| !self.still.tanks.contains(p))
                 .map(|(p, &f)| {
                     let g = brickstead_common::power::GAUGE as f32;
                     (p.to_array(), (f * g).round().clamp(0.0, g) as u8)
@@ -177,7 +236,10 @@ impl Construct {
                 .collect(),
             levels: Vec::new(),
             looks: Vec::new(),
+            still: Still::default(),
         };
+        c.still = Still::of(reg, &c.bricks, &c.cables, &c.fills);
+        c.looks = c.still.looks.clone();
         c.levels = c.levels_now();
         Some(c)
     }
@@ -339,6 +401,7 @@ impl Server {
             });
         }
         self.constructs_unsaved = true;
+        let still = Still::of(&self.reg, &bricks, &cables, &fills);
         self.constructs.push(Construct {
             id,
             bricks,
@@ -356,6 +419,7 @@ impl Server {
             machine: None,
             input: Default::default(),
             lit: Vec::new(),
+            still,
             fills,
             levels: Vec::new(),
             looks: Vec::new(),
