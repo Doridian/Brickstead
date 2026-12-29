@@ -128,7 +128,8 @@ fn places(seed: u64, wg: &WorldGen) -> Vec<Place> {
             let t = t.as_ref().as_ref().filter(|t| t.kind == kind)?;
             Some((t.x0 + t.size / 2, t.z0 + t.size / 2))
         }) {
-            add("town", ground, at);
+            let castle = kind == towns::Kind::Castle;
+            add(if castle { "castle" } else { "town" }, ground, at);
         }
     }
     for at in out(20, 2, |i, j| {

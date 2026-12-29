@@ -32,7 +32,6 @@ mod site;
 mod village;
 
 use airstrip::*;
-use castle::*;
 pub(crate) use magic::*;
 pub(crate) use parts::*;
 use paved::*;
@@ -78,6 +77,9 @@ pub struct Town {
     /// The biome at its middle, for its style.
     biome: Biome,
     seed: u64,
+    /// How far the square's cut off at its corners (studs): low x and z,
+    /// high x and low z, low x and high z, high x and z.
+    cut: [i64; 4],
     /// A harbour's docks, out in the sea off the square.
     docks: Option<(Frame, Arc<Docks>)>,
 }
@@ -111,6 +113,39 @@ fn outside(t: &Town, x: f64, z: f64) -> f64 {
     dx.max(dz)
 }
 
+/// The same of what's flattened: a corner that's cut off isn't.
+fn uneven(t: &Town, x: f64, z: f64) -> f64 {
+    let d = outside(t, x, z);
+    if t.cut == [0; 4] || d >= FALL as f64 {
+        return d;
+    }
+    let (a, b) = (x - t.x0 as f64, z - t.z0 as f64);
+    let (c, e) = (t.size as f64 - a, t.size as f64 - b);
+    let off = |k: usize, sum: f64| {
+        let cut = (t.cut[k] * STUD) as f64;
+        if cut > 0.0 {
+            (cut - sum) * std::f64::consts::FRAC_1_SQRT_2
+        } else {
+            0.0
+        }
+    };
+    d.max(off(0, a + b))
+        .max(off(1, c + b))
+        .max(off(2, a + e))
+        .max(off(3, c + e))
+}
+
+/// What's been dug or raised in a town at (x, z): how high the land is
+/// there, and the level of the water over it if there's any.
+pub(super) fn dug(seed: u64, x: i64, z: i64) -> Option<(i64, Option<i64>)> {
+    let town = at(seed, x, z, false)?;
+    let t = town.as_ref().as_ref()?;
+    match t.kind {
+        Kind::Castle => castle::land(seed, t, x, z),
+        _ => None,
+    }
+}
+
 /// The land's height at (x, z) given its natural height: flattened under
 /// a town and eased back to its own around it.
 pub fn flatten(seed: u64, x: f64, z: f64, natural: f64) -> f64 {
@@ -125,7 +160,7 @@ pub fn flatten(seed: u64, x: f64, z: f64, natural: f64) -> f64 {
     let Some(t) = town.as_ref() else {
         return natural;
     };
-    let d = outside(t, x, z);
+    let d = uneven(t, x, z);
     // (A quay's a wall, with the sea right by it.)
     if d >= FALL as f64 || d > 0.0 && t.at_sea(x.floor() as i64, z.floor() as i64) {
         return natural;
@@ -291,7 +326,7 @@ fn build(wg: &WorldGen, t: &Town) -> Vec<Piece> {
         Kind::Village => village(&mut b, t),
         Kind::Airstrip => airstrip(&mut b, t, super::roads::sides_reached(wg.seed, t)),
         Kind::Harbour => harbour(wg, &mut b, t),
-        Kind::Castle => castle(&mut b, t, super::roads::sides_reached(wg.seed, t)),
+        Kind::Castle => castle::castle(&mut b, wg.seed, t),
     }
     b.out
 }

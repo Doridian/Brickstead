@@ -63,7 +63,7 @@ impl Frame {
     }
 
     /// Where the world's stud (x, z) is in it.
-    fn find(&self, x: i64, z: i64) -> (i64, i64) {
+    pub(crate) fn find(&self, x: i64, z: i64) -> (i64, i64) {
         let (i, j) = (x - self.x, z - self.z);
         match self.turn {
             0 => (i, j),

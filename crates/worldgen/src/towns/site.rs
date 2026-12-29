@@ -42,12 +42,65 @@ fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
     };
     let place = |kind| on_land(seed, (ox, oz), kind, biome, h);
     match kind {
+        Kind::Castle => place(kind).map(|t| wider(seed, (ox, oz), t)),
         // They take a lot of level land: where there isn't, a village.
         Kind::Airstrip => (0..6)
             .find_map(|k| on_land(seed, (ox, oz), kind, biome, rnd(h, 800 + k)))
             .or_else(|| place(Kind::Village)),
         _ => place(kind),
     }
+}
+
+/// Castle `t` in the cell at (ox, oz) as big as its seed and the land let it
+/// be, about the same middle, so that roads come to it the same way. Its
+/// corners are cut off where the land goes up or down most, and some anyway.
+fn wider(seed: u64, (ox, oz): (i64, i64), t: Town) -> Town {
+    let h = rnd(t.seed, 30);
+    let most = [1, 1, 1, 2, 2, 2, 2, 3, 3, 3][(h % 10) as usize];
+    let mut out = (0..=most)
+        .rev()
+        .find_map(|k| {
+            let size = castle::SIZES[k] * STUD;
+            let by = (size - t.size) / 2;
+            let (x0, z0) = (t.x0 - by, t.z0 - by);
+            let fits =
+                |v: i64, o: i64| v >= o + FALL + 8 * STUD && v + size + FALL + 8 * STUD <= o + TOWN;
+            if !fits(x0, ox) || !fits(z0, oz) {
+                return None;
+            }
+            // (One may stand out into shallow water a little.)
+            let wet = -6 * COURSE;
+            let ground = level(seed, (x0, z0), size, (420.0, wet))?;
+            Some(Town {
+                x0,
+                z0,
+                size,
+                ground,
+                ..t.clone()
+            })
+        })
+        .unwrap_or(t);
+    let studs = out.size / STUD;
+    // All alike, or each as it comes.
+    let whole = match rnd(h, 1) % 5 {
+        0 => studs * 3 / 10,
+        1 => studs / 6,
+        _ => 0,
+    };
+    for k in 0..4 {
+        let corner = |v: i64, high: bool| (v + if high { out.size } else { 0 }) as f64;
+        let (x, z) = (corner(out.x0, k % 2 == 1), corner(out.z0, k / 2 == 1));
+        let off = (biome::natural_height(seed, x, z) - out.ground as f64).abs();
+        let own = if off > 150.0 {
+            studs / 4
+        } else if rnd(h, 10 + k as u64) % 4 == 0 {
+            studs / 8
+        } else {
+            0
+        };
+        out.cut[k] = whole.max(own) / 2 * 2;
+    }
+    out
 }
 
 /// A town of `kind` in the cell at (ox, oz), if the land's level enough
@@ -66,6 +119,26 @@ fn on_land(seed: u64, (ox, oz): (i64, i64), kind: Kind, biome: Biome, h: u64) ->
     let snap = |v: i64| v.div_euclid(8 * STUD) * 8 * STUD;
     let x0 = snap(ox + range(h, 1, margin, TOWN - margin - size));
     let z0 = snap(oz + range(h, 2, margin, TOWN - margin - size));
+    // How far the land may go up and down there: a strip's long, and cut in.
+    let rough = if kind == Kind::Airstrip { 640.0 } else { 360.0 };
+    let ground = level(seed, (x0, z0), size, (rough, COURSE))?;
+    Some(Town {
+        kind,
+        x0,
+        z0,
+        size,
+        ground,
+        biome,
+        seed: h,
+        cut: [0; 4],
+        docks: None,
+    })
+}
+
+/// How high a square of land is levelled to, if it's nowhere lower than
+/// `over` the sea, goes up and down no more than `rough`, and isn't by a
+/// volcano.
+fn level(seed: u64, (x0, z0): (i64, i64), size: i64, (rough, over): (f64, i64)) -> Option<i64> {
     if crate::volcano::covers(seed, (x0, x0 + size), (z0, z0 + size), FALL + 200) {
         return None;
     }
@@ -79,22 +152,11 @@ fn on_land(seed: u64, (ox, oz): (i64, i64), kind: Kind, biome: Biome, h: u64) ->
             n += 1.0;
         }
     }
-    // How far the land may go up and down there: a strip's long, and cut in.
-    let rough = if kind == Kind::Airstrip { 640.0 } else { 360.0 };
-    if lo < (SEA_LEVEL + COURSE) as f64 || hi - lo > rough {
+    if lo < (SEA_LEVEL + over) as f64 || hi - lo > rough {
         return None;
     }
     let ground = ((sum / n) / COURSE as f64).round() as i64 * COURSE;
-    Some(Town {
-        kind,
-        x0,
-        z0,
-        size,
-        ground: ground.max(SEA_LEVEL + 2 * COURSE),
-        biome,
-        seed: h,
-        docks: None,
-    })
+    Some(ground.max(SEA_LEVEL + 2 * COURSE))
 }
 
 impl Town {
@@ -108,6 +170,7 @@ impl Town {
             ground,
             biome: Biome::City,
             seed: 0,
+            cut: [0; 4],
             docks: None,
         }
     }
@@ -233,6 +296,7 @@ fn by_sea(seed: u64, (ox, oz): (i64, i64), biome: Biome, h: u64) -> Option<Town>
             ground,
             biome,
             seed: hk,
+            cut: [0; 4],
             docks: Some((frame, Arc::new(docks))),
         })
     })

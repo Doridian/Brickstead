@@ -41,6 +41,11 @@ impl WorldGen {
             untouched &= shaped == height;
             height = shaped;
         }
+        if let Some((dug, level)) = towns::dug(self.seed, x, z) {
+            untouched = false;
+            height = dug;
+            water = level.unwrap_or(water);
+        }
         if let Some(s) = city {
             untouched = false;
             height = s.height.unwrap_or(height);

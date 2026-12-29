@@ -193,10 +193,11 @@ fn find_road(seed: u64, tx: i64, tz: i64, city: bool) -> Option<Draft> {
     })
 }
 
-/// Which sides of town `t` roads come in at (each at the side's middle,
-/// as roads run to the town's middle): low z, high z, low x, high x.
-pub(crate) fn sides_reached(seed: u64, t: &Town) -> [bool; 4] {
-    let mut sides = [false; 4];
+/// Where roads come in to town `t`: at which sides (low z, high z, low x,
+/// high x), and where along them their middles are. That's by the side's
+/// middle, or some way off if a road had to keep clear of something.
+pub(crate) fn arrivals(seed: u64, t: &Town) -> Vec<(usize, i64)> {
+    let mut found = Vec::new();
     let (mx, mz) = middle(t);
     let near = |a: i64, b: i64| (a - b).abs() <= 2 * STUD;
     for r in roads_at(seed, mx, mz).iter() {
@@ -216,12 +217,21 @@ pub(crate) fn sides_reached(seed: u64, t: &Town) -> [bool; 4] {
             }
             let k = if l.along_x { 2 } else { 0 };
             if near(l.hi + STUD, lo_edge) {
-                sides[k] = true;
+                found.push((k, l.at));
             }
             if near(l.lo, hi_edge) {
-                sides[k + 1] = true;
+                found.push((k + 1, l.at));
             }
         }
+    }
+    found
+}
+
+/// Which sides of town `t` roads come in at (see [`arrivals`]).
+pub(crate) fn sides_reached(seed: u64, t: &Town) -> [bool; 4] {
+    let mut sides = [false; 4];
+    for (side, _) in arrivals(seed, t) {
+        sides[side] = true;
     }
     sides
 }

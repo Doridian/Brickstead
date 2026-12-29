@@ -83,6 +83,7 @@ fn golden() {
     // pours off its edge, two bridges between islands: hung, and an
     // arch, a city, the village by spawn, and a tunnel's front. And the deep:
     // chimneys low and high, its rock, where the ground ends, and a way in.
+    // And a castle, its keep and its moat.
     for (k, p) in [
         I64Vec3::new(-5948, 600, -26863),
         I64Vec3::new(-13211, -2600, -19559),
@@ -104,6 +105,8 @@ fn golden() {
         I64Vec3::new(5000, -20_000, 5000),
         I64Vec3::new(700, FLOOR - 40, 700),
         I64Vec3::new(2187, -48_600, 2106),
+        I64Vec3::new(9250, 100, 5920),
+        I64Vec3::new(9200, 0, 5400),
     ]
     .into_iter()
     .enumerate()
@@ -113,7 +116,7 @@ fn golden() {
     }
     assert_eq!(GEN_VERSION, 4);
     assert_eq!(
-        hash, 0x8b59_ef51_5890_98f6,
+        hash, 0x8172_295d_0b8b_a353,
         "worldgen output changed: {hash:#x}"
     );
 }
