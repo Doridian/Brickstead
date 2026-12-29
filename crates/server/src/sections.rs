@@ -120,7 +120,7 @@ impl Server {
 
     /// Have section `pos` loaded if it's known to be nothing but air, which
     /// takes no making. Whether it was.
-    fn take_in_air(&mut self, pos: SectionPos) -> bool {
+    pub(crate) fn take_in_air(&mut self, pos: SectionPos) -> bool {
         // (Known by how high its column is found to reach, to stream it.)
         let over = (self.columns.get(&slab(pos))).is_some_and(|&(_, top)| pos.0.y > top);
         let changed = |s: &mut Self| {

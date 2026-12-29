@@ -18,11 +18,15 @@ use brickstead_common::world::Brick;
 use glam::DVec3;
 
 use crate::Server;
+use crate::edits::Changing;
 use crate::sections::sections_round;
 
 /// Bricks looked at, or taken out, a tick. (What hangs together is taken out
 /// all at once, however much it is.)
 const A_TICK: usize = 1000;
+/// The same after a storm: in a dense city each takes 10 µs, and there's more
+/// to look for nearly every tick.
+const BLOWN_A_TICK: usize = 400;
 /// As often as something changed where it's looking it starts anew, and then
 /// does it all at once: somebody may be building there for good.
 const TRIES: u32 = 4;
@@ -34,6 +38,9 @@ struct Loosened {
     freed: Vec<Brick>,
     /// Who cut them loose: they fall away from there.
     cutter: Option<DVec3>,
+    /// A storm did: what's little, or too much with all that moves already,
+    /// is gone with it.
+    blown: bool,
     tries: u32,
 }
 
@@ -113,10 +120,20 @@ impl Server {
     /// Have every component that can no longer reach an anchor from `freed`
     /// fall, pushed over away from `cutter`: this tick or in the next few.
     pub(crate) fn detach_unsupported(&mut self, freed: Vec<Brick>, cutter: Option<DVec3>) {
+        self.look_for(freed, cutter, false);
+    }
+
+    /// The same for what a storm tore loose.
+    pub(crate) fn blow_loose(&mut self, freed: Vec<Brick>) {
+        self.look_for(freed, None, true);
+    }
+
+    fn look_for(&mut self, freed: Vec<Brick>, cutter: Option<DVec3>, blown: bool) {
         if !freed.is_empty() {
             self.falls.waiting.push_back(Loosened {
                 freed,
                 cutter,
+                blown,
                 tries: 0,
             });
         }
@@ -127,7 +144,9 @@ impl Server {
         if self.falls.is_empty() {
             self.know_joints_ahead();
         }
-        self.fall(A_TICK);
+        let now = self.falls.now.as_ref().map(|l| &l.of);
+        let blown = (now.into_iter().chain(&self.falls.waiting)).all(|l| l.blown);
+        self.fall(if blown { BLOWN_A_TICK } else { A_TICK });
     }
 
     /// Have all fall that's come loose.
@@ -155,6 +174,13 @@ impl Server {
     }
 
     fn fall(&mut self, most: usize) {
+        // (After a storm it's many little bits, close together.)
+        let mut at = Changing::default();
+        self.fall_a_bit(most, &mut at);
+        self.all_changed(at);
+    }
+
+    fn fall_a_bit(&mut self, most: usize, at: &mut Changing) {
         let mut left = most;
         let mut at_once = most == usize::MAX;
         if let Some(l) = &self.falls.now
@@ -214,8 +240,9 @@ impl Server {
                     left = left.saturating_sub(bricks.len());
                     // Grass whose ground is gone is gone with it, rather
                     // than lying about as a hundred loose tufts.
-                    if bricks.iter().all(|b| self.is_soft(b)) {
-                        self.take_out_all(&bricks);
+                    let gone = now.of.blown && self.is_blown_away(&bricks);
+                    if gone || bricks.iter().all(|b| self.is_soft(b)) {
+                        bricks.iter().for_each(|b| self.take_one_out(b, at));
                     } else {
                         self.lift_out(bricks, now.of.cutter);
                     }

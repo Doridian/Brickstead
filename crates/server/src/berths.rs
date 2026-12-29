@@ -12,12 +12,14 @@ use brickstead_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD, World
 use brickstead_common::layer::Layer;
 use brickstead_common::orientation::Dir;
 use brickstead_worldgen::swell::{SURGE, Sea};
+use brickstead_worldgen::weather::whirl;
 use brickstead_worldgen::{Berth, weather};
 use glam::{DVec3, I64Vec3, IVec2};
 
 use crate::Server;
 use crate::ahead::Job;
 use crate::driving::BOARD_REACH;
+use crate::gusts::MOVES;
 use crate::physics::Tie;
 use crate::sections::sections_round;
 
@@ -171,11 +173,14 @@ impl Server {
         true
     }
 
-    /// Whether the swell at `at` is hardly any, as in fair weather.
+    /// Whether the swell at `at` is hardly any, as in fair weather, and no
+    /// tornado blows there: that takes boats nobody's near, too.
     pub(crate) fn lies_calm(&self, at: DVec3) -> bool {
         let (secs, forced) = (self.weather_secs(), self.forced.map(|f| f.0));
         let look = weather::at(self.seed, at.x, at.z, secs, forced);
+        let blown = |t: whirl::Twister| t.down > 0.0 && t.wind(at).length() >= MOVES;
         Sea::felt(self.seed, at.x, at.z, look).most() < 3.0 * SURGE
+            && !(whirl::twisters(self.seed, at.x, at.z, secs, forced).into_iter()).any(blown)
     }
 
     fn is_out(&self, at: (i64, i64)) -> bool {

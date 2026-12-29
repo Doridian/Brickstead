@@ -1,4 +1,5 @@
-//! The wind on constructs: a tornado drags those near it along, and what
+//! The wind on constructs: a tornado drags those near it along, or where
+//! storms damage lifts them and throws them about, off their ropes; and what
 //! flies feels the air rise and sink. The weather is `worldgen`'s, how a body
 //! is pushed the physics' (`physics/gusts.rs`).
 
@@ -6,12 +7,39 @@ use brickstead_common::rules::Storms;
 use brickstead_worldgen::weather::{self, lift, whirl};
 use glam::DVec3;
 
+use crate::tearing::MOST_SWEPT;
 use crate::{Server, TICK_HZ};
 
 /// Less than this (units a second) moves nothing that stands on the ground.
-const MOVES: f64 = 650.0;
+pub(crate) const MOVES: f64 = 650.0;
 /// And air that rises or sinks slower than this, nothing that flies.
 const GENTLE: f64 = 120.0;
+/// Where storms damage, ropes hold a boat in a tornado's wind up to this.
+const SNAPS: f64 = 1500.0;
+
+/// How often (ticks) what goes round in a tornado is let go of, or not: it
+/// flies off then.
+const LETS_GO: u64 = 2 * TICK_HZ as u64;
+
+/// A tornado's wind `air` at `at`, as it lifts what's loose: near the ground
+/// it throws up what it sweeps along.
+fn sucks(air: DVec3, at: DVec3) -> DVec3 {
+    let low = 1.0 - ((at.y - 600.0) / 1900.0).clamp(0.0, 1.0);
+    air + DVec3::Y * (0.35 * low * air.with_y(0.0).length())
+}
+
+/// How hard (units a second, each second) `t` keeps what's in it at `at` from
+/// flying out of the bend, so that it goes round and comes nearer.
+fn holds(t: &whirl::Twister, at: DVec3) -> DVec3 {
+    let (x, z) = t.middle(at.y);
+    let to = DVec3::new(x - at.x, 0.0, z - at.z);
+    let r = to.length().max(100.0);
+    if r > 5.0 * t.wide {
+        return DVec3::ZERO;
+    }
+    let fast = t.wind(at).with_y(0.0).length();
+    to / r * (0.8 * fast * fast / r)
+}
 
 impl Server {
     /// Blow on the constructs there are for a tick, and on what's built if
@@ -32,6 +60,15 @@ impl Server {
             }
         }
         self.tear(&twisters);
+        let harms = self.rules.storms == Storms::Damage;
+        if harms {
+            self.snap_ropes(&twisters);
+        }
+        // (No more things at rest are set off than can be kept moving.)
+        let mut wakes = match twisters.is_empty() {
+            true => 0,
+            false => MOST_SWEPT.saturating_sub(self.how_much_moves()),
+        };
         let hour = self.day();
         for c in &self.constructs {
             // (What turns on a turntable is held by it.)
@@ -62,7 +99,40 @@ impl Server {
             } else if air.length() < MOVES {
                 continue;
             }
+            if harms && !flies {
+                let slept = self.physics.asleep(c.body);
+                if !slept || wakes > 0 {
+                    let turn = self.ticks / LETS_GO + u64::from(c.id);
+                    let held = !turn.is_multiple_of(3);
+                    let near = twisters.iter().filter(|_| held);
+                    let hold: DVec3 = near.map(|t| holds(t, at)).sum();
+                    let dt = 1.0 / TICK_HZ as f64;
+                    let moves = self.physics.whirl(c.body, sucks(air, at), hold, dt);
+                    wakes -= (slept && moves) as usize;
+                }
+                continue;
+            }
             self.physics.blow(c.body, air, 1.0 / TICK_HZ as f64);
+        }
+    }
+
+    /// What's tied up near one of the `twisters` comes off its ropes. (A
+    /// boat of a berth's stays that berth's: once nobody's there it's put
+    /// away, and lies there again for whoever comes next.)
+    fn snap_ropes(&mut self, twisters: &[whirl::Twister]) {
+        if twisters.is_empty() {
+            return;
+        }
+        for k in 0..self.constructs.len() {
+            let c = &self.constructs[k];
+            if c.ropes.is_empty() || self.physics.is_held(c.body) {
+                continue;
+            }
+            let (at, _) = self.physics.pose(c.body);
+            let air: DVec3 = twisters.iter().map(|t| t.wind(at)).sum();
+            if air.length() > SNAPS {
+                self.moor(k, Vec::new());
+            }
         }
     }
 }

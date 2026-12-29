@@ -759,10 +759,13 @@ impl Physics {
     /// Now and then, forget the ground no yard wants.
     fn tidy(&mut self) {
         if self.ticks.is_multiple_of(LET_GO) {
-            let yards = &self.yards;
-            self.around
-                .ground
-                .retain(|at| yards.values().any(|y| y.wants(at)));
+            // (Asked of every yard about every block, with 120 things flying
+            // about a town this took 140 ms.)
+            let mut wanted = Set::default();
+            for y in self.yards.values() {
+                y.all_wanted(&mut wanted);
+            }
+            self.around.ground.retain(|at| wanted.contains(&at));
         }
     }
 

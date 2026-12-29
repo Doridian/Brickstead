@@ -170,7 +170,7 @@ impl Rules {
     pub fn told(&self) -> String {
         let mut out = self.mode.name().to_string();
         let ravaged = self.foes() && self.ravages != Crashes::Nothing;
-        if self.crashes != Crashes::Nothing || self.storms == Storms::Damage || ravaged {
+        if self.crashes != Crashes::Nothing || self.storms_break() || ravaged {
             out += ", builds can be damaged";
         }
         if self.survival() && self.fighting {
@@ -183,6 +183,22 @@ impl Rules {
             out += ", harder far out";
         }
         out
+    }
+
+    /// Whether storms break what's built. (The land itself only if `crashes`
+    /// has everything break.)
+    pub fn storms_break(&self) -> bool {
+        self.storms == Storms::Damage
+    }
+
+    /// Why storms break nothing here, and what would have them do so: for
+    /// those who'd wonder.
+    pub fn storms_spare(&self) -> Option<&'static str> {
+        match self.storms {
+            Storms::Off => Some("Storms do nothing here, as the rule storms is off."),
+            Storms::Push => Some("Storms break nothing here: that takes the rule storms (damage)."),
+            Storms::Damage => None,
+        }
     }
 
     /// Whether there are any that mean harm.
@@ -377,5 +393,21 @@ mod tests {
         // (All there can be to say, and the list has room for it.)
         assert!(told.len() <= TOLD_MAX);
         assert_eq!(rules.told(), told);
+    }
+
+    #[test]
+    fn storms_break_things_whatever_crashes_do() {
+        let mut rules = Rules::default();
+        assert!(!rules.storms_break());
+        for storms in Storms::ALL {
+            for crashes in Crashes::ALL {
+                (rules.storms, rules.crashes) = (*storms, *crashes);
+                let breaks = *storms == Storms::Damage;
+                assert_eq!(rules.storms_break(), breaks);
+                assert_eq!(rules.storms_spare().is_none(), breaks);
+            }
+        }
+        (rules.storms, rules.crashes) = (Storms::Damage, Crashes::Nothing);
+        assert_eq!(rules.told(), "creative, builds can be damaged");
     }
 }

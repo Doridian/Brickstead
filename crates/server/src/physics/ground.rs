@@ -20,7 +20,7 @@ use super::pools::Pool;
 use super::solid::{self, CELL, Covered, soft, world_boxes};
 use super::units::STUD;
 use crate::crew::Crew;
-use crate::sections::{section_range, sections_in, sections_round};
+use crate::sections::{section_range, sections_in};
 
 /// Stud columns along a block's side.
 pub const COLUMNS: i64 = 16;
@@ -399,10 +399,12 @@ impl Ground {
     pub fn retain(&mut self, used: impl Fn(IVec3) -> bool) {
         self.solids.retain(|&at, _| used(at));
         self.wets.retain(|&at, _| used(at));
-        let mut seen = Set::default();
+        // (Many blocks need the same few sections.)
+        let mut ranges = Set::default();
         for &at in self.solids.keys().chain(self.wets.keys()) {
-            seen.extend(sections_round(with_beside(at)));
+            ranges.insert(section_range(with_beside(at)));
         }
+        let seen: Set<SectionPos> = ranges.into_iter().flat_map(sections_in).collect();
         self.seen.retain(|p, _| seen.contains(p));
     }
 }

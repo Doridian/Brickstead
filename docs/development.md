@@ -130,6 +130,8 @@ This makes a town to measure in, and prints where to put the camera:
 BRICKSTEAD_SAVES=DIR cargo test --release -p brickstead-server -- --ignored --nocapture town_world
 ```
 
+`torn_city_world` in its place makes a city a tornado's been over (seed 154415763).
+
 ## Actions
 
 `BRICKSTEAD_ACTIONS` takes a list with commas between, done one after another (`crates/client/src/app/dev.rs`).

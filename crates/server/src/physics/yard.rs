@@ -363,8 +363,9 @@ impl Yard {
             .any(|a| self.wanted.contains(a) || self.wanted_wet.contains(a))
     }
 
-    pub fn wants(&self, at: IVec3) -> bool {
-        self.wanted.contains(&at) || self.wanted_wet.contains(&at)
+    /// Add the blocks it wants to `all`.
+    pub fn all_wanted(&self, all: &mut Set<IVec3>) {
+        all.extend(self.wanted.iter().chain(&self.wanted_wet));
     }
 
     /// Have the ground and the water it needs, and no more. Colliders that

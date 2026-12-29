@@ -9,6 +9,9 @@ Players and servers have to update together: this version and older ones can't p
 - **Lighthouses are real ones**: a mirror turns behind the lamp, and its beam sweeps over land and sea at night and in thick weather, seen from far away. They have a gallery with a railing, too. You can build with the lamp yourself: the lighthouse lamp is among the electrical pieces, and needs power like any lamp.
 - **Cargo ships in ports float**, tied to their pier with ropes, as the small boats do. Untie one and it's yours. In places where somebody has built already, the old ones stay as they are.
 - **Ice is slippery**: on foot it takes a moment to get going and to stop, wheels spin, and what you push slides on.
+- **Tornadoes do what they look like**: where storms damage, they tear roofs, walls and trees off along their way, in cities nobody has touched as well, and lift and throw boats, vehicles and whatever else is loose. Heavy things get less far.
+- **Storms that damage break builds by themselves**: the rule `storms` at `damage` is enough, where it took `crashes` as well before. If your world or server has it so and builds should be safe, set it to `push`. The land itself is only torn up with `crashes` at `everything`. Send for a tornado where storms break nothing, and the game says so.
+- For server owners: a tornado no longer holds the server up.
 
 ## 0.4.5 (2026-12-28)
 

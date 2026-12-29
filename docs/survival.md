@@ -84,7 +84,14 @@ The showroom's vehicles, dropped: all whole from 5 m, a wheel or two off from 7 
 
 ## 7. Storms
 
-`off`: tornadoes move nothing. `push`: they drag along what's loose, and whoever's on foot. `damage` (`server/src/tearing.rs`): besides, being out in more than 16 m/s without a roof costs half a heart a second; and as far as `crashes` allows, tornadoes and hurricanes tear at what's topmost here and there. The wind pulls by how wide a brick is, and joints hold by their studs: a brick held by all of its studs stays in any wind there is, one held by half of them goes at 18 m/s. Loose earth, sand and plants hold less than half as well. (With 80 things moving already nothing more comes off, or the server couldn't keep up.) So it pays to build well.
+- `off`: tornadoes move nothing.
+- `push`: they drag along what's loose, and whoever's on foot. Nothing is lifted, boats tug at their ropes but stay tied up, and nothing that's built is touched.
+- `damage` (`server/src/tearing.rs`, `gusts.rs`): besides,
+  - being out in more than 16 m/s without a roof costs half a heart a second;
+  - what's loose near a tornado, vehicles and boats too, is drawn in, lifted, whirled round and thrown (`Physics::whirl`): the more so the less it weighs for its size. In more than 15 m/s boats come off their ropes. A harbour's own boat goes on being its berth's, so there's one there again for whoever comes later, unless it fell to pieces or somebody took it;
+  - and storms tear at what stands there, whether players built it or it came with the world: roofs, walls and trees go, in bits of up to 20 bricks that fly off, and what they held falls or is gone as well. This doesn't take `crashes`, but the land itself is spared unless that's `everything`.
+
+The wind pulls by how wide a brick is, and joints hold by their studs. A brick held by all of its studs stays in any hurricane, one held by half of them goes at 18 m/s. Right by a tornado it's sucked at 1.8 times as hard, which takes well held ones too (from 20 m/s), unless `toughness` is 1.8 or more. Loose earth, sand and plants hold less than half as well. So it pays to build well, but not to stand in a tornado's way. The bits are cleared away after 40 seconds. (What moves at once is limited, or the server couldn't keep up: with 60 things about, what's torn off is just gone, and with 80 nothing more is.)
 
 ## 8. Foes
 

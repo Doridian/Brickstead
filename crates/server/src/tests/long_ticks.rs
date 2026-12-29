@@ -48,7 +48,7 @@ fn comes(server: &mut Server, k: usize) -> ClientEnd {
 }
 
 /// Tick, no faster than a server does, until nobody's sent any more land.
-fn settle_down(server: &mut Server, ends: &[ClientEnd]) {
+pub(super) fn settle_down(server: &mut Server, ends: &[ClientEnd]) {
     for _ in 0..3000 {
         server.tick();
         ends.iter().for_each(|e| drop(drain(e)));
@@ -70,7 +70,7 @@ fn worked() -> Duration {
 
 /// Run for `n` ticks and say how long they took, and of the longest what in
 /// it did.
-fn run(what: &str, server: &mut Server, ends: &[ClientEnd], n: u32) {
+pub(super) fn run(what: &str, server: &mut Server, ends: &[ClientEnd], n: u32) {
     run_with(what, server, ends, n, |_, _| ());
 }
 

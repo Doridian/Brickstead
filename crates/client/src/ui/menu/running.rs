@@ -191,8 +191,8 @@ pub(super) const RULES: &[About] = &[
     About {
         name: "storms",
         label: "Storms",
-        about: "What tornadoes and hurricanes do: nothing, push what's loose, or break \
-                things too, as far as crash damage goes.",
+        about: "What tornadoes and hurricanes do: nothing, push what's loose, or damage, \
+                which breaks what's built, too.",
         control: Control::Pick(&["off", "push", "damage"]),
     },
     About {

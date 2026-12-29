@@ -104,6 +104,11 @@ impl Flow {
         }
     }
 
+    /// Whether so much is about to run that it takes a good part of a tick.
+    pub fn is_busy(&self) -> bool {
+        self.queue.len() > BUDGET / 2
+    }
+
     fn wake(&mut self, c: Cell) {
         if self.waiting.len() < MAX_WAITING && self.waiting.insert(c) {
             self.queue.push_back(c);

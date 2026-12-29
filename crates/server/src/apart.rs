@@ -234,7 +234,10 @@ impl Server {
             let colour = self.constructs[k].bricks[0].kind.colour.0;
             let mut broke = self.dent(&blow);
             let n = self.constructs[k].bricks.len();
-            if self.rules.breaking && n > 1 && n <= left {
+            // (What's cleared away soon stays in one: a storm has it hit things
+            // all the time.)
+            let bit = self.constructs[k].crumb.is_some();
+            if self.rules.breaking && n > 1 && n <= left && !bit {
                 left -= n;
                 broke |= self.come_apart(k, &blow);
             }
@@ -517,6 +520,12 @@ impl Server {
 
     /// `gone` are broken: what they held falls.
     pub(crate) fn break_bricks(&mut self, gone: &[Brick]) {
+        let freed = self.break_off(gone);
+        self.detach_unsupported(freed, None);
+    }
+
+    /// Break `gone`. Returns what may have nothing to hold it now.
+    pub(crate) fn break_off(&mut self, gone: &[Brick]) -> Vec<Brick> {
         let mut freed = Vec::new();
         let mut at = Changing::default();
         for b in gone {
@@ -532,7 +541,7 @@ impl Server {
         for b in gone {
             self.grid.take_fill(b.pos);
         }
-        self.detach_unsupported(freed, None);
+        freed
     }
 
     /// Whoever's in the way of something heavy and fast is hit by it.

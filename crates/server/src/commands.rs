@@ -126,7 +126,11 @@ impl Server {
                     self.forced = Some((forced, self.ticks + secs * TICK_HZ as u64));
                     self.send_weather();
                     self.chat(format!("{name} made the weather {kind} for a while"));
-                    return;
+                    let whirls = w.is_local();
+                    match self.rules.storms_spare().filter(|_| whirls) {
+                        Some(why) => why.into(),
+                        None => return,
+                    }
                 }
                 None => {
                     "usage: /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane]".into()

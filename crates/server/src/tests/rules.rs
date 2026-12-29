@@ -43,6 +43,33 @@ fn rules_are_told_changed_by_ops_and_kept() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Somebody who sends for a tornado is told if the rules have it break
+/// nothing, and which would do it.
+#[test]
+fn whoever_asks_for_a_tornado_hears_that_the_rules_have_it_break_nothing() {
+    let mut server = Server::new(1, None);
+    let host = join(&mut server, DVec3::ZERO);
+    let mut says = |line: &str| -> String {
+        host.send(ClientMsg::Chat(line.into())).unwrap();
+        // (Nobody may chat all the time.)
+        for _ in 0..20 {
+            server.tick();
+        }
+        let said = drain(&host).into_iter().filter_map(|m| match m {
+            ServerMsg::Chat(line) => Some(line),
+            _ => None,
+        });
+        said.collect::<Vec<_>>().join(" ")
+    };
+    assert!(says("/weather tornado").contains("Storms break nothing here"));
+    says("/rule storms damage");
+    for line in ["/weather tornado", "/weather hurricane"] {
+        let said = says(line);
+        assert!(!said.is_empty() && !said.contains("nothing"), "{said}");
+    }
+    assert!(!says("/weather storm").contains("nothing"));
+}
+
 /// One player can build in creative in a survival world, and goes back to
 /// surviving with what they had; the others don't notice.
 #[test]
