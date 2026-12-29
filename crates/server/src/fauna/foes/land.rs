@@ -105,7 +105,8 @@ impl Fauna {
             act(a, Act::Charge, now, ROLLS + 6);
         } else {
             let (by, at, there) = (a.by(), a.at, a.aim.is_none());
-            let hit = self.hits(by, at + DVec3::Y * 15.0, 34.0, 3, 260.0);
+            let mid = at + DVec3::Y * 15.0;
+            let hit = self.hits(by, How::Roll, (mid, 34.0), 3, 260.0);
             if hit || there || now.tick >= till {
                 self.is_spent(i, now.tick + DIZZY, now);
                 return;
@@ -254,7 +255,8 @@ impl Fauna {
                 push,
             });
         }
-        self.foes.deeds.push(Deed::Lands { at, strength: 0.0 });
+        let blow = Told::new(How::Stomp, On::Bricks, at, DVec3::NEG_Y);
+        self.falls(blow, by.2, 0.0);
         self.is_spent(i, now.tick + STUCK, now);
     }
 }

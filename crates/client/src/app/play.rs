@@ -192,6 +192,7 @@ impl App {
         self.ride_yaw = None;
         self.driven = Default::default();
         self.particles = Default::default();
+        self.fights = Default::default();
         self.inventory.set_open(false);
         self.book = Default::default();
         self.goals = Default::default();

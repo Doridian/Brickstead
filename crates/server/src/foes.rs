@@ -4,14 +4,15 @@
 use brickstead_common::colour::{
     BARK, COLOURS, COPPER, DARK_TAN, GLASS, GOLD, LAMP, METAL, PLANKS, ROCK, SNOW, TAN,
 };
-use brickstead_common::fauna::{GRADES, Species};
+use brickstead_common::fauna::{Blow, Blows, GIVES, GRADES, Given, Species};
 use brickstead_common::goals::Feat;
 use brickstead_common::lattice::WorldBox;
-use brickstead_common::protocol::{Crash, ServerMsg};
+use brickstead_common::protocol::ServerMsg;
 use brickstead_common::rules::Crashes;
 use brickstead_common::shape::Colour;
 use brickstead_common::survival::bag::Bag;
 use brickstead_common::survival::health::Harm;
+use brickstead_common::world::Brick;
 use brickstead_worldgen::noise::mix;
 use glam::DVec3;
 
@@ -26,9 +27,9 @@ const AT_ONCE: f32 = 60.0;
 const A_BLOW: usize = 14;
 /// How far (units) from players' eyes a foe's thrown things are told of.
 const IN_SIGHT: f64 = 5000.0;
-/// How it sounds when a blow comes down (joules, as crashes go).
-const THUD: f32 = 12.0;
-/// How long (ticks) a blow waits for what's there to be made, at most.
+/// And of their blows, which are smaller.
+const TOLD: f64 = 3000.0;
+/// How long (ticks) more than bricks take to give a blow waits for what's there to be made, at most.
 const LATE: u8 = 45;
 /// Bricks a blow breaks go on for about so far (units), and others hang on
 /// them.
@@ -98,7 +99,8 @@ impl Server {
     pub(crate) fn brief_foes(&mut self) {
         let breaks = self.rules.ravages != Crashes::Nothing;
         // (Some may play for survival though the world isn't for it.)
-        let any = (0..self.clients.len()).any(|i| self.rules_for(i).foes());
+        let any =
+            self.staged.is_some() || (0..self.clients.len()).any(|i| self.rules_for(i).foes());
         self.fauna.have_foes(any, breaks);
         let wilds = (0..self.clients.len()).any(|i| self.rules_for(i).wilds());
         self.fauna.have_wilds(wilds);
@@ -108,6 +110,7 @@ impl Server {
 
     /// And after it: what they've done.
     pub(crate) fn see_to_foes(&mut self) {
+        let mut fell: Vec<Blow> = Vec::new();
         for deed in std::mem::take(&mut self.fauna.foes.deeds) {
             match deed {
                 Deed::Hurt {
@@ -128,13 +131,15 @@ impl Server {
                     self.make_ahead(round(at));
                 }
                 Deed::Lands { at, strength } => {
-                    let tries = LATE;
+                    self.make_ahead(round(at));
                     self.fauna.foes.landing.push(Landing {
                         at,
                         strength,
-                        tries,
+                        gives: self.ticks + GIVES,
+                        tries: LATE,
                     });
                 }
+                Deed::Falls(blow) => fell.push(blow),
                 Deed::Throws(bolt) => {
                     let from = bolt.at(0.0);
                     for c in &mut self.clients {
@@ -151,7 +156,12 @@ impl Server {
                 } => self.beaten(client, (species, variant, grade)),
             }
         }
+        let mut gave = Vec::new();
         for mut l in std::mem::take(&mut self.fauna.foes.landing) {
+            if self.ticks < l.gives {
+                self.fauna.foes.landing.push(l);
+                continue;
+            }
             // What it could break is made by other threads: a few sections
             // of a ruined city took 50 to 65 ms of a tick.
             let breaks = l.strength > 0.0 && self.rules.ravages != Crashes::Nothing;
@@ -162,12 +172,22 @@ impl Server {
                 }
                 continue;
             }
-            self.lands(l.at, l.strength);
+            gave.extend(self.lands(l.at, l.strength));
+        }
+        if fell.is_empty() && gave.is_empty() {
+            return;
+        }
+        let blows = Blows { fell, gave };
+        for c in &mut self.clients {
+            if let Some(near) = c.pos.and_then(|p| blows.near(p, TOLD)) {
+                c.send(ServerMsg::Blows(near));
+            }
         }
     }
 
-    /// A foe's blow comes down at `at`, and breaks what the rules let it.
-    fn lands(&mut self, at: DVec3, strength: f32) {
+    /// What a foe's blow at `at` has cracked gives, as far as the rules let
+    /// it: what did.
+    fn lands(&mut self, at: DVec3, strength: f32) -> Option<Given> {
         // (No more comes down while a lot is still coming down.)
         let most = if self.much_moves() {
             0
@@ -183,18 +203,22 @@ impl Server {
             Vec::new()
         };
         self.fauna.foes.spare -= gone.len() as f32;
-        // (An ember that's broken nothing has only burst, which they see.)
-        let heavy = strength != crate::fauna::foes::BURNS;
-        if heavy && strength > 0.0 && gone.is_empty() && most > 0 {
-            self.fauna.held(at, self.ticks);
+        if gone.is_empty() {
+            // (An ember's only burst.)
+            if strength > crate::fauna::foes::BURNS && most > 0 {
+                self.fauna.held(at, self.ticks);
+            }
+            return None;
         }
-        if heavy || !gone.is_empty() {
-            self.tell_crash(Crash {
-                at: at.to_array(),
-                lost: if heavy { THUD } else { 1.0 },
-                bits: gone.first().map(|b| b.kind.colour.0),
-            });
-        }
+        let middle = |b: &Brick| {
+            let shape = self.reg.get(b.kind.shape)?;
+            let all = shape.placed_bounds(b.orient).to_world(b.pos);
+            let mid = (all.min.as_dvec3() + all.max.as_dvec3()) / 2.0;
+            // (Of a long one, what's by the blow.)
+            let far = DVec3::splat(BESIDE as f64);
+            Some((mid.clamp(at - far, at + far), b.kind.colour.0))
+        };
+        Some(Given::new(at, gone.iter().filter_map(middle)))
     }
 
     /// Client `client` has beaten one of that kind, variant and grade.

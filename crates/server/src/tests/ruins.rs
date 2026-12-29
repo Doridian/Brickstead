@@ -159,7 +159,7 @@ fn goes_for(
         for m in drain(end) {
             match m {
                 ServerMsg::Health(_, Some(Harm::Foe(_))) => went.hits += 1,
-                ServerMsg::Crash(_) => went.blows += 1,
+                ServerMsg::Blows(b) => went.blows += b.fell.len(),
                 _ => {}
             }
         }

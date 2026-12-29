@@ -44,8 +44,16 @@ const COLOSSAL: u8 = 4;
 const OF_COLOSSI: f64 = 0.04;
 
 impl Fauna {
-    pub(super) fn foes_about(&self) -> usize {
+    pub(crate) fn foes_about(&self) -> usize {
         self.animals.iter().filter(|a| a.fight.is_some()).count()
+    }
+
+    /// All there are go for client `client`, whom they've just seen.
+    pub(crate) fn all_set_on(&mut self, client: u32, now: Now) {
+        let all: Vec<u16> = self.groups.keys().copied().collect();
+        for g in all {
+            self.set_on(g, client, now);
+        }
     }
 
     /// Whether `more` foes may come to be near `p`.
@@ -58,6 +66,8 @@ impl Fauna {
         // (Where nobody has it harder further out they're only called up.)
         let round = match tile_of(w.feet).0 {
             Layer::Ground if self.foes.wilds && w.danger > 0 => ON_LAND[w.danger as usize],
+            // (As many as a dev run asks for.)
+            _ if self.foes.staged => MOST,
             _ => ROUND,
         };
         self.foes_about() + more <= MOST && self.animals.iter().filter(near).count() + more <= round

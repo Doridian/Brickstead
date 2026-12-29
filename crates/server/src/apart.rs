@@ -55,7 +55,7 @@ const DENT: f32 = 4.0;
 const PER_SECOND: f32 = 6.0;
 const MOST_BROKEN: usize = 60;
 /// How far round where it was hit the world breaks (units).
-pub(crate) const SPREAD: i64 = 60;
+pub(crate) const SPREAD: i64 = brickstead_common::fauna::SPREAD;
 
 /// Blows of less than this (joules) go unheard, but where something breaks;
 /// how many of a tick are told of, and how far off (units).

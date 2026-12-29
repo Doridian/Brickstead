@@ -90,7 +90,7 @@ impl Renderer {
             }
         }
         with.set(pass, true);
-        let rest = drawn.particles.into_iter().chain(drawn.moving());
+        let rest = drawn.particles.iter().copied().chain(drawn.moving());
         for (i, g) in rest.filter(|(_, g)| g.quads > 0) {
             pass.set_bind_group(1, &g.bind, &[]);
             draw_faces(pass, 0..g.quads, i..i + 1);

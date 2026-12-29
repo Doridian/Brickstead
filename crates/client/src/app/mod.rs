@@ -21,6 +21,7 @@ mod cabling;
 mod copy;
 mod dark;
 pub(crate) mod dev;
+mod fights;
 mod fingers;
 mod frame;
 mod goals;
@@ -114,6 +115,7 @@ struct App {
     survive: survive::Survive,
     wilds: wilds::Wilds,
     particles: crate::particles::Particles,
+    fights: fights::Fights,
     audio: crate::sound::Audio,
     /// Rings on the water, where wading started its last one, and where
     /// each construct last made one.

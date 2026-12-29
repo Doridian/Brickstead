@@ -21,7 +21,9 @@
 
 use std::collections::HashMap;
 
-use brickstead_common::fauna::{Act, Bolt, BoltKind, GRADES, Species, grown};
+use brickstead_common::fauna::{
+    Act, Blow as Told, Bolt, BoltKind, GRADES, How, On, Species, grown,
+};
 use glam::DVec3;
 
 use super::mind::{act, face, go, halt};
@@ -56,9 +58,11 @@ const CRUMBLES: u64 = 36;
 const FLINCHES: u64 = 9;
 /// A player's middle, over their feet (units).
 const MIDDLE: f64 = 30.0;
+/// How far (units) from there what hits them does.
+const SKIN: f64 = 9.0;
 
-/// One's kind, and its grade.
-type By = (Species, u8);
+/// One's kind, its grade, and which it is, unless it's only thrown it.
+type By = (Species, u8, Option<u16>);
 
 /// `halves` half hearts, as a foe of grade `grade` strikes.
 fn harder(halves: u8, grade: u8) -> u8 {
@@ -212,7 +216,7 @@ impl Animal {
     }
 
     fn by(&self) -> By {
-        (self.species, self.grade())
+        (self.species, self.grade(), Some(self.id))
     }
 }
 
@@ -249,12 +253,14 @@ pub enum Deed {
         at: DVec3,
     },
     /// Something heavy, or hot, has come down there; what's within its
-    /// strength (seconds of mining) breaks.
+    /// strength (seconds of mining) breaks in a moment.
     Lands {
         at: DVec3,
         strength: f32,
     },
     Throws(Bolt),
+    /// It's seen and heard to come down.
+    Falls(Told),
     /// Client `client` has beaten one.
     Beaten {
         client: u32,
@@ -269,7 +275,9 @@ pub enum Deed {
 pub struct Landing {
     pub at: DVec3,
     pub strength: f32,
-    /// How many ticks it waits yet.
+    /// The bricks have been cracking till then (a tick).
+    pub gives: u64,
+    /// How many ticks more it waits.
     pub tries: u8,
 }
 
@@ -286,6 +294,8 @@ pub struct Foes {
     pub landing: Vec<Landing>,
     /// How many bricks they may break yet, for now (`crate::foes`).
     pub spare: f32,
+    /// A dev run's own have come (`crate::staged`).
+    pub staged: bool,
     /// When some may next come near a client's player (a tick).
     rest: HashMap<u32, u64>,
 }
@@ -351,15 +361,15 @@ impl Fauna {
     }
 
     /// Group `g` is after client `client`, as if it had just seen them.
-    #[cfg(test)]
     pub(crate) fn set_on(&mut self, g: u16, client: u32, now: Now) {
         let (seen, reached) = (now.tick, now.tick);
-        let g = self.groups.get_mut(&g).expect("it's there");
-        g.after = Some(Quarry {
-            client,
-            seen,
-            reached,
-        });
+        if let Some(g) = self.groups.get_mut(&g) {
+            g.after = Some(Quarry {
+                client,
+                seen,
+                reached,
+            });
+        }
     }
 
     /// Their share of a tick, once all have thought.
@@ -610,7 +620,7 @@ impl Fauna {
 
     /// Hurt whoever's within `reach` of `at`, and as high as that, for
     /// `halves` if it's a plain one. Whether anyone was.
-    fn hits(&mut self, by: By, at: DVec3, reach: f64, halves: u8, hard: f64) -> bool {
+    fn hits(&mut self, by: By, how: How, (at, reach): (DVec3, f64), halves: u8, hard: f64) -> bool {
         let mut any = false;
         for w in self.watchers.iter().filter(|w| w.prey) {
             let mid = w.feet + DVec3::Y * MIDDLE;
@@ -619,7 +629,17 @@ impl Fauna {
                 continue;
             }
             any = true;
-            let push = d.with_y(0.0).normalize_or_zero() * hard + DVec3::Y * 0.4 * hard;
+            let way = d.with_y(0.0).normalize_or_zero();
+            let push = way * hard + DVec3::Y * 0.4 * hard;
+            // (On the side of them it comes from, as high as it does.)
+            let up = (at.y - w.feet.y).clamp(0.3 * MIDDLE, 1.4 * MIDDLE);
+            let on = if w.afoot { On::Body } else { On::Vehicle };
+            let there = w.feet + DVec3::Y * up - way * SKIN;
+            let blow = Told {
+                by: by.2,
+                ..Told::new(how, on, there, d)
+            };
+            self.foes.deeds.push(Deed::Falls(blow));
             self.foes.deeds.push(Deed::Hurt {
                 client: w.client,
                 by: by.0,
@@ -656,7 +676,7 @@ impl Fauna {
                 let mouth = at + way::ahead(a.yaw) * 20.0 + DVec3::Y * 20.0;
                 act(a, Act::Strike, now, 12);
                 halt(a);
-                self.hits(by, mouth, 38.0, 3, 230.0);
+                self.hits(by, How::Bite, (mouth, 38.0), 3, 230.0);
             }
             Blow::Throw(kind) => {
                 act(a, Act::Strike, now, 12);
@@ -672,7 +692,7 @@ impl Fauna {
                 };
                 if self.foes.bolts.len() < BOLTS {
                     let bolt = Bolt::new(kind, from, to);
-                    let since = now.tick;
+                    let (since, by) = (now.tick, (by.0, by.1, None));
                     self.foes.bolts.push(Flying { bolt, since, by });
                     self.foes.deeds.push(Deed::Throws(bolt));
                 }
@@ -680,11 +700,11 @@ impl Fauna {
             Blow::Smash { wall } => {
                 a.until = now.tick + 18;
                 let ground = s.at.with_y(at.y);
-                self.hits(by, ground + DVec3::Y * 20.0, 78.0, 6, 420.0);
-                self.foes.deeds.push(Deed::Lands {
-                    at: wall.unwrap_or(ground),
-                    strength: if wall.is_some() { ways::SMASHES } else { 0.0 },
-                });
+                let way = way::ahead(a.yaw);
+                self.hits(by, How::Club, (ground + DVec3::Y * 20.0, 78.0), 6, 420.0);
+                let strength = if wall.is_some() { ways::SMASHES } else { 0.0 };
+                let blow = Told::new(How::Club, On::Bricks, wall.unwrap_or(ground), way);
+                self.falls(blow, by.2, strength);
             }
             Blow::Roll { till } => self.rolls(i, s, till, now),
             // (It's only straw, once one looks at it.)
@@ -694,9 +714,24 @@ impl Fauna {
                 act(a, Act::Strike, now, 12);
                 halt(a);
                 let rake = at + way::ahead(a.yaw) * 26.0 + DVec3::Y * 30.0;
-                self.hits(by, rake, 40.0, 4, 240.0);
+                self.hits(by, How::Rake, (rake, 40.0), 4, 240.0);
             }
             Blow::Stomp => self.stomps(i, now),
+        }
+    }
+
+    /// `blow` comes down, foe `by`'s own if it's not thrown, and with that
+    /// `strength`, where they may break things.
+    fn falls(&mut self, blow: Told, by: Option<u16>, strength: f32) {
+        let strength = if self.foes.breaks { strength } else { 0.0 };
+        let at = blow.at();
+        self.foes.deeds.push(Deed::Falls(Told {
+            by,
+            strength,
+            ..blow
+        }));
+        if strength > 0.0 {
+            self.foes.deeds.push(Deed::Lands { at, strength });
         }
     }
 
@@ -742,16 +777,15 @@ impl Fauna {
                 BoltKind::Snowball => (2, 110.0),
                 BoltKind::Boulder => (5, 380.0),
             };
-            self.hits(b.by, at, reach, halves, hard);
+            self.hits(b.by, How::Burst(kind), (at, reach), halves, hard);
             let strength = match kind {
-                BoltKind::Ember => Some(ways::BURNS),
-                BoltKind::Boulder if self.foes.breaks => Some(ways::CRUSHES),
-                BoltKind::Boulder => Some(0.0),
-                BoltKind::Star | BoltKind::Snowball => None,
+                BoltKind::Ember => ways::BURNS,
+                BoltKind::Boulder => ways::CRUSHES,
+                BoltKind::Star | BoltKind::Snowball => 0.0,
             };
-            if let Some(strength) = strength {
-                self.foes.deeds.push(Deed::Lands { at, strength });
-            }
+            let way = at - b.bolt.at((secs - 0.05).max(0.0));
+            let blow = Told::new(How::Burst(kind), On::Bricks, at, way);
+            self.falls(blow, None, strength);
             false
         });
         self.foes.bolts = bolts;

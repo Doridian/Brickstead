@@ -148,6 +148,7 @@ pub struct Session {
     harms: Vec<Harm>,
     crashes: Vec<Crash>,
     bolts: Vec<brickstead_common::fauna::Bolt>,
+    blows: brickstead_common::fauna::Blows,
     /// Where the server's put us, till it's taken.
     put: Option<DVec3>,
     /// Bags lying about where somebody died.
@@ -253,6 +254,7 @@ impl Session {
             harms: Vec::new(),
             crashes: Vec::new(),
             bolts: Vec::new(),
+            blows: Default::default(),
             put: None,
             dropped: Vec::new(),
             riding: None,
@@ -593,6 +595,13 @@ impl Session {
                 }
                 self.bolts.push(b);
             }
+            ServerMsg::Blows(b) => {
+                if self.blows.fell.len() + self.blows.gave.len() > 1 << 6 {
+                    self.blows = Default::default();
+                }
+                self.blows.fell.extend(b.fell);
+                self.blows.gave.extend(b.gave);
+            }
             ServerMsg::Shove(v) => self.shove = Some(glam::Vec3::from_array(v).as_dvec3()),
             ServerMsg::Animals(news) => {
                 let (moves, sense) = self.animals_known.read(&news);
@@ -741,6 +750,11 @@ impl Session {
     /// What foes have thrown since last asked.
     pub fn take_bolts(&mut self) -> Vec<brickstead_common::fauna::Bolt> {
         std::mem::take(&mut self.bolts)
+    }
+
+    /// Foes' blows since last asked.
+    pub fn take_blows(&mut self) -> brickstead_common::fauna::Blows {
+        std::mem::take(&mut self.blows)
     }
 
     pub fn take_crashes(&mut self) -> Vec<Crash> {

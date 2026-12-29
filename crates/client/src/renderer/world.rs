@@ -79,7 +79,8 @@ pub(super) struct World {
     /// Who's walking through the grass: feet, and how hard they push.
     pub(super) walkers: Vec<(DVec3, f32)>,
     /// Bits of broken bricks, at a place of their own.
-    pub(super) particles: Option<(DVec3, GpuSection)>,
+    pub(super) particles: Vec<(DVec3, GpuSection, f32)>,
+    pub(super) cracks: Vec<(DVec3, GpuSection, f32)>,
     /// Placement preview, drawn translucent over everything else.
     pub(super) ghost: Option<(SectionPos, GpuSection)>,
     /// The ghost just turned (R or V): the point it turns about, the turn
@@ -126,7 +127,8 @@ impl World {
         self.figures.clear();
         self.shades.clear();
         self.walkers.clear();
-        self.particles = None;
+        self.particles.clear();
+        self.cracks.clear();
     }
 }
 
@@ -310,13 +312,25 @@ impl Renderer {
         );
     }
 
-    /// Draw bits of broken bricks at `origin`, or none, in the light `lit`.
-    pub fn set_particles(&mut self, particles: Option<(DVec3, &SectionMesh)>, lit: f32) {
-        self.world.particles = particles.map(|(origin, mesh)| {
+    /// Draw bits of broken bricks and such, each mesh at its origin and with
+    /// its units per mesh unit, in the light `lit`.
+    pub fn set_particles(&mut self, particles: &[((DVec3, SectionMesh), f32)], lit: f32) {
+        let taken = particles.iter().map(|((origin, mesh), scale)| {
             let mut bits = self.meshes.take(mesh);
             bits.light = lit;
-            (origin, bits)
+            (*origin, bits, *scale)
         });
+        self.world.particles = taken.collect();
+    }
+
+    /// The same for cracks in bricks, if they're others than before.
+    pub fn set_cracks(&mut self, cracks: Option<[(DVec3, SectionMesh); 2]>, lit: f32) {
+        if let Some(cracks) = cracks {
+            let there = cracks.iter().filter(|c| !c.1.quads.is_empty());
+            let taken = there.map(|(origin, mesh)| (*origin, self.meshes.take(mesh), 1.0));
+            self.world.cracks = taken.collect();
+        }
+        self.world.cracks.iter_mut().for_each(|c| c.1.light = lit);
     }
 
     /// Which light each construct is in, by where it is (`LitAir::packed`).

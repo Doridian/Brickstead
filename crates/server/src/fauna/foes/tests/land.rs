@@ -247,6 +247,6 @@ fn a_colossus_is_jumped_over() {
         };
         s.step();
     }
-    let came_down = |d: &(u64, Deed)| matches!(d.1, Deed::Lands { .. });
+    let came_down = |d: &(u64, Deed)| matches!(d.1, Deed::Falls(b) if b.how == How::Stomp);
     assert!(s.deeds.iter().any(came_down) && s.hurt().is_empty());
 }

@@ -11,7 +11,8 @@
 //! - what the wind carries off: leaves from the trees, a few on a fair day
 //!   and many in a storm, tumbling along until they land; in a gale bits of
 //!   grass and snow off the ground too, and spray off the great oceans'
-//!   breaking crests.
+//!   breaking crests;
+//! - what foes' blows throw up (`fights.rs`).
 //!
 //! Everything is meshed around the camera, so only what's within reach of
 //! it (half the grid) is drawn.
@@ -22,8 +23,12 @@ use glam::DVec3;
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
+mod fights;
+
 /// Units per mesh unit: particles are placed to a unit.
 pub const SCALE: f32 = 1.0;
+/// And in the mesh of what's further off (`Particles::far_mesh`).
+pub const FAR_SCALE: f32 = fights::COARSE;
 /// At most this many particles at once; vents stop puffing past it.
 const MAX: usize = 800;
 /// Vents puff only this close to the camera, in units.
@@ -49,6 +54,10 @@ enum Kind {
     Blob,
     /// The fire out of a jet.
     Flame,
+    /// Dust knocked out of something: it swells, slows and hangs there.
+    Dust,
+    /// Bright and gone at once: what a claw or a flash leaves.
+    Slash,
     /// A drop of water, till it lands at that height.
     Drop(f64),
 }
@@ -137,6 +146,8 @@ impl Particle {
             Kind::Mote => MOTE_LIFE,
             Kind::Blob => BLOB_LIFE,
             Kind::Flame => FLAME_LIFE,
+            Kind::Dust => fights::DUST_LIFE,
+            Kind::Slash => fights::SLASH_LIFE,
             Kind::Drop(_) => 3.0,
         }
     }
@@ -155,14 +166,19 @@ impl Particle {
             Kind::Mote => 1.6 * (1.0 - self.age / MOTE_LIFE).sqrt(),
             Kind::Blob => 2.0 + 3.0 * (1.0 - self.age / BLOB_LIFE),
             Kind::Flame => 10.0 * (1.0 - self.age / FLAME_LIFE),
+            Kind::Dust => {
+                let k = self.age / fights::DUST_LIFE;
+                (3.0 + 5.0 * k.sqrt()) * (1.0 - k * k)
+            }
+            Kind::Slash => 4.5 * (1.0 - self.age / fights::SLASH_LIFE).sqrt(),
             Kind::Drop(_) => 2.0,
         }
     }
 
     /// Its sides now, in units: leaves are thin, and turn over and over as
     /// they fly.
-    fn sides(&self) -> [i32; 3] {
-        let s = self.size().round() as i32;
+    fn sides(&self, times: f64) -> [i32; 3] {
+        let s = (self.size() * times).round() as i32;
         let mut sides = [s; 3];
         if self.kind == Kind::Leaf {
             let turn = if self.vel == DVec3::ZERO {
@@ -174,11 +190,74 @@ impl Particle {
         }
         sides
     }
+
+    /// `dt` seconds on, in that `wind`.
+    fn go_on(&mut self, wind: DVec3, dt: f64) {
+        self.age += dt;
+        if self.age < 0.0 {
+            return;
+        }
+        let p = self;
+        match p.kind {
+            Kind::Bit => p.vel.y -= GRAVITY * dt,
+            Kind::Spray | Kind::Surf => p.vel.y -= 0.5 * GRAVITY * dt,
+            Kind::Bubble => {
+                // Rising faster as they go, wobbling side to side.
+                p.vel.y = (p.vel.y + 40.0 * dt).min(160.0);
+                let w = (p.age * 5.0 + p.vel.x).sin() * 25.0;
+                p.pos.x += w * dt;
+            }
+            Kind::Smoke => {
+                p.vel.y *= 1.0 - 0.1 * dt;
+            }
+            Kind::Blob => p.vel.y -= 0.5 * GRAVITY * dt,
+            Kind::Flame | Kind::Slash => {}
+            Kind::Dust => {
+                let to = 0.15 * wind + DVec3::Y * 8.0;
+                p.vel += (to - p.vel) * (4.0 * dt).min(1.0);
+            }
+            Kind::Drop(_) => p.vel.y -= GRAVITY * dt,
+            Kind::Spark => {
+                // Up on the hot air, each its own way.
+                let own = p.vel.z * 0.05 + p.age * 3.0;
+                let to = DVec3::new((own * 1.7).sin() * 60.0, 90.0, (own * 1.3).cos() * 60.0);
+                p.vel += (to - p.vel) * (1.6 * dt).min(1.0);
+            }
+            Kind::Mote => {
+                // Down, from side to side.
+                let a = p.age * 2.4 + p.vel.x;
+                p.pos += DVec3::new(a.sin(), 0.0, (1.3 * a).cos()) * 6.0 * dt;
+            }
+            // (One lying still has landed.)
+            Kind::Leaf if p.vel == DVec3::ZERO => {}
+            Kind::Leaf => {
+                // Each its own way, swirling.
+                let own = p.colour as f64 + (LEAF_LIFE + p.pos.y) * 0.01;
+                let (a, b) = (p.age * 2.6 + own, p.age * 1.7 + 2.0 * own);
+                let swirl =
+                    DVec3::new(a.sin(), 0.7 * b.sin(), a.cos()) * (30.0 + 0.22 * wind.length());
+                let to = 0.6 * wind + swirl - DVec3::Y * 45.0;
+                p.vel += (to - p.vel) * (2.5 * dt).min(1.0);
+            }
+            Kind::Drift => {
+                let to = 1.2 * wind - DVec3::Y * 60.0;
+                p.vel += (to - p.vel) * (3.0 * dt).min(1.0);
+            }
+        }
+        if p.kind != Kind::Bubble {
+            p.pos += p.vel * dt;
+        } else {
+            p.pos.y += p.vel.y * dt;
+            p.pos.z += p.vel.z * dt;
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Particles {
     list: Vec<Particle>,
+    /// What blows have thrown up; not there yet before its age is 0.
+    fights: Vec<Particle>,
     /// xorshift state.
     rng: u64,
     /// Where the camera is, which the mesh is built around.
@@ -261,66 +340,20 @@ impl Particles {
     }
 
     pub fn update(&mut self, dt: f64) {
-        for p in &mut self.list {
-            match p.kind {
-                Kind::Bit => p.vel.y -= GRAVITY * dt,
-                Kind::Spray | Kind::Surf => p.vel.y -= 0.5 * GRAVITY * dt,
-                Kind::Bubble => {
-                    // Rising faster as they go, wobbling side to side.
-                    p.vel.y = (p.vel.y + 40.0 * dt).min(160.0);
-                    let w = (p.age * 5.0 + p.vel.x).sin() * 25.0;
-                    p.pos.x += w * dt;
-                }
-                Kind::Smoke => {
-                    p.vel.y *= 1.0 - 0.1 * dt;
-                }
-                Kind::Blob => p.vel.y -= 0.5 * GRAVITY * dt,
-                Kind::Flame => {}
-                Kind::Drop(_) => p.vel.y -= GRAVITY * dt,
-                Kind::Spark => {
-                    // Up on the hot air, each its own way.
-                    let own = p.vel.z * 0.05 + p.age * 3.0;
-                    let to = DVec3::new((own * 1.7).sin() * 60.0, 90.0, (own * 1.3).cos() * 60.0);
-                    p.vel += (to - p.vel) * (1.6 * dt).min(1.0);
-                }
-                Kind::Mote => {
-                    // Down, from side to side.
-                    let a = p.age * 2.4 + p.vel.x;
-                    p.pos += DVec3::new(a.sin(), 0.0, (1.3 * a).cos()) * 6.0 * dt;
-                }
-                // (One lying still has landed.)
-                Kind::Leaf if p.vel == DVec3::ZERO => {}
-                Kind::Leaf => {
-                    // Each its own way, swirling.
-                    let own = p.colour as f64 + (LEAF_LIFE + p.pos.y) * 0.01;
-                    let (a, b) = (p.age * 2.6 + own, p.age * 1.7 + 2.0 * own);
-                    let swirl = DVec3::new(a.sin(), 0.7 * b.sin(), a.cos())
-                        * (30.0 + 0.22 * self.wind.length());
-                    let to = 0.6 * self.wind + swirl - DVec3::Y * 45.0;
-                    p.vel += (to - p.vel) * (2.5 * dt).min(1.0);
-                }
-                Kind::Drift => {
-                    let to = 1.2 * self.wind - DVec3::Y * 60.0;
-                    p.vel += (to - p.vel) * (3.0 * dt).min(1.0);
-                }
-            }
-            if p.kind != Kind::Bubble {
-                p.pos += p.vel * dt;
-            } else {
-                p.pos.y += p.vel.y * dt;
-                p.pos.z += p.vel.z * dt;
-            }
-            p.age += dt;
-        }
         let surface = SEA_LEVEL as f64 - 2.0;
-        self.list.retain(|p| {
-            let there = match p.kind {
-                Kind::Bubble => p.pos.y >= surface,
-                Kind::Drop(floor) => p.pos.y < floor,
-                _ => false,
-            };
-            p.age < p.life() && !there
-        });
+        let wind = self.wind;
+        for all in [&mut self.list, &mut self.fights] {
+            all.iter_mut().for_each(|p| p.go_on(wind, dt));
+            all.retain(|p| {
+                let there = match p.kind {
+                    Kind::Bubble => p.pos.y >= surface,
+                    Kind::Drop(floor) => p.pos.y < floor,
+                    _ => false,
+                };
+                p.age < p.life() && !there
+            });
+        }
+        self.thin_out();
     }
 
     /// Drops falling from some of the stalactites near the camera at `cam`,
@@ -703,46 +736,22 @@ impl Particles {
 
     /// Where to draw the particles and their mesh, if there are any.
     pub fn mesh(&self) -> Option<(DVec3, SectionMesh)> {
-        let first = self.list.first()?;
-        let step = SCALE as f64;
-        let origin = match self.focus {
-            // The grid is centred on the camera.
-            Some(f) => (f / step).floor() * step - DVec3::splat(511.0 * step),
-            None => {
-                let min = self.list.iter().fold(first.pos, |m, p| m.min(p.pos));
-                (min / step).floor() * step - DVec3::splat(SIZE)
-            }
+        // (Right before the eye a bit of a brick would fill the picture.)
+        let eye = self.focus;
+        let size = |p: &Particle| {
+            let far = eye.map_or(f64::MAX, |e| p.pos.distance(e));
+            ((far - 15.0) / 60.0).clamp(0.0, 1.0)
         };
-        let mut mesh = SectionMesh::default();
-        for p in &self.list {
-            let sides = p.sides();
-            let s = sides.into_iter().max().unwrap_or(0);
-            let c = ((p.pos - origin) / step).round().as_ivec3();
-            if s < 1 || c.min_element() < s || c.max_element() + s >= 1023 {
-                continue;
-            }
-            let [x, y, z] = (c - s / 2).to_array();
-            let [w, h, d] = sides;
-            let colour = p.colour as u32;
-            // The six faces: (corner, face index, its sides along u and v:
-            // the two axes after its own).
-            let faces = [
-                ([x + w, y, z], 0, h, d),
-                ([x, y, z], 1, h, d),
-                ([x, y + h, z], 2, d, w),
-                ([x, y, z], 3, d, w),
-                ([x, y, z + d], 4, w, h),
-                ([x, y, z], 5, w, h),
-            ];
-            for (corner, face, u, v) in faces {
-                mesh.quads.push(Quad {
-                    pos: pack_pos(corner),
-                    size: u as u32 | (v as u32) << 10 | face << 20,
-                    colour,
-                });
-            }
-        }
-        Some((origin, mesh))
+        let fights = self.fights.iter().map(|p| (p, size(p)));
+        meshed(self.list.iter().map(|p| (p, 1.0)).chain(fights), eye, SCALE)
+    }
+
+    /// The same for blows further off, at the scale of `FAR_SCALE`.
+    pub fn far_mesh(&self) -> Option<(DVec3, SectionMesh)> {
+        let eye = self.focus?;
+        let far = |p: &&Particle| (p.pos - eye).abs().max_element() >= DRAWN;
+        let far = self.fights.iter().filter(far).map(|p| (p, 1.0));
+        meshed(far, self.focus, FAR_SCALE)
     }
 
     /// A number in 0..1.
@@ -755,6 +764,60 @@ impl Particles {
         self.rng ^= self.rng << 17;
         (self.rng >> 11) as f64 / (1u64 << 53) as f64
     }
+}
+
+/// Where to draw `all`, each so many times its size, seen from `focus`, and their mesh of `scale` units per
+/// mesh unit, if there are any.
+fn meshed<'a>(
+    all: impl Iterator<Item = (&'a Particle, f64)> + Clone,
+    focus: Option<DVec3>,
+    scale: f32,
+) -> Option<(DVec3, SectionMesh)> {
+    let first = all.clone().next()?.0;
+    let step = scale as f64;
+    let origin = match focus {
+        // The grid is centred on the camera.
+        Some(f) => (f / step).floor() * step - DVec3::splat(511.0 * step),
+        None => {
+            let min = all.clone().fold(first.pos, |m, p| m.min(p.0.pos));
+            (min / step).floor() * step - DVec3::splat(SIZE)
+        }
+    };
+    let mut mesh = SectionMesh::default();
+    for (p, times) in all.filter(|p| p.0.age >= 0.0) {
+        // (However coarse, there's something of each.)
+        let coarse = |s: i32| match s {
+            1.. => ((s as f32 / scale).round() as i32).max(1),
+            _ => s,
+        };
+        let sides = p.sides(times).map(coarse);
+        let s = sides.into_iter().max().unwrap_or(0);
+        let c = ((p.pos - origin) / step).round().as_ivec3();
+        if s < 1 || c.min_element() < s || c.max_element() + s >= 1023 {
+            continue;
+        }
+        let [x, y, z] = (c - s / 2).to_array();
+        let [w, h, d] = sides;
+        let colour = p.colour as u32;
+        // The six faces: (corner, face index, its sides along u and v:
+        // the two axes after its own).
+        let faces = [
+            ([x + w, y, z], 0, h, d),
+            ([x, y, z], 1, h, d),
+            ([x, y + h, z], 2, d, w),
+            ([x, y, z], 3, d, w),
+            ([x, y, z + d], 4, w, h),
+            ([x, y, z], 5, w, h),
+        ];
+        for (corner, face, u, v) in faces {
+            mesh.quads.push(Quad {
+                pos: pack_pos(corner),
+                size: u as u32 | (v as u32) << 10 | face << 20,
+                colour,
+            });
+        }
+    }
+    Some((origin, mesh))
 }
 
 #[cfg(test)]

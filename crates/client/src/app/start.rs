@@ -149,6 +149,7 @@ impl App {
             survive: Default::default(),
             wilds: Default::default(),
             particles: Default::default(),
+            fights: Default::default(),
             held: None,
             touch: crate::input::touch::Touch::new(),
             turning: None,

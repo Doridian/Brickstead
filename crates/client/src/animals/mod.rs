@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 use brickstead_common::fauna::{
-    Act, Bond, GRADES, Info, News, Place, REACH, SMASH, STOMP, Species, grown, told_every,
+    Act, Bond, GRADES, How, Info, News, Place, REACH, SMASH, STOMP, Species, grown, told_every,
 };
 use brickstead_worldgen::SEA_LEVEL;
 use glam::{DQuat, DVec3};
@@ -30,6 +30,8 @@ mod kinds;
 pub(crate) mod models;
 mod posing;
 mod thrown;
+
+pub use thrown::burst_of;
 
 use holding::Held;
 use kinds::Kind;
@@ -409,6 +411,26 @@ impl Animals {
                 self.chorus = 6.0;
             }
             self.heard.push(h);
+        }
+    }
+
+    /// Foe `id`'s blow comes down, whatever it was last said to be doing: so
+    /// that it's seen to strike when what it strikes gives.
+    pub fn lands(&mut self, id: u16, how: How) {
+        let Some(a) = self.all.get_mut(&id) else {
+            return;
+        };
+        match how {
+            How::Club | How::Stomp => {
+                let down = a.arms_up();
+                if a.act != Act::Smash || a.acting < down {
+                    (a.act, a.acting) = (Act::Smash, down - 1e-6);
+                }
+            }
+            How::Bite | How::Rake if a.act != Act::Strike => {
+                (a.act, a.acting) = (Act::Strike, 0.0);
+            }
+            _ => {}
         }
     }
 

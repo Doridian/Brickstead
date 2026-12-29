@@ -48,7 +48,7 @@ pub(super) struct Drawn<'a> {
     lods: Vec<(LodKey, &'a Far)>,
     /// Which of them are in view, nearest first.
     far_seen: Vec<u32>,
-    pub(super) particles: Option<(u32, &'a GpuSection)>,
+    pub(super) particles: Vec<(u32, &'a GpuSection)>,
     moving_at: u32,
     moving: Vec<&'a GpuSection>,
     /// Which of them are in view.
@@ -167,10 +167,11 @@ impl World {
             )
         }));
 
-        let particles = self.particles.as_ref().map(|(origin, g)| {
-            places.push(place(g, (*origin, still), crate::particles::SCALE));
-            (places.len() as u32 - 1, g)
-        });
+        let mut particles = Vec::new();
+        for (origin, g, scale) in self.particles.iter().chain(&self.cracks) {
+            particles.push((places.len() as u32, g));
+            places.push(place(g, (*origin, still), *scale));
+        }
 
         let mut moving = self.moving(eye);
         let casting = moving.len();

@@ -2,10 +2,12 @@
 //! are told of them (`telling.rs`). What they do is the server's business
 //! (`fauna` there), how they look the client's (`animals/`).
 
+mod blows;
 mod bolts;
 mod kinds;
 mod telling;
 
+pub use blows::{Blow, Blows, GIVES, Given, How, MOST_TOLD, On, SPREAD};
 pub use bolts::{Bolt, BoltKind};
 pub use kinds::Kind;
 pub use telling::{Info, Known, News, Place, SEEN, crowd, told_every};

@@ -8,7 +8,14 @@ use brickstead_common::survival::health::{Harm, MOST};
 use super::*;
 use crate::fauna::Fauna;
 use crate::fauna::foes::Deed;
-use brickstead_common::fauna::Species;
+use brickstead_common::fauna::{Blow, GIVES, How, On, Species};
+
+/// What foes have done is seen to, and what their blows cracked gives.
+fn see_through(server: &mut Server) {
+    server.see_to_foes();
+    server.ticks += GIVES;
+    server.see_to_foes();
+}
 
 fn rules(ravages: Crashes) -> Rules {
     Rules {
@@ -53,7 +60,7 @@ fn left(rules: Rules) -> (usize, usize) {
         let at = foot.as_dvec3() + DVec3::new(40.0, 36.0, 10.0);
         let deeds = &mut server.fauna.foes.deeds;
         deeds.push(Deed::Lands { at, strength: 8.0 });
-        server.see_to_foes();
+        see_through(&mut server);
     }
     let there = |natural: bool| {
         let of = wall
@@ -104,11 +111,11 @@ fn foes_wait_while_a_lot_is_falling() {
     server.all_fall();
     let before = server.fauna.foes.spare;
     server.fauna.foes.deeds.push(Deed::Lands { at, strength });
-    server.see_to_foes();
+    see_through(&mut server);
     assert_eq!(server.fauna.foes.spare, before);
     server.constructs.clear();
     server.fauna.foes.deeds.push(Deed::Lands { at, strength });
-    server.see_to_foes();
+    see_through(&mut server);
     assert!(server.fauna.foes.spare < before);
 }
 
@@ -160,10 +167,71 @@ fn what_they_break_in_a_second_is_bounded() {
         let strength = 500.0;
         server.fauna.foes.deeds.push(Deed::Lands { at, strength });
     }
-    server.see_to_foes();
+    see_through(&mut server);
     let gone = before - server.fauna.foes.spare;
     assert!(gone > 0.0 && gone <= before, "{gone} of {before}");
     assert!((0.0..=60.0).contains(&before));
+}
+
+/// Those near are told of a blow as it falls, and a moment later of the
+/// bricks that went, in their colours; those far off of nothing.
+#[test]
+fn bricks_crack_before_they_give_and_all_near_are_told() {
+    let mut server = Server::new(1, None);
+    server.set_rules(rules(Crashes::Everything));
+    let brick = tower_brick(&mut server, 0);
+    let at = brick.position().as_dvec3();
+    let near = [90.0, 400.0].map(|up| join(&mut server, at + DVec3::Y * up));
+    let far = join(&mut server, at + DVec3::X * 9000.0);
+    let b = brick.brick(&server.reg).unwrap();
+    server.load_around(server.reach(&b));
+    server.world.place(&server.reg, b).unwrap();
+    for _ in 0..150 {
+        server.tick();
+        for a in near.iter().chain([&far]) {
+            drain(a);
+        }
+    }
+    server.fauna.foes.spare = 60.0;
+    let blow = Blow {
+        strength: 8.0,
+        ..Blow::new(How::Club, On::Bricks, at, DVec3::X)
+    };
+    let lands = Deed::Lands { at, strength: 8.0 };
+    server.fauna.foes.deeds.extend([Deed::Falls(blow), lands]);
+    server.see_to_foes();
+    server
+        .clients
+        .iter_mut()
+        .for_each(crate::players::Client::flush);
+    let told = |a: &ClientEnd| {
+        let all = drain(a).into_iter().filter_map(|m| match m {
+            ServerMsg::Blows(b) => Some(b),
+            _ => None,
+        });
+        all.collect::<Vec<_>>()
+    };
+    let there = |s: &Server| s.world.find(&s.reg, brick.brick(&s.reg).unwrap().key());
+    assert!(there(&server).is_some(), "gone at once");
+    for a in &near {
+        let all = told(a);
+        assert_eq!(all.len(), 1);
+        assert_eq!((&all[0].fell[..], all[0].gave.len()), (&[blow][..], 0));
+    }
+    server.ticks += GIVES;
+    server.see_to_foes();
+    server
+        .clients
+        .iter_mut()
+        .for_each(crate::players::Client::flush);
+    assert!(there(&server).is_none(), "still there");
+    for a in &near {
+        let all = told(a);
+        assert_eq!((all.len(), all[0].fell.len()), (1, 0));
+        let gave: Vec<_> = all[0].gave[0].bricks().collect();
+        assert!(gave.iter().any(|b| b.1 == brick.colour), "{gave:?}");
+    }
+    assert!(told(&far).is_empty());
 }
 
 #[test]

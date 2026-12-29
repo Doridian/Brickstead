@@ -411,6 +411,8 @@ pub enum ServerMsg {
     Dropped(Vec<DVec3>),
     /// A foe has thrown something.
     Bolt(crate::fauna::Bolt),
+    /// Foes' blows near by, that came down this tick.
+    Blows(crate::fauna::Blows),
     /// What you may do here: sent on joining and when it changes.
     Standing(running::Standing),
     /// This is a dedicated server, whose `server.toml` sets these rules each

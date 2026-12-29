@@ -81,6 +81,7 @@ mod saving;
 mod sections;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod seed;
+mod staged;
 mod streaming;
 mod sun;
 mod survival;
@@ -223,6 +224,8 @@ pub struct Server {
     pub fauna: fauna::Fauna,
     /// How often each slab has changed, for the animals' map of it.
     changes: Map<Slab, u32>,
+    /// What a dev run is to be shown.
+    staged: Option<staged::Staged>,
     /// The boats at jetties.
     berths: berths::Berths,
     /// The thread that sends to players elsewhere, once there are any.
@@ -330,6 +333,7 @@ impl Server {
             ahead: None,
             fauna: fauna::Fauna::new(seed, pets),
             changes: Map::default(),
+            staged: staged::asked(),
             berths: berths::Berths::new(constructs.taken),
             post: None,
         };

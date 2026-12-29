@@ -462,6 +462,7 @@ impl Terrain {
             | ServerMsg::Shove(_)
             | ServerMsg::Crash(_)
             | ServerMsg::Bolt(_)
+            | ServerMsg::Blows(_)
             | ServerMsg::Animals(..)
             | ServerMsg::Standing(_)
             | ServerMsg::Dedicated(_)

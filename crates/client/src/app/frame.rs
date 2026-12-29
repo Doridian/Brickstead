@@ -113,7 +113,7 @@ impl App {
         self.times.done("weather");
         self.show_particles(secs);
         self.times.done("particles");
-        let view = self.shaken(quake, t);
+        let view = self.shaken(quake.max(self.fights.shake()), t);
         self.show_water(&view, secs, t);
         self.show_dark(&view, secs);
         self.times.done("water");
@@ -603,10 +603,18 @@ impl App {
         for (at, colour) in shown.trails {
             self.particles.chip(at, colour);
         }
-        for (sound, at) in shown.heard {
+        for (at, way, kind) in shown.leave {
+            self.particles.leaves(kind, at, way);
+        }
+        let mut heard = shown.heard;
+        for (at, kind) in shown.bursts {
+            self.bursts(kind, at, &mut heard);
+        }
+        for (sound, at) in heard {
             self.audio.play_at(sound, at);
         }
-        for (at, colour) in shown.bursts.into_iter().chain(self.animals.take_bits()) {
+        self.show_fights(dt);
+        for (at, colour) in self.animals.take_bits() {
             let round = DVec3::splat(12.0);
             self.particles.burst(at - round, at + round, colour);
         }
@@ -750,10 +758,14 @@ impl App {
                 self.particles.drips(self.camera.pos, t, dt);
             }
         }
-        let bits = self.particles.mesh();
+        let mut bits = Vec::new();
+        bits.extend(self.particles.mesh().map(|m| (m, crate::particles::SCALE)));
+        bits.extend((self.particles.far_mesh()).map(|m| (m, crate::particles::FAR_SCALE)));
+        bits.retain(|((_, mesh), _)| !mesh.quads.is_empty());
         let air = self.session.terrain().map(LitAir::new);
         let lit = air.map_or(DAYLIGHT, |a| a.packed(self.camera.pos));
-        renderer.set_particles(bits.as_ref().map(|(o, m)| (*o, m)), lit);
+        renderer.set_particles(&bits, lit);
+        renderer.set_cracks(self.fights.cracks.meshes(self.camera.pos), lit);
     }
 
     /// The view, with the ground shaking (only what's seen: aiming stays

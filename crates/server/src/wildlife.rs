@@ -77,6 +77,7 @@ impl Server {
         }
         let now = self.fauna_now();
         self.brief_foes();
+        self.stage();
         self.fauna.tick(now);
         self.see_to_foes();
         for (client, push) in self.fauna.take_shoves() {
