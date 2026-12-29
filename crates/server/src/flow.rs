@@ -63,11 +63,11 @@ const MAX_WAITING: usize = 200_000;
 const LAVA_PACE: u32 = 5;
 
 /// A cell: stud column x, plate layer, stud column z.
-type Cell = (i64, i64, i64);
+pub(crate) type Cell = (i64, i64, i64);
 
 /// Whether each cell looked at has something in the way of water, by the
 /// section it's in.
-type Solid = Map<SectionPos, Map<Cell, bool>>;
+pub(crate) type Solid = Map<SectionPos, Map<Cell, bool>>;
 
 /// Most of them remembered.
 const MOST_SOLID: usize = 1 << 19;
@@ -82,7 +82,7 @@ pub struct Flow {
     slow: Vec<Cell>,
     tick: u32,
     /// Kept from tick to tick: looking takes most of the time.
-    solid: Solid,
+    pub(crate) solid: Solid,
     changed: Map<SectionPos, BTreeSet<(usize, usize)>>,
     /// Sections' water sent so far (to see when it's still).
     #[cfg(test)]
@@ -109,7 +109,7 @@ impl Flow {
         self.queue.len() > BUDGET / 2
     }
 
-    fn wake(&mut self, c: Cell) {
+    pub(crate) fn wake(&mut self, c: Cell) {
         if self.waiting.len() < MAX_WAITING && self.waiting.insert(c) {
             self.queue.push_back(c);
         }
@@ -229,7 +229,7 @@ impl Server {
     }
 
     /// How much cell `c` holds (steps), whether it's natural, and of what.
-    fn held(&self, c: Cell) -> (i64, bool, Fluid) {
+    pub(crate) fn held(&self, c: Cell) -> (i64, bool, Fluid) {
         // (A cell lies in one section. This is asked ten times a cell: no
         // list's made of what's in it.)
         let Some(section) = self.world.section(section_of(c)) else {
@@ -263,7 +263,7 @@ impl Server {
 
     /// Whether water can't go into cell `c`: a brick fills some of it, or
     /// it's not loaded.
-    fn blocked(&self, solid: &mut Solid, c: Cell) -> bool {
+    pub(crate) fn blocked(&self, solid: &mut Solid, c: Cell) -> bool {
         let section = section_of(c);
         let solid = solid.entry(section).or_default();
         if let Some(&s) = solid.get(&c) {

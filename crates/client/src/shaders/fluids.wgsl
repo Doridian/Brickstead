@@ -479,7 +479,7 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
     }
     // Rain on it, if it's under the sky.
     if g.weather.y > 0.0 {
-        let open = smoothstep(0.8, 0.98, light_at(in.rel, vec3(0.0, 1.0, 0.0), in.origin).x);
+        let open = smoothstep(0.8, 0.98, light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin).x);
         s += drop_rings(xz, footprint) * g.weather.y * (1.0 - g.weather.z) * open * 0.45;
     }
     // Running down steeply it falls: white, streaked as a wall of it is.
@@ -509,6 +509,12 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
         churn = max(churn, lip * lip * froth);
     }
     return Ruffled(n, churn, fall);
+}
+
+// Where that bit of water is when the sea lies still, which is what its light
+// is worked out for: in a trough it would be as dark as deep down.
+fn lying_still(in: VsOut) -> vec3<f32> {
+    return in.rel - vec3(0.0, in.at.y, 0.0);
 }
 
 // `footprint`: units a pixel covers here (`fwidth`, taken before any
@@ -552,10 +558,10 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // Seen from underneath (falling water looks the same from behind).
     if !front && !wall {
         if g.water.w > 0.5 {
-            _ = light_at(in.rel, vec3(0.0, 1.0, 0.0), in.origin);
+            _ = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin);
             return vec4(from_under(in, n, to_eye), 1.0);
         }
-        let there = light_at(in.rel, vec3(0.0, -1.0, 0.0), in.origin);
+        let there = light_at(lying_still(in), vec3(0.0, -1.0, 0.0), in.origin);
         let lit = base * ((0.3 + 0.5 * g.sun.w) * open_here + glow_of(there) + hand_lights(in.rel, vec3(0.0, -1.0, 0.0), vec3(0.0, -1.0, 0.0)));
         return vec4(lit * 0.5, 0.5);
     }
@@ -605,7 +611,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     var reflected = sky_along(refl);
     // And the land and what stands on it, where they're on screen (not
     // where so little's reflected that it wouldn't show).
-    let lit = light_at(in.rel, vec3(0.0, 1.0, 0.0), in.origin);
+    let lit = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin);
     let fog = haze(in.rel);
     if g.refract.x > 0.5 && !wall && fresnel * lit.x * (1.0 - fog) > 0.025 {
         let seen = reflected_scene(in.rel, mirrored(to_eye, n));

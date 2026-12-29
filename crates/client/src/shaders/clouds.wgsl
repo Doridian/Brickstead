@@ -25,8 +25,6 @@
 const AIR_SIDE = 64.0;
 const AIR_STEP = 4000.0;
 
-// Where the heaps' flat undersides are, world units.
-const CLOUD_BASE = 5200.0;
 // Units before the clusters' map and the billows repeat.
 const MAP_TILE = 128000.0;
 const PUFF_TILE = 8000.0;

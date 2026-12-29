@@ -23,7 +23,6 @@ use brickstead_common::lattice::{SectionPos, WorldBox};
 use brickstead_common::protocol::{Push, ServerMsg};
 use brickstead_common::quick::{Map, Set};
 use brickstead_common::shape::ShapeRegistry;
-use brickstead_common::weather::Forced;
 use brickstead_common::world::{Brick, World};
 use brickstead_worldgen::SEA_LEVEL;
 use brickstead_worldgen::swell;
@@ -57,8 +56,8 @@ use rooms::Rooms;
 pub use solid::{merged, soft, world_boxes};
 use units::Origin;
 pub use units::UNITS_PER_METRE;
-pub use yard::Tie;
 use yard::{Around, Loose, PUSH_SPEED, Yard, bounds_of};
+pub use yard::{Tie, Weathered};
 
 /// Physics steps per server tick.
 const SUBSTEPS: usize = 4;
@@ -171,10 +170,9 @@ impl Physics {
         self.last
     }
 
-    /// The swell for the next step: the world's `seed`, the weather clock
-    /// (`secs`) and the weather `forced`, if any.
-    pub fn set_sea(&mut self, seed: u64, secs: f64, forced: Option<Forced>) {
-        self.around.sea = Some((seed, secs, forced));
+    /// What raises the swell for the next step.
+    pub fn set_sea(&mut self, sea: Weathered) {
+        self.around.sea = Some(sea);
     }
 
     /// Keep a patch of waves round each of `players` (client id and where
@@ -210,7 +208,7 @@ impl Physics {
             };
             let patch = &mut self.around.waves[k].1;
             patch.follow(world, at.x, at.y, at.z);
-            if let Some((seed, _, _)) = self.around.sea {
+            if let Some(Weathered { seed, .. }) = self.around.sea {
                 patch.strength = waves::strength(swell::roughness(seed, at.x, at.z));
             }
         }
@@ -800,15 +798,20 @@ impl Physics {
     }
 }
 
-/// Whether some of `region` is within reach of a great ocean's waves.
+/// Whether some of `region` is within reach of waves so high that it matters
+/// how deep the sea is: a great ocean's, and where storms do damage any open
+/// sea's.
 fn rough_at(around: &Around, region: WorldBox) -> bool {
     let near = swell::HIGHEST as i64 + 200;
     region.min.y < SEA_LEVEL + near
         && region.max.y > SEA_LEVEL - near
-        && around.sea.is_some_and(|(seed, ..)| {
+        && around.sea.is_some_and(|Weathered { seed, wild, .. }| {
             [region.min, region.max]
                 .iter()
-                .any(|p| swell::roughness(seed, p.x as f64, p.z as f64) > 1.0)
+                .map(|p| (p.x as f64, p.z as f64))
+                .any(|(x, z)| {
+                    swell::roughness(seed, x, z) > 1.0 || wild && swell::openness(seed, x, z) > 0.0
+                })
         })
 }
 

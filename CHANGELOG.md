@@ -18,6 +18,8 @@ Players and servers have to update together: this version and older ones can't p
 - **Tornadoes are dense down to the ground**, with thick dust about their foot.
 - **The end of a dark tunnel is dark.** It glowed in the colour of the fog.
 - **The sea is alive**: shoals of fish turn together, scatter from swimmers, boats and sharks, and close up again. There are reef fish, tuna, jellyfish that glow at night, mantas, stingrays, turtles, now and then a shark, and on the bottom octopuses, garden eels, seahorses, crabs and starfish. What lives where goes by how warm and deep the water is, and by the time of day; rivers and lakes have minnows and perch.
+- **Storms at sea**: where storms do damage (the rule `storms`), they raise waves as high as real ones on the open sea, and hurricanes twice as high as storms. Harbours, bays, lakes and rivers stay sheltered.
+- **Ponds**: where storms do damage, their rain fills hollows in the land up to three plates deep. The water runs off if you dig beside it, and dries up in warm, dry weather, as does other shallow water in the open on bare land. Rain leaves no puddles on what's built, and pools with a floor of bricks you laid, or deeper than three plates, stay.
 
 ## 0.4.5 (2026-12-28)
 

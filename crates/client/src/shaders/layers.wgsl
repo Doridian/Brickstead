@@ -50,6 +50,9 @@ struct Layers {
 const FAR_UNIT = 32.0;
 const SKY_FAR = 1.9e6;
 
+// Where the heaps' flat undersides are, world units.
+const CLOUD_BASE = 5200.0;
+
 // How far what's at depth `d` is along the ray through `clip` (nothing is
 // at depth 0).
 fn scene_far(clip: vec2<f32>, d: f32) -> f32 {

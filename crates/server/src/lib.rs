@@ -71,6 +71,7 @@ mod landing;
 mod players;
 mod post;
 mod power;
+mod rain;
 pub mod roster;
 mod rotor;
 mod rules;
@@ -191,6 +192,7 @@ pub struct Server {
     signals_unsaved: bool,
     /// Gaps water may flow into.
     flow: flow::Flow,
+    rain: rain::Rain,
     physics: Physics,
     /// Where every player that has visited was last.
     seen: HashMap<PlayerId, Seen>,
@@ -313,6 +315,7 @@ impl Server {
             constructs_unsaved: !constructs.list.is_empty() || away.untold(),
             away,
             flow: Default::default(),
+            rain: rain::Rain::new(seed),
             next_construct,
             physics,
             access: Access::default(),
@@ -414,6 +417,7 @@ impl Server {
         self.let_fall();
         self.times.done("falls");
         self.taps();
+        self.rain();
         self.flow();
         self.times.done("water");
         if self.ticks.is_multiple_of(PLAYERS_INTERVAL) {

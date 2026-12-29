@@ -56,13 +56,24 @@ const ROPE_DAMPING: f32 = 0.7;
 /// (units a second).
 pub type Shove = (DVec3, DVec3, f32);
 
+/// What raises the swell for a tick.
+#[derive(Clone, Copy)]
+pub struct Weathered {
+    /// The world's.
+    pub seed: u64,
+    /// The weather clock (seconds).
+    pub now: f64,
+    pub forced: Option<Forced>,
+    /// Whether storms do damage, and so raise waves as high as real ones.
+    pub wild: bool,
+}
+
 /// What's the same for every yard for a tick.
 #[derive(Default)]
 pub struct Around {
     pub ground: Ground,
-    /// The swell: the world's seed, the weather clock (seconds) at this
-    /// tick and the weather forced, if any.
-    pub sea: Option<(u64, f64, Option<Forced>)>,
+    /// What raises the swell.
+    pub sea: Option<Weathered>,
     /// Wakes and splashes: a patch of waves round each player (by client
     /// id).
     pub waves: Vec<(u32, Patch)>,
@@ -97,8 +108,9 @@ impl Around {
     /// The swell where (x, z) is, with no swell if none was set.
     pub fn sea_at(&self, x: f64, z: f64) -> Sea {
         match self.sea {
-            Some((seed, now, forced)) => {
-                Sea::felt(seed, x, z, weather::at(seed, x, z, now, forced))
+            Some(w) => {
+                let look = weather::at(w.seed, x, z, w.now, w.forced);
+                Sea::felt(w.seed, x, z, look, w.wild)
             }
             None => Sea::new(0.0),
         }
@@ -107,7 +119,7 @@ impl Around {
     /// The current at `at` (units a second, x and z): a river's, where the
     /// water there stands at its level (`rivers.rs`), else none.
     fn current_at(&self, pools: &Pools, at: DVec3) -> DVec2 {
-        let Some((seed, _, _)) = self.sea else {
+        let Some(Weathered { seed, .. }) = self.sea else {
             return DVec2::ZERO;
         };
         let Some(pool) = pools.pool_at(at).filter(|p| p.fluid == Fluid::Water) else {
@@ -432,7 +444,7 @@ impl Yard {
                 ((column[0].0.x, column[0].0.z), Wet::stacked(&parts))
             })
             .collect();
-        self.pools = Pools::new(tiles, around.sea.map(|s| s.0));
+        self.pools = Pools::new(tiles, around.sea.map(|s| s.seed));
     }
 
     /// Held bodies stay asleep, whatever would wake them: something
@@ -471,7 +483,7 @@ impl Yard {
         self.keep_held();
         let dt = self.rapier.integration_parameters.dt as f64;
         for n in 0..SUBSTEPS {
-            self.now = around.sea.map_or(0.0, |s| s.1) + n as f64 * dt;
+            self.now = around.sea.map_or(0.0, |s| s.now) + n as f64 * dt;
             for (_, b) in self.rapier.bodies.iter_mut() {
                 if b.is_dynamic() && !b.is_sleeping() {
                     // Both: torques are kept apart from forces, and would

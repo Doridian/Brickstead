@@ -83,7 +83,9 @@ impl Renderer {
             with.set(pass, whole);
             pass.set_bind_group(1, &far.mesh.bind, &[]);
             let min = drawn.at(i);
-            for run in far.mesh.facing(min, min + far.extent.as_vec3()) {
+            // (In a trough one's under the sea's level, and sees it.)
+            let waves = Vec3::Y * drawn.waves;
+            for run in (far.mesh).facing(min - waves, min + far.extent.as_vec3() + waves) {
                 draw_faces(pass, run, i..i + 1);
             }
         }

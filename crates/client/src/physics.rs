@@ -4,7 +4,7 @@
 use brickstead_common::lattice::WorldBox;
 use brickstead_common::water::Fluid;
 use brickstead_worldgen::SEA_LEVEL;
-use brickstead_worldgen::swell::{self, Sea};
+use brickstead_worldgen::swell::{self, Sea, Sizes};
 use glam::{DVec3, I64Vec3};
 
 use crate::terrain::Terrain;
@@ -38,23 +38,38 @@ pub fn wet(terrain: &Terrain, b: Aabb) -> bool {
 /// far wakes and splashes raise it there.
 #[derive(Clone, Copy, Debug)]
 pub struct Surface {
+    /// The swell at the camera.
     pub sea: Sea,
+    /// How high its waves are round about, if not alike, and the wind.
+    pub sizes: Option<(Sizes, [f32; 2])>,
     /// On the weather clock.
     pub secs: f64,
     pub wake: f64,
 }
 
 impl Surface {
-    /// How much of the swell the sea has at (x, z) in `terrain`.
-    pub(crate) fn part(&self, terrain: &Terrain, x: f64, z: f64) -> f64 {
+    /// The swell at (x, z).
+    pub fn sea_at(&self, x: f64, z: f64) -> Sea {
+        match &self.sizes {
+            // (None where it's frozen over.)
+            Some((sizes, wind)) if self.sea.most() > 0.0 => {
+                Sea::sized(sizes.at(x, z), *wind).surging()
+            }
+            _ => self.sea,
+        }
+    }
+
+    /// How much of `sea`, the swell at (x, z), the water there has in
+    /// `terrain`.
+    pub(crate) fn part(sea: &Sea, terrain: &Terrain, x: f64, z: f64) -> f64 {
         let cell = |cx, cz| crate::mesh::cell_share(terrain.registry(), terrain.world(), cx, cz);
         let corner = |gx, gz| swell::corner(cell, gx, gz);
-        self.sea.part(swell::share_at(corner, x, z))
+        sea.part(swell::share_at(corner, x, z))
     }
 
     /// How far (units) the sea stands over its level at (x, z).
     fn rise(&self, terrain: &Terrain, x: f64, z: f64) -> f64 {
-        self.part(terrain, x, z) * self.sea.height(x, z, self.secs) + self.wake
+        Self::part(&self.sea, terrain, x, z) * self.sea.height(x, z, self.secs) + self.wake
     }
 
     /// The most it can stand over or under it.
@@ -116,7 +131,7 @@ pub fn carried(terrain: &Terrain, p: DVec3) -> DVec3 {
     let top = level + s.rise(terrain, p.x, p.z);
     let deep = top - p.y;
     let sea = s.sea.there(p.x, p.z, s.secs);
-    s.part(terrain, p.x, p.z) * (sea.motion(deep) + sea.roller(deep))
+    Surface::part(&s.sea, terrain, p.x, p.z) * (sea.motion(deep) + sea.roller(deep))
 }
 
 /// Move `b` by up to `delta`: vertically first, then along x and z, each

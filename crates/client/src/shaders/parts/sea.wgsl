@@ -130,7 +130,7 @@ fn breakers(xz: vec2<f32>) -> vec2<f32> {
     let turn = 0.6 + 0.4 * sin(dot(p, vec2(7.0, -6.0)) + g.water.x * TAU / 40.0);
     // One every 5 s, 230 units apart. (Whole numbers of them in CLOCK.)
     let u = fract(off / 230.0 + g.water.x / 5.0 + 0.4 * along);
-    let most = swell_most();
+    let most = swell_most(xz);
     let strong = near * turn * (1.0 - ice_at(xz));
     let ridge = smoothstep(0.0, 0.24, u) * (1.0 - smoothstep(0.24, 0.8, u));
     let high = (3.0 + 0.4 * min(most, 26.0)) * smoothstep(40.0, 130.0, off) * (1.0 - smoothstep(230.0, 390.0, off));
@@ -143,7 +143,7 @@ fn breakers(xz: vec2<f32>) -> vec2<f32> {
 // How foamy the open sea is at camera-relative `xz`: in a wind the highest
 // crests break, and leave foam behind them.
 fn whitecaps(xz: vec2<f32>) -> f32 {
-    let most = swell_most();
+    let most = swell_most(xz);
     let wind = smoothstep(0.3, 1.0, g.weather.y);
     if wind <= 0.0 {
         return 0.0;
@@ -170,7 +170,7 @@ fn whitecaps(xz: vec2<f32>) -> f32 {
 // come into break, all along their crests, and what runs up against
 // rocks is white.
 fn surf(xz: vec2<f32>, part: f32) -> f32 {
-    let most = swell_most();
+    let most = swell_most(xz);
     let high = smoothstep(12.0, 30.0, most) * (1.0 - ice_at(xz));
     if high <= 0.0 {
         return 0.0;
@@ -201,28 +201,50 @@ fn lace(at: vec2<f32>, much: f32, footprint: f32) -> f32 {
     return mix(near, 0.6 * much * much, far);
 }
 
-// The highest the swell can raise the sea.
-fn swell_most() -> f32 {
+// How high the waves the wind raises and the long ones are at
+// camera-relative `xz` (`Sizes::at` in swell.rs).
+fn swell_size(xz: vec2<f32>) -> vec2<f32> {
+    let f = clamp((xz - g.sized.xy) / g.sized.z, vec2(0.0), vec2(f32(SWELL_SIZES - 1)));
+    let c = min(floor(f), vec2(f32(SWELL_SIZES - 2)));
+    let t = f - c;
+    let i = vec2<i32>(c);
+    let a = mix(size_point(i), size_point(i + vec2(1, 0)), t.x);
+    let b = mix(size_point(i + vec2(0, 1)), size_point(i + vec2(1, 1)), t.x);
+    return max(mix(a, b, t.y), vec2(0.0));
+}
+
+fn size_point(i: vec2<i32>) -> vec2<f32> {
+    let k = i.y * SWELL_SIZES + i.x;
+    let two = g.sizes[k / 2];
+    return select(two.xy, two.zw, k % 2 == 1);
+}
+
+// The highest the swell can raise the sea at camera-relative `xz`.
+fn swell_most(xz: vec2<f32>) -> f32 {
+    let size = swell_size(xz);
     var most = 0.0;
     for (var i = 0; i < SWELL_WAVES; i++) {
-        most += g.swell[i].z;
+        most += g.swell[i].z * select(size.x, size.y, i >= LONG_WAVES);
     }
     return most;
 }
 
-// Wave `w` of the swell at camera-relative `xz`: how high it is there (far
-// off, where the sea's drawn in pieces too big for it, less and less) and
-// its phase.
-fn swell_wave(w: vec4<f32>, xz: vec2<f32>) -> vec2<f32> {
+// Wave `i` of the swell, of that `size`, at camera-relative `xz`: how high it
+// is there (far off, where the sea's drawn in pieces too big for it, less and
+// less) and its phase.
+fn swell_wave(i: i32, size: vec2<f32>, xz: vec2<f32>) -> vec2<f32> {
+    let w = g.swell[i];
     let off = length(xz) * length(w.xy) / TAU;
-    return vec2(w.z * (1.0 - smoothstep(4.0, 9.0, off)), dot(w.xy, xz) + w.w);
+    let high = w.z * select(size.x, size.y, i >= LONG_WAVES);
+    return vec2(high * (1.0 - smoothstep(4.0, 9.0, off)), dot(w.xy, xz) + w.w);
 }
 
 // How far the swell raises open water at camera-relative `xz`.
 fn swell_height(xz: vec2<f32>) -> f32 {
+    let size = swell_size(xz);
     var h = 0.0;
     for (var i = 0; i < SWELL_WAVES; i++) {
-        let w = swell_wave(g.swell[i], xz);
+        let w = swell_wave(i, size, xz);
         h += w.x * cos(w.y);
     }
     return h;
@@ -230,9 +252,10 @@ fn swell_height(xz: vec2<f32>) -> f32 {
 
 // And its slope there.
 fn swell_slope(xz: vec2<f32>) -> vec2<f32> {
+    let size = swell_size(xz);
     var s = vec2(0.0);
     for (var i = 0; i < SWELL_WAVES; i++) {
-        let w = swell_wave(g.swell[i], xz);
+        let w = swell_wave(i, size, xz);
         s -= w.x * sin(w.y) * g.swell[i].xy;
     }
     return s;
@@ -246,18 +269,19 @@ const DEEP_HIGH = 350.0;
 const BREAKS = vec2(110.0, 260.0);
 
 // How much the swell is made more of: at least a `SURGE` at its highest.
-fn surge_scale() -> f32 {
-    let most = swell_most();
+fn surge_scale(most: f32) -> f32 {
     return max(1.0, SURGE / max(most, 0.1));
 }
 
-// How much of the swell the sea has where its share of it is `share` (0 at
+// How much of the swell the sea has at camera-relative `xz`, where its share
+// of it is `share` (0 at
 // a beach, 1 out in deep water or under a high cliff): no higher than it's
 // deep, nor (but for a `SURGE`) than the land beside it, so a storm doesn't
 // lift it off the beach. (As `Sea::part` in swell.rs.)
-fn surge_part(share: f32) -> f32 {
-    let scale = surge_scale();
-    let most = max(swell_most() * scale, 0.1);
+fn surge_part(xz: vec2<f32>, share: f32) -> f32 {
+    let swells = swell_most(xz);
+    let scale = surge_scale(swells);
+    let most = max(swells * scale, 0.1);
     return scale * min(max(SURGE, DEEP_HIGH * share * share) / most, 1.0);
 }
 
@@ -266,7 +290,7 @@ fn surge_part(share: f32) -> f32 {
 // beach and back.
 fn surge(xz: vec2<f32>, share: f32) -> f32 {
     // Not by ice: open water there lies level with it.
-    return swell_height(xz) * surge_part(share) * (1.0 - ice_at(xz));
+    return swell_height(xz) * surge_part(xz, share) * (1.0 - ice_at(xz));
 }
 
 // How far the surface of water at camera-relative `rel` rides the sea's

@@ -103,6 +103,14 @@ fn fs_over_water(in: Screen) -> @location(0) vec4<f32> {
     if near.r > 65000.0 && near.g > 0.999 {
         discard;
     }
+    // A wave that stands before the sky or a hill far behind it has the
+    // clouds along the way there behind it, too, unless one's up among them.
+    let depth = textureLoad(depth_tex, vec2<i32>(in.at.xy), 0);
+    let clip = vec2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    let behind = scene_far(clip, depth) - near.r;
+    if near.r < 65000.0 && g.cloud_cam.y < CLOUD_BASE && behind > 4000.0 {
+        discard;
+    }
     return laid_over(in);
 }
 

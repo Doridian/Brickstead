@@ -11,6 +11,7 @@ use brickstead_common::cable::{self, Cable, CableKind, Mooring};
 use brickstead_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD, WorldBox};
 use brickstead_common::layer::Layer;
 use brickstead_common::orientation::Dir;
+use brickstead_common::rules::Storms;
 use brickstead_worldgen::swell::{SURGE, Sea};
 use brickstead_worldgen::weather::whirl;
 use brickstead_worldgen::{Berth, weather};
@@ -179,7 +180,15 @@ impl Server {
         let (secs, forced) = (self.weather_secs(), self.forced.map(|f| f.0));
         let look = weather::at(self.seed, at.x, at.z, secs, forced);
         let blown = |t: whirl::Twister| t.down > 0.0 && t.wind(at).length() >= MOVES;
-        Sea::felt(self.seed, at.x, at.z, look).most() < 3.0 * SURGE
+        Sea::felt(
+            self.seed,
+            at.x,
+            at.z,
+            look,
+            self.rules.storms == Storms::Damage,
+        )
+        .most()
+            < 3.0 * SURGE
             && !(whirl::twisters(self.seed, at.x, at.z, secs, forced).into_iter()).any(blown)
     }
 

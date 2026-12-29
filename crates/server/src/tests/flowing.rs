@@ -395,7 +395,7 @@ fn spilt_water_spreads_level_and_keeps_its_volume() {
 /// A pool up in the sky at `at`: a floor `n` × `n` studs of natural
 /// plates, but for the studs in `holes` (from `at`, for a spring or drain
 /// set in it), walled a plate and a brick high. Returns the floor's top.
-fn walled_pool(server: &mut Server, at: I64Vec3, n: i64, holes: &[(i64, i64)]) -> i64 {
+pub fn walled_pool(server: &mut Server, at: I64Vec3, n: i64, holes: &[(i64, i64)]) -> i64 {
     use brickstead_common::colour as c;
     use brickstead_common::orientation::Orientation;
     let id = Orientation::IDENTITY;
@@ -450,7 +450,7 @@ pub fn wet(server: &Server, x: i64, z: i64, floor: i64) -> i64 {
 
 /// Ticks until the water's still (at most `max`): nothing waits to run
 /// and a tick changes none. Returns how many.
-fn still_water(server: &mut Server, max: u32) -> u32 {
+pub fn still_water(server: &mut Server, max: u32) -> u32 {
     let mut ticks = 0;
     loop {
         let sent = server.flow.sent;

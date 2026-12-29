@@ -658,12 +658,13 @@ impl Animal {
             && at.distance_squared(eye) < 3500.0 * 3500.0
             && let Some((terrain, surface)) = sea
         {
+            let sea = surface.sea_at(at.x, at.z);
             if self.time > self.share.1 {
-                let share = surface.part(terrain, at.x, at.z);
+                let share = Surface::part(&sea, terrain, at.x, at.z);
                 // Not all in one frame, next time.
                 self.share = (share, self.time + 0.5 + 0.05 * (self.info.id % 8) as f64);
             }
-            self.lift = self.share.0 * surface.sea.height(at.x, at.z, surface.secs);
+            self.lift = self.share.0 * sea.height(at.x, at.z, surface.secs);
         } else {
             self.share.1 = 0.0;
         }

@@ -56,7 +56,8 @@ impl Terrain {
     pub fn slaps_at(&self, x: f64, z: f64) -> Option<(f64, f64)> {
         use brickstead_worldgen::{SEA_LEVEL, biome};
         let s = self.surface.as_ref()?;
-        let (now, soon) = (s.sea.height(x, z, s.secs), s.sea.height(x, z, s.secs + 0.1));
+        let sea = s.sea_at(x, z);
+        let (now, soon) = (sea.height(x, z, s.secs), sea.height(x, z, s.secs + 0.1));
         if now < 10.0 || soon < now {
             return None;
         }
@@ -70,7 +71,7 @@ impl Terrain {
         {
             return None;
         }
-        let rise = s.part(self, x, z) * now;
+        let rise = crate::physics::Surface::part(&sea, self, x, z) * now;
         (rise > 8.0).then_some((level + rise, rise))
     }
 

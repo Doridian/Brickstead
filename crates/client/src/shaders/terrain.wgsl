@@ -35,7 +35,8 @@ struct VsOut {
     @location(11) waters: vec4<f32>,
     // A river's top: its current (units a second, world x and z).
     @location(12) @interpolate(flat) flow: vec2<f32>,
-    // Where in the section, for its finish.
+    // Where in the section, for its finish. Water has none: x is whether it
+    // falls here, y how far waves raise its top.
     @location(13) at: vec3<f32>,
 };
 
@@ -112,7 +113,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         share = f32((top >> (3u * corner)) & 7u) / 7.0;
         // Flat again before far terrain (flat) takes over.
         let fade = 1.0 - smoothstep(0.5 * g.lod_fade.x, g.lod_fade.x, length(rel));
-        swell = surge_part(share);
+        swell = surge_part(rel.xz, share);
         let still = rel.y;
         let at_sea = abs(rel.y - g.shore.x) < 0.5;
         rel.y += surge(rel.xz, share) * rides_surge(rel);
@@ -142,7 +143,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     if far_sea {
         let k = u32(c.x + 2.0 * c.y);
         share = f32((top >> (3u * select(k, 5u - k, k >= 2u))) & 7u) / 7.0;
-        swell = surge_part(share);
+        swell = surge_part(rel.xz, share);
         swell_rise = surge(rel.xz, share);
         rel.y = g.shore.x + swell_rise;
     }
@@ -195,9 +196,10 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     if runs {
         // (Water has no finish; this is whether it falls here.)
         let k = u32(c.x + 2.0 * c.y);
-        out.at.x = f32((q.size >> (28u + select(k, 5u - k, k >= 2u))) & 1u);
+        out.at = vec3(f32((q.size >> (28u + select(k, 5u - k, k >= 2u))) & 1u), 0.0, 0.0);
     } else if water {
-        out.at.x = 0.0;
+        // (How far the sea's waves raise it.)
+        out.at = vec3(0.0, swell_rise, 0.0);
     }
     out.side = blend_side(d);
     out.origin = origin_of(d);

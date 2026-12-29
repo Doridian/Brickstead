@@ -12,7 +12,7 @@ use crate::sound::{Rng, Sound};
 const SOUND: f64 = 34_300.0;
 /// Furthest a strike is from the camera, across the ground.
 pub const FAR: f64 = 120_000.0;
-/// How high the clouds' underside is (`CLOUD_BASE` in `clouds.wgsl`).
+/// How high the clouds' underside is (`CLOUD_BASE` in `layers.wgsl`).
 const BASE: f64 = 5200.0;
 /// Most strikes the clouds are lit by at once (as in `layers.wgsl`).
 pub const FLASHES: usize = 4;

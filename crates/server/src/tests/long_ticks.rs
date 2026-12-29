@@ -62,7 +62,7 @@ pub(super) fn settle_down(server: &mut Server, ends: &[ClientEnd]) {
 
 /// How long this thread has been running on a processor: what it does itself,
 /// whoever else keeps the machine busy. (To a millisecond or so.)
-fn worked() -> Duration {
+pub fn worked() -> Duration {
     let stat = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
     let ns = stat.split(' ').next().and_then(|n| n.parse().ok());
     Duration::from_nanos(ns.unwrap_or(0))

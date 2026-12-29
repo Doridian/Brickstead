@@ -20,7 +20,10 @@ fn shader_const(source: &str, name: &str) -> f64 {
 #[test]
 fn shaders_agree_on_constants() {
     use brickstead_common::{colour, water::Fluid};
-    use brickstead_worldgen::waves;
+    use brickstead_worldgen::{swell, waves};
+    let long = (0..swell::COUNT)
+        .position(swell::is_long)
+        .expect("long waves");
     let (terrain, clouds) = (shaders::TERRAIN, shaders::CLOUDS);
     for (source, name, ours) in [
         (terrain, "WATER_COLOUR", Fluid::Water.colour().0 as f64),
@@ -30,6 +33,9 @@ fn shaders_agree_on_constants() {
         (terrain, "LAVA_OPEN", crate::water::LAVA_OPEN as f64),
         (terrain, "WAVE_PERIOD", WAVE_PERIOD),
         (terrain, "WAVE_SIDE", waves::SIDE as f64),
+        (terrain, "SWELL_WAVES", swell::COUNT as f64),
+        (terrain, "SWELL_SIZES", swell::SIZES as f64),
+        (terrain, "LONG_WAVES", long as f64),
         (terrain, "CURRENT_SIDE", crate::water::CURRENT_SIDE as f64),
         (terrain, "LIGHT_CELL", crate::light::CELL as f64),
         (terrain, "SIGHT_SIDE", crate::sight::SIDE as f64),

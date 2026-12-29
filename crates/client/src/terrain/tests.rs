@@ -1035,6 +1035,7 @@ fn the_sea_is_as_high_as_its_waves() {
         let secs = k as f64 * 0.1;
         t.surface = Some(Surface {
             sea,
+            sizes: None,
             secs,
             wake: 0.0,
         });
@@ -1057,6 +1058,7 @@ fn the_sea_is_as_high_as_its_waves() {
     for k in 0..400 {
         t.surface = Some(Surface {
             sea,
+            sizes: None,
             secs: k as f64 * 0.1,
             wake: 0.0,
         });

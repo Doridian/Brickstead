@@ -41,7 +41,7 @@ mod places;
 mod small;
 mod telling;
 mod visits;
-mod way;
+pub(crate) mod way;
 
 use crate::{PLAYERS_INTERVAL, TICK_HZ};
 use body::Fit;

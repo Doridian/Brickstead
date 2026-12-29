@@ -6,12 +6,13 @@
 //! way the weather's wind blows, as high as the weather there is rough
 //! and the waters are open: out on the great oceans two longer ones run
 //! under them, metres high in a storm, whose crests break and can roll a
-//! ship over. They die down where the water is shallow and next to
-//! anything standing in it, by a factor worked out on a grid of `CELL`
-//! units: each grid corner takes the least of the four cells round it,
-//! each cell the least of its stud columns (by how deep the water is
-//! there, nothing where it's not water), and a point in between is
-//! interpolated from its cell's corners. So wherever the surface is cut
+//! ship over. Where storms do damage (`wild`) those run on every open sea,
+//! as high as real ones by a minifigure's measure. They die down where the
+//! water is shallow and next to anything standing in it, by a factor worked
+//! out on a grid of `CELL` units: each grid corner takes the least of the
+//! four cells round it, each cell the least of its stud columns (by how deep
+//! the water is there, nothing where it's not water), and a point in between
+//! is interpolated from its cell's corners. So wherever the surface is cut
 //! into quads along that grid, the quads agree where they meet.
 
 use std::collections::HashMap;
@@ -43,6 +44,12 @@ const WAVES: [(f64, f64, f64, f64); 6] = [
 ];
 pub const COUNT: usize = WAVES.len();
 
+/// Whether wave `i` is one of the long ones (from `LONG_WAVES` on in
+/// parts/globals.wgsl).
+pub fn is_long(i: usize) -> bool {
+    WAVES[i].3 > 0.0
+}
+
 /// The swell at one place and weather: each wave's wave vector (radians
 /// per unit along x and z), angular speed and height (units).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,8 +79,146 @@ pub fn roughness(seed: u64, x: f64, z: f64) -> f64 {
 fn heave(look: Look) -> f64 {
     let l = |v: f32| v.clamp(0.0, 1.0) as f64;
     // (A hurricane's wind raises the highest of all.)
-    let gale = ((look.blows() as f64 - 800.0) / 1200.0).clamp(0.0, 1.0);
-    12.0 + 8.0 * l(look.cover) + 25.0 * l(look.rain) + 95.0 * l(look.storm) + 12.0 * gale
+    let blows = ((look.blows() as f64 - 800.0) / 1200.0).clamp(0.0, 1.0);
+    12.0 + 8.0 * l(look.cover) + 25.0 * l(look.rain) + 95.0 * l(look.storm) + 12.0 * blows
+}
+
+/// How hard (0 to 1) it blows a hurricane's gale in weather `look`.
+fn gale(look: Look) -> f64 {
+    ((look.blows() as f64 - 800.0) / 1000.0).clamp(0.0, 1.0)
+}
+
+/// Where storms do damage, how high (units) the long waves of a hurricane are
+/// on an open sea. With what else runs there, the highest third of its waves
+/// are some 450 units from trough to crest: 15 m at 3.5 cm a unit, a
+/// hurricane's. A storm's are half that, and a great ocean's hurricane (`FULL`)
+/// has them as high as the water bears.
+const HURRICANE: f64 = 130.0;
+const FULL: f64 = 152.0;
+/// How much rougher a storm's wind makes an open sea there.
+const ROUGHER: f64 = 1.3;
+
+/// How high (units) the waves the wind raises (the first of them) and the
+/// longest wave are at (x, z) in weather `look`; `wild` where storms do damage.
+pub fn size(seed: u64, x: f64, z: f64, look: Look, wild: bool) -> (f64, f64) {
+    let vast = crate::biome::vastness(seed, x, z);
+    let rough = 1.0 + 2.3 * vast;
+    let long = if vast > 0.0 { vast * heave(look) } else { 0.0 };
+    let l = |v: f32| v.clamp(0.0, 1.0) as f64;
+    let stormy = l(look.storm).max(gale(look));
+    if !wild || (stormy == 0.0 && look.rain <= 0.0) {
+        return (strength(look, rough), long);
+    }
+    // (A gale raises them between its bands of rain as well.)
+    let raised = |high: f64, most: f64| high + (most - high).max(0.0) * gale(look);
+    let open = openness(seed, x, z);
+    let here = open * raised(10.0 * l(look.rain) + 55.0 * l(look.storm), HURRICANE);
+    let rough = rough.max(1.0 + ROUGHER * open * stormy);
+    let great = if vast > 0.0 {
+        vast * raised(heave(look), FULL)
+    } else {
+        0.0
+    };
+    (strength(look, rough), here.max(great))
+}
+
+/// The open sea's looked at this often (units, whole `LOOK`s), and how far
+/// round a place counts. The client has the waves' `size` as far apart.
+pub const APART: i64 = 3200;
+const FETCH: i64 = 4800;
+const SOUND: i64 = 1600;
+
+/// How open the sea is at (x, z): 1 far from land, 0 in a harbour, a river or
+/// a lake, where there's no room for a storm to raise long waves. It says so
+/// of the land by the sea too.
+pub fn openness(seed: u64, x: f64, z: f64) -> f64 {
+    type Seen = (u64, HashMap<(i64, i64), f64>);
+    thread_local! {
+        static SEEN: std::cell::RefCell<Seen> = Default::default();
+    }
+    let point = |gx: i64, gz: i64| {
+        SEEN.with_borrow_mut(|(of, seen)| {
+            if *of != seed || seen.len() > 10_000 {
+                *of = seed;
+                seen.clear();
+            }
+            *(seen.entry((gx, gz))).or_insert_with(|| open_round(seed, gx * APART, gz * APART))
+        })
+    };
+    let a = APART as f64;
+    let (gx, gz) = ((x / a).floor(), (z / a).floor());
+    let (fx, fz) = (x / a - gx, z / a - gz);
+    let (gx, gz) = (gx as i64, gz as i64);
+    let near = point(gx, gz) * (1.0 - fx) + point(gx + 1, gz) * fx;
+    let far = point(gx, gz + 1) * (1.0 - fx) + point(gx + 1, gz + 1) * fx;
+    near * (1.0 - fz) + far * fz
+}
+
+/// The waves' `size` round a place, every `APART` units, for a client: what
+/// it sees of the sea off a harbour is higher than what's in it.
+#[derive(Clone, Copy, Debug)]
+pub struct Sizes {
+    /// The first point, in `APART`s.
+    pub first: (i64, i64),
+    /// By z, then x.
+    pub of: [[(f64, f64); SIZES]; SIZES],
+}
+
+/// Points of `Sizes` along a side (as in parts/globals.wgsl).
+pub const SIZES: usize = 4;
+
+impl Sizes {
+    /// Those round (x, z), in the weather there is by `look`: just as they are
+    /// there, and nearly round about.
+    pub fn round(seed: u64, x: f64, z: f64, wild: bool, look: impl Fn(f64, f64) -> Look) -> Self {
+        let on = |v: f64| (v / APART as f64).floor() as i64 - 1;
+        let first = (on(x), on(z));
+        let of = std::array::from_fn(|j| {
+            std::array::from_fn(|i| {
+                let at = |first: i64, k: usize| ((first + k as i64) * APART) as f64;
+                let (x, z) = (at(first.0, i), at(first.1, j));
+                size(seed, x, z, look(x, z), wild)
+            })
+        });
+        let mut sizes: Self = Self { first, of };
+        let (is, has) = (size(seed, x, z, look(x, z), wild), sizes.at(x, z));
+        for of in sizes.of.as_flattened_mut() {
+            of.0 += is.0 - has.0;
+            of.1 += is.1 - has.1;
+        }
+        sizes
+    }
+
+    /// The size at (x, z); past them, as at their edge.
+    pub fn at(&self, x: f64, z: f64) -> (f64, f64) {
+        let on = |v: f64, first: i64| {
+            let f = (v / APART as f64 - first as f64).clamp(0.0, SIZES as f64 - 1.0);
+            let i = (f as usize).min(SIZES - 2);
+            (i, f - i as f64)
+        };
+        let ((i, tx), (j, tz)) = (on(x, self.first.0), on(z, self.first.1));
+        let mix =
+            |a: (f64, f64), b: (f64, f64), t: f64| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        let row = |j: usize| mix(self.of[j][i], self.of[j][i + 1], tx);
+        let (wind, long) = mix(row(j), row(j + 1), tz);
+        (wind.max(0.0), long.max(0.0))
+    }
+}
+
+/// How much of what's round (x, z) is deep sea, as `openness` has it.
+fn open_round(seed: u64, x: i64, z: i64) -> f64 {
+    let n = FETCH / SOUND;
+    let (mut deep, mut all) = (0.0, 0.0);
+    for (i, j) in (-n..=n).flat_map(|j| (-n..=n).map(move |i| (i, j))) {
+        if i * i + j * j > n * n {
+            continue;
+        }
+        let at = |v: i64, k: i64| (v + k * SOUND) / LOOK;
+        let depth = SEA_LEVEL as f64 - looked(seed, at(x, i), at(z, j));
+        deep += (depth / FULL_DEPTH).clamp(0.0, 1.0);
+        all += 1.0;
+    }
+    smoothstep(0.15, 0.6, deep / all)
 }
 
 impl Sea {
@@ -103,14 +248,15 @@ impl Sea {
     }
 
     /// The swell at (x, z) at `secs` on the weather clock, in weather
-    /// `look` (seed for the waters' roughness).
-    pub fn at(seed: u64, x: f64, z: f64, look: Look) -> Self {
-        let vast = crate::biome::vastness(seed, x, z);
-        let mut sea = Self::rough(
-            strength(look, roughness(seed, x, z)),
-            if vast > 0.0 { vast * heave(look) } else { 0.0 },
-        );
-        sea.lean(look.wind);
+    /// `look`, `wild` where storms do damage (`size`).
+    pub fn at(seed: u64, x: f64, z: f64, look: Look, wild: bool) -> Self {
+        Self::sized(size(seed, x, z, look, wild), look.wind)
+    }
+
+    /// The swell with waves of that `size`, in a `wind`.
+    pub fn sized((strength, heave): (f64, f64), wind: [f32; 2]) -> Self {
+        let mut sea = Self::rough(strength, heave);
+        sea.lean(wind);
         sea
     }
 
@@ -177,17 +323,21 @@ impl Sea {
     /// The swell as the sea at (x, z) really has it, as it's drawn
     /// (`surge` in parts/sea.wgsl): made more of when it's calm, and none
     /// where the sea freezes over.
-    pub fn felt(seed: u64, x: f64, z: f64, look: Look) -> Self {
+    pub fn felt(seed: u64, x: f64, z: f64, look: Look, wild: bool) -> Self {
         use crate::biome;
         if biome::icebound(seed, x, z) {
             return Self::new(0.0);
         }
-        let mut sea = Self::at(seed, x, z, look);
-        let more = (SURGE / sea.most().max(0.1)).max(1.0);
-        for a in &mut sea.amp {
+        Self::at(seed, x, z, look, wild).surging()
+    }
+
+    /// As high as a `SURGE` at the least.
+    pub fn surging(mut self) -> Self {
+        let more = (SURGE / self.most().max(0.1)).max(1.0);
+        for a in &mut self.amp {
             *a *= more;
         }
-        sea
+        self
     }
 
     /// The sea at (x, z) at `secs`: for its height there and how its water
@@ -567,6 +717,85 @@ mod tests {
                 most_step.max((storm.height(x + 10.0, 0.0, 5.0) - storm.height(x, 0.0, 5.0)).abs());
         }
         assert!(most_step < 2.0, "{most_step}");
+    }
+
+    /// The first place out from the origin of seed 1 that `is` so.
+    fn somewhere(is: impl Fn(f64, f64) -> bool) -> (f64, f64) {
+        (0..40_000)
+            .map(|i| {
+                let (r, a) = (300.0 * (i as f64).sqrt(), i as f64 * 2.4);
+                (r * a.cos(), r * a.sin())
+            })
+            .find(|&(x, z)| is(x, z))
+            .expect("somewhere")
+    }
+
+    fn depth(x: f64, z: f64) -> f64 {
+        SEA_LEVEL as f64 - crate::biome::natural_height(1, x, z)
+    }
+
+    /// The highest third of the waves, trough to crest, at `size`.
+    fn from_trough(size: (f64, f64)) -> f64 {
+        let sea = Sea::sized(size, [260.0, 90.0]);
+        4.0 * (sea.amp.iter().map(|a| a * a / 2.0).sum::<f64>()).sqrt()
+    }
+
+    /// A hurricane's weather, in its wall.
+    fn hurricane() -> Look {
+        Look {
+            wind: [1700.0, 700.0],
+            ..Look::forced(Weather::Storm)
+        }
+    }
+
+    /// Where storms do damage, open seas have real storms' waves, 8 m and 15 m
+    /// high at a minifigure's 3.5 cm a unit; bays and lakes don't, and nothing
+    /// changes elsewhere, nor in fair weather.
+    #[test]
+    fn damaging_storms_raise_real_waves_on_open_seas() {
+        let (storm, fair) = (Look::forced(Weather::Storm), Look::forced(Weather::Clear));
+        let vast = |x, z| crate::biome::vastness(1, x, z);
+        let open = somewhere(|x, z| {
+            depth(x, z) > FULL_DEPTH && openness(1, x, z) > 0.99 && vast(x, z) == 0.0
+        });
+        let bay = somewhere(|x, z| depth(x, z) > 100.0 && openness(1, x, z) == 0.0);
+        let ocean = crate::biome::Ocean::Any.nearest(1, 0.0, 0.0).unwrap();
+        let metres =
+            |(x, z): (f64, f64), look, wild| 0.035 * from_trough(size(1, x, z, look, wild));
+        for at in [open, bay, ocean] {
+            assert_eq!(metres(at, fair, true), metres(at, fair, false));
+        }
+        for look in [storm, hurricane()] {
+            assert_eq!(metres(bay, look, true), metres(bay, look, false));
+            assert!(metres(bay, look, true) < 2.0);
+        }
+        assert!(metres(open, storm, false) < 2.0);
+        let high = [storm, hurricane()].map(|look| metres(open, look, true));
+        eprintln!("open {high:?}, ocean {}", metres(ocean, hurricane(), true));
+        assert!((7.0..9.5).contains(&high[0]) && (14.0..17.0).contains(&high[1]));
+        assert!(metres(ocean, hurricane(), true) >= high[1]);
+        let most = |(x, z): (f64, f64)| Sea::at(1, x, z, hurricane(), true).most();
+        assert!(most(ocean) < HIGHEST && most(open) > 200.0);
+    }
+
+    /// What clients go by is what the server has: right there, and all but
+    /// that as far as one sees a boat ride the waves.
+    #[test]
+    fn sizes_round_a_place_are_the_places_own() {
+        for (far, most) in [(0.0, 1e-6), (400.0, 6.0), (3000.0, 30.0)] {
+            let mut worst: f64 = 0.0;
+            for i in 0..2000 {
+                let (x, z) = (i as f64 * 361.0 - 3e5, i as f64 * -279.0 + 2e5);
+                let sizes = Sizes::round(1, x, z, true, |_, _| hurricane());
+                for (dx, dz) in [(far, 0.0), (0.0, far), (-far, far), (0.0, -far)] {
+                    let (x, z) = (x + dx, z + dz);
+                    let (a, b) = (sizes.at(x, z), size(1, x, z, hurricane(), true));
+                    worst = worst.max((a.0 - b.0).abs()).max((a.1 - b.1).abs());
+                }
+            }
+            eprintln!("{far} away: off by {worst:.2} at most");
+            assert!(worst < most, "{worst} {far} away");
+        }
     }
 
     /// What's looked up of how the waves' motion fades is what it is, as near

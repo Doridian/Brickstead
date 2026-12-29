@@ -153,7 +153,7 @@ fn a_raft_floats_upright_and_rides_the_swell() {
         least_up = least_up.min((rot * DVec3::Y).y);
         if t >= TICK_HZ * 8 {
             let look = brickstead_worldgen::weather::at(1, at.x, at.z, server.weather_secs(), None);
-            let sea = brickstead_worldgen::swell::Sea::at(1, at.x, at.z, look);
+            let sea = brickstead_worldgen::swell::Sea::at(1, at.x, at.z, look, false);
             ride.push((at.y, sea.height(at.x, at.z, server.weather_secs())));
         }
     }
@@ -460,4 +460,95 @@ fn wake_demo() {
     );
     server.save();
     std::fs::write(dir.join("world.txt"), "name=Wakes (seed 1)\nseed=1\n").unwrap();
+}
+
+/// Where the open sea is wide and deep, but no great ocean, in world 1.
+fn open_sea() -> (i64, i64) {
+    use brickstead_worldgen::{biome, swell};
+    let spots = (0..14400).map(|i| ((i % 120 - 60) * 800, (i / 120 - 60) * 800));
+    spots
+        .filter(|&(x, z)| biome::vastness(1, x as f64, z as f64) == 0.0)
+        .find(|&(x, z)| swell::openness(1, x as f64, z as f64) >= 1.0)
+        .expect("a sea")
+}
+
+/// How a raft fares on the open sea in a hurricane, with storms doing
+/// `storms`: how far the sea and the raft went up and down (units), the
+/// furthest the raft was from the surface, and how far on the whole.
+fn hurricane_at_sea(storms: brickstead_common::rules::Storms) -> (f64, f64, f64, f64) {
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
+    use brickstead_common::weather::{Forced, Weather};
+    use brickstead_worldgen::SEA_LEVEL;
+    use brickstead_worldgen::swell::Sea;
+    let (x, z) = open_sea();
+    let mut server = Server::new(1, None);
+    server.rules.storms = storms;
+    let a = join(&mut server, DVec3::new(x as f64, 0.0, z as f64));
+    // Where in it the waves are highest in the minute it takes.
+    let secs = server.weather_secs();
+    let forced = (0..40).map(|i| Forced {
+        kind: Weather::Hurricane,
+        x: x as f64 + (i - 20) as f64 * 1000.0,
+        z: z as f64,
+        since: secs - 240.0,
+    });
+    let least = |f: &Forced| {
+        let most = |t: i32| {
+            let (x, z, secs) = (x as f64, z as f64, secs + 20.0 * t as f64);
+            let look = brickstead_worldgen::weather::at(1, x, z, secs, Some(*f));
+            Sea::at(1, x, z, look, true).most()
+        };
+        (0..4).map(most).fold(f64::MAX, f64::min)
+    };
+    let forced = forced.max_by(|a, b| least(a).total_cmp(&least(b)));
+    server.forced = forced.map(|f| (f, u64::MAX));
+    for _ in 0..5 {
+        server.tick();
+    }
+    let reg = ShapeRegistry::builtin();
+    let deck = (0..9).map(|i| {
+        let at = I64Vec3::new(x + i % 3 * 80, SEA_LEVEL + 10, z + i / 3 * 80);
+        piece(&reg, "brick_8x8", c::BROWN, Orientation::IDENTITY, at)
+    });
+    let k = server.lift_out(deck.collect(), None);
+    let (id, body) = (server.constructs[k].id, server.constructs[k].body);
+    let (mut sea, mut raft) = ((f64::MAX, f64::MIN), (f64::MAX, f64::MIN));
+    let mut off = Vec::new();
+    for t in 0..TICK_HZ * 60 {
+        server.tick();
+        drain(&a);
+        assert!(server.constructs.iter().any(|c| c.id == id), "still whole");
+        let (at, _) = server.physics.pose(body);
+        assert!(at.is_finite());
+        if t < TICK_HZ * 5 {
+            continue;
+        }
+        let forced = server.forced.map(|f| f.0);
+        let secs = server.weather_secs();
+        let look = brickstead_worldgen::weather::at(1, at.x, at.z, secs, forced);
+        let wild = storms == brickstead_common::rules::Storms::Damage;
+        let top = SEA_LEVEL as f64 + Sea::at(1, at.x, at.z, look, wild).height(at.x, at.z, secs);
+        sea = (sea.0.min(top), sea.1.max(top));
+        raft = (raft.0.min(at.y), raft.1.max(at.y));
+        off.push((at.y - top).abs());
+    }
+    let most = off.iter().copied().fold(0.0, f64::max);
+    let mean = off.iter().sum::<f64>() / off.len() as f64;
+    eprintln!("{storms:?}: sea {sea:?}, raft {raft:?}, off {most:.0}, {mean:.0} on the whole");
+    (sea.1 - sea.0, raft.1 - raft.0, most, mean)
+}
+
+/// Where storms do damage, a raft on the open sea goes up and down with
+/// waves many times as high. Their breaking crests roll it over and throw it
+/// about, as those of the great oceans do by any rule (there it's up to 300
+/// units off the surface), but it stays whole and comes back down on them.
+#[test]
+fn a_raft_is_thrown_about_but_not_away_by_a_damaging_hurricanes_waves() {
+    use brickstead_common::rules::Storms;
+    let (tame, _, off, _) = hurricane_at_sea(Storms::Push);
+    assert!(tame < 80.0 && off < 10.0, "{tame} {off}");
+    let (sea, raft, off, mean) = hurricane_at_sea(Storms::Damage);
+    assert!(sea > 250.0 && raft > 0.6 * sea, "{sea} {raft}");
+    assert!(off < 350.0 && mean < 80.0, "{off} {mean}");
 }

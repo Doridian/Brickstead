@@ -35,6 +35,7 @@ use std::sync::Arc;
 use brickstead_common::times::Steps;
 use brickstead_common::water::Fluid;
 use brickstead_worldgen::realms;
+use brickstead_worldgen::swell::{self, Sizes};
 use glam::{DVec3, Vec2, Vec3};
 use winit::dpi::PhysicalSize;
 #[cfg(target_arch = "wasm32")]
@@ -114,14 +115,30 @@ struct Sea {
     /// ground (`set_dark`).
     open: f32,
     buried: f32,
-    /// The swell, as drawn (see `Globals::swell`).
-    swell: [[f32; 4]; brickstead_worldgen::swell::COUNT],
+    /// The swell, as drawn (see `Globals::swell`), and how high it is about
+    /// here.
+    swell: [[f32; 4]; swell::COUNT],
+    sizes: Option<Sizes>,
     /// How warm the sea here looks, -1 to 1.
     warmth: f32,
     /// The wave patch's corner (world x and z), if there is one.
     waves: Option<(f64, f64)>,
     /// The current grid's first point (world x and z), if there is one.
     currents: Option<(f64, f64)>,
+}
+
+impl Sea {
+    /// The highest the swell is drawn over its level.
+    fn highest(&self) -> f32 {
+        let sizes = self.sizes.iter().flat_map(|s| s.of.as_flattened());
+        let most = |size: &(f64, f64)| {
+            let waves = self.swell.iter().enumerate();
+            waves
+                .map(|(i, w)| w[2] * if swell::is_long(i) { size.1 } else { size.0 } as f32)
+                .sum()
+        };
+        sizes.map(most).fold(0.0, f32::max)
+    }
 }
 
 impl Renderer {
@@ -329,18 +346,21 @@ impl Renderer {
         (self.sea.open, self.sea.buried) = (open, buried);
     }
 
-    /// The swell, its phases taken at the camera (x, z) at `secs` on the
-    /// weather clock.
+    /// The swell, as high as `sizes` in a `wind`, its phases taken at the
+    /// camera (x, z) at `secs` on the weather clock.
     /// (`warmth`: how warm the water looks, `biome::water_warmth`.)
     pub fn set_swell(
         &mut self,
-        sea: &brickstead_worldgen::swell::Sea,
+        sizes: &Sizes,
+        wind: [f32; 2],
         (x, z): (f64, f64),
         secs: f64,
         warmth: f64,
     ) {
         self.sea.warmth = warmth as f32;
+        let sea = swell::Sea::sized((1.0, 1.0), wind);
         let ph = sea.phases(x, z, secs);
+        self.sea.sizes = Some(*sizes);
         self.sea.swell = std::array::from_fn(|i| {
             [
                 sea.k[i].0 as f32,
@@ -428,7 +448,7 @@ impl Renderer {
             eye: camera.pos,
             view_proj,
             stud_end: globals.stud_fade[1],
-            waves: self.sea.swell.iter().map(|w| w[2]).sum(),
+            waves: self.sea.highest(),
         };
         let drawn = self.world.drawn(&self.plans, &view, &hud_places);
         self.shared

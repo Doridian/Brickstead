@@ -10,6 +10,10 @@ const GLOW_SHADED = 0.25;
 
 // How many waves the swell has (`swell::COUNT`).
 const SWELL_WAVES = 6;
+// The first of its long waves (`swell::is_long`), and how many points along
+// a side we know the waves' sizes at (`swell::SIZES`).
+const LONG_WAVES = 4;
+const SWELL_SIZES = 4;
 
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -78,9 +82,14 @@ struct Globals {
     // The roof heights: first cell's corner (camera-relative x, z), units
     // across a cell, cells along a side.
     roofs: vec4<f32>,
-    // The swell's waves (swell.rs): wave vector (x, z), height (units) and
-    // phase at the camera.
+    // The swell's waves (swell.rs): wave vector (x, z), height as a part of
+    // the waves' size, and phase at the camera.
     swell: array<vec4<f32>, SWELL_WAVES>,
+    // How high (units) those the wind raises and the long ones are about
+    // here (swell::Sizes): along x, then z, two points in each. Then the
+    // first point (camera-relative x, z) and units between points.
+    sizes: array<vec4<f32>, 8>,
+    sized: vec4<f32>,
     // Wakes and splashes (waves.rs): the patch's corner (camera-relative x,
     // z), units across a cell, and 1 if there's a patch.
     waves: vec4<f32>,

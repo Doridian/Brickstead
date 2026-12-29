@@ -11,7 +11,7 @@ use super::meshes::{GpuSection, STUD, draw_faces, draw_studs, draw_whole};
 use super::pipelines::Bricks;
 use super::targets::NO_WATER;
 
-/// Where the clouds start: matches `CLOUD_BASE` in clouds.wgsl.
+/// Where the clouds start: matches `CLOUD_BASE` in layers.wgsl.
 pub(super) const CLOUD_BASE: f64 = 5200.0;
 
 /// What there is of it in a frame.

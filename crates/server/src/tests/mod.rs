@@ -39,6 +39,7 @@ mod long_ticks;
 mod months;
 mod players;
 mod power;
+mod raining;
 mod roster;
 mod ruins;
 mod rules;

@@ -57,6 +57,8 @@ pub(super) struct Drawn<'a> {
     casting: usize,
     pub(super) hud_at: u32,
     stud_end: f32,
+    /// How high the sea's waves are.
+    pub(super) waves: f32,
 }
 
 impl World {
@@ -227,6 +229,7 @@ impl World {
             casting,
             hud_at,
             stud_end: view.stud_end,
+            waves: view.waves,
         }
     }
 }

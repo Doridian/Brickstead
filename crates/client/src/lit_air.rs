@@ -8,9 +8,11 @@
 
 use std::cell::RefCell;
 
-use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
 use brickstead_common::layer::Layer;
 use brickstead_common::quick::Map;
+use brickstead_common::water::Fluid;
+use brickstead_worldgen::SEA_LEVEL;
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
 
 use crate::light::{CELL, DIM, N};
@@ -95,6 +97,7 @@ impl<'a> LitAir<'a> {
     /// Sky, lamp, crystal and lava light at `p`, 0 to 1 each. None in solid
     /// ground.
     pub fn at(&self, p: DVec3) -> Option<[f32; 4]> {
+        let p = self.terrain.over_trough(p);
         let q = p / WIDE as f64 - 0.5;
         let first = q.floor();
         let part = (q - first).to_array();
@@ -157,7 +160,39 @@ fn packed([sky, lamp, crystal, lava]: [f32; 4]) -> f32 {
     (all | bits(lava, 15.0) << 14 | 6 << 18) as f32
 }
 
+/// How deep (units) under the surface in a trough what floats is lit as it is
+/// over it, at most.
+const AFLOAT: f64 = 60.0;
+
 impl Terrain {
+    /// `p`, or as far over the sea's level as that's out of the water if the
+    /// waves go down past it there: light is worked out for a sea lying still.
+    fn over_trough(&self, p: DVec3) -> DVec3 {
+        let level = SEA_LEVEL as f64;
+        let Some(s) = self.surface.filter(|_| p.y < level + WIDE as f64) else {
+            return p;
+        };
+        // (What floats is a little under, which shows in a deep one.)
+        let high = s.sea_at(p.x, p.z).height(p.x, p.z, s.secs);
+        if p.y < level + high + high.clamp(-AFLOAT, 0.0) {
+            return p;
+        }
+        let at = p.floor().as_i64vec3().with_y(SEA_LEVEL - 1);
+        let mut sea = false;
+        let cell = WorldBox {
+            min: at,
+            max: at + 1,
+        };
+        self.fluid_boxes(cell, |w, f| {
+            sea |= f == Fluid::Water && w.max.y == SEA_LEVEL
+        });
+        if sea {
+            p.with_y(level + WIDE as f64)
+        } else {
+            p
+        }
+    }
+
     /// The light in cell `c` (of `WIDE` units); none if it's solid.
     fn light_in(&self, c: I64Vec3) -> Option<[f32; 4]> {
         let side = SIDE as i64;

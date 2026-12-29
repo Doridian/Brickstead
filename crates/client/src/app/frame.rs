@@ -233,16 +233,30 @@ impl App {
         self.session.weather()
     }
 
+    /// How high the sea's waves are round (x, z), and the wind there.
+    fn waves_round(&self, (x, z): (f64, f64)) -> Option<(swell::Sizes, [f32; 2], f64)> {
+        let seed = self.session.terrain()?.seed();
+        let (secs, forced) = self.weather_clock()?;
+        // (As the server has it: `Weathered`.)
+        let wild = self.session.rules().storms == Storms::Damage;
+        let look = |x, z| climate::at(seed, x, z, secs, forced);
+        let sizes = swell::Sizes::round(seed, x, z, wild, look);
+        Some((sizes, look(x, z).wind, secs))
+    }
+
     /// The sea as it stands now, for walking and for the view.
     fn feel_sea(&mut self) {
-        if let (Some(seed), Some((secs, forced))) = (
-            self.session.terrain().map(|t| t.seed()),
-            self.weather_clock(),
-        ) {
-            let (x, z) = (self.camera.pos.x, self.camera.pos.z);
-            let look = climate::at(seed, x, z, secs, forced);
+        let (x, z) = (self.camera.pos.x, self.camera.pos.z);
+        let seed = self.session.terrain().map(|t| t.seed());
+        if let (Some(seed), Some((sizes, wind, secs))) = (seed, self.waves_round((x, z))) {
+            let sea = if biome::icebound(seed, x, z) {
+                swell::Sea::new(0.0)
+            } else {
+                swell::Sea::sized(sizes.at(x, z), wind).surging()
+            };
             self.session.set_surface(crate::physics::Surface {
-                sea: swell::Sea::felt(seed, x, z, look),
+                sea,
+                sizes: Some((sizes, wind)),
                 secs,
                 wake: self.wakes.height(x, z),
             });
@@ -753,7 +767,7 @@ impl App {
     }
 
     fn show_water(&mut self, view: &Camera, dt: f64, t: f64) {
-        let clock = self.weather_clock();
+        let round = self.waves_round((view.pos.x, view.pos.z));
         let pushes = self.session.take_waves();
         let Some(renderer) = &mut self.renderer else {
             return;
@@ -770,14 +784,12 @@ impl App {
         }
         renderer.set_waves(self.wakes.take());
         renderer.set_currents(self.currents.take());
-        if let (Some(seed), Some((secs, forced))) =
-            (self.session.terrain().map(|t| t.seed()), clock)
+        if let (Some(seed), Some((sizes, wind, secs))) =
+            (self.session.terrain().map(|t| t.seed()), round)
         {
             let (x, z) = (view.pos.x, view.pos.z);
-            let look = climate::at(seed, x, z, secs, forced);
-            let sea = swell::Sea::at(seed, x, z, look);
             let warmth = biome::water_warmth(seed, x, z);
-            renderer.set_swell(&sea, (x, z), secs, warmth);
+            renderer.set_swell(&sizes, wind, (x, z), secs, warmth);
         }
     }
 

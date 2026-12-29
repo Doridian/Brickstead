@@ -2,7 +2,7 @@
 //! the camera, the sky and fog, the sea, the weather and the interface.
 
 use brickstead_common::water::Fluid;
-use brickstead_worldgen::realms;
+use brickstead_worldgen::{realms, swell};
 use glam::{DVec3, Mat4, Vec3};
 
 use super::Renderer;
@@ -79,9 +79,14 @@ pub(super) struct Globals {
     pub(super) precip: [f32; 4],
     pub(super) fall: [f32; 4],
     pub(super) roofs: [f32; 4],
-    /// The swell's waves (see `swell.rs`): wave vector (x, z), height,
-    /// and phase at the camera.
-    pub(super) swell: [[f32; 4]; brickstead_worldgen::swell::COUNT],
+    /// The swell's waves (see `swell.rs`): wave vector (x, z), height as a
+    /// part of the waves' size, and phase at the camera.
+    pub(super) swell: [[f32; 4]; swell::COUNT],
+    /// How high those are about here (`swell::Sizes`): the wind's and the
+    /// long ones, two points in each; and the first point (camera-relative x
+    /// and z) and units between points.
+    pub(super) sizes: [[f32; 4]; swell::SIZES * swell::SIZES / 2],
+    pub(super) sized: [f32; 4],
     /// Wakes and splashes (`waves.rs`): the patch's corner (camera-
     /// relative x and z), units across a cell, and 1 if there's a patch.
     pub(super) waves: [f32; 4],
@@ -154,6 +159,24 @@ pub const MAX_RIPPLES: usize = 16;
 /// Matches `WAVE_PERIOD` in parts/globals.wgsl.
 pub(super) const WAVE_PERIOD: f64 = 6400.0;
 
+/// `Globals::sizes` and `sized` for an eye at `eye`.
+fn sizes_round(
+    sizes: Option<&swell::Sizes>,
+    eye: DVec3,
+) -> ([[f32; 4]; swell::SIZES * swell::SIZES / 2], [f32; 4]) {
+    let Some(s) = sizes else {
+        return ([[0.0; 4]; _], [0.0, 0.0, 1.0, 0.0]);
+    };
+    let of = s.of.as_flattened();
+    let pairs = std::array::from_fn(|i| {
+        let (a, b) = (of[2 * i], of[2 * i + 1]);
+        [a.0 as f32, a.1 as f32, b.0 as f32, b.1 as f32]
+    });
+    let from = |first: i64, eye: f64| ((first * swell::APART) as f64 - eye) as f32;
+    let (x, z) = (from(s.first.0, eye.x), from(s.first.1, eye.z));
+    (pairs, [x, z, swell::APART as f32, 0.0])
+}
+
 impl Renderer {
     /// Between which distances (units) studs shrink away.
     pub(super) fn stud_fade(&self) -> [f32; 2] {
@@ -203,6 +226,7 @@ impl Renderer {
         let rain_mist = 1.0 + self.weather.as_ref().map_or(0.0, |w| w.here[1]);
         let text = self.text_with_labels(camera, view_proj);
         let seasons = self.climes.told(camera.pos);
+        let (sizes, sized) = sizes_round(self.sea.sizes.as_ref(), camera.pos);
         let mut globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             shadow_proj: shadow_proj.to_cols_array_2d(),
@@ -256,6 +280,8 @@ impl Renderer {
             fall: [0.0; 4],
             roofs: [0.0; 4],
             swell: self.sea.swell,
+            sizes,
+            sized,
             waves: match self.sea.waves {
                 Some((x, z)) => [
                     (x - camera.pos.x) as f32,

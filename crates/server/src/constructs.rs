@@ -8,13 +8,14 @@ use brickstead_common::lattice::UNITS_PER_STUD;
 use brickstead_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
 use brickstead_common::protocol::{EditOp, FAR_MOVES, ServerMsg, WireBrick};
 use brickstead_common::quick::Set;
+use brickstead_common::rules::Storms;
 use brickstead_common::shape::ShapeRegistry;
 use brickstead_common::world::Brick;
 use glam::{DVec3, I64Vec3};
 
 use crate::berths;
 use crate::driving::Driving;
-use crate::physics::{BodyId, Physics};
+use crate::physics::{BodyId, Physics, Weathered};
 use crate::rotor;
 use crate::saving::{SavedConstruct, Stored};
 use crate::sections::sections_round;
@@ -422,8 +423,12 @@ impl Server {
         self.let_go_near(waiting);
         self.blow();
         self.times.done("wind");
-        self.physics
-            .set_sea(self.seed, self.weather_secs(), self.forced.map(|f| f.0));
+        self.physics.set_sea(Weathered {
+            seed: self.seed,
+            now: self.weather_secs(),
+            forced: self.forced.map(|f| f.0),
+            wild: self.rules.storms == Storms::Damage,
+        });
         let Some(near) = self.physics.arrange() else {
             // All asleep, some maybe only just.
             return self.tell_motions();
