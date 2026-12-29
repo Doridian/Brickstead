@@ -2,7 +2,7 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
-## Next
+## 0.4.5 (2026-12-28)
 
 - **Accounts are safer**: adding a passkey takes having signed in just before, or one of the passkeys you have. Your account's page can sign you out in all other browsers, and changing your e-mail address does so too.
 - If you open the link that activates your account in another browser than the one you made it in, that one is signed out, and passkeys you added there have to be added again.
