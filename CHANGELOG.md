@@ -17,6 +17,7 @@ Players and servers have to update together: this version and older ones can't p
 - **Storm clouds hide the stars.** With a little snow in the air every cloud was see-through.
 - **Tornadoes are dense down to the ground**, with thick dust about their foot.
 - **The end of a dark tunnel is dark.** It glowed in the colour of the fog.
+- **The sea is alive**: shoals of fish turn together, scatter from swimmers, boats and sharks, and close up again. There are reef fish, tuna, jellyfish that glow at night, mantas, stingrays, turtles, now and then a shark, and on the bottom octopuses, garden eels, seahorses, crabs and starfish. What lives where goes by how warm and deep the water is, and by the time of day; rivers and lakes have minnows and perch.
 
 ## 0.4.5 (2026-12-28)
 

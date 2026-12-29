@@ -66,9 +66,9 @@ pub struct Shape {
     pub top: f64,
 }
 
-type Ring = (f32, f32, f32, f32, f32);
+pub(crate) type Ring = (f32, f32, f32, f32, f32);
 
-trait Build {
+pub(crate) trait Build {
     /// A box with its long edges cut, through (z, half width, half height,
     /// middle's height, how much is cut).
     fn hull(&mut self, x: f32, rings: &[Ring], colour: Colour);
@@ -195,7 +195,7 @@ impl Build for Model {
     }
 }
 
-fn v(x: f32, y: f32, z: f32) -> Vec3 {
+pub(crate) fn v(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x, y, z)
 }
 

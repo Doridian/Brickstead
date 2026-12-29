@@ -33,6 +33,7 @@ mod plans;
 mod post;
 mod power;
 mod renderer;
+mod sealife;
 mod seasons;
 mod session;
 mod shaders;

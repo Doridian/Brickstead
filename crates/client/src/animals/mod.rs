@@ -27,7 +27,7 @@ use crate::terrain::Terrain;
 
 mod holding;
 mod kinds;
-mod models;
+pub(crate) mod models;
 mod posing;
 mod thrown;
 
@@ -87,7 +87,7 @@ struct Rig {
 
 /// What's in view, roughly: a cone round the picture.
 #[derive(Clone, Copy, Debug)]
-struct View {
+pub(crate) struct View {
     eye: DVec3,
     ahead: DVec3,
     /// Of half how wide it is.
@@ -96,7 +96,7 @@ struct View {
 }
 
 impl View {
-    fn new(camera: &Camera, aspect: f32) -> Self {
+    pub fn new(camera: &Camera, aspect: f32) -> Self {
         let up = (0.5 * camera.fov_y as f64).tan();
         let corner = (up * (1.0 + aspect as f64 * aspect as f64).sqrt()).atan();
         Self {
@@ -107,8 +107,12 @@ impl View {
         }
     }
 
+    pub fn eye(&self) -> DVec3 {
+        self.eye
+    }
+
     /// Whether any of what's within `r` of `at` may be in it.
-    fn shows(&self, at: DVec3, r: f64) -> bool {
+    pub fn shows(&self, at: DVec3, r: f64) -> bool {
         // (The cone, moved back so that what touches it is in it.)
         let d = at - self.eye + self.ahead * (r / self.sin);
         d.dot(self.ahead) >= d.length() * self.cos

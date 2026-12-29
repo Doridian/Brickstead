@@ -166,6 +166,7 @@ impl App {
             animals: Default::default(),
             flocks: Default::default(),
             whales: Default::default(),
+            sealife: Default::default(),
             soundscape: Default::default(),
             posts_in: 0.0,
             tool_parts: 0,

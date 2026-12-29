@@ -98,6 +98,7 @@ Those that name something with a `?` can be given in the page's address there. `
 | `BRICKSTEAD_FURY=0..1` | How angry volcanoes are |
 | `BRICKSTEAD_ZOO="act,x,y,z"` | Every kind of animal in rows from there, doing that (a number; 0 stands) |
 | `BRICKSTEAD_FLOCKS=1` | Birds overhead all the time, and bats in every cave |
+| `BRICKSTEAD_SEALIFE="x,y,z"` | One of each kind of sea life in rows from there |
 | `BRICKSTEAD_INVENTORY=1` | Open the inventory; `=x,y` has the pointer at that pixel |
 | `BRICKSTEAD_WHO=1` | Hold up the list of who's here. `?who=1` in the browser |
 | `BRICKSTEAD_TOUCH=1` | Show the touch controls from the start. `?touch=1` in the browser |

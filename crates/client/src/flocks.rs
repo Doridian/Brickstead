@@ -227,11 +227,15 @@ pub struct Flocks {
 
 /// Random numbers.
 #[derive(Default)]
-struct Random(u64);
+pub(crate) struct Random(u64);
 
 impl Random {
+    pub fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
     /// One from 0 to 1.
-    fn chance(&mut self) -> f64 {
+    pub fn chance(&mut self) -> f64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -278,7 +282,7 @@ impl Flocks {
     pub fn new(first: usize, seed: u64) -> (Self, Vec<SectionMesh>) {
         let mut flocks = Self {
             first,
-            rng: Random(seed | 1),
+            rng: Random::new(seed),
             ..Self::default()
         };
         flocks.next = 40.0 + 120.0 * flocks.chance();

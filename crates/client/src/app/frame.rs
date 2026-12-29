@@ -474,6 +474,7 @@ impl App {
             self.particles.puff(at, dir);
         }
         self.show_thrown(dt);
+        self.show_sealife(&view, dt);
         self.aimed_animal = self.look_at_animal();
         // What the player sees of themselves, and what of them only casts a
         // shadow.
@@ -516,7 +517,8 @@ impl App {
                 .chain(self.animals.placed(&view, renderer.aspect()))
                 .chain(bolts)
                 .chain(self.flocks.placed())
-                .chain(self.whales.placed()),
+                .chain(self.whales.placed())
+                .chain(self.sealife.placed()),
             own_shade,
             |p| air.as_ref().map_or(DAYLIGHT, |a| a.packed(p)),
         );
@@ -556,6 +558,23 @@ impl App {
             far(a).total_cmp(&far(b))
         });
         renderer.set_walkers(treads);
+    }
+
+    /// What lives in the water about `view`.
+    fn show_sealife(&mut self, view: &Camera, dt: f64) {
+        let day = self.day();
+        let (Some(terrain), Some(renderer)) = (self.session.terrain(), &self.renderer) else {
+            return;
+        };
+        let now = crate::sealife::Now {
+            day,
+            view: crate::animals::View::new(view, renderer.aspect()),
+            eye: view.pos,
+        };
+        // (Who only looks on frightens nobody.)
+        let people = self.figures.values().map(|f| f.eye());
+        self.sealife.step(dt, &now, terrain, people);
+        self.sealife.pose(&now.view);
     }
 
     /// What foes have thrown, and the bits that fly.

@@ -85,6 +85,8 @@ pub(super) struct Dev {
     zoo: Option<String>,
     /// Birds pass over all the time (`BRICKSTEAD_FLOCKS`).
     pub flocks: bool,
+    /// One of all sea life in rows from there (`BRICKSTEAD_SEALIFE`).
+    pub sealife: Option<glam::DVec3>,
     /// The list of who's here is up (`BRICKSTEAD_WHO`).
     pub who: bool,
     /// There are buttons for fingers from the start (`BRICKSTEAD_TOUCH`).
@@ -125,6 +127,13 @@ impl Dev {
             hidden: hidden(),
             zoo: std::env::var("BRICKSTEAD_ZOO").ok(),
             flocks: is_set("BRICKSTEAD_FLOCKS"),
+            sealife: std::env::var("BRICKSTEAD_SEALIFE").ok().and_then(|at| {
+                let at: Vec<f64> = at
+                    .split(',')
+                    .filter_map(|v| v.trim().parse().ok())
+                    .collect();
+                Some(glam::DVec3::from_array(at.try_into().ok()?))
+            }),
             who: asked_at_home("who").is_some(),
             touch: asked_at_home("touch").is_some(),
             actions: asked_at_home("actions")

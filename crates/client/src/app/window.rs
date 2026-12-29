@@ -528,6 +528,10 @@ impl App {
         let (whales, theirs) = crate::whales::Whales::new(parts.len());
         parts.extend(theirs);
         self.whales = whales;
+        let (sealife, theirs) = crate::sealife::SeaLife::new(parts.len(), seed);
+        parts.extend(theirs);
+        self.sealife = sealife;
+        self.sealife.row = self.dev.sealife;
         self.tool_parts = parts.len();
         parts.extend(crate::tools::show::parts());
         renderer.set_figure_parts(&parts);
