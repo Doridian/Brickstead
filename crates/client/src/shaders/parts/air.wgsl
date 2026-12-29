@@ -18,11 +18,15 @@ fn opened(sky: f32) -> f32 {
 }
 
 // How much daylight there is in the air between the eye and camera-relative
-// `rel`: all, if either's in the open. (Looking into a cave, the last of the
-// way there is dark: `CAVE_AIR` is about how much.)
-const CAVE_AIR = vec2(300.0, 2500.0);
-fn lit_air(rel: vec3<f32>) -> f32 {
-    return mix(g.shore.w * smoothstep(CAVE_AIR.x, CAVE_AIR.y, length(rel)), 1.0, open_here);
+// `rel`: all, if what's there is in the open. If it isn't, but the eye is, the
+// last of the way there is dark, down a tunnel a long way of it: so it's
+// little till well further off than one sees into a cave (`CAVE_AIR`), where
+// most of the way is outside. But where much of what's there is `lost` anyway,
+// as in a blizzard, that's in the first of the way, in the light.
+const CAVE_AIR = vec2(1000.0, 9000.0);
+fn lit_air(rel: vec3<f32>, lost: f32) -> f32 {
+    let far = smoothstep(CAVE_AIR.x, CAVE_AIR.y, length(rel));
+    return mix(g.shore.w * max(far, smoothstep(0.5, 1.0, lost)), 1.0, open_here);
 }
 
 // The sky seen along `dir`: paler and brighter at the horizon.
@@ -105,7 +109,7 @@ fn mist(rel: vec3<f32>) -> f32 {
 // is murky all the same, and `haze_colour` dark.)
 fn haze(rel: vec3<f32>) -> f32 {
     let lost = 1.0 - exp(-length(rel) * g.sky.w - mist(rel) - snowed_under(length(rel)));
-    return lost * select(lit_air(rel), 1.0, g.water.w > 0.5);
+    return lost * select(lit_air(rel, lost), 1.0, g.water.w > 0.5);
 }
 
 // How much blowing snow there is over the first `far` units. (Not in one's
@@ -113,6 +117,10 @@ fn haze(rel: vec3<f32>) -> f32 {
 fn snowed_under(far: f32) -> f32 {
     return max(far - 120.0, 0.0) * g.wet.y;
 }
+
+// How far (units) one looks through mist and snow at the sky, and at what's in
+// it: they lie low, and the clouds are over them.
+const SKY_AIR = 9000.0;
 
 // The distance fog over colour `col` at camera-relative `rel`.
 fn fogged(col: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {

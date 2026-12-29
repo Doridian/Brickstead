@@ -81,9 +81,11 @@ fn heap(p: vec3<f32>, look: vec4<f32>) -> vec2<f32> {
     let sway = vec2(sin(p.y * 0.0011), cos(p.y * 0.0008 + 1.0)) * 520.0;
     let map = map_at((p.xz + sway) / MAP_TILE);
     // Broken cloud leaves gaps till it's nearly overcast, and none where it
-    // pours.
+    // pours or a storm's towering over all of it (which may be dry under it,
+    // as by a tornado).
     let c2 = look.x * look.x;
-    let m = clamp((map.r * 0.72 + map.a * 0.28 - (0.63 - 0.03 * look.x - 0.42 * c2 * c2 - 0.2 * look.y)) * 3.6, 0.0, 1.0);
+    let shut = max(look.y, c2 * c2 * look.z);
+    let m = clamp((map.r * 0.72 + map.a * 0.28 - (0.63 - 0.03 * look.x - 0.42 * c2 * c2 - 0.2 * shut)) * 3.6, 0.0, 1.0);
     // Taller the further into a cluster and with the weather, in domes of
     // which some tower over the rest.
     let tower = map.a * (0.55 + 0.6 * smoothstep(0.3, 0.7, map.g));
@@ -585,8 +587,10 @@ fn funnels(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             let kink = vec2(sin(u * 7.0 + turned * 0.5), cos(u * 5.0)) * 90.0 * u * (1.0 - u) * 4.0;
             let off = q.xz - twist.xy * u * u - kink;
             let r = length(off);
-            // Narrow by the ground, and wide where it goes into the cloud.
-            let tip = 1.0 - down * 1.05;
+            // Narrow by the ground, and wide where it goes into the cloud. (Its
+            // tip goes on under the ground: all the way down, it's as thick
+            // where it touches as over it.)
+            let tip = 1.0 - down * 1.25;
             let ends = smoothstep(tip, tip + 0.22, u);
             let funnel = wide * (0.6 + 1.3 * u + 3.4 * u * u * u * u * u) * ends;
             // Wound round it, and turning: whole turns between one frame's
@@ -606,7 +610,7 @@ fn funnels(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             let skirt = 3.6 * wide + 350.0;
             let high = (260.0 + 750.0 * (1.0 - smoothstep(0.0, skirt, r))) * (0.7 + 1.5 * n);
             let dust = smoothstep(high, 0.35 * high, q.y) * smoothstep(skirt, 0.45 * skirt, r * (1.0 + 0.7 * n))
-                * smoothstep(0.55, 1.0, down) * 0.8;
+                * smoothstep(0.55, 1.0, down) * mix(0.8, 2.4, smoothstep(2.2 * wide, 0.8 * wide, r));
             let d = max(core, dust);
             if d <= 0.0005 {
                 continue;
@@ -1028,6 +1032,9 @@ fn fs_main(in: CloudOut) -> Found {
     // (Snow hides these as it does what's behind them. Funnels and smoke are
     // near enough to go by where they are themselves: before the sky they'd
     // be cut off along the skyline.)
+    // (As much of it as is before the sky, not all the way to that: the least
+    // snow would leave the stars shining through any cloud.)
+    let behind = min(scene, SKY_AIR);
     var out = curtains(dir, scene, jitter, light);
     if cloudy && layers.glide.w > 0.0 {
         let low = rags(dir, scene, jitter, light);
@@ -1038,10 +1045,10 @@ fn fs_main(in: CloudOut) -> Found {
     if cloudy && g.realm.x > 0.0 {
         out = over(out, drifts(dir, scene, jitter, light));
     }
-    out = snowed(out, scene);
+    out = snowed(out, behind);
     var low = plumes(dir, scene, jitter, light);
     if cloudy {
-        low = over(low, snowed(caps(dir, scene, jitter, light), scene));
+        low = over(low, snowed(caps(dir, scene, jitter, light), behind));
     }
     if layers.air.w > 0.0 {
         low = over(funnels(dir, scene, jitter, light), low);
@@ -1051,14 +1058,14 @@ fn fs_main(in: CloudOut) -> Found {
     }
     if cloudy && !up {
         let sheets = over(cirrus(dir, scene, light), over(puffs(dir, scene, light), veil(dir, scene, light)));
-        out = over(out, snowed(sheets, scene));
+        out = over(out, snowed(sheets, behind));
     }
     if cloudy && out.trans > 0.01 {
-        out = over(out, snowed(heaps(dir, scene, jitter, light), scene));
+        out = over(out, snowed(heaps(dir, scene, jitter, light), behind));
     }
     if cloudy && up && out.trans > 0.01 {
         let sheets = over(veil(dir, scene, light), over(puffs(dir, scene, light), cirrus(dir, scene, light)));
-        out = over(out, snowed(sheets, scene));
+        out = over(out, snowed(sheets, behind));
     }
     if g.cloud_cam.y >= CLOUD_BASE {
         out = over(out, low);

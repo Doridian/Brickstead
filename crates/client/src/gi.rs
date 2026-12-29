@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 use brickstead_common::colour;
 use glam::{IVec3, Vec3, Vec4};
 
-use crate::light::{DIM, LAVA_MAX, MAX, N};
+use crate::light::{DIM, LAVA_MAX, MAX, N, PAST};
 
 /// How far (cells) a cell looks for what lights it. With the ray's own
 /// spread this stays well within the margin the light is flooded in.
@@ -48,11 +48,11 @@ const OPEN_SKY: Vec4 = Vec4::new(0.0, 0.5, 0.0, 0.5);
 /// them.
 pub type Paint = [u8; 20];
 
-/// The cells looked at: the section's and those this far round it, which is
-/// all that rays from them or the border can reach. How many that is along a
-/// side, and in all.
+/// The cells looked at: the section's, those past it that are lit too, and
+/// those this far round them, which is all that rays from them or the border
+/// can reach. How many that is along a side, and in all.
 const ROUND: i32 = REACH as i32 + 2;
-const SIDE: i32 = N + 2 * ROUND;
+const SIDE: i32 = N + PAST + 2 * ROUND;
 pub const CELLS: usize = (SIDE * SIDE * SIDE) as usize;
 
 /// Which of them cell `c` of the section is, if it is.
@@ -78,8 +78,9 @@ pub fn cut<T: Copy>(all: &[T], lo: IVec3, size: IVec3) -> Vec<T> {
 /// The light flooded through them, and what's in them.
 pub struct Lit<'a> {
     pub opaque: &'a [bool],
-    /// Cells with anything in them that light falls on.
-    pub filled: &'a dyn Fn(usize) -> bool,
+    /// Cells with anything in them that light falls on; past the section, only
+    /// with something of its own.
+    pub filled: &'a dyn Fn(usize, bool) -> bool,
     pub solid: &'a dyn Fn(usize) -> u32,
     pub paint: &'a [Paint],
     pub sky: &'a [u8],
@@ -220,7 +221,9 @@ pub fn look_round(lit: &Lit, out: &mut Vec<u8>) {
     // Cells with something in them or beside them are looked at by a face:
     // spread along each axis in turn.
     let mut near = vec![false; total];
-    cells(&mut |c, t| near[t] = (lit.filled)(grid(c)));
+    cells(&mut |c, t| {
+        near[t] = (lit.filled)(grid(c), c.max_element() > N + 1);
+    });
     for step in [1, dim, dim * dim] {
         let was = near.clone();
         for t in 0..total {

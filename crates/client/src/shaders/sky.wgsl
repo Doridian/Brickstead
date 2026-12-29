@@ -212,7 +212,7 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     }
     if g.realm.y > 0.0 {
         // (Hidden in a storm of embers.)
-        let deep = mix(hell_sky(dir), g.sky.rgb, 1.0 - exp(-snowed_under(9000.0)));
+        let deep = mix(hell_sky(dir), g.sky.rgb, 1.0 - exp(-snowed_under(SKY_AIR)));
         return vec4(mix(col, deep, g.realm.y), 1.0);
     }
     col += vec3(0.9, 0.92, 1.0) * stars(dir) * night * above;
@@ -229,7 +229,7 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     // The mist, looking out through all of it (it's nearest its thickest
     // low down, and thin overhead).
     if g.realm.x + g.realm.y <= 0.0 {
-        col = mix(col, haze_colour(dir), 1.0 - exp(-mist(dir * 9000.0) - snowed_under(9000.0)));
+        col = mix(col, haze_colour(dir), 1.0 - exp(-mist(dir * SKY_AIR) - snowed_under(SKY_AIR)));
     }
     // Down in a cave there's no sky under one, only rock that isn't drawn.
     col *= 1.0 - g.realm.z * smoothstep(-0.02, -0.12, dir.y);

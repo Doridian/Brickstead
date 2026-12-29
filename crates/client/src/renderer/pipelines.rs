@@ -2,72 +2,88 @@
 //! colour.
 
 use super::layouts::Layouts;
+use super::making::{Jobs, Pipeline, Shader};
 use super::meshes::{CLOSE_SIDES, FAR_SIDES, STUD_SIDES};
+use super::progress::Progress;
 use super::targets::{AO_FORMAT, DEPTH_FORMAT, GLOW_FORMAT, NEAR_FORMAT};
 use crate::post::SCENE;
 use crate::shaders;
 
 /// Faces, studs, and the faces of shapes that aren't boxes.
 pub(super) struct Bricks {
-    pub(super) faces: wgpu::RenderPipeline,
-    pub(super) studs: wgpu::RenderPipeline,
-    pub(super) free: wgpu::RenderPipeline,
+    pub(super) faces: Pipeline,
+    pub(super) studs: Pipeline,
+    pub(super) free: Pipeline,
 }
 
 /// Into the shadow map: just how deep.
 pub(super) struct Casting {
-    pub(super) faces: wgpu::RenderPipeline,
-    pub(super) free: wgpu::RenderPipeline,
-    pub(super) cables: wgpu::RenderPipeline,
+    pub(super) faces: Pipeline,
+    pub(super) free: Pipeline,
+    pub(super) cables: Pipeline,
 }
 
 pub(super) struct Pipelines {
     pub(super) shadow: Casting,
     /// The sky, drawn last, where there's nothing before it.
-    pub(super) sky: wgpu::RenderPipeline,
+    pub(super) sky: Pipeline,
     pub(super) scene: Bricks,
     /// The same for what has nothing left out of it (`Drawn::whole`).
     pub(super) whole: Bricks,
     /// Studs up close.
-    pub(super) studs_close: wgpu::RenderPipeline,
+    pub(super) studs_close: Pipeline,
     /// And those far enough off for fewer sides.
-    pub(super) studs_far: wgpu::RenderPipeline,
-    pub(super) cable: wgpu::RenderPipeline,
+    pub(super) studs_far: Pipeline,
+    pub(super) cable: Pipeline,
     /// Ambient occlusion, from the depth buffer once the opaque scene is
     /// drawn; then the two drawings that smooth it into the scene.
-    pub(super) ao: wgpu::RenderPipeline,
-    pub(super) ao_blend: [wgpu::RenderPipeline; 2],
+    pub(super) ao: Pipeline,
+    pub(super) ao_blend: [Pipeline; 2],
     /// Water's surface, drawn after the opaque scene with its depth to hand.
-    pub(super) water: wgpu::RenderPipeline,
+    pub(super) water: Pipeline,
     /// Far terrain's water, with reflections, over itself.
-    pub(super) far_water: wgpu::RenderPipeline,
+    pub(super) far_water: Pipeline,
     /// What's far off a little soft.
-    pub(super) dof: wgpu::RenderPipeline,
+    pub(super) dof: Pipeline,
     /// The air wavering over lava (`heat.wgsl`).
-    pub(super) heat: wgpu::RenderPipeline,
+    pub(super) heat: Pipeline,
     /// Glass: just how deep it is, that behind other glass, and the nearest.
     pub(super) glass_depth: Bricks,
     pub(super) glass_behind: Bricks,
     pub(super) glass: Bricks,
     pub(super) crystals: Bricks,
     /// Fibres' clear glass, in the see-through pass.
-    pub(super) cable_glass: wgpu::RenderPipeline,
+    pub(super) cable_glass: Pipeline,
     /// The placement preview.
     pub(super) ghost: Bricks,
-    pub(super) ghost_cable: wgpu::RenderPipeline,
+    pub(super) ghost_cable: Pipeline,
     /// A whole plan's, over its own depth.
     pub(super) plan_ghost: Bricks,
     /// The glow round it: the piece itself as a mask, then a thin halo drawn
     /// round that, green where it fits and red where not, seen through
     /// what's in front of it.
     pub(super) ghost_mask: Bricks,
-    pub(super) glow: wgpu::RenderPipeline,
+    pub(super) glow: Pipeline,
     /// The crosshair, hotbar and text.
-    pub(super) overlay: wgpu::RenderPipeline,
+    pub(super) overlay: Pipeline,
 }
 
 impl Pipelines {
-    pub(super) fn new(device: &wgpu::Device, layouts: &Layouts) -> Self {
+    /// (`others`: the steps of `progress` there are besides.)
+    pub(super) fn new(
+        device: &wgpu::Device,
+        layouts: &Layouts,
+        progress: &Progress,
+        others: u32,
+    ) -> Self {
+        let mut jobs = Jobs::default();
+        let all = Self::noted(&mut jobs, device, layouts);
+        jobs.run(progress, others);
+        all
+    }
+
+    /// All of them, for `jobs` to make.
+    fn noted<'a>(jobs: &mut Jobs<'a>, device: &'a wgpu::Device, layouts: &'a Layouts) -> Self {
         let layout = |label, groups: &[&wgpu::BindGroupLayout]| {
             let groups: Vec<_> = groups.iter().map(|g| Some(*g)).collect();
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -91,64 +107,117 @@ impl Pipelines {
         let water = layout("water", &[globals, section, shadow, &layouts.water]);
         let glow = layout("glow", &[globals, &layouts.texels]);
 
-        let pipeline = |layout, label: &str, source, pass| {
-            create_pipeline(device, layout, label, source, pass)
+        let sides = |n: u32| format!("const SEGMENTS = {n}u;");
+        let round = |n| shaders::STUDS.replace(&sides(STUD_SIDES), &sides(n));
+        let terrain = Jobs::shader("terrain", shaders::TERRAIN);
+        let studs = Jobs::shader("studs", shaders::STUDS);
+        let free = Jobs::shader("free", shaders::FREE);
+        let cable = Jobs::shader("cable", shaders::CABLE);
+        let sky = Jobs::shader("sky", shaders::SKY);
+        let studs_close = Jobs::shader("studs close", round(CLOSE_SIDES));
+        let studs_far = Jobs::shader("studs far", round(FAR_SIDES));
+
+        let mut pipeline = |layout: &wgpu::PipelineLayout, label: &str, shader: &Shader, pass| {
+            let (layout, label, shader) = (layout.clone(), label.to_owned(), shader.clone());
+            jobs.add(move || create_pipeline(device, &layout, &label, shader.get(device), pass))
         };
-        let bricks = |layout, label: &str, pass| {
-            let named = |kind| format!("{label} {kind}");
+        let mut bricks = |layout: &wgpu::PipelineLayout, label: &str, pass| {
+            let mut named =
+                |kind, shader| pipeline(layout, &format!("{label} {kind}"), shader, pass);
             Bricks {
-                faces: pipeline(layout, &named("faces"), shaders::TERRAIN, pass),
-                studs: pipeline(layout, &named("studs"), shaders::STUDS, pass),
-                free: pipeline(layout, &named("free"), shaders::FREE, pass),
+                faces: named("faces", &terrain),
+                studs: named("studs", &studs),
+                free: named("free", &free),
             }
         };
-        let sides = |n: u32| format!("const SEGMENTS = {n}u;");
-        let studs = |n| shaders::STUDS.replace(&sides(STUD_SIDES), &sides(n));
-        let mask = |source| create_mask_pipeline(device, &solid, source);
-        let shadow = |source| create_shadow_pipeline(device, &casting, source);
-        let (ao, ao_blend) = create_ao_pipelines(device, layouts);
+        // (The slowest first, or all would wait for one begun last.)
+        let scene = bricks(&solid, "scene", Pass::Scene);
+        let whole = bricks(&solid, "whole", Pass::Whole);
+        let glass_behind = bricks(&glass, "glass behind", Pass::GlassBehind);
+        let nearest_glass = bricks(&glass, "glass", Pass::Glass);
+        let plan_ghost = bricks(&solid, "plan ghost", Pass::PlanGhost);
+        let ghost = bricks(&solid, "ghost", Pass::Ghost);
+        let glass_depth = bricks(&solid, "glass depth", Pass::GlassDepth);
+        // Crystal, among the glass: each draws only its own.
+        let crystals = bricks(&glass, "crystal", Pass::Crystal);
+        let sky = pipeline(&alone, "sky", &sky, Pass::Sky);
+        let studs_close = pipeline(&solid, "studs close", &studs_close, Pass::Whole);
+        let studs_far = pipeline(&solid, "studs far", &studs_far, Pass::Whole);
+        let cables = pipeline(&solid, "cable", &cable, Pass::Scene);
+        let cable_glass = pipeline(&glass, "glass cable", &cable, Pass::Glass);
+        let ghost_cable = pipeline(&solid, "ghost cable", &cable, Pass::Ghost);
+        let glow = pipeline(
+            &glow,
+            "glow",
+            &Jobs::shader("glow", shaders::GLOW),
+            Pass::Overlay,
+        );
+        let overlay = pipeline(
+            &alone,
+            "overlay",
+            &Jobs::shader("overlay", shaders::OVERLAY),
+            Pass::Overlay,
+        );
+
+        let mut mask = |shader: &Shader| {
+            let (layout, shader) = (solid.clone(), shader.clone());
+            jobs.add(move || create_mask_pipeline(device, &layout, shader.get(device)))
+        };
+        let ghost_mask = Bricks {
+            faces: mask(&terrain),
+            studs: mask(&studs),
+            free: mask(&free),
+        };
+        let mut cast = |shader: &Shader| {
+            let (layout, shader) = (casting.clone(), shader.clone());
+            jobs.add(move || create_shadow_pipeline(device, &layout, shader.get(device)))
+        };
+        let shadow = Casting {
+            faces: cast(&terrain),
+            free: cast(&free),
+            cables: cast(&cable),
+        };
+        let mut surface = |far| {
+            let (layout, shader) = (water.clone(), terrain.clone());
+            jobs.add(move || create_water_pipeline(device, &layout, shader.get(device), far))
+        };
+        let (water, far_water) = (surface(false), surface(true));
+        let mut over = |label, blend, source| {
+            jobs.add(move || create_over_scene_pipeline(device, layouts, (label, blend, source)))
+        };
+        let dof = over("dof", None, shaders::DOF);
+        let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+        let heat = over("heat", blend, shaders::HEAT);
+        let ao = Jobs::shader("ao", shaders::AO);
+        let [ao, darkens, darken] = [Ao::Find, Ao::Darkens, Ao::Darken].map(|what| {
+            let shader = ao.clone();
+            jobs.add(move || create_ao_pipeline(device, layouts, shader.get(device), what))
+        });
         Self {
-            shadow: Casting {
-                faces: shadow(shaders::TERRAIN),
-                free: shadow(shaders::FREE),
-                cables: shadow(shaders::CABLE),
-            },
-            sky: pipeline(&alone, "sky", shaders::SKY, Pass::Sky),
-            scene: bricks(&solid, "scene", Pass::Scene),
-            whole: bricks(&solid, "whole", Pass::Whole),
-            studs_close: pipeline(&solid, "studs close", &studs(CLOSE_SIDES), Pass::Whole),
-            studs_far: pipeline(&solid, "studs far", &studs(FAR_SIDES), Pass::Whole),
-            cable: pipeline(&solid, "cable", shaders::CABLE, Pass::Scene),
+            shadow,
+            sky,
+            scene,
+            whole,
+            studs_close,
+            studs_far,
+            cable: cables,
             ao,
-            ao_blend,
-            water: create_water_pipeline(device, &water, shaders::TERRAIN, false),
-            far_water: create_water_pipeline(device, &water, shaders::TERRAIN, true),
-            dof: create_over_scene_pipeline(device, layouts, ("dof", None, shaders::DOF)),
-            heat: create_over_scene_pipeline(
-                device,
-                layouts,
-                (
-                    "heat",
-                    Some(wgpu::BlendState::ALPHA_BLENDING),
-                    shaders::HEAT,
-                ),
-            ),
-            glass_depth: bricks(&solid, "glass depth", Pass::GlassDepth),
-            glass_behind: bricks(&glass, "glass behind", Pass::GlassBehind),
-            glass: bricks(&glass, "glass", Pass::Glass),
-            // Crystal, among the glass: each draws only its own.
-            crystals: bricks(&glass, "crystal", Pass::Crystal),
-            cable_glass: pipeline(&glass, "glass cable", shaders::CABLE, Pass::Glass),
-            ghost: bricks(&solid, "ghost", Pass::Ghost),
-            ghost_cable: pipeline(&solid, "ghost cable", shaders::CABLE, Pass::Ghost),
-            plan_ghost: bricks(&solid, "plan ghost", Pass::PlanGhost),
-            ghost_mask: Bricks {
-                faces: mask(shaders::TERRAIN),
-                studs: mask(shaders::STUDS),
-                free: mask(shaders::FREE),
-            },
-            glow: pipeline(&glow, "glow", shaders::GLOW, Pass::Overlay),
-            overlay: pipeline(&alone, "overlay", shaders::OVERLAY, Pass::Overlay),
+            ao_blend: [darkens, darken],
+            water,
+            far_water,
+            dof,
+            heat,
+            glass_depth,
+            glass_behind,
+            glass: nearest_glass,
+            crystals,
+            cable_glass,
+            ghost,
+            ghost_cable,
+            plan_ghost,
+            ghost_mask,
+            glow,
+            overlay,
         }
     }
 }
@@ -184,20 +253,16 @@ fn create_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     label: &str,
-    source: &str,
+    shader: &wgpu::ShaderModule,
     pass: Pass,
 ) -> wgpu::RenderPipeline {
     let scene = matches!(pass, Pass::Scene | Pass::Whole);
     let flat = matches!(pass, Pass::Overlay | Pass::Sky);
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
-            module: &shader,
+            module: shader,
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
             buffers: &[],
@@ -221,7 +286,7 @@ fn create_pipeline(
         }),
         multisample: wgpu::MultisampleState::default(),
         fragment: (pass != Pass::GlassDepth).then_some(wgpu::FragmentState {
-            module: &shader,
+            module: shader,
             entry_point: Some(match pass {
                 Pass::Ghost => "fs_ghost",
                 Pass::PlanGhost => "fs_plan",
@@ -257,17 +322,13 @@ fn create_pipeline(
 fn create_mask_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
-    source: &'static str,
+    shader: &wgpu::ShaderModule,
 ) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("ghost mask"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ghost mask"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
-            module: &shader,
+            module: shader,
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
             buffers: &[],
@@ -276,7 +337,7 @@ fn create_mask_pipeline(
         depth_stencil: None,
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
-            module: &shader,
+            module: shader,
             entry_point: Some("fs_mask"),
             compilation_options: Default::default(),
             targets: &[Some(GLOW_FORMAT.into())],
@@ -289,17 +350,13 @@ fn create_mask_pipeline(
 fn create_shadow_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
-    source: &'static str,
+    shader: &wgpu::ShaderModule,
 ) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("shadow"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shadow"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
-            module: &shader,
+            module: shader,
             entry_point: Some("vs_shadow"),
             compilation_options: Default::default(),
             buffers: &[],
@@ -329,18 +386,14 @@ fn create_shadow_pipeline(
 fn create_water_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
-    source: &'static str,
+    shader: &wgpu::ShaderModule,
     far: bool,
 ) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("water"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("water"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
-            module: &shader,
+            module: shader,
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
             buffers: &[],
@@ -360,7 +413,7 @@ fn create_water_pipeline(
         }),
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
-            module: &shader,
+            module: shader,
             entry_point: Some(if far { "fs_far_water" } else { "fs_water" }),
             compilation_options: Default::default(),
             targets: &[
@@ -393,94 +446,84 @@ fn create_water_pipeline(
 /// the scene by it in two drawings. The opaque scene's alpha says how much
 /// of it each pixel takes (none where it glows): the first makes that how
 /// much the pixel darkens, the second darkens it and leaves its alpha 1.
-fn create_ao_pipelines(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ao {
+    Find,
+    Darkens,
+    Darken,
+}
+
+fn create_ao_pipeline(
     device: &wgpu::Device,
     layouts: &Layouts,
-) -> (wgpu::RenderPipeline, [wgpu::RenderPipeline; 2]) {
+    shader: &wgpu::ShaderModule,
+    what: Ao,
+) -> wgpu::RenderPipeline {
     use wgpu::BlendFactor as By;
-    let Layouts {
-        globals,
-        depth,
-        texels: found,
-        ..
-    } = layouts;
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let found = (what != Ao::Find).then_some(&layouts.texels);
+    let groups = [Some(&layouts.globals), Some(&layouts.depth), found];
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ao"),
-        source: wgpu::ShaderSource::Wgsl(shaders::AO.into()),
+        bind_group_layouts: if found.is_some() {
+            &groups
+        } else {
+            &groups[..2]
+        },
+        immediate_size: 0,
     });
-    let pipeline =
-        |entry: &str, groups: &[Option<&wgpu::BindGroupLayout>], target: wgpu::ColorTargetState| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("ao"),
-                bind_group_layouts: groups,
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("ao"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(target)],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-    let blend = |entry: &str, color: (By, By), alpha: (By, By), write_mask| {
-        let part = |(src_factor, dst_factor)| wgpu::BlendComponent {
-            src_factor,
-            dst_factor,
-            operation: wgpu::BlendOperation::Add,
-        };
-        pipeline(
-            entry,
-            &[Some(globals), Some(depth), Some(found)],
-            wgpu::ColorTargetState {
-                format: SCENE,
-                blend: Some(wgpu::BlendState {
-                    color: part(color),
-                    alpha: part(alpha),
-                }),
-                write_mask,
-            },
-        )
+    let part = |(src_factor, dst_factor)| wgpu::BlendComponent {
+        src_factor,
+        dst_factor,
+        operation: wgpu::BlendOperation::Add,
     };
-    (
-        pipeline(
-            "fs_main",
-            &[Some(globals), Some(depth)],
-            wgpu::ColorTargetState {
-                format: AO_FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            },
-        ),
-        [
+    let blend = |color, alpha, write_mask| wgpu::ColorTargetState {
+        format: SCENE,
+        blend: Some(wgpu::BlendState {
+            color: part(color),
+            alpha: part(alpha),
+        }),
+        write_mask,
+    };
+    let (entry, target) = match what {
+        Ao::Find => ("fs_main", AO_FORMAT.into()),
+        Ao::Darkens => (
+            "fs_blend",
             blend(
-                "fs_blend",
                 (By::Zero, By::One),
                 (By::DstAlpha, By::Zero),
                 wgpu::ColorWrites::ALPHA,
             ),
+        ),
+        Ao::Darken => (
+            "fs_darken",
             blend(
-                "fs_darken",
                 (By::Zero, By::OneMinusDstAlpha),
                 (By::One, By::Zero),
                 wgpu::ColorWrites::ALL,
             ),
-        ],
-    )
+        ),
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("ao"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(target)],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// A pass over the finished scene (depth of field, the air over lava): a

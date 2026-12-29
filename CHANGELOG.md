@@ -12,6 +12,11 @@ Players and servers have to update together: this version and older ones can't p
 - **Tornadoes do what they look like**: where storms damage, they tear roofs, walls and trees off along their way, in cities nobody has touched as well, and lift and throw boats, vehicles and whatever else is loose. Heavy things get less far.
 - **Storms that damage break builds by themselves**: the rule `storms` at `damage` is enough, where it took `crashes` as well before. If your world or server has it so and builds should be safe, set it to `push`. The land itself is only torn up with `crashes` at `everything`. Send for a tornado where storms break nothing, and the game says so.
 - For server owners: a tornado no longer holds the server up.
+- **The downloaded game shows its window at once**, with a bar of bricks for how far loading is, and is ready sooner: most of all the first time, and after an update of the game or the graphics driver. Coming into a world shows how far it is, too.
+- **Fixed: black bricks** in cliffs and other rock, where long bricks reached a bit further than their light did.
+- **Storm clouds hide the stars.** With a little snow in the air every cloud was see-through.
+- **Tornadoes are dense down to the ground**, with thick dust about their foot.
+- **The end of a dark tunnel is dark.** It glowed in the colour of the fog.
 
 ## 0.4.5 (2026-12-28)
 

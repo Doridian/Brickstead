@@ -26,6 +26,8 @@ mod frame;
 mod goals;
 mod hud;
 mod library;
+#[cfg(not(target_arch = "wasm32"))]
+mod loading;
 mod marking;
 mod open;
 mod placing;
@@ -61,7 +63,11 @@ const OWN_FIGURE: u32 = u32::MAX;
 /// Events sent to the event loop from outside it.
 pub enum UserEvent {
     /// Async renderer setup finished (needed because wasm can't block on it).
+    #[cfg(target_arch = "wasm32")]
     RendererReady(Renderer),
+    /// Another stage of `App::loading` is over.
+    #[cfg(not(target_arch = "wasm32"))]
+    Loaded,
 }
 
 struct App {
@@ -79,6 +85,9 @@ struct App {
     updating: updating::Updating,
     proxy: Option<EventLoopProxy<UserEvent>>,
     window: Option<Arc<Window>>,
+    /// Getting the renderer ready, till it is.
+    #[cfg(not(target_arch = "wasm32"))]
+    loading: Option<crate::renderer::Loading>,
     renderer: Option<Renderer>,
     /// What's to be drawn of the world, till there's a renderer.
     early: Vec<TerrainEvent>,
@@ -197,7 +206,6 @@ struct App {
     /// What the report being written is of.
     reporting: Option<report::Seen>,
     /// Whether there's been anything to see yet.
-    #[cfg(target_arch = "wasm32")]
     shown: bool,
     /// When the last capped frame was due.
     frame_due: Option<Instant>,

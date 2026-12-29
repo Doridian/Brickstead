@@ -7,6 +7,11 @@ use brickstead_common::quick::Map;
 
 use super::Terrain;
 
+/// About how much of the land that's sent is meshed: not its edge.
+const MESHED: f32 = 0.7;
+/// How much of the time all takes to load goes into what's far off.
+const FAR: f32 = 0.2;
+
 pub(super) struct Turns {
     /// How many times sections have been picked to be meshed.
     round: u32,
@@ -83,6 +88,29 @@ impl Terrain {
         self.turns.round
     }
 
+    /// How much of what there is to load on coming into a world has been, 0 to
+    /// 1, for a bar that shows it.
+    pub fn along(&self) -> f32 {
+        self.along
+    }
+
+    pub(super) fn so_far(&self) -> f32 {
+        let reach = crate::lod::reach();
+        let across = || -reach..=reach;
+        let columns = across()
+            .flat_map(|x| across().map(move |z| x * x + z * z))
+            .filter(|&d| d <= reach * reach)
+            .count();
+        let come = self.columns.len() as f32 / columns as f32;
+        // Each section's to be made and then meshed, but for those at the edge.
+        let known = self.known.len();
+        let near = known + self.loading.len() + self.incoming.len();
+        let made = (known + self.meshed.len()) as f32 / ((1.0 + MESHED) * near.max(1) as f32);
+        let left = self.lod_queue.len() + self.lod_meshing.len();
+        let far = 1.0 - left as f32 / self.lod_wanted.len().max(1) as f32;
+        (1.0 - FAR) * come.min(1.0) * made.min(1.0) + FAR * far.max(0.0)
+    }
+
     /// Whether all that's come has been made and shown, and shown again
     /// since round `since` if it had changed (0: shown at all). Unlike
     /// `is_idle`, that comes true where something changes all the time.
@@ -143,8 +171,11 @@ mod tests {
         for again in [false, true] {
             let since = if again { t.round() } else { 0 };
             let start = Instant::now();
+            let mut along = t.along();
             while {
                 t.update(cam, |_| {});
+                assert!((along..=1.0).contains(&t.along()));
+                along = t.along();
                 // (There's a lot of it, and it's slow to make in a test.)
                 t.lod_queue.clear();
                 !t.is_shown(since)

@@ -10,6 +10,7 @@ use super::App;
 use super::book::Icons;
 use crate::input::bindings::Act;
 use crate::mesh::mesh_section;
+use crate::ui::bar::Bar;
 use crate::ui::book;
 use crate::ui::inventory::Carried;
 
@@ -151,6 +152,23 @@ impl App {
         }
     }
 
+    /// How far the world being joined has come, till it's there.
+    pub(super) fn world_bar(&self) -> Option<Bar> {
+        if !self.session.is_playing() {
+            return None;
+        }
+        let (title, along) = match self.session.terrain() {
+            None => ("Joining", None),
+            Some(t) if t.is_loaded() => return None,
+            Some(t) => ("Loading the world", Some(t.along())),
+        };
+        Some(Bar {
+            title: title.into(),
+            along,
+            ..Bar::default()
+        })
+    }
+
     pub(super) fn update_hud(&mut self) {
         let size = self.renderer.as_ref().map(|r| r.size());
         let pages = self.pages();
@@ -168,7 +186,13 @@ impl App {
         let picker = size
             .filter(|_| self.shaping.picker.is_open())
             .map(|s| self.picker_ui(s));
-        let (Some(renderer), Some(terrain)) = (&mut self.renderer, self.session.terrain()) else {
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        let Some(terrain) = self.session.terrain() else {
+            if !self.dev.no_hud {
+                renderer.set_ui(&life);
+            }
             return;
         };
         let reg = terrain.registry();

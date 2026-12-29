@@ -509,6 +509,31 @@ impl App {
         }
     }
 
+    /// Here's what to draw with: begin.
+    pub(super) fn show_with(&mut self, mut renderer: Renderer) {
+        if let Some(window) = &self.window {
+            renderer.resize(window.inner_size());
+            window.request_redraw();
+        }
+        let mut parts = crate::avatar::parts();
+        let (animals, theirs) = crate::animals::Animals::new(parts.len());
+        parts.extend(theirs);
+        self.animals = animals;
+        let seed = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .map_or(1, |t| t.as_nanos() as u64);
+        let (flocks, theirs) = crate::flocks::Flocks::new(parts.len(), seed);
+        parts.extend(theirs);
+        self.flocks = flocks;
+        let (whales, theirs) = crate::whales::Whales::new(parts.len());
+        parts.extend(theirs);
+        self.whales = whales;
+        self.tool_parts = parts.len();
+        parts.extend(crate::tools::show::parts());
+        renderer.set_figure_parts(&parts);
+        self.renderer = Some(renderer);
+    }
+
     /// Wait till the next frame may start, if they're capped.
     fn cap_frames(&mut self) {
         // (A browser draws when it likes, and mustn't sleep.)
@@ -553,8 +578,6 @@ impl ApplicationHandler<UserEvent> for App {
                 .with_inner_size(winit::dpi::PhysicalSize::new(w, h)),
             None => attrs,
         };
-        let hidden = self.dev.hidden.is_some();
-
         let window = Arc::new(
             event_loop
                 .create_window(attrs)
@@ -566,55 +589,30 @@ impl ApplicationHandler<UserEvent> for App {
 
         let display = event_loop.owned_display_handle();
         let hdr = self.dev.hdr.or_else(crate::worlds::hdr);
-        #[cfg(target_arch = "wasm32")]
-        crate::web::page::doing("Starting…");
-        let init = async move {
-            let renderer = match Renderer::new(window, display, hdr, hidden).await {
-                Ok(r) => r,
-                #[cfg(target_arch = "wasm32")]
-                Err(err) => {
-                    log::error!("failed to initialise renderer: {err:?}");
-                    show_page_error("Brickstead needs a browser with WebGPU.");
-                    return;
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                Err(err) => panic!("failed to initialise renderer: {err:?}"),
-            };
-            // Fails only if the event loop already exited.
-            let _ = proxy.send_event(UserEvent::RendererReady(renderer));
-        };
-
         #[cfg(not(target_arch = "wasm32"))]
-        pollster::block_on(init);
+        self.load(window, display, hdr, proxy);
         #[cfg(target_arch = "wasm32")]
-        wasm_bindgen_futures::spawn_local(init);
+        {
+            crate::web::page::doing("Starting…");
+            wasm_bindgen_futures::spawn_local(async move {
+                match Renderer::new(window, display, hdr).await {
+                    // Fails only if the event loop already exited.
+                    Ok(r) => drop(proxy.send_event(UserEvent::RendererReady(r))),
+                    Err(err) => {
+                        log::error!("failed to initialise renderer: {err:?}");
+                        show_page_error("Brickstead needs a browser with WebGPU.");
+                    }
+                }
+            });
+        }
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            UserEvent::RendererReady(mut renderer) => {
-                if let Some(window) = &self.window {
-                    renderer.resize(window.inner_size());
-                    window.request_redraw();
-                }
-                let mut parts = crate::avatar::parts();
-                let (animals, theirs) = crate::animals::Animals::new(parts.len());
-                parts.extend(theirs);
-                self.animals = animals;
-                let seed = web_time::SystemTime::now()
-                    .duration_since(web_time::UNIX_EPOCH)
-                    .map_or(1, |t| t.as_nanos() as u64);
-                let (flocks, theirs) = crate::flocks::Flocks::new(parts.len(), seed);
-                parts.extend(theirs);
-                self.flocks = flocks;
-                let (whales, theirs) = crate::whales::Whales::new(parts.len());
-                parts.extend(theirs);
-                self.whales = whales;
-                self.tool_parts = parts.len();
-                parts.extend(crate::tools::show::parts());
-                renderer.set_figure_parts(&parts);
-                self.renderer = Some(renderer);
-            }
+            #[cfg(target_arch = "wasm32")]
+            UserEvent::RendererReady(renderer) => self.show_with(renderer),
+            #[cfg(not(target_arch = "wasm32"))]
+            UserEvent::Loaded => self.load_on(),
         }
     }
 
@@ -628,6 +626,11 @@ impl ApplicationHandler<UserEvent> for App {
             | WindowEvent::Touch(_) => self.audio.wake(),
             WindowEvent::Occluded(hidden) => self.audio.hide(hidden),
             _ => {}
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.loading.is_some() {
+            self.while_loading(event_loop, &event);
+            return;
         }
         let quit = match event {
             WindowEvent::CloseRequested => true,

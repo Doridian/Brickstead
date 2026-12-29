@@ -10,9 +10,13 @@ mod frame;
 mod globals;
 mod hud;
 mod layouts;
+#[cfg(not(target_arch = "wasm32"))]
+mod loading;
+mod making;
 mod meshes;
 mod pipelines;
 mod plans;
+mod progress;
 mod scene;
 mod see_through;
 mod shadow;
@@ -25,6 +29,7 @@ mod world;
 pub use capture::Picture;
 use capture::Taken;
 pub use meshes::DAYLIGHT;
+#[cfg(target_arch = "wasm32")]
 use std::sync::Arc;
 
 use brickstead_common::times::Steps;
@@ -32,7 +37,9 @@ use brickstead_common::water::Fluid;
 use brickstead_worldgen::realms;
 use glam::{DVec3, Vec2, Vec3};
 use winit::dpi::PhysicalSize;
+#[cfg(target_arch = "wasm32")]
 use winit::event_loop::OwnedDisplayHandle;
+#[cfg(target_arch = "wasm32")]
 use winit::window::Window;
 
 use crate::camera::Camera;
@@ -43,6 +50,8 @@ use frame::Frame;
 use see_through::SeeThrough;
 
 pub use globals::MAX_RIPPLES;
+#[cfg(not(target_arch = "wasm32"))]
+pub use loading::Loading;
 pub use plans::PlanPicture;
 pub use world::Placed;
 
@@ -116,69 +125,63 @@ struct Sea {
 }
 
 impl Renderer {
+    /// In a browser, whose page shows that it's loading. (Natively it's
+    /// `Loading`.)
+    #[cfg(target_arch = "wasm32")]
     pub async fn new(
         window: Arc<Window>,
         display: OwnedDisplayHandle,
         hdr: Option<f32>,
-        hidden: bool,
     ) -> anyhow::Result<Self> {
         let clouds = crate::clouds::Noises::start();
         let size = window.inner_size();
-        let opened = device::open(window, display).await?;
-
+        let opened = device::begin(window, display)?.open().await?;
+        let progress = progress::Progress::default();
+        let build = |noises: &crate::clouds::Noises| {
+            let surface = device::Configured::new(&opened, size)?;
+            Self::build(opened.gpu.clone(), surface, hdr, noises, &progress)
+        };
         // The browser compiles pipelines one after another as they're asked
         // for, holding up the whole page, or many at once if it's told about
         // them all first: so everything's built twice, and only the second
         // time with them.
-        #[cfg(target_arch = "wasm32")]
-        let opened = {
-            let ahead = crate::web::pipes::Ahead::new(&opened.device);
-            let adapter = opened.adapter.clone();
-            let blank = Default::default();
-            let (device, queue) = (opened.device.clone(), opened.queue.clone());
-            let told = Self::build(opened, size, hdr, &blank)?;
-            ahead.ready().await;
-            device::Opened {
-                surface: told.surface,
-                adapter,
-                device,
-                queue,
-            }
-        };
-        let clouds = clouds.ready().await;
-        let mut renderer = Self::build(opened, size, hdr, &clouds)?;
-        renderer.hidden = hidden;
-        Ok(renderer)
+        let ahead = crate::web::pipes::Ahead::new(&opened.gpu.device);
+        drop(build(&Default::default())?);
+        ahead.ready().await;
+        let built = build(&clouds.ready().await)?;
+        Ok(built(opened.surface))
     }
 
-    /// All there is to draw with on the device opened.
+    /// All there is to draw with on `gpu`, for a surface that's to be
+    /// configured as `on`: given that, on the main thread, it's a renderer.
+    /// Tells `progress` as it goes, and gives up if that says so.
     fn build(
-        opened: device::Opened,
-        size: PhysicalSize<u32>,
+        gpu: device::Gpu,
+        on: device::Configured,
         hdr: Option<f32>,
         noises: &crate::clouds::Noises,
-    ) -> anyhow::Result<Self> {
-        let device::Opened {
-            surface,
-            adapter,
-            device,
-            queue,
-        } = opened;
-        let (mut config, caps) = device::configuration(&surface, &adapter, size)?;
+        progress: &progress::Progress,
+    ) -> anyhow::Result<impl FnOnce(wgpu::Surface<'static>) -> Self + use<>> {
+        let device::Gpu { device, queue, .. } = gpu;
+        let device::Configured {
+            mut config,
+            caps,
+            display,
+        } = on;
         let layouts = layouts::Layouts::new(&device);
         let size = (config.width, config.height);
         let targets = targets::Targets::new(&device, &layouts, size, size);
-        let info = surface.display_hdr_info(&adapter);
         let scene = (&targets.scene, &targets.shown);
-        let post = Post::new(&device, &mut config, &caps, &info, scene, hdr);
+        let post = Post::new(&device, &mut config, &caps, &display, scene, hdr);
         log::info!("surface {:?} {:?}", config.format, config.color_space);
         // Wait for the display (which with variable refresh follows the
         // frame rate up to its maximum) rather than drawing thousands of
         // frames nobody sees; BRICKSTEAD_VSYNC=0 draws flat out.
         config.present_mode = present_mode(true);
         log::info!("present mode {:?}", config.present_mode);
-        surface.configure(&device, &config);
 
+        let pipelines = pipelines::Pipelines::new(&device, &layouts, progress, 3);
+        progress.go_on()?;
         let clouds = crate::clouds::Clouds::new(
             (&device, &queue),
             &layouts.globals,
@@ -188,46 +191,59 @@ impl Renderer {
             &targets.water_near,
             noises,
         );
+        progress.go_on()?;
         let depth = targets::DEPTH_FORMAT;
-        Ok(Self {
-            pipelines: pipelines::Pipelines::new(&device, &layouts),
-            shared: shared::Shared::new(&device, &layouts.globals),
-            meshes: meshes::Meshes::new(&device, &queue, &layouts.section),
-            shadow: shadow::Shadow::new(&device, &layouts, Graphics::FULL.shadows),
-            ui: crate::ui::UiPass::new(&device, SCENE),
-            sky_gpu: crate::sky_gpu::SkyGpu::new(&device, &layouts.globals, SCENE, depth),
-            far_lights: crate::far_lights::FarLights::new(
-                &device,
-                &layouts.globals,
-                clouds.found_layout(),
-                SCENE,
-                depth,
-            ),
-            beams: beams::Beams::new(&device, &layouts),
-            times: crate::gpu_times::GpuTimes::new(&device, &queue),
-            surface,
-            device,
-            queue,
-            config,
-            layouts,
-            targets,
-            post,
-            clouds,
-            world: world::World {
-                ghost_fits: true,
-                ..Default::default()
-            },
-            plans: Default::default(),
-            sea: Default::default(),
-            hud: hud::Hud::new(),
-            weather: None,
-            climes: Default::default(),
-            roofs_origin: DVec3::ZERO,
-            fog_scale: 1.0,
-            crater: None,
-            graphics: Graphics::FULL,
-            hidden: false,
-            capture: None,
+        let shared = shared::Shared::new(&device, &layouts.globals);
+        let meshes = meshes::Meshes::new(&device, &queue, &layouts.section);
+        let shadow = shadow::Shadow::new(&device, &layouts, Graphics::FULL.shadows);
+        let ui = crate::ui::UiPass::new(&device, SCENE);
+        let sky_gpu = crate::sky_gpu::SkyGpu::new(&device, &layouts.globals, SCENE, depth);
+        let far_lights = crate::far_lights::FarLights::new(
+            &device,
+            &layouts.globals,
+            clouds.found_layout(),
+            SCENE,
+            depth,
+        );
+        let beams = beams::Beams::new(&device, &layouts);
+        let times = crate::gpu_times::GpuTimes::new(&device, &queue);
+        progress.go_on()?;
+        Ok(move |surface: wgpu::Surface<'static>| {
+            surface.configure(&device, &config);
+            Self {
+                pipelines,
+                shared,
+                meshes,
+                shadow,
+                ui,
+                sky_gpu,
+                far_lights,
+                beams,
+                times,
+                surface,
+                device,
+                queue,
+                config,
+                layouts,
+                targets,
+                post,
+                clouds,
+                world: world::World {
+                    ghost_fits: true,
+                    ..Default::default()
+                },
+                plans: Default::default(),
+                sea: Default::default(),
+                hud: hud::Hud::new(),
+                weather: None,
+                climes: Default::default(),
+                roofs_origin: DVec3::ZERO,
+                fog_scale: 1.0,
+                crater: None,
+                graphics: Graphics::FULL,
+                hidden: false,
+                capture: None,
+            }
         })
     }
 

@@ -22,6 +22,7 @@ use crate::worlds::WorldInfo;
 pub(super) const DEFAULT_SEED: u64 = 1;
 
 pub fn run() -> anyhow::Result<()> {
+    let started = Instant::now();
     let mut event_loop = EventLoop::<UserEvent>::with_user_event();
     #[cfg(target_os = "macos")]
     if dev::hidden().is_some() {
@@ -33,11 +34,16 @@ pub fn run() -> anyhow::Result<()> {
     }
     let event_loop = event_loop.build()?;
     // Start where singleplayer would spawn; the camera moves by however far
-    // the server's spawn turns out to be from that, when it arrives.
+    // the server's spawn turns out to be from that, when it arrives. (For the
+    // menu, any will do, and working it out would hold up the window.)
     let world = dev::world();
     let seed = world.as_ref().map_or(DEFAULT_SEED, |w| w.seed);
-    let ground_y =
-        brickstead_worldgen::WorldGen::new(seed, &ShapeRegistry::builtin()).surface_height(0, 0);
+    let nowhere = world.is_none() && dev::asked_at_home("camera").is_none();
+    let ground_y = if nowhere && cfg!(not(target_arch = "wasm32")) {
+        0
+    } else {
+        brickstead_worldgen::WorldGen::new(seed, &ShapeRegistry::builtin()).surface_height(0, 0)
+    };
     let spawn = DVec3::new(
         0.0,
         (ground_y + brickstead_server::SPAWN_HEIGHT) as f64,
@@ -52,6 +58,7 @@ pub fn run() -> anyhow::Result<()> {
         None => start_session(world.as_ref())?,
     };
     let mut app = App::new(dev, session, (spawn, camera), seed);
+    app.started = started;
     app.touch.on = app.dev.touch;
     #[cfg(target_arch = "wasm32")]
     {
@@ -100,7 +107,6 @@ impl App {
             ),
             report_said: Default::default(),
             reporting: None,
-            #[cfg(target_arch = "wasm32")]
             shown: false,
             frame_due: None,
             wheel: 0.0,
@@ -116,6 +122,8 @@ impl App {
             construct_ripples: Default::default(),
             proxy: None,
             window: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            loading: None,
             renderer: None,
             early: Vec::new(),
             session,

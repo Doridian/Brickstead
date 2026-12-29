@@ -30,62 +30,107 @@ pub(super) fn present_mode(vsync: bool) -> wgpu::PresentMode {
     }
 }
 
-pub(super) struct Opened {
-    pub(super) surface: wgpu::Surface<'static>,
+#[derive(Clone)]
+pub(super) struct Gpu {
     pub(super) adapter: wgpu::Adapter,
     pub(super) device: wgpu::Device,
     pub(super) queue: wgpu::Queue,
 }
 
-pub(super) async fn open(
-    window: Arc<Window>,
-    display: OwnedDisplayHandle,
-) -> anyhow::Result<Opened> {
+pub(super) struct Opened {
+    pub(super) surface: wgpu::Surface<'static>,
+    pub(super) gpu: Gpu,
+}
+
+/// The window's surface, and what to ask for a GPU that can draw on it.
+pub(super) struct Begun {
+    instance: wgpu::Instance,
+    surface: wgpu::Surface<'static>,
+}
+
+/// (On the main thread, or macOS won't have it.)
+pub(super) fn begin(window: Arc<Window>, display: OwnedDisplayHandle) -> anyhow::Result<Begun> {
     let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display));
     desc.backends = backends();
     let instance = wgpu::Instance::new(desc);
     let surface = instance.create_surface(window)?;
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        })
-        .await
-        .context("no compatible GPU adapter found")?;
-    log::info!("using adapter: {:?}", adapter.get_info());
+    Ok(Begun { instance, surface })
+}
 
-    let (device, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("device"),
-            required_features: if crate::gpu_times::GpuTimes::wanted() {
-                adapter.features() & crate::gpu_times::GpuTimes::FEATURE
-            } else {
-                wgpu::Features::empty()
-            },
-            // Storage buffers in the vertex stage rule out WebGL2.
-            // Sections pull five storage buffers into the vertex stage,
-            // more than the downlevel four; WebGPU always has eight.
-            required_limits: wgpu::Limits {
-                max_storage_buffers_per_shader_stage: adapter
-                    .limits()
-                    .max_storage_buffers_per_shader_stage
-                    .min(8),
-                ..wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits())
-            },
-            ..Default::default()
+impl Begun {
+    pub(super) async fn open(self) -> anyhow::Result<Opened> {
+        let Self { instance, surface } = self;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .context("no compatible GPU adapter found")?;
+        log::info!("using adapter: {:?}", adapter.get_info());
+
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("device"),
+                required_features: if crate::gpu_times::GpuTimes::wanted() {
+                    adapter.features() & crate::gpu_times::GpuTimes::FEATURE
+                } else {
+                    wgpu::Features::empty()
+                },
+                // Storage buffers in the vertex stage rule out WebGL2.
+                // Sections pull five storage buffers into the vertex stage,
+                // more than the downlevel four; WebGPU always has eight.
+                required_limits: wgpu::Limits {
+                    max_storage_buffers_per_shader_stage: adapter
+                        .limits()
+                        .max_storage_buffers_per_shader_stage
+                        .min(8),
+                    ..wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits())
+                },
+                ..Default::default()
+            })
+            .await?;
+        let gpu = Gpu {
+            adapter,
+            device,
+            queue,
+        };
+        Ok(Opened { surface, gpu })
+    }
+}
+
+/// How to have the surface to begin with, and what it and the display can do.
+pub(super) struct Configured {
+    pub(super) config: wgpu::SurfaceConfiguration,
+    pub(super) caps: wgpu::SurfaceCapabilities,
+    pub(super) display: wgpu::DisplayHdrInfo,
+}
+
+impl Configured {
+    /// For a window `size` across. (On the main thread: macOS won't say what
+    /// the display can do on another.)
+    pub(super) fn new(
+        Opened { surface, gpu }: &Opened,
+        size: winit::dpi::PhysicalSize<u32>,
+    ) -> anyhow::Result<Self> {
+        let (mut config, caps) = configuration(surface, &gpu.adapter, size)?;
+        // (Through an sRGB view, where the surface itself isn't.)
+        let through = config.format.add_srgb_suffix();
+        if through != config.format {
+            config.view_formats = vec![through];
+        }
+        let display = surface.display_hdr_info(&gpu.adapter);
+        Ok(Self {
+            config,
+            caps,
+            display,
         })
-        .await?;
-    Ok(Opened {
-        surface,
-        adapter,
-        device,
-        queue,
-    })
+    }
 }
 
 /// How to have the surface to begin with, `size` across, and what it can do.
-pub(super) fn configuration(
+fn configuration(
     surface: &wgpu::Surface,
     adapter: &wgpu::Adapter,
     size: winit::dpi::PhysicalSize<u32>,

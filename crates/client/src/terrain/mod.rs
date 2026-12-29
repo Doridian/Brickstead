@@ -153,6 +153,8 @@ pub struct Terrain {
     turns: Turns,
     /// Whether all there was to load has been, once.
     loaded: bool,
+    /// How much of it has been till then, 0 to 1: it never goes back.
+    along: f32,
     /// Sections edited while a mesh job for them was running.
     remesh: Set<SectionPos>,
     /// Those of `unmeshed` and `remesh` of which only some is to be drawn
@@ -271,6 +273,7 @@ impl Terrain {
             dirty: false,
             turns: Turns::default(),
             loaded: false,
+            along: 0.0,
         }
     }
 
@@ -691,7 +694,10 @@ impl Terrain {
             self.update_whole();
         }
         self.update_lod(cam, &mut emit);
-        self.loaded |= self.is_shown(0);
+        if !self.loaded {
+            self.loaded = self.is_shown(0);
+            self.along = self.along.max(self.so_far());
+        }
     }
 
     /// Hand `room` of the sections that are ready to be meshed to jobs, those

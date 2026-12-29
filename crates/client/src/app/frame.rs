@@ -121,13 +121,20 @@ impl App {
             renderer.set_crosshair(self.view != View::Front);
             renderer.render(&view, sky, &mut self.times);
         }
-        #[cfg(target_arch = "wasm32")]
         if !std::mem::replace(&mut self.shown, true) {
+            #[cfg(not(target_arch = "wasm32"))]
             log::info!(
-                "first frame {:.1} s after the page",
-                crate::web::page::age()
+                "first frame after {:.2} s",
+                self.started.elapsed().as_secs_f64()
             );
-            crate::web::page::loaded();
+            #[cfg(target_arch = "wasm32")]
+            {
+                log::info!(
+                    "first frame {:.1} s after the page",
+                    crate::web::page::age()
+                );
+                crate::web::page::loaded();
+            }
         }
         self.show_report();
         self.say_reports();

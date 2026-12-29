@@ -210,7 +210,8 @@ impl App {
         let bar = (self.placing_bar())
             .or_else(|| self.marking_bar())
             .or_else(|| self.pulling_bar())
-            .or_else(|| self.works_bar());
+            .or_else(|| self.works_bar())
+            .or_else(|| self.world_bar());
         let under = self.touch.on.then(|| crate::input::touch::under_top(size));
         let (rects, buttons) = bar.map_or_else(Default::default, |b| b.draw(size, under));
         self.plans.buttons = buttons;

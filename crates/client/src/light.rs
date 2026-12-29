@@ -19,7 +19,8 @@
 //! opaque covers higher up, kept per section on the main thread.
 //!
 //! The result is a `DIM`³ RGBA texture: the section's cells and a one-cell
-//! border, so filtering is seamless across sections. Opaque cells take one
+//! border, so filtering is seamless across sections, and past its far sides
+//! as many cells as its bricks can reach out over them (`PAST`). Opaque cells take one
 //! less than their brightest neighbour, so filtering towards them darkens
 //! corners a little rather than to black. They're marked as opaque in the last
 //! bits of their sky light, for what has a dark room on its other side
@@ -39,8 +40,13 @@ use crate::gi::{self, Paint};
 pub const CELL: i32 = 20;
 /// Cells per section side.
 pub const N: i32 = SECTION_SIZE / CELL;
-/// Texture side: the section's cells and a border.
-pub const DIM: usize = N as usize + 2;
+/// Cells past a section's far borders that its light has as well. A brick is
+/// its lowest corner's section's, and all of its faces are lit by that one's
+/// light: those of a `brick_4x8` can be 70 units outside. (Looked up at the
+/// border instead they'd be inside the rock beside them, and black.)
+pub const PAST: i32 = 4;
+/// Texture side: the section's cells, a border, and those.
+pub const DIM: usize = (N + 2 + PAST) as usize;
 /// Brightest light level.
 pub const MAX: u8 = 15;
 /// What's left of daylight straight down under any depth of water: the sea's
@@ -70,6 +76,8 @@ const CRYSTAL: u32 = 1 << 22;
 const LAVA: u32 = 1 << 23;
 /// Something see-through: nothing to light, but it's lit itself.
 const GLASS: u32 = 1 << 24;
+/// A brick of the section itself, not one next to it.
+const OWN: u32 = 1 << 25;
 
 /// Whether the solid sub-cells `m` cover the cell seen along some axis.
 fn opaque(m: u32) -> bool {
@@ -145,6 +153,8 @@ struct Grid {
     /// anything's to bounce off them. (Of all of them they'd take 17 MB with
     /// lava about, and a browser never gives memory back.)
     paint: Vec<Paint>,
+    /// Set in every cell anything's rastered to.
+    mark: u32,
     // Scratch per axis: (cell offset, sub-cell bits).
     axes: [Vec<(i32, u32)>; 3],
 }
@@ -156,6 +166,7 @@ impl Grid {
             size,
             cells: vec![0; (size.x * size.y * size.z) as usize],
             paint: Vec::new(),
+            mark: 0,
             axes: Default::default(),
         }
     }
@@ -204,7 +215,7 @@ impl Grid {
                         }
                     }
                     let i = self.index(IVec3::new(x, y, z));
-                    self.cells[i] |= if flag == 0 { m } else { flag };
+                    self.cells[i] |= self.mark | if flag == 0 { m } else { flag };
                     let seen = (flag == 0 && !self.paint.is_empty())
                         .then(|| gi::index(IVec3::new(x, y, z) + self.lo));
                     if let Some(at) = seen.flatten() {
@@ -347,6 +358,7 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
     grid.paint = vec![Paint::default(); gi::CELLS];
     for d in around() {
         if let Some(s) = world.section(SectionPos(pos.0 + d)) {
+            grid.mark = if d == IVec3::ZERO { OWN } else { 0 };
             grid.add(reg, s, d * SECTION_SIZE);
         }
     }
@@ -403,12 +415,12 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
     let crystal = glow(CRYSTAL, MAX);
     let lava = glow(LAVA, LAVA_MAX);
 
-    // The section and a border of one cell.
+    // The section, a border of one cell and what's past it.
     let mut out = vec![0u8; DIM * DIM * DIM * 4];
     let mut texel = 0;
-    for z in -1..=N {
-        for y in -1..=N {
-            for x in -1..=N {
+    for z in -1..=N + PAST {
+        for y in -1..=N + PAST {
+            for x in -1..=N + PAST {
                 let c = IVec3::new(x, y, z) - lo;
                 let idx = grid.index(c);
                 let solid = opaque(cells[idx]);
@@ -453,7 +465,7 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
     let opaque: Vec<bool> = cells.iter().map(|&m| opaque(m)).collect();
     let lit = gi::Lit {
         opaque: &opaque,
-        filled: &|i| cells[i] != 0,
+        filled: &|i, past| cells[i] & if past { OWN } else { !0 } != 0,
         solid: &|i| cells[i] & SOLID,
         paint: &paint,
         sky: &sky,
@@ -882,13 +894,45 @@ mod tests {
         assert_eq!(a.len(), DIM * DIM * DIM * 4 * 5);
         for row in 0..DIM * DIM * 5 {
             // Our last cell and border are its border and first cell.
-            for (ours, theirs) in [(DIM - 2, 0), (DIM - 1, 1)] {
+            let first = N as usize;
+            for (ours, theirs) in [(first, 0), (first + 1, 1)] {
                 let (i, j) = ((row * DIM + ours) * 4, (row * DIM + theirs) * 4);
                 for ch in 0..4 {
                     let off = a[i + ch].abs_diff(b[j + ch]);
                     assert!(off <= 6, "row {row} channel {ch}: {off}");
                 }
             }
+        }
+    }
+
+    /// A cliff of bricks that all start in the section and end well past it
+    /// is lit there as the open is, not as the rock at the border.
+    #[test]
+    fn bricks_are_lit_where_they_reach_out_of_their_section() {
+        let reg = ShapeRegistry::builtin();
+        let long = reg.by_name("brick_4x8").unwrap();
+        let size = reg.get(long).unwrap().bounds.max;
+        let (axis, across) = if size.x > size.z { (0, 2) } else { (2, 0) };
+        for reach in [10, 30, 50, 70] {
+            let mut world = World::new();
+            for k in 0..6 {
+                for course in 0..12 {
+                    let mut at = [0, 200 + course * size.y as i64, 0];
+                    at[axis] = (SECTION_SIZE - size[axis] + reach) as i64;
+                    at[across] = 200 + k * size[across] as i64;
+                    place(&mut world, &reg, "brick_4x8", at, colour::ROCK);
+                }
+            }
+            let l = light(&reg, &world, SectionPos::default(), &[[0; 16]; 9]);
+            let mut p = [320.0, 272.0, 320.0];
+            p[axis] = (SECTION_SIZE + reach) as f32;
+            let sky = seen(&l, p, axis, 1.0, true);
+            assert!(sky > 0.9, "{reach} units out: {sky}");
+            // And has light from round it, as `gi.rs` finds it.
+            let c = p.map(|v| (v / CELL as f32) as usize + 1);
+            let slab = DIM * DIM * DIM;
+            let t = 2 * slab + c[0] + DIM * (c[1] + DIM * c[2]);
+            assert!(l[4 * t + 3] > 100, "{reach} units out: {}", l[4 * t + 3]);
         }
     }
 
