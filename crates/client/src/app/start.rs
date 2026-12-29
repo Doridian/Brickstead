@@ -212,19 +212,36 @@ fn start_camera(spawn: DVec3, dev: &mut Dev) -> anyhow::Result<Camera> {
 
 /// The server asked for (BRICKSTEAD_CONNECT=https://host:port, with
 /// BRICKSTEAD_CERT_HASH only if it has that certificate or we know it; in the browser
-/// ?connect=https://host:port&hash=<hex>), or else `world`, or nothing yet.
+/// ?connect=https://host:port&hash=<hex>), with its key after a # or in
+/// BRICKSTEAD_KEY (?key=), or else `world`, or nothing yet.
 #[cfg_attr(target_arch = "wasm32", expect(clippy::unnecessary_wraps))]
 fn start_session(world: Option<&WorldInfo>) -> anyhow::Result<Session> {
-    if let Some(url) = dev::asked("connect") {
+    if let Some(place) = dev::asked("connect") {
+        use brickstead_common::auth;
+        let bad = "that's no server's key: it should be 64 digits and letters from a to f";
+        let place = match dev::asked("key") {
+            Some(key) => format!("{place}#{key}"),
+            None => place,
+        };
+        let Some((address, key)) = auth::split_key(&place) else {
+            #[cfg(not(target_arch = "wasm32"))]
+            anyhow::bail!(bad);
+            #[cfg(target_arch = "wasm32")]
+            {
+                log::error!("{bad}");
+                return Ok(Session::idle());
+            }
+        };
+        let url = crate::worlds::server_url(address);
         #[cfg(not(target_arch = "wasm32"))]
         {
             let cert = dev::asked("cert_hash").map(|h| brickstead_server::net::parse_hash(&h));
-            return Session::connect(&url, None, cert.transpose()?);
+            return Session::connect(&url, key, cert.transpose()?);
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let hash = dev::asked("hash").and_then(|h| brickstead_common::auth::unhex(&h));
-            return Ok(Session::connect(&url, None, hash));
+            let hash = dev::asked("hash").and_then(|h| auth::unhex(&h));
+            return Ok(Session::connect(&url, key, hash));
         }
     }
     Ok(world.map_or_else(Session::idle, Session::singleplayer))

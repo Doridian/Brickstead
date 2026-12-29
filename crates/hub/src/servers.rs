@@ -48,6 +48,8 @@ struct Entry {
 #[derive(Default)]
 pub struct Servers {
     all: HashMap<Key, Entry>,
+    /// The keys of those that are ours.
+    official: Vec<Key>,
     /// How many are being tried for each network.
     trying: HashMap<Network, usize>,
 }
@@ -63,6 +65,14 @@ pub struct Check {
 }
 
 impl Servers {
+    /// None yet; those with the keys `official` are ours.
+    pub fn new(official: Vec<Key>) -> Self {
+        Self {
+            official,
+            ..Self::default()
+        }
+    }
+
     fn forget_old(&mut self, now: Instant) {
         let keep = Duration::from_secs(LISTED_SECS);
         self.all
@@ -117,6 +127,7 @@ impl Servers {
             rules: one_line(&beat.rules, brickstead_common::rules::TOLD_MAX),
             cert: beat.cert,
             protocol: beat.protocol,
+            official: self.official.contains(&key),
         };
         let entry = self.all.entry(key).or_insert_with(|| Entry {
             listed: listed.clone(),
@@ -310,6 +321,22 @@ mod tests {
     }
 
     const FROM: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 8, 8));
+
+    #[test]
+    fn only_the_servers_we_name_are_official() {
+        let ours = [1; 32];
+        let mut s = Servers::new(vec![ours]);
+        let now = Instant::now();
+        for (n, key) in [ours, [2; 32]].into_iter().enumerate() {
+            let from = IpAddr::from([9, 9, 9, n as u8 + 1]);
+            // (Called the same, as anyone may.)
+            let (_, check) = s.beat(key, from, 1, beat(None), now).unwrap();
+            s.checked(&check.unwrap(), Ok(()));
+        }
+        let list = s.list(now);
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().all(|l| l.official == (l.key == ours)));
+    }
 
     #[test]
     fn servers_are_listed_once_reached_until_they_go_quiet() {

@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use brickstead_common::hub::{Failure, Info, User, paths};
+use brickstead_common::hub::{Failure, Info, REVOKED_WAIT, Revoked, User, paths};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ureq::Agent;
@@ -83,6 +83,20 @@ pub fn post<T: DeserializeOwned>(
 
 pub fn info(hub: &str) -> Result<Info, String> {
     get(hub, paths::INFO)
+}
+
+/// The devices signed out after the `after`th one: that may take a while, with
+/// none to tell of.
+pub fn revoked(hub: &str, after: u64) -> Result<Revoked, String> {
+    let time = Duration::from_secs(REVOKED_WAIT + 15);
+    answer(
+        agent()
+            .get(format!("{hub}{}{after}", paths::REVOKED))
+            .config()
+            .timeout_global(Some(time))
+            .build()
+            .call(),
+    )?
 }
 
 /// Whose account `name` is, if anyone's.

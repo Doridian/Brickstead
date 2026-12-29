@@ -6,6 +6,10 @@ What's new for those who play, or run a server. Versions with only small fixes a
 
 - **Accounts are safer**: adding a passkey takes having signed in just before, or one of the passkeys you have. Your account's page can sign you out in all other browsers, and changing your e-mail address does so too.
 - If you open the link that activates your account in another browser than the one you made it in, that one is signed out, and passkeys you added there have to be added again.
+- **Signing a device out works at once**: it has to leave the server it's on, and can't join any with accounts. Before, it could for up to a day. For that, servers have to be updated too, and the hub first.
+- **Official servers have a checkmark** in the list.
+- **The first visit to a server is safer**: the game asks the public list who's at an address you type in. For servers that aren't listed, their owners can give you the address with its key (`host:port#KEY`), which the server prints when it starts. If the game can't tell, it says so.
+- For those who run a hub: `--official KEY` gives a server the checkmark.
 
 ## 0.4.4 (2026-12-28)
 

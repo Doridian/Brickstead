@@ -38,6 +38,10 @@ pub mod paths {
     pub const UNLINK: &str = "/api/unlink";
     /// Get the public servers, or as `Signed<Heartbeat>` be one.
     pub const SERVERS: &str = "/api/servers";
+    /// Then the number of the last one heard of (0 for none): the devices signed
+    /// out since, as [`Revoked`](super::Revoked). With none it's answered once
+    /// there's one, or after [`REVOKED_WAIT`](super::REVOKED_WAIT).
+    pub const REVOKED: &str = "/api/revoked/";
     /// Then a name: whose it is, as a [`User`](super::User).
     pub const USERS: &str = "/api/users/";
     /// `Signed<Report>`: something's wrong, says who's signed in on this
@@ -169,6 +173,28 @@ pub struct Account {
     pub expires: u64,
 }
 
+/// For how long servers are kept waiting for news of devices signed out, in
+/// seconds: less than any proxy in between gives up after.
+pub const REVOKED_WAIT: u64 = 20;
+
+/// Devices whose certificates count no longer, though they haven't run out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revoked {
+    /// The number to ask for the next ones with. Less than the one asked with
+    /// if the hub began anew.
+    pub upto: u64,
+    pub devices: Vec<SignedOut>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedOut {
+    #[serde(with = "as_hex")]
+    pub key: Key,
+    /// Its certificates that run out by then don't count (seconds since 1970).
+    /// One from signing in again runs out later.
+    pub until: u64,
+}
+
 /// What a player says is wrong (`/report`), for whoever runs the hub
 ///  to look into.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +324,9 @@ pub struct Listed {
     #[serde(with = "as_hex")]
     pub cert: auth::CertHash,
     pub protocol: u16,
+    /// Run by those who run the hub, who say so: it's not for the server to.
+    #[serde(default)]
+    pub official: bool,
 }
 
 /// What went wrong with a request.

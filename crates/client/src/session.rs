@@ -181,6 +181,12 @@ impl Asked {
     }
 }
 
+/// Said on joining a server that nothing vouches for. From then on it's known.
+#[cfg(not(target_arch = "wasm32"))]
+const STRANGER: &str = "This is your first time on this server, and the public list doesn't say \
+     whose it is, so the game can't tell if it's the right one. To be sure, ask whoever runs it \
+     for the address with its key.";
+
 impl Session {
     /// No game: the menus show over an empty sky.
     pub fn idle() -> Self {
@@ -301,18 +307,26 @@ impl Session {
     }
 
     /// Join the server at `url` (`https://host:port`): the one with the key
-    /// `key`, or else whichever we met there before, if any. If that's
-    /// nobody, its TLS certificate must have the SHA-256 `cert`, if given.
+    /// `key`, or else whichever we met there before, or else the one the public
+    /// list has there. If that's nobody, whoever is there is taken for it, but
+    /// said to be a stranger. Its TLS certificate must have the SHA-256 `cert`,
+    /// if given.
     /// Blocks until joined.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn connect(url: &str, key: Option<Key>, cert: Option<CertHash>) -> anyhow::Result<Self> {
+        use crate::net::online;
         use brickstead_server::net;
+        // (There's nobody in between on this computer.)
+        let here = ["localhost", "127.0.0.1", "[::1]"]
+            .iter()
+            .any(|h| url.starts_with(&format!("https://{h}:")));
+        let known = key.or(crate::net::servers::known(url).0);
         let target = net::Target {
             url: url.to_owned(),
-            key: key.or(crate::net::servers::known(url).0),
+            key: known.or_else(|| (!here).then(|| online::public_key_at(url)).flatten()),
             cert,
         };
-        use crate::net::online;
+        let stranger = target.key.is_none() && cert.is_none() && !here;
         // Only waited for if there's no joining without: the hub
         // may be slow, or away.
         let mut renewing = None;
@@ -358,6 +372,9 @@ impl Session {
         log::info!("joined {url}");
         let mut s = Self::blank(Some(joined.end));
         s.runtime = Some((runtime, joined.task));
+        if stranger {
+            s.chat.push(STRANGER.into());
+        }
         s.place = format!("the server at {url}");
         Ok(s)
     }

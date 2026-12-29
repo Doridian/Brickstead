@@ -5,7 +5,8 @@
 //! ```text
 //! brickstead-hub --origin https://HOST [--listen 127.0.0.1:8080]
 //!     [--data DIR] [--behind-proxy] [--private-servers]
-//!     [--own-server HOST:PORT] [--game DIR] [--cdn URL] [--reports DIR]
+//!     [--own-server HOST:PORT] [--official KEY]
+//!     [--game DIR] [--cdn URL] [--reports DIR]
 //!     [--issues URL --issues-token FILE] [--no-registration] [--invite]
 //!     [--mail-server HOST:PORT --mail-from ADDRESS]
 //! ```
@@ -27,6 +28,9 @@
 //! `--private-servers`. One of ours which others do reach there, but whose
 //! name leads to a private address on this network, is let in with
 //! `--own-server` (as many times as there are such).
+//!
+//! The server with the key `--official` (which it says when it starts) gets a
+//! checkmark in the list; that can be given more than once, too.
 //!
 //! An account is activated by a link sent to its owner's e-mail address, which
 //! they can sign in with too. `--mail-server` is the relay that sends those,
@@ -53,7 +57,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use brickstead_common::auth::Identity;
+use brickstead_common::auth::{self, Identity};
 use brickstead_common::hub;
 
 mod app;
@@ -76,7 +80,7 @@ use mail::Mailer;
 
 const USAGE: &str = "brickstead-hub --origin https://HOST [--listen 127.0.0.1:8080] \
     [--data DIR] [--behind-proxy] [--private-servers] [--own-server HOST:PORT] \
-    [--game DIR] [--cdn URL] [--reports DIR] [--issues URL --issues-token FILE] \
+    [--official KEY] [--game DIR] [--cdn URL] [--reports DIR] [--issues URL --issues-token FILE] \
     [--no-registration] [--invite] [--mail-server HOST:PORT --mail-from ADDRESS]";
 
 struct Args {
@@ -91,7 +95,7 @@ fn args() -> anyhow::Result<Args> {
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8080));
     let mut data = PathBuf::from("hub");
     let (mut origin, mut behind_proxy, mut private_servers) = (None, false, false);
-    let mut own_servers = Vec::new();
+    let (mut own_servers, mut official) = (Vec::new(), Vec::new());
     let (mut reports, mut cdn) = (None, None);
     let (mut issues, mut issues_token) = (None, None);
     let (mut mail_server, mut mail_from) = (None, None);
@@ -106,6 +110,9 @@ fn args() -> anyhow::Result<Args> {
             "--behind-proxy" => behind_proxy = true,
             "--private-servers" => private_servers = true,
             "--own-server" => own_servers.push(value()?),
+            "--official" => official.push(
+                auth::unhex(&value()?).context("--official takes a server's key, 64 hex digits")?,
+            ),
             "--game" => game = Some(PathBuf::from(value()?)),
             "--cdn" => cdn = Some(value()?.trim_end_matches('/').to_string()),
             "--reports" => reports = Some(PathBuf::from(value()?)),
@@ -150,6 +157,7 @@ fn args() -> anyhow::Result<Args> {
             behind_proxy,
             private_servers,
             own_servers,
+            official,
             registration,
             reports,
             issues,
@@ -225,10 +233,13 @@ async fn serve(
     stopped: impl Future<Output = ()> + Send + 'static,
     grace: Duration,
 ) -> std::io::Result<()> {
+    let waiting = app.clone();
     let service = app::router(app).into_make_service_with_connect_info::<SocketAddr>();
     let (stop, stopping) = tokio::sync::oneshot::channel();
     let serving = axum::serve(listener, service).with_graceful_shutdown(async move {
         stopped.await;
+        // (Servers that wait for news of devices signed out would hold it up.)
+        waiting.db().stop_waiting();
         let _ = stop.send(());
     });
     let late = async {

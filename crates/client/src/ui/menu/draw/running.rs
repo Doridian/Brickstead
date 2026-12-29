@@ -132,7 +132,7 @@ impl Menu {
         let rows: Vec<Entry> = (modes.iter())
             .map(|mode| {
                 let (left, right) = name(mode);
-                (left, right, standing.own == *mode)
+                Entry::new(left, right, standing.own == *mode)
             })
             .collect();
         if rows.is_empty() {
@@ -167,7 +167,7 @@ impl Menu {
             .map(|(k, r)| {
                 let star = if is_held(r.name) { "*" } else { "" };
                 let value = in_words(r.name, &self.running.value(r.name));
-                (format!("{}{star}", r.label), value, k == self.running.rule)
+                Entry::new(format!("{}{star}", r.label), value, k == self.running.rule)
             })
             .collect();
         page.list(&rows, self.scroll, shown, "");
@@ -238,9 +238,11 @@ impl Menu {
             .map(|k| {
                 let picked = self.running.pick == Some(k);
                 match self.running.listed_at(k) {
-                    Some(Listed::Player(who)) => (who.name.clone(), self.state(who, show), picked),
-                    Some(Listed::Address(ip)) => (ip.clone(), "address".into(), picked),
-                    None => ("...".into(), String::new(), picked),
+                    Some(Listed::Player(who)) => {
+                        Entry::new(who.name.clone(), self.state(who, show), picked)
+                    }
+                    Some(Listed::Address(ip)) => Entry::new(ip.clone(), "address".into(), picked),
+                    None => Entry::new("...".into(), String::new(), picked),
                 }
             })
             .collect();

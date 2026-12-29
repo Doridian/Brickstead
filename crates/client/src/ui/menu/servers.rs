@@ -19,6 +19,8 @@ pub(super) struct Row {
     pub(super) near: bool,
     /// How it is, if asked.
     pub(super) health: Option<Health>,
+    /// The hub says it's one of its own.
+    pub(super) official: bool,
     /// What the public list says, for one from there.
     pub(super) listed: Option<Listed>,
 }
@@ -61,6 +63,10 @@ impl Row {
         } else {
             format!("{}.", self.address)
         };
+        let place = match self.official {
+            true => format!("An official server. {place}"),
+            false => place,
+        };
         let (description, accounts, rules) = match (&self.listed, &self.health) {
             (Some(l), _) => (l.description.as_str(), l.accounts, l.rules.as_str()),
             (
@@ -101,6 +107,7 @@ impl Menu {
                 saved: self.saved.iter().position(|s| s.key() == Some(l.key)),
                 near: false,
                 health: None,
+                official: l.official,
                 listed: Some(l),
             })
             .collect()
@@ -114,6 +121,8 @@ impl Menu {
             Some(Ok(list)) => list,
             _ => Vec::new(),
         };
+        let official =
+            |key: Option<ServerKey>| public.iter().any(|l| l.official && Some(l.key) == key);
         let mut rows = Vec::new();
         for (i, s) in self.saved.iter().enumerate() {
             let now = s
@@ -128,6 +137,7 @@ impl Menu {
                 key: s.key(),
                 cert,
                 saved: Some(i),
+                official: official(s.key()),
                 listed: None,
             });
         }
@@ -141,6 +151,7 @@ impl Menu {
                     cert: None,
                     saved: None,
                     near: true,
+                    official: official(Some(n.key)),
                     listed: None,
                 });
             }

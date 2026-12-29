@@ -45,8 +45,8 @@ pub const PRELUDE: usize = 6;
 pub const MAX_HANDSHAKE: usize = 4096;
 
 /// How long an account certificate lasts, in seconds. Until it runs out
-/// its device can join servers even if it was signed out meanwhile, or the
-/// hub is away.
+/// its device can join servers even if the hub is away; and if it's signed
+/// out meanwhile, those that haven't heard of it from the hub.
 pub const CERTIFICATE_SECS: u64 = 24 * 60 * 60;
 
 pub fn prelude() -> [u8; PRELUDE] {
@@ -75,7 +75,7 @@ pub enum AuthError {
     )]
     Version(u16),
     #[error(
-        "the server isn't the one known by this address: its key has changed. If it was set up \
+        "the server at this address isn't the one it should be: its key is another. If it was set up \
          anew, remove it from the list and add it again"
     )]
     WrongServer,
@@ -218,6 +218,21 @@ pub fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
         *b = digit(s[2 * i])? << 4 | digit(s[2 * i + 1])?;
     }
     Some(out)
+}
+
+/// A server's `address` with its `key`, for people to pass on: whoever joins by
+/// that gets to that server or none, on their first visit, too.
+pub fn with_key(address: &str, key: &Key) -> String {
+    format!("{address}#{}", hex(key))
+}
+
+/// The address and the key in `text`, if it has one. None if what's there is no
+/// key: that's not to be joined as if there were none.
+pub fn split_key(text: &str) -> Option<(&str, Option<Key>)> {
+    match text.split_once('#') {
+        Some((address, key)) => Some((address.trim(), Some(unhex(key.trim())?))),
+        None => Some((text.trim(), None)),
+    }
 }
 
 /// However many bytes `s` says, two hex digits each.
@@ -558,6 +573,16 @@ mod tests {
         knock.check(&hello, Some(&server.public())).unwrap();
         let proof = knock.prove(&hello, player, "Somebody", account);
         knock.admit(&hello, &proof, accept, 1000)
+    }
+
+    #[test]
+    fn an_address_can_bring_its_key() {
+        let text = with_key("a.example:4433", &[10; 32]);
+        assert_eq!(split_key(&text), Some(("a.example:4433", Some([10; 32]))));
+        assert_eq!(split_key(" a.example "), Some(("a.example", None)));
+        for cut_short in ["a.example#", "a.example#0a0a", &text[..text.len() - 1]] {
+            assert_eq!(split_key(cut_short), None);
+        }
     }
 
     #[test]

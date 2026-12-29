@@ -336,7 +336,7 @@ pub(super) async fn link_used(
         let db = app.db();
         // (The new one takes its place in this browser.)
         if let Some(old) = here {
-            db.end_session(old)?;
+            db.end_session(old, hub::now())?;
         }
         let token = db.new_session(&user.id, hub::now())?;
         let cookie = app.cookie(&token, db::SESSION_SECS);

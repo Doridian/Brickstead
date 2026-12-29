@@ -24,7 +24,8 @@ use wtransport::{ClientConfig, Connection, Identity, RecvStream, SendStream, Ser
 
 use crate::Server;
 use crate::access::{Network, networks_of};
-use crate::roster::Line;
+use crate::revoked::Revoked;
+use crate::roster::{Line, SIGNED_OUT};
 
 /// Asks the thread that owns the [`crate::Server`] to let a player in.
 pub struct ConnectRequest {
@@ -49,7 +50,8 @@ impl Server {
     }
 }
 
-/// How often it's looked how good a player's connection is.
+/// How often it's looked how good a player's connection is, and whether they're
+/// still signed in.
 const MEASURED: Duration = Duration::from_secs(1);
 /// How long the two ends have to say who they are.
 const HANDSHAKE_TIME: Duration = Duration::from_secs(10);
@@ -221,6 +223,8 @@ pub struct Door {
     /// take for accounts.
     pub accept: RwLock<Option<Accept>>,
     pub status: RwLock<ServerStatus>,
+    /// Whose accounts' certificates don't count any more.
+    pub revoked: RwLock<Revoked>,
     /// The hashes of the certificates in use: the last, and the one before
     /// for connections made as it was replaced.
     certs: Mutex<Vec<CertHash>>,
@@ -235,10 +239,17 @@ impl Door {
             identity,
             accept: RwLock::new(accept),
             status: RwLock::new(status),
+            revoked: RwLock::default(),
             certs: Mutex::default(),
             busy: Semaphore::new(HANDSHAKES),
             from: Mutex::default(),
         }
+    }
+
+    /// Whether who came with `pass` was signed out since.
+    fn is_out(&self, pass: Option<&Pass>) -> bool {
+        let revoked = self.revoked.read().expect("not poisoned");
+        pass.is_some_and(|p| revoked.is_out(&p.device, p.expires))
     }
 
     /// The hash of the TLS certificate in use.
@@ -252,6 +263,26 @@ impl Door {
         certs.push(hash);
         let old = certs.len().saturating_sub(2);
         certs.drain(..old);
+    }
+}
+
+/// The account's certificate somebody came in with, as far as it matters then.
+struct Pass {
+    device: Key,
+    expires: u64,
+}
+
+impl Pass {
+    /// That of a `proof` that was found to be good.
+    fn of(proof: &Proof, accept: &Accept) -> Option<Self> {
+        let Accept::Accounts(hub) = accept else {
+            return None;
+        };
+        let c = auth::Certificate::check(proof.account.as_ref()?, hub).ok()?;
+        Some(Self {
+            device: c.device,
+            expires: c.expires,
+        })
     }
 }
 
@@ -367,12 +398,15 @@ async fn serve(
         .await
         .with_context(|| format!("{ip} took too long to say who they are"))??;
     drop((permit, turn));
-    let Some((connection, line, (end, send, recv))) = met else {
+    let Some((connection, line, pass, (end, send, recv))) = met else {
         return Ok(());
     };
     let measure = async {
         loop {
             line.set(connection.rtt());
+            if door.is_out(pass.as_ref()) {
+                line.sign_out(); // (The server says so, and hangs up.)
+            }
             tokio::time::sleep(MEASURED).await;
         }
     };
@@ -385,7 +419,12 @@ async fn serve(
     Ok(())
 }
 
-type Met = (Connection, Arc<Line>, (ClientEnd, SendStream, RecvStream));
+type Met = (
+    Connection,
+    Arc<Line>,
+    Option<Pass>,
+    (ClientEnd, SendStream, RecvStream),
+);
 
 /// Say who we are and hear who they are: a player let in, or none if they
 /// only asked, or were refused.
@@ -424,10 +463,18 @@ async fn meet(
         return Ok(None); // They only wanted to know.
     };
     let accept = door.accept.read().expect("not poisoned").clone();
+    let mut pass = None;
     let admitted = match accept {
         Some(accept) => knock
             .admit(&hello, &proof, &accept, brickstead_common::hub::now())
-            .map_err(|err| err.to_string()),
+            .map_err(|err| err.to_string())
+            .and_then(|player| {
+                pass = Pass::of(&proof, &accept);
+                match door.is_out(pass.as_ref()) {
+                    true => Err(SIGNED_OUT.into()),
+                    false => Ok(player),
+                }
+            }),
         None => Err("the server can't confirm accounts yet: try again in a minute".into()),
     };
     let line = Arc::new(Line::default());
@@ -455,7 +502,7 @@ async fn meet(
     match let_in {
         Ok(end) => {
             say(&mut send, &Verdict::Welcome).await?;
-            Ok(Some((connection, line, (end, send, recv))))
+            Ok(Some((connection, line, pass, (end, send, recv))))
         }
         Err(why) => {
             say(&mut send, &Verdict::Refused(why)).await?;
@@ -1034,6 +1081,61 @@ mod tests {
         // With the hub's key not known, nobody gets in.
         *h.door.accept.write().unwrap() = None;
         assert!(h.join(h.target(), &member).is_err());
+    }
+
+    /// At once, though what the hub signed is good for a while yet; and until
+    /// they sign in again.
+    #[test]
+    fn who_is_signed_out_is_sent_off_and_stays_out() {
+        let hub = auth::Identity::generate();
+        let mut h = host(Some(Accept::Accounts(hub.public())));
+        h.door.status.write().unwrap().accounts = Some("https://m.example".into());
+        let now = brickstead_common::hub::now();
+        let id = auth::new_account_id();
+        let member = |who: &str, expires: u64| {
+            let mut l = login(who);
+            let c = auth::Certificate {
+                player: Player {
+                    id: if who == "Ann" {
+                        id
+                    } else {
+                        auth::new_account_id()
+                    },
+                    name: who.into(),
+                },
+                device: l.identity.public(),
+                expires,
+            };
+            l.account = Some(c.issue(&hub));
+            (l, c)
+        };
+        let ((ann, mut c), (bob, _)) = (member("Ann", now + 60), member("Bob", now + 60));
+        let a = h.join(h.target(), &ann).unwrap();
+        let b = h.join(h.target(), &bob).unwrap();
+        for end in [&a.end, &b.end] {
+            end.send(hello()).unwrap();
+        }
+        let out = brickstead_common::hub::Revoked {
+            upto: 1,
+            devices: vec![brickstead_common::hub::SignedOut {
+                key: ann.identity.public(),
+                until: now + 60,
+            }],
+        };
+        h.door.revoked.write().unwrap().hear(out, now);
+        assert!(h.until(
+            &a.end,
+            |m| matches!(m, ServerMsg::Kicked(why) if why == SIGNED_OUT)
+        ));
+        let err = h.join(h.target(), &ann).err().unwrap().to_string();
+        assert!(err.contains("signed out"), "{err}");
+        assert_eq!(h.server.players(), 1, "Bob stays");
+        c.expires = now + 61;
+        let again = Login {
+            account: Some(c.issue(&hub)),
+            ..ann
+        };
+        assert!(h.join(h.target(), &again).is_ok());
     }
 
     /// Too many from one address wait outside; when they're done, others

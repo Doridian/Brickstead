@@ -74,6 +74,7 @@ Those that name something with a `?` can be given in the page's address there. `
 | `BRICKSTEAD_SEED=<n>` | `?seed=<n>` | Skip the menu and play the world in the folder `seed-<n>` |
 | `BRICKSTEAD_MODE=survival` | `?mode=` | The mode, if that world is new |
 | `BRICKSTEAD_CONNECT=https://HOST:PORT` | `?connect=` | Join a server |
+| `BRICKSTEAD_KEY=<key>` | `?key=` | The [key](servers.md#keys) it has to have |
 | `BRICKSTEAD_CERT_HASH=<hash>` | `?hash=` | The [certificate](servers.md#joining-without-the-menu) it has to have |
 | `BRICKSTEAD_MENU=<name>` | `?menu=` | Open a menu: `main`, `worlds`, `create`, `servers`, `public`, `join`, `account`, `settings`, `graphics`, `keys`, `keys-taken` (a key pressed that something else has), and, over the world asked for, `pause`, `mode`, `rules`, `players` |
 | `BRICKSTEAD_LIGHT=1` | `?light=1` | Light graphics, if no settings are kept |

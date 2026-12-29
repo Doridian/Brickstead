@@ -3,7 +3,7 @@
 //! itself (QUIC measures it, for games and browsers alike), so nothing's
 //! asked of them for it, and the worst one can do is to seem further off.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use brickstead_common::protocol::{Present, ServerMsg};
@@ -17,18 +17,34 @@ const SOON: u64 = 6;
 /// Longest ping told, in milliseconds.
 const LONGEST: u32 = 9999;
 
-/// Somebody's connection, as whoever sees to it last measured it.
+/// What those are told whose account's certificate counts no longer.
+pub const SIGNED_OUT: &str =
+    "this device was signed out of your account: sign in again from the Account menu";
+
+/// Somebody's connection, as whoever sees to it last found it.
 #[derive(Debug, Default)]
-pub struct Line(AtomicU32);
+pub struct Line {
+    ping: AtomicU32,
+    /// They've been signed out of the account they came in with.
+    out: AtomicBool,
+}
 
 impl Line {
     pub fn set(&self, there_and_back: Duration) {
         let ms = there_and_back.as_millis().min(LONGEST.into()) as u32;
-        self.0.store(ms, Ordering::Relaxed);
+        self.ping.store(ms, Ordering::Relaxed);
     }
 
     fn ping(&self) -> u16 {
-        self.0.load(Ordering::Relaxed) as u16
+        self.ping.load(Ordering::Relaxed) as u16
+    }
+
+    pub fn sign_out(&self) {
+        self.out.store(true, Ordering::Relaxed);
+    }
+
+    fn is_out(&self) -> bool {
+        self.out.load(Ordering::Relaxed)
     }
 }
 
@@ -50,6 +66,16 @@ fn steady(before: Option<u16>, now: u16) -> u16 {
 }
 
 impl Server {
+    /// Send off those who were signed out of their accounts.
+    pub(crate) fn see_out(&mut self) {
+        for c in self.clients.iter_mut().filter(|c| !c.gone) {
+            if c.line.as_ref().is_some_and(|l| l.is_out()) {
+                log::info!("{} was signed out of their account", c.name);
+                c.kick(SIGNED_OUT);
+            }
+        }
+    }
+
     /// Everyone who's here, by id: whoever comes gets the next.
     fn present(&self) -> Vec<Present> {
         let there = (0..self.clients.len()).filter(|&i| {

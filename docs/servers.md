@@ -28,6 +28,8 @@ All but the world and seed can be set in `server.toml` in the world folder inste
 
 Players are known by a key their game makes and proves it holds, so nobody can pose as someone else, even without accounts. Servers have one too, `server-key` in the world folder, and the game notices if another server turns up in the place of one it knows.
 
+When it starts, the server prints its address with its key, `ADDRESS:4433#KEY`. Give people that to join with (put your address in, or set `address` in `server.toml`): then their game takes no other server for yours, on their first visit either. For a public server the address will do, as the hub knows its key.
+
 Keep `server-key` secret. If you copy a world folder to run as another server, leave it out.
 
 ## Ops and commands
@@ -48,11 +50,13 @@ The pause menu has buttons for the same, under Players and World rules. The othe
 
 All this is kept in `access.json`; edit it only while the server's stopped. Without accounts a banned player can come back with a new key, so use the allowlist to keep people out.
 
+With accounts, the server hears from the hub when a player signs a device out or deletes their account, and sends them off at once if they're there. If the hub is away at the time, it hears of it later; what players signed in with runs out after a day at most.
+
 ## Joining without the menu
 
 Natively, set `BRICKSTEAD_CONNECT=https://localhost:4433`. In the browser, open `/play?connect=https://localhost:4433&hash=<hash>`.
 
-The hash is that of the server's certificate. The server prints it and keeps it in `cert-hash` in the world folder, and it changes every 10 days. Browsers need it for servers that aren't public. Natively, `BRICKSTEAD_CERT_HASH=<hash>` joins only if the server has that certificate.
+The hash is that of the server's certificate. The server prints it and keeps it in `cert-hash` in the world folder, and it changes every 10 days. Browsers need it for servers that aren't public. Natively, `BRICKSTEAD_CERT_HASH=<hash>` joins only if the server has that certificate. `BRICKSTEAD_KEY=<key>`, or `&key=<key>` in the browser, joins only the server with that key; for a public one that takes the place of the hash.
 
 # Running a hub
 
@@ -76,6 +80,7 @@ For real, put a proxy in front of it that serves `https://HOST`. Passkeys are ti
 | `--cdn URL` | Have browsers get the game's large files from a CDN |
 | `--private-servers` | List servers that aren't out on the internet too |
 | `--own-server HOST:PORT` | List this one although its name leads to a private address here; can be given again |
+| `--official KEY` | Show the server with this key (it prints it when it starts) with a checkmark, as one of yours; can be given again |
 | `--mail-server HOST:PORT` | The mail relay that sends links to activate accounts and sign in |
 | `--mail-from ADDRESS` | Who those mails are from: `a@example.com` or `Name <a@example.com>` |
 | `--no-registration` | Making an account takes an invite |

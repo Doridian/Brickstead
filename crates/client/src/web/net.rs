@@ -13,6 +13,8 @@ use js_sys::{Function, Reflect, Uint8Array};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
+use crate::net::online;
+
 /// How often outgoing messages are flushed, in milliseconds.
 const FLUSH_MS: i32 = 4;
 
@@ -89,26 +91,35 @@ pub fn connect(url: String, key: Option<Key>, cert: Option<CertHash>) -> ClientE
     game
 }
 
-/// The address and certificate to use: browsers need the certificate's
+/// The address, key and certificate to use: browsers need the certificate's
 /// hash beforehand, and it changes, so the public list's word for it goes
-/// before what we knew.
+/// before what we knew. And so does it for whose address it is, if we don't
+/// know that.
 async fn look_up(
     url: &str,
     key: Option<Key>,
     cert: Option<CertHash>,
-) -> Result<(String, CertHash), String> {
+) -> Result<(String, Option<Key>, CertHash), String> {
     let hub = crate::net::profile::with(|p| p.hub().map(str::to_string));
-    if let (Some(hub), Some(key)) = (hub, key)
-        && let Ok(list) = crate::net::online::fetch_public(&hub).await
-        && let Some((address, Some(cert))) = crate::net::online::whereabouts(&key, &[], &list)
+    if let Some(hub) = hub
+        && let Ok(list) = online::fetch_public(&hub).await
     {
-        return Ok((crate::worlds::server_url(&address), cert));
+        // (Who has the certificate's hash from somewhere means that one.)
+        let key = key.or_else(|| {
+            let there = online::listed_at(url, &list).filter(|_| cert.is_none());
+            there.map(|l| l.key)
+        });
+        if let Some(key) = key
+            && let Some((address, Some(cert))) = online::whereabouts(&key, &[], &list)
+        {
+            return Ok((crate::worlds::server_url(&address), Some(key), cert));
+        }
     }
     let cert = cert.ok_or(
         "browsers need to know a server's certificate hash, which it says when it starts, \
          unless it's a public one",
     )?;
-    Ok((url.to_string(), cert))
+    Ok((url.to_string(), key, cert))
 }
 
 /// What a browser's error says.
@@ -146,13 +157,13 @@ async fn pump(
     rx: protocol::Rx<ClientMsg>,
 ) -> Result<(), String> {
     let mut renewing = None;
-    if crate::net::online::account_due()
-        && let Err(err) = crate::net::online::fetch_account_now().await
+    if online::account_due()
+        && let Err(err) = online::fetch_account_now().await
     {
         log::warn!("couldn't refresh the account: {err}");
         renewing = Some(err);
     }
-    let (url, cert) = look_up(url, key, cert).await?;
+    let (url, key, cert) = look_up(url, key, cert).await?;
 
     // Dropping the sender tells the game the connection is gone. It's
     // handed over once we've joined; until then messages wait.
@@ -288,7 +299,7 @@ async fn join(
         let account = status.account_to_show(p.hub(), p.certificate())?;
         Ok::<_, auth::AuthError>(knock.prove(&hello, &p.identity, p.name(), account))
     })
-    .map_err(|e| crate::net::online::why_not(&e, renewing))?;
+    .map_err(|e| online::why_not(&e, renewing))?;
     write(&protocol::frame(&proof))?;
     let verdict: Verdict = wait_for(arrived, closed, |buf| {
         protocol::take_frame(buf, auth::MAX_HANDSHAKE)

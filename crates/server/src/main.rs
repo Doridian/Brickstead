@@ -31,6 +31,7 @@ use brickstead_server::behind::Behind;
 use brickstead_server::config::Config;
 use brickstead_server::listing::{self, Listed};
 use brickstead_server::net::{self, ConnectRequest, Door, Listener};
+use brickstead_server::revoked::Revoked;
 use brickstead_server::{Server, TICK_HZ, lan};
 
 /// The server people download is linked with musl, whose allocator has one
@@ -205,6 +206,10 @@ fn main() -> anyhow::Result<()> {
         },
     ));
 
+    if let Some(hub) = config.accounts_at() {
+        *door.revoked.write().expect("not poisoned") = Revoked::load(&world, hub);
+    }
+
     let rt = tokio::runtime::Runtime::new()?;
     let addr = SocketAddr::from((Ipv6Addr::UNSPECIFIED, config.port));
     let certificate = net::self_signed()?;
@@ -270,6 +275,15 @@ fn main() -> anyhow::Result<()> {
         None => log::info!("players don't need an account: they're known by their keys"),
     }
     log::info!("server key {}", auth::hex(&key));
+    let place = match &config.address {
+        Some(a) if a.contains(':') => a.clone(),
+        Some(a) => format!("{a}:{}", config.port),
+        None => format!("ADDRESS:{}", config.port),
+    };
+    log::info!(
+        "for others to join: {} (with the key they get to this server or none)",
+        auth::with_key(&place, &key)
+    );
     log::info!(
         "connect with BRICKSTEAD_CONNECT=https://localhost:{}",
         config.port

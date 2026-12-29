@@ -4,10 +4,12 @@
 
 use std::path::Path;
 
-use brickstead_common::auth::{self, Key};
+use brickstead_common::auth::{self, CERTIFICATE_SECS, Key};
+use brickstead_common::hub::{Revoked, SignedOut};
 use brickstead_common::protocol::PlayerId;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 use webauthn_rs::prelude::Passkey;
 
 pub mod emails;
@@ -69,6 +71,11 @@ CREATE TABLE IF NOT EXISTS invites (
 ) STRICT;
 CREATE TABLE IF NOT EXISTS gone_names (
     name TEXT PRIMARY KEY COLLATE NOCASE,
+    until INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS revoked (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    key BLOB NOT NULL UNIQUE,
     until INTEGER NOT NULL
 ) STRICT;
 ";
@@ -141,7 +148,9 @@ impl<E: Into<anyhow::Error>> From<E> for Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
-pub struct Db(Connection);
+/// The database, and the number of the last device signed out, for those who
+/// wait for news of that.
+pub struct Db(Connection, watch::Sender<u64>);
 
 fn user_of(row: &rusqlite::Row) -> rusqlite::Result<User> {
     Ok(User {
@@ -207,7 +216,14 @@ fn delete_user(tx: &Transaction, user: &PlayerId, now: u64) -> Result<()> {
              UNION ALL SELECT name, ?3 FROM users WHERE id = ?1 AND name NOT LIKE '?%'",
         params![user, now, now + RENAME_SECS],
     )?;
-    // (All that's the account's goes with it: `ON DELETE CASCADE`.)
+    end_sessions(tx, user, None, now)?;
+    let keys = (tx.prepare("SELECT key FROM devices WHERE user = ?1")?)
+        .query_map([user], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<Key>>>()?;
+    for key in keys {
+        revoke(tx, &key, now)?;
+    }
+    // (All else that's the account's goes with it: `ON DELETE CASCADE`.)
     tx.execute("DELETE FROM users WHERE id = ?1", [user])?;
     Ok(())
 }
@@ -226,12 +242,63 @@ fn add_column(db: &Connection, table: &str, column: &str, kind: &str) -> anyhow:
 }
 
 /// Sign `user` out of the website everywhere, but for the session `but`.
-fn end_sessions(db: &Connection, user: &PlayerId, but: Option<&str>) -> Result<()> {
+fn end_sessions(db: &Connection, user: &PlayerId, but: Option<&str>, now: u64) -> Result<()> {
+    let which = "user = ?1 AND token IS NOT ?2";
+    drop_sessions(db, which, params![user, but.map(hashed)], now)
+}
+
+/// End the sessions that `which` says, and the games played in them, unless
+/// those are the same account's in another that stays.
+fn drop_sessions(db: &Connection, which: &str, with: &[&dyn ToSql], now: u64) -> Result<()> {
+    let mut q = db.prepare(&format!(
+        "SELECT DISTINCT user, game FROM sessions WHERE game IS NOT NULL AND {which}"
+    ))?;
+    let games = q
+        .query_map(with, |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(PlayerId, Key)>>>()?;
+    db.execute(&format!("DELETE FROM sessions WHERE {which}"), with)?;
+    for (user, game) in games {
+        let stays: bool = db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE user = ?1 AND game = ?2)",
+            params![user, game],
+            |r| r.get(0),
+        )?;
+        if !stays {
+            revoke(db, &game, now)?;
+        }
+    }
+    Ok(())
+}
+
+/// Until when certificates of `key` don't count, if it was signed out.
+fn revoked_until(db: &Connection, key: &Key) -> Result<Option<u64>> {
+    let q = "SELECT until FROM revoked WHERE key = ?1";
+    Ok(db.query_row(q, [key], |r| r.get(0)).optional()?)
+}
+
+/// When a certificate made now for `key` is to run out: later than those that
+/// don't count any more, even in the second they stopped to.
+fn runs_out(db: &Connection, key: &Key, now: u64) -> Result<u64> {
+    let after = revoked_until(db, key)?.map_or(0, |until| until + 1);
+    Ok(after.max(now + CERTIFICATE_SECS))
+}
+
+/// The certificates there are of `key` count no more: servers are told.
+fn revoke(db: &Connection, key: &Key, now: u64) -> Result<()> {
+    let until = runs_out(db, key, now)?;
+    // (Those that have all run out needn't be told of.)
+    db.execute("DELETE FROM revoked WHERE until <= ?1", [now])?;
     db.execute(
-        "DELETE FROM sessions WHERE user = ?1 AND token IS NOT ?2",
-        params![user, but.map(hashed)],
+        "INSERT OR REPLACE INTO revoked (key, until) VALUES (?1, ?2)",
+        params![key, until],
     )?;
     Ok(())
+}
+
+/// The number of the last device signed out, whether it's still kept or not.
+fn last_revoked(db: &Connection) -> Result<u64> {
+    let q = "SELECT seq FROM sqlite_sequence WHERE name = 'revoked'";
+    Ok(db.query_row(q, [], |r| r.get(0)).optional()?.unwrap_or(0))
 }
 
 /// Whether `token` is a session of `user`'s.
@@ -274,8 +341,11 @@ impl Db {
         db.execute_batch(SCHEMA)?;
         // (Those from hubs up to 0.4.4 count as proven long ago.)
         add_column(&db, "sessions", "proven", "INTEGER NOT NULL DEFAULT 0")?;
+        // The key of the game played in that browser, once it was vouched for.
+        add_column(&db, "sessions", "game", "BLOB")?;
         emails::set_up(&db)?;
-        Ok(Self(db))
+        let last = last_revoked(&db).map_err(|err| anyhow::anyhow!("{err:?}"))?;
+        Ok(Self(db, watch::Sender::new(last)))
     }
 
     pub fn user_named(&self, name: &str) -> Result<Option<User>> {
@@ -394,7 +464,7 @@ impl Db {
         let tx = self.0.transaction()?;
         delete_user(&tx, user, now)?;
         tx.commit()?;
-        Ok(())
+        self.tell()
     }
 
     pub fn passkeys(&self, user: &PlayerId) -> Result<Vec<Passkey>> {
@@ -454,7 +524,7 @@ impl Db {
 
     /// Remove a passkey, but not the last of an account that has no e-mail
     /// address: there'd be no way back in.
-    pub fn remove_passkey(&mut self, user: &PlayerId, id: &[u8]) -> Result<()> {
+    pub fn remove_passkey(&mut self, user: &PlayerId, id: &[u8], now: u64) -> Result<()> {
         let tx = self.0.transaction()?;
         let n: usize = tx.query_row(
             "SELECT count(*) FROM passkeys WHERE user = ?1",
@@ -473,28 +543,32 @@ impl Db {
             params![user, id],
         )?;
         // Whoever signed in with it is signed out.
-        end_sessions(&tx, user, None)?;
+        end_sessions(&tx, user, None, now)?;
         tx.commit()?;
-        Ok(())
+        self.tell()
     }
 
     /// Sign `user` in on the website; the token to know them by.
     pub fn new_session(&self, user: &PlayerId, now: u64) -> Result<String> {
         still_there(&self.0, user)?;
-        self.0
-            .execute("DELETE FROM sessions WHERE expires <= ?1", [now])?;
+        let tx = self.0.unchecked_transaction()?;
+        drop_sessions(&tx, "expires <= ?1", params![now], now)?;
         let token = auth::hex(&auth::random::<32>());
-        self.0.execute(
+        tx.execute(
             "INSERT INTO sessions (token, user, expires, proven) VALUES (?1, ?2, ?3, ?4)",
             params![hashed(&token), user, now + SESSION_SECS, now],
         )?;
         // The oldest are signed out.
-        self.0.execute(
-            "DELETE FROM sessions WHERE user = ?1 AND rowid NOT IN
+        drop_sessions(
+            &tx,
+            "user = ?1 AND rowid NOT IN
                  (SELECT rowid FROM sessions WHERE user = ?1
                   ORDER BY expires DESC, rowid DESC LIMIT ?2)",
             params![user, MAX_SESSIONS],
+            now,
         )?;
+        tx.commit()?;
+        self.tell()?;
         Ok(token)
     }
 
@@ -508,15 +582,94 @@ impl Db {
             .optional()?)
     }
 
-    pub fn end_session(&self, token: &str) -> Result<()> {
-        self.0
-            .execute("DELETE FROM sessions WHERE token = ?1", [hashed(token)])?;
+    pub fn end_session(&self, token: &str, now: u64) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        drop_sessions(&tx, "token = ?1", params![hashed(token)], now)?;
+        tx.commit()?;
+        self.tell()
+    }
+
+    /// The game with `key` is played in the session `token`, and by nobody else
+    /// there any more: when its certificate is to run out.
+    pub fn plays_in(&self, token: &str, key: &Key, now: u64) -> Result<u64> {
+        let tx = self.0.unchecked_transaction()?;
+        let q = "SELECT game FROM sessions WHERE token = ?1";
+        let before: Option<Key> = tx
+            .query_row(q, [hashed(token)], |r| r.get(0))
+            .optional()?
+            .flatten();
+        if before != Some(*key) {
+            // (One session vouches for one key, so that ending it is the end of
+            // all it has vouched for.)
+            if let Some(before) = before {
+                revoke(&tx, &before, now)?;
+            }
+            tx.execute(
+                "UPDATE sessions SET game = ?2 WHERE token = ?1",
+                params![hashed(token), key],
+            )?;
+        }
+        let expires = runs_out(&tx, key, now)?;
+        tx.commit()?;
+        self.tell()?;
+        Ok(expires)
+    }
+
+    /// When a certificate for the device with `key` is to run out.
+    pub fn runs_out(&self, key: &Key, now: u64) -> Result<u64> {
+        runs_out(&self.0, key, now)
+    }
+
+    /// Tell those who wait of devices signed out, if there are more.
+    fn tell(&self) -> Result<()> {
+        let last = last_revoked(&self.0)?;
+        self.1
+            .send_if_modified(|told| std::mem::replace(told, last) != last);
         Ok(())
     }
 
+    /// Have those who wait for a device to be signed out wait no more.
+    pub fn stop_waiting(&self) {
+        self.1.send_modify(|_| {});
+    }
+
+    /// Changes when a device is signed out.
+    pub fn signed_out(&self) -> watch::Receiver<u64> {
+        self.1.subscribe()
+    }
+
+    /// The devices signed out after the `after`th, whose certificates haven't
+    /// run out: some of them, if they're many.
+    pub fn revoked(&self, after: u64, now: u64) -> Result<Revoked> {
+        const MOST: usize = 5000;
+        let last = last_revoked(&self.0)?;
+        // (Whoever knows of more than there are knows them from another hub, or
+        // from before this one lost some.)
+        let after = if after > last { 0 } else { after };
+        let mut q = self.0.prepare_cached(
+            "SELECT seq, key, until FROM revoked WHERE seq > ?1 AND until > ?2
+             ORDER BY seq LIMIT ?3",
+        )?;
+        let found = q
+            .query_map(params![after, now, MOST], |r| {
+                let (key, until) = (r.get(1)?, r.get(2)?);
+                Ok((r.get(0)?, SignedOut { key, until }))
+            })?
+            .collect::<rusqlite::Result<Vec<(u64, SignedOut)>>>()?;
+        let upto = match found.last() {
+            Some((seq, _)) if found.len() == MOST => *seq,
+            _ => last,
+        };
+        let devices = found.into_iter().map(|(_, d)| d).collect();
+        Ok(Revoked { upto, devices })
+    }
+
     /// Sign `user` out of the website everywhere but in the session `token`.
-    pub fn end_other_sessions(&self, user: &PlayerId, token: &str) -> Result<()> {
-        end_sessions(&self.0, user, Some(token))
+    pub fn end_other_sessions(&self, user: &PlayerId, token: &str, now: u64) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        end_sessions(&tx, user, Some(token), now)?;
+        tx.commit()?;
+        self.tell()
     }
 
     /// How many sign-ins on the website `user` has besides `token`.
@@ -559,6 +712,13 @@ impl Db {
     pub fn add_device(&mut self, user: &PlayerId, key: &Key, label: &str, now: u64) -> Result<()> {
         let tx = self.0.transaction()?;
         user_now(&tx, user)?.playable()?;
+        let anothers = tx.execute(
+            "DELETE FROM devices WHERE key = ?1 AND user != ?2",
+            params![key, user],
+        )?;
+        if anothers > 0 {
+            revoke(&tx, key, now)?;
+        }
         tx.execute("DELETE FROM devices WHERE key = ?1", [key])?;
         let n: usize = tx.query_row(
             "SELECT count(*) FROM devices WHERE user = ?1",
@@ -573,7 +733,7 @@ impl Db {
             params![key, user, label, now],
         )?;
         tx.commit()?;
-        Ok(())
+        self.tell()
     }
 
     pub fn devices(&self, user: &PlayerId) -> Result<Vec<Device>> {
@@ -615,12 +775,17 @@ impl Db {
         Ok(Some(user))
     }
 
-    pub fn remove_device(&self, key: &Key, user: Option<&PlayerId>) -> Result<()> {
-        self.0.execute(
+    pub fn remove_device(&self, key: &Key, user: Option<&PlayerId>, now: u64) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        let gone = tx.execute(
             "DELETE FROM devices WHERE key = ?1 AND (?2 IS NULL OR user = ?2)",
             params![key, user],
         )?;
-        Ok(())
+        if gone > 0 {
+            revoke(&tx, key, now)?;
+        }
+        tx.commit()?;
+        self.tell()
     }
 
     /// How many accounts, and things of theirs, there are.
@@ -813,6 +978,75 @@ mod tests {
         assert_eq!(db.devices(&ann.id).unwrap()[0].used, 1 + NOTED_EVERY);
     }
 
+    /// Whose certificates end by then, as servers are told.
+    fn out(db: &Db, after: u64, now: u64) -> (u64, Vec<Key>) {
+        let r = db.revoked(after, now).unwrap();
+        (r.upto, r.devices.iter().map(|d| d.key).collect())
+    }
+
+    #[test]
+    fn servers_are_told_of_devices_signed_out() {
+        let mut db = Db::in_memory();
+        let (ann, bob) = (db.add_user("Ann"), db.add_user("Bob"));
+        let (desk, lap) = ([5; 32], [6; 32]);
+        for key in [desk, lap] {
+            db.add_device(&ann.id, &key, "", 1).unwrap();
+        }
+        let mut news = db.signed_out();
+        db.remove_device(&desk, Some(&bob.id), 2).unwrap();
+        assert!(!news.has_changed().unwrap(), "she's not out by his doing");
+        let before = db.runs_out(&desk, 2).unwrap();
+        db.remove_device(&desk, Some(&ann.id), 2).unwrap();
+        assert!(news.has_changed().unwrap());
+        news.mark_unchanged();
+        let told = db.revoked(0, 2).unwrap();
+        assert_eq!((told.upto, told.devices[0].key), (1, desk));
+        assert!(before <= told.devices[0].until);
+        assert_eq!(out(&db, 1, 2), (1, vec![]), "once");
+        // In again within the same second, and out.
+        db.add_device(&ann.id, &desk, "", 2).unwrap();
+        let again = db.runs_out(&desk, 2).unwrap();
+        assert!(again > told.devices[0].until);
+        db.remove_device(&desk, None, 2).unwrap();
+        let told = db.revoked(1, 2).unwrap();
+        assert!(told.upto == 2 && told.devices[0].until >= again);
+        // Another's from now on: what says it's hers doesn't count.
+        db.add_device(&bob.id, &lap, "", 3).unwrap();
+        assert_eq!(out(&db, 2, 3), (3, vec![lap]));
+        db.delete_user(&bob.id, 4).unwrap();
+        assert_eq!(out(&db, 3, 4), (4, vec![lap]));
+        // Whoever knows of more than there are hears it all; what has run out
+        // isn't told.
+        assert_eq!(out(&db, 99, 4), (4, vec![desk, lap]));
+        assert_eq!(out(&db, 0, 10 + CERTIFICATE_SECS), (4, vec![]));
+    }
+
+    #[test]
+    fn a_game_on_the_website_is_out_when_its_session_is() {
+        let db = Db::in_memory();
+        let ann = db.add_user("Ann");
+        let session = || db.new_session(&ann.id, 1).unwrap();
+        let (here, there, old) = (session(), session(), session());
+        let (mine, other) = ([5; 32], [6; 32]);
+        db.plays_in(&here, &mine, 1).unwrap();
+        // She signed in here before, too: that one's end isn't this one's.
+        db.plays_in(&old, &mine, 1).unwrap();
+        db.plays_in(&there, &other, 1).unwrap();
+        assert_eq!(out(&db, 0, 1), (0, vec![]));
+        db.end_other_sessions(&ann.id, &here, 2).unwrap();
+        assert_eq!(out(&db, 0, 2), (1, vec![other]));
+        // A session can't vouch for more keys than it takes back.
+        db.plays_in(&here, &[7; 32], 2).unwrap();
+        assert_eq!(out(&db, 1, 2), (2, vec![mine]));
+        db.end_session(&here, 3).unwrap();
+        assert_eq!(out(&db, 2, 3), (3, vec![[7; 32]]));
+        // Nor does one that has run out.
+        let last = session();
+        db.plays_in(&last, &mine, 1).unwrap();
+        db.new_session(&ann.id, 2 + SESSION_SECS).unwrap();
+        assert_eq!(out(&db, 3, 2 + SESSION_SECS).1, [mine]);
+    }
+
     #[test]
     fn sessions_end_and_devices_are_one_accounts() {
         let mut db = Db::in_memory();
@@ -821,7 +1055,7 @@ mod tests {
         assert_eq!(db.session(&token, 1).unwrap(), Some(ann.clone()));
         assert_eq!(db.session(&token, SESSION_SECS).unwrap(), None);
         assert_eq!(db.session("junk", 1).unwrap(), None);
-        db.end_session(&token).unwrap();
+        db.end_session(&token, 1).unwrap();
         assert_eq!(db.session(&token, 1).unwrap(), None);
 
         let key = [5; 32];
@@ -829,9 +1063,9 @@ mod tests {
         db.add_device(&bob.id, &key, "desk", 2).unwrap();
         assert_eq!(db.device_user(&key, 3).unwrap(), Some(bob.clone()));
         assert!(db.devices(&ann.id).unwrap().is_empty());
-        db.remove_device(&key, Some(&ann.id)).unwrap();
+        db.remove_device(&key, Some(&ann.id), 3).unwrap();
         assert!(db.device_user(&key, 3).unwrap().is_some(), "not hers");
-        db.remove_device(&key, Some(&bob.id)).unwrap();
+        db.remove_device(&key, Some(&bob.id), 3).unwrap();
         assert!(db.device_user(&key, 3).unwrap().is_none());
     }
 }

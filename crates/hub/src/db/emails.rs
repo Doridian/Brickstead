@@ -193,7 +193,7 @@ fn settle(db: &Connection, user: &User, here: Option<&str>, now: u64) -> Result<
     drop_change(db, &user.id)?;
     // Links that went to the old address open nothing any more.
     db.execute("DELETE FROM mail_links WHERE user = ?1", [user.id])?;
-    end_sessions(db, &user.id, here)?;
+    end_sessions(db, &user.id, here, now)?;
     if user.activated {
         return Ok(Used::Changed(user.email.clone()));
     }
@@ -347,6 +347,7 @@ impl Db {
             }
         };
         tx.commit()?;
+        self.tell()?;
         Ok((link, used))
     }
 

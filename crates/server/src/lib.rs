@@ -45,6 +45,8 @@ pub mod listing;
 pub mod net;
 mod old_void;
 mod physics;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod revoked;
 mod tearing;
 
 use access::Access;
@@ -419,6 +421,7 @@ impl Server {
             self.tell_standings();
         }
         self.tell_people();
+        self.see_out();
         self.tell_roster();
         self.times.done("telling where");
         self.animals();

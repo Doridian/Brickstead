@@ -82,7 +82,8 @@ pub enum Screen {
     Servers {
         public: bool,
     },
-    /// Add a server by its address. `hash` is its key, or in the browser
+    /// Add a server by its address, with its key after a # if that's known.
+    /// `hash` is its key, or in the browser
     /// its certificate's hash.
     Join {
         address: String,
@@ -250,6 +251,9 @@ const SERVER_ROWS: usize = 6;
 /// What the second field of adding a server is: natively a server vouches
 /// for its certificate with its key, but the browser has to know that
 /// beforehand.
+const NATIVE: bool = cfg!(not(target_arch = "wasm32"));
+
+/// What the second field of a server to add is for.
 const HASH_LABEL: &str = if cfg!(target_arch = "wasm32") {
     "Certificate hash"
 } else {
@@ -811,26 +815,30 @@ impl Menu {
         let Some(Screen::Join { address, hash }) = self.screen.clone() else {
             return None;
         };
-        let address = address.trim().to_string();
-        if address.is_empty() {
-            return None;
-        }
         // (Certificate hashes are also written with colons.)
         let digits = hash.replace([':', ' '], "");
         let hash = auth::unhex(&digits);
-        if hash.is_none() && !digits.is_empty() {
-            let back = self.screen.clone()?;
-            self.show(Screen::Message(
-                "That should be 64 digits and letters from a to f.".into(),
-                Box::new(back),
-            ));
-            return None;
-        }
-        Some(if cfg!(target_arch = "wasm32") {
-            (address, None, hash)
-        } else {
-            (address, hash, None)
-        })
+        let split = auth::split_key(&address);
+        let why = match split {
+            Some(("", _)) => return None,
+            None => "The key after the # should be 64 digits and letters from a to f.",
+            _ if hash.is_none() && !digits.is_empty() => {
+                "That should be 64 digits and letters from a to f."
+            }
+            Some((_, Some(key))) if NATIVE && hash.is_some_and(|h| h != key) => {
+                "The address has another key than the one below it."
+            }
+            Some((address, key)) => {
+                let address = address.to_string();
+                return Some(match NATIVE {
+                    true => (address, key.or(hash), None),
+                    false => (address, key, hash),
+                });
+            }
+        };
+        let back = self.screen.clone()?;
+        self.show(Screen::Message(why.into(), Box::new(back)));
+        None
     }
 
     /// Keep the name and hub typed in. None, saying why, if they

@@ -39,7 +39,31 @@ static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new(
 
 /// A row of a list: what it says at its left and right, and whether it's
 /// picked.
-type Entry = (String, String, bool);
+struct Entry {
+    left: String,
+    right: String,
+    picked: bool,
+    /// Has a checkmark after its name: an official server.
+    checked: bool,
+}
+
+impl Entry {
+    fn new(left: String, right: String, picked: bool) -> Self {
+        Self {
+            left,
+            right,
+            picked,
+            checked: false,
+        }
+    }
+}
+
+/// The checkmark, in font pixels. It's none of the font's, so that no name can
+/// have one in it.
+const CHECKMARK: [&str; 7] = [
+    ".......", "......#", ".....##", "#...##.", "##.##..", ".###...", "..#....",
+];
+const CHECKED: [f32; 3] = [0.35, 0.85, 1.0];
 
 /// A screen being laid out, from the top down.
 struct Page {
@@ -216,6 +240,19 @@ impl Page {
         self.y += self.row_h + self.gap;
     }
 
+    /// The mark of an official server, as high as text at `at`.
+    fn checkmark(&mut self, at: Vec2) {
+        let px = self.px;
+        for (y, row) in CHECKMARK.iter().enumerate() {
+            for (x, _) in row.bytes().enumerate().filter(|&(_, b)| b == b'#') {
+                // (A font pixel down, as glyphs are.)
+                let min = at + Vec2::new(x as f32, y as f32 + 1.0) * px;
+                let size = Vec2::splat(px);
+                self.fill(Rect { min, size }, CHECKED, 1.0);
+            }
+        }
+    }
+
     /// A list of `rows` from the `scroll`th on, `shown` at once, or `empty`
     /// if there are none.
     fn list(&mut self, rows: &[Entry], scroll: usize, shown: usize, empty: &str) {
@@ -242,12 +279,13 @@ impl Page {
         if rows.is_empty() {
             self.text(whole.min + px * 3.0, empty, [0.7; 3]);
         }
-        for (k, (name, right, picked)) in rows.iter().enumerate().take(shown) {
+        for (k, entry) in rows.iter().enumerate().take(shown) {
+            let (right, picked) = (&entry.right, entry.picked);
             let rect = Rect {
                 min: Vec2::new(left, top + k as f32 * row_h),
                 size: Vec2::new(width, row_h),
             };
-            if *picked {
+            if picked {
                 self.fill(rect, [0.3, 0.4, 0.65], 0.9);
             } else if self.is_over(rect) {
                 self.fill(rect, [0.18, 0.2, 0.3], 0.9);
@@ -255,8 +293,13 @@ impl Page {
             let at = rect.min + Vec2::new(px * 3.0, (row_h - self.line) / 2.0);
             let room = (width - px * 6.0) / (ui::CELL.x * px);
             let room = (room as usize).saturating_sub(right.chars().count() + 1);
-            let name: String = name.chars().take(room).collect();
+            let room = room.saturating_sub(if entry.checked { 2 } else { 0 });
+            let name: String = entry.left.chars().take(room).collect();
             self.text(at, &name, [1.0; 3]);
+            if entry.checked {
+                let after = ui::text_width(&name, px) + 2.0 * px;
+                self.checkmark(at + Vec2::new(after, 0.0));
+            }
             let w = ui::text_width(right, px);
             let at = Vec2::new(left + width - w - px * 3.0, at.y);
             self.text(at, right, [0.6; 3]);
@@ -581,7 +624,7 @@ impl Menu {
                     Some(at) if !picked => worlds::ago(at, now),
                     _ => format!("seed {}", w.seed),
                 };
-                (w.name.clone(), when, picked)
+                Entry::new(w.name.clone(), when, picked)
             })
             .collect();
         let empty = if self.worlds.busy() {
@@ -624,7 +667,12 @@ impl Menu {
             .map(|r| {
                 let picked = self.picked.as_ref() == Some(&r.id());
                 let near = if r.near { "LAN " } else { "" };
-                (r.name.clone(), format!("{near}{}", r.state()), picked)
+                Entry {
+                    left: r.name.clone(),
+                    right: format!("{near}{}", r.state()),
+                    picked,
+                    checked: r.official,
+                }
             })
             .collect();
         page.list(&rows, self.scroll, SERVER_ROWS, empty);

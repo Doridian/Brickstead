@@ -5,10 +5,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brickstead_common::auth::{self, Accept, Key, PROTOCOL, Player};
-use brickstead_common::hub::{HEARTBEAT_SECS, Heartbeat, HeartbeatReply, Listing, Signed, paths};
+use brickstead_common::hub::{
+    self, HEARTBEAT_SECS, Heartbeat, HeartbeatReply, Listing, Signed, paths,
+};
 
 use crate::Lookup;
 use crate::config::Config;
@@ -60,6 +62,9 @@ impl Listed {
             dir: dir.to_path_buf(),
             said: Mutex::new(None),
         };
+        if config.accounts_at().is_some() {
+            watch_revoked(&work.hub, &work.door);
+        }
         let (stop, stopped) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("hub".into())
@@ -81,6 +86,53 @@ impl Listed {
             thread: Some(thread),
         })
     }
+}
+
+/// How long until the hub is asked again when it couldn't say who was signed
+/// out, at first and at most: it may be from before it could.
+const AGAIN: Duration = Duration::from_secs(5);
+const AGAIN_MOST: Duration = Duration::from_secs(60);
+
+/// Keep hearing from `hub` who was signed out, for as long as there's a `door`,
+/// on a thread of its own, as it waits for the hub most of the time.
+fn watch_revoked(hub: &str, door: &Arc<Door>) {
+    let (hub, door) = (hub.to_string(), Arc::downgrade(door));
+    let watch = move || {
+        let mut again = AGAIN;
+        while let Some(after) = door
+            .upgrade()
+            .map(|d| d.revoked.read().expect("not poisoned").upto())
+        {
+            let asked = Instant::now();
+            let wait = match http::revoked(&hub, after) {
+                Ok(said) => {
+                    again = AGAIN;
+                    let news = said.upto != after;
+                    if let Some(door) = door.upgrade() {
+                        let mut revoked = door.revoked.write().expect("not poisoned");
+                        revoked.hear(said, hub::now());
+                    }
+                    // (Not over and over, should it not have waited.)
+                    if news {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_secs(1).saturating_sub(asked.elapsed())
+                    }
+                }
+                Err(err) => {
+                    log::debug!("can't hear who was signed out: {err}");
+                    let wait = again;
+                    again = (again * 2).min(AGAIN_MOST);
+                    wait
+                }
+            };
+            std::thread::sleep(wait);
+        }
+    };
+    std::thread::Builder::new()
+        .name("revoked".into())
+        .spawn(watch)
+        .expect("failed to spawn the thread that hears who was signed out");
 }
 
 impl Drop for Listed {

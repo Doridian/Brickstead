@@ -14,10 +14,10 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use brickstead_common::auth::{self, CERTIFICATE_SECS, Certificate, Identity, Key, Player};
+use brickstead_common::auth::{self, Certificate, Identity, Key, Player};
 use brickstead_common::hub::{
-    self, Account, Failure, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Report,
-    Signed, one_line, paths,
+    self, Account, Failure, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, REVOKED_WAIT,
+    Report, Revoked, Signed, one_line, paths,
 };
 use brickstead_common::protocol::PlayerId;
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,8 @@ pub struct Settings {
     /// Addresses (host:port) listed wherever they lead: servers of ours, on
     /// the same network, which others reach from outside.
     pub own_servers: Vec<String>,
+    /// The keys of the servers that are marked as official.
+    pub official: Vec<Key>,
     /// Anyone can make an account; otherwise only who's invited.
     pub registration: bool,
     /// What sends mail; without, nobody can make an account.
@@ -192,6 +194,7 @@ impl App {
         let to_file = (settings.issues.take())
             .map(|forge| forge.start(settings.reports.clone()))
             .transpose()?;
+        let servers = Servers::new(settings.official.clone());
         Ok(Arc::new(Self {
             settings,
             to_file,
@@ -200,7 +203,7 @@ impl App {
             db: Mutex::new(db),
             ceremonies: Mutex::new(Waiting::new(CEREMONY_TIME)),
             links: Mutex::new(Waiting::new(LINK_TIME)),
-            servers: Mutex::default(),
+            servers: Mutex::new(servers),
             limiter: Mutex::default(),
             checks: Semaphore::new(CHECKS),
         }))
@@ -509,6 +512,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route(paths::LINK, post(link_start))
         .route(paths::ACCOUNT, post(account))
         .route(paths::UNLINK, post(unlink))
+        .route(&format!("{}{{after}}", paths::REVOKED), get(revoked))
         .route(paths::SERVERS, get(servers).post(heartbeat))
         .route(&format!("{}{{name}}", paths::USERS), get(user))
         .layer(DefaultBodyLimit::max(64 << 10))
@@ -619,7 +623,7 @@ async fn login_finish(
 
 async fn logout(State(app): Shared, headers: HeaderMap) -> Result<Response, Oops> {
     if let Some(token) = app.token(&headers) {
-        app.db().end_session(token)?;
+        app.db().end_session(token, hub::now())?;
     }
     Ok(([(header::SET_COOKIE, app.cookie("", 0))], Json(())).into_response())
 }
@@ -741,7 +745,7 @@ async fn delete_finish(
 async fn sessions_end(State(app): Shared, headers: HeaderMap) -> Answer<()> {
     let user = app.user(&headers)?;
     let token = app.token(&headers).unwrap_or_default();
-    app.db().end_other_sessions(&user.id, token)?;
+    app.db().end_other_sessions(&user.id, token, hub::now())?;
     Ok(Json(()))
 }
 
@@ -849,7 +853,7 @@ async fn passkey_remove(
         .into_iter()
         .find(|k| auth::hex(&k.id) == id)
         .ok_or(bad("there's no such passkey"))?;
-    db.remove_passkey(&user.id, &found.id)?;
+    db.remove_passkey(&user.id, &found.id, hub::now())?;
     Ok(Json(()))
 }
 
@@ -860,7 +864,7 @@ async fn device_remove(
 ) -> Answer<()> {
     let user = app.user(&headers)?;
     let key = auth::unhex(&id).ok_or(bad("there's no such device"))?;
-    app.db().remove_device(&key, Some(&user.id))?;
+    app.db().remove_device(&key, Some(&user.id), hub::now())?;
     Ok(Json(()))
 }
 
@@ -945,8 +949,12 @@ async fn link_start(State(app): Shared, Json(signed): Json<Signed>) -> Answer<Li
 
 async fn account(State(app): Shared, Json(signed): Json<Signed>) -> Answer<Option<Account>> {
     let () = app.open(&signed, paths::ACCOUNT)?;
-    let user = app.db().device_user(&signed.key, hub::now())?;
-    Ok(Json(user.map(|u| vouch(&app, &u, signed.key))))
+    let (db, now) = (app.db(), hub::now());
+    let Some(user) = db.device_user(&signed.key, now)? else {
+        return Ok(Json(None));
+    };
+    let expires = db.runs_out(&signed.key, now)?;
+    Ok(Json(Some(vouch(&app, &user, signed.key, expires))))
 }
 
 /// The game on this very site goes by who's signed in here: there's no
@@ -960,21 +968,39 @@ async fn site_account(
     match app.user(&headers) {
         // To the game that's as good as not signed in.
         Ok(user) if user.playable().is_err() => Ok(Json(None)),
-        Ok(user) => Ok(Json(Some(vouch(&app, &user, signed.key)))),
+        Ok(user) => {
+            let token = app.token(&headers).unwrap_or_default();
+            let expires = app.db().plays_in(token, &signed.key, hub::now())?;
+            Ok(Json(Some(vouch(&app, &user, signed.key, expires))))
+        }
         Err(Oops(StatusCode::UNAUTHORIZED, _)) => Ok(Json(None)),
         Err(oops) => Err(oops),
     }
 }
 
-/// Our word that whoever has the key `device` is `user`, for a while.
-fn vouch(app: &App, user: &db::User, device: Key) -> Account {
+/// Devices signed out after the `after`th. If there are none, the answer waits
+/// for one a while, so servers hear of it at once without asking all the time.
+async fn revoked(State(app): Shared, Path(after): Path<u64>) -> Answer<Revoked> {
+    // (Heard from here on: none slips by between looking and waiting.)
+    let mut news = app.db().signed_out();
+    let now = app.db().revoked(after, hub::now())?;
+    if now.upto != after || !now.devices.is_empty() {
+        return Ok(Json(now));
+    }
+    let wait = Duration::from_secs(REVOKED_WAIT).min(app.settings.patience / 2);
+    let _ = tokio::time::timeout(wait, news.changed()).await;
+    Ok(Json(app.db().revoked(after, hub::now())?))
+}
+
+/// Our word that whoever has the key `device` is `user`, until `expires`.
+fn vouch(app: &App, user: &db::User, device: Key, expires: u64) -> Account {
     let certificate = Certificate {
         player: Player {
             id: user.id,
             name: user.name.clone(),
         },
         device,
-        expires: hub::now() + CERTIFICATE_SECS,
+        expires,
     };
     Account {
         user: public(user),
@@ -1038,7 +1064,7 @@ async fn keep_report(app: Arc<App>, user: Option<db::User>, report: Report) -> A
 
 async fn unlink(State(app): Shared, Json(signed): Json<Signed>) -> Answer<()> {
     let () = app.open(&signed, paths::UNLINK)?;
-    app.db().remove_device(&signed.key, None)?;
+    app.db().remove_device(&signed.key, None, hub::now())?;
     Ok(Json(()))
 }
 

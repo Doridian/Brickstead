@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use web_time::{Duration, Instant};
 
 use crate::net::profile::{self, Asking};
+use crate::worlds::server_url;
 
 /// How often the public list is asked for again, servers how they are, and
 /// the hub whether we've been let in.
@@ -477,6 +478,30 @@ pub fn send_report(report: &Report, done: impl FnOnce(Result<(), String>) + 'sta
     });
 }
 
+/// The one server the public list has at `url`: the hub has made sure that it's
+/// there with that key. If there are several, one has another's old address, and
+/// there's no telling which.
+pub fn listed_at<'a>(url: &str, public: &'a [Listed]) -> Option<&'a Listed> {
+    let mut there = (public.iter()).filter(|l| server_url(&l.address).eq_ignore_ascii_case(url));
+    there.next().filter(|_| there.next().is_none())
+}
+
+/// The key that the public list says the server at `url` has, for one never met:
+/// else whoever's in between could be taken for it. That's asked of the hub now,
+/// but not waited for for long.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn public_key_at(url: &str) -> Option<Key> {
+    let hub = profile::with(|p| p.hub().map(str::to_string))?;
+    let (say, said) = std::sync::mpsc::channel();
+    get(hub, paths::SERVERS, move |answer| {
+        let _ = say.send(answer);
+    });
+    let list: Vec<Listed> = (said.recv_timeout(Duration::from_secs(5)).ok()?)
+        .inspect_err(|err| log::warn!("can't ask for the public servers: {err}"))
+        .ok()?;
+    listed_at(url, &list).map(|l| l.key)
+}
+
 /// The public servers, now: the browser finds certificates there.
 #[cfg(target_arch = "wasm32")]
 pub async fn fetch_public(hub: &str) -> Result<Vec<Listed>, String> {
@@ -622,7 +647,7 @@ impl Probes {
         let mut asked = shared.lock().expect("not poisoned");
         if asked.due(PROBE_EVERY) {
             let target = brickstead_server::net::Target {
-                url: crate::worlds::server_url(address),
+                url: server_url(address),
                 key,
                 cert: None,
             };
@@ -703,6 +728,32 @@ mod tests {
         assert!(matches!(online.signing_in(), SignIn::Failed(_)));
         // Whatever the hub says.
         assert!(!has_run_out(&link(u64::MAX), Duration::MAX));
+    }
+
+    #[test]
+    fn a_public_server_is_known_by_its_address() {
+        let at = |address: &str, key: u8| Listed {
+            key: [key; 32],
+            address: address.into(),
+            name: String::new(),
+            description: String::new(),
+            players: 0,
+            max_players: 0,
+            accounts: false,
+            rules: String::new(),
+            cert: [0; 32],
+            protocol: 0,
+            official: false,
+        };
+        let list = [
+            at("a.example:4433", 1),
+            at("b.example:4433", 2),
+            at("b.example:4433", 3),
+        ];
+        let key = |typed| listed_at(&server_url(typed), &list).map(|l| l.key);
+        assert_eq!(key("A.example"), Some([1; 32]));
+        assert_eq!(key("a.example:1"), None);
+        assert_eq!(key("b.example"), None, "which of the two?");
     }
 
     #[test]

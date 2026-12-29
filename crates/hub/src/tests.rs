@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use brickstead_common::auth::{self, Accept, Certificate, Identity, ServerStatus};
 use brickstead_common::hub::{
-    Account, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Listing, REPORT_SHOT,
+    self, Account, Heartbeat, HeartbeatReply, Info, Link, LinkStart, Listed, Listing, REPORT_SHOT,
     REPORT_TEXT, Report, Signed, User, paths,
 };
-use brickstead_server::{http, net};
+use brickstead_server::config::Config;
+use brickstead_server::{http, listing, net};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use webauthn_authenticator_rs::WebauthnAuthenticator;
@@ -90,6 +91,7 @@ fn site_that(db: Db, change: impl FnOnce(&mut Settings)) -> Site {
         behind_proxy: false,
         private_servers: true,
         own_servers: Vec::new(),
+        official: Vec::new(),
         registration: true,
         mail: Some(Mailer::kept(letters.clone())),
         reports: reports.clone(),
@@ -709,6 +711,68 @@ fn reports_are_kept_with_who_sent_them() {
     ann.post::<()>(paths::LOGOUT, json!({})).unwrap();
     assert!(ann.post::<()>(site_path, signed).is_err());
     assert_eq!(kept(), 3);
+}
+
+/// Servers hear at once of a device signed out, by asking and waiting.
+#[test]
+fn a_device_signed_out_is_told_to_who_waits() {
+    let site = site();
+    let ann = site.app.db().add_user("Ann");
+    let game = Identity::generate();
+    let key = game.public();
+    site.app.db().add_device(&ann.id, &key, "", 1).unwrap();
+    let url = site.url.clone();
+    let server = std::thread::spawn(move || http::revoked(&url, 0).unwrap());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!server.is_finished(), "nothing to tell yet");
+    let ask = Signed::new(&game, &site.url, paths::ACCOUNT, &());
+    let account: Option<Account> = http::post(&site.url, paths::ACCOUNT, &ask).unwrap();
+    let told = std::time::Instant::now();
+    let out = Signed::new(&game, &site.url, paths::UNLINK, &());
+    http::post::<()>(&site.url, paths::UNLINK, &out).unwrap();
+    let said = server.join().unwrap();
+    assert!(told.elapsed() < Duration::from_secs(5));
+    assert_eq!((said.upto, said.devices[0].key), (1, key));
+    assert!(account.unwrap().expires <= said.devices[0].until);
+    // Who asks later hears it, too.
+    assert_eq!(http::revoked(&site.url, 0).unwrap(), said);
+}
+
+/// All the way: from the hub to a server that's running, by itself.
+#[test]
+fn a_running_server_hears_who_was_signed_out() {
+    let site = site();
+    let ann = site.app.db().add_user("Ann");
+    let key = [5; 32];
+    site.app.db().add_device(&ann.id, &key, "", 1).unwrap();
+    let door = Arc::new(net::Door::new(
+        Identity::generate(),
+        Some(Accept::Accounts(site.identity.public())),
+        ServerStatus::default(),
+    ));
+    let config = Config {
+        hub: Some(site.url.clone()),
+        accounts: Some(true),
+        ..Default::default()
+    };
+    let world = std::env::temp_dir().join(format!(
+        "brickstead-hears-{}",
+        auth::hex(&site.identity.public()[..8])
+    ));
+    std::fs::create_dir_all(&world).unwrap();
+    let _listed = listing::Listed::start(&config, door.clone(), &world);
+    // (Some time to be waiting in; it hears of it either way.)
+    std::thread::sleep(Duration::from_millis(300));
+    let now = hub::now();
+    let expires = site.app.db().runs_out(&key, now).unwrap();
+    site.app.db().remove_device(&key, None, now).unwrap();
+    let heard = || door.revoked.read().unwrap().is_out(&key, expires);
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !heard() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(heard());
+    std::fs::remove_dir_all(&world).unwrap();
 }
 
 /// A real server is listed once it has been reached; one that only says

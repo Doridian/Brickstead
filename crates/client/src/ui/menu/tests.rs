@@ -92,6 +92,7 @@ fn menus_go_where_their_buttons_say() {
         saved: Some(m.saved.len() - 1),
         near: false,
         health: None,
+        official: false,
         listed: None,
     }];
     m.draw(size, false);
@@ -248,4 +249,50 @@ fn menus_go_on_a_phone_held_either_way() {
             }
         }
     }
+}
+
+/// An address with its key is joined with that, and not without if it's cut
+/// short.
+#[test]
+fn an_address_brings_its_servers_key() {
+    let mut m = Menu::new();
+    let mut join = |address: String, hash: String| {
+        m.show(Screen::Join { address, hash });
+        let action = m.press(Button::Join);
+        (action, matches!(m.screen(), Some(Screen::Message(..))))
+    };
+    let (ours, others) = ("0a".repeat(32), "0b".repeat(32));
+    let with_key = Action::Join {
+        address: "example.org:4433".into(),
+        key: Some([10; 32]),
+        cert: None,
+    };
+    let typed = format!(" example.org:4433#{ours}");
+    assert_eq!(join(typed.clone(), String::new()).0, Some(with_key.clone()));
+    assert_eq!(join(typed.clone(), ours).0, Some(with_key));
+    assert_eq!(join(typed.clone(), others), (None, true));
+    assert_eq!(join(typed[..60].into(), String::new()), (None, true));
+}
+
+#[test]
+fn an_official_server_has_a_checkmark() {
+    let mut m = Menu::new();
+    m.show(Screen::Servers { public: true });
+    let size = Vec2::new(1280.0, 720.0);
+    let mut marks = |official: bool| {
+        m.rows = vec![Row {
+            name: "Bricks".into(),
+            address: "example.org".into(),
+            key: Some([10; 32]),
+            cert: None,
+            saved: None,
+            near: false,
+            health: None,
+            official,
+            listed: None,
+        }];
+        assert_eq!(m.rows[0].about().contains("official"), official);
+        m.draw(size, false).len()
+    };
+    assert!(marks(true) > marks(false));
 }
