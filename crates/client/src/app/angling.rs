@@ -62,11 +62,12 @@ enum Offer {
 }
 
 /// What there is to do with one of `kind`: `mine` if it's theirs, and `near`
-/// if it could be held on to.
+/// if it's within arm's reach.
 fn offered(kind: Kind, near: bool, mine: bool) -> Offer {
     if near && kind.carries() {
         Offer::HoldOn
-    } else if kind.swims().is_none() && kind.piece().is_some() {
+    } else if kind.swims().is_none() && kind.piece().is_some() && (near || !kind.eats()) {
+        // (From further off, those that eat are offered food, and come.)
         Offer::PickUp
     } else if mine && kind.trusts_after().is_some() {
         Offer::StayOrCome
@@ -309,6 +310,7 @@ mod tests {
         for kind in [Kind::Crab, Kind::Starfish, Kind::Seahorse] {
             assert_eq!(offered(kind, true, false), Offer::PickUp);
         }
+        assert_eq!(offered(Kind::Crab, false, false), Offer::Feed);
         for kind in [Kind::Manta, Kind::Turtle] {
             assert_eq!(offered(kind, true, false), Offer::HoldOn);
             assert_eq!(offered(kind, false, false), Offer::Feed);

@@ -72,6 +72,16 @@ impl Server {
                 let reach = if how == Deed::Hold { HOLDS } else { REACH } + SLACK;
                 if let Some((kind, _)) = self.fauna.sea_there(who, eye, reach, now) {
                     self.handle_one(i, player, how, (who, kind), eye);
+                } else if how == Deed::Feed
+                    && let Who::Member { band, member, .. } = who
+                    && let Some(species) = self.fauna.other_there(who, eye, reach, now)
+                    && let Some(said) = self.fauna.feed_other(id, band, member, now)
+                {
+                    // (One of a herd or a swarm.)
+                    self.say(i, said);
+                    if species.eats() {
+                        self.did(i, Feat::Greeted);
+                    }
                 }
             }
             Touch::LetGo => {}

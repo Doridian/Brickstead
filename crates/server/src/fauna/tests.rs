@@ -89,6 +89,9 @@ impl Scene {
                 if wanted(&self.of(g)) {
                     return g;
                 }
+                // (And whoever's with them.)
+                let with = self.f.groups.get(&g).and_then(|g| g.with);
+                with.and_then(|id| self.f.bands.with.remove(&id));
                 self.f.remove(|a| a.group == g);
             }
         }

@@ -233,7 +233,7 @@ impl App {
 
     /// The animal under the crosshair, if it's near enough and nothing's in
     /// the way.
-    pub(super) fn look_at_animal(&self) -> Option<u16> {
+    pub(super) fn look_at_animal(&self) -> Option<brickstead_common::fauna::Who> {
         if self.animals.is_empty() || !self.session.is_playing() {
             return None;
         }

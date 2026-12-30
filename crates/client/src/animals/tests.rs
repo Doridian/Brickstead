@@ -67,14 +67,14 @@ fn they_glide_to_where_theyre_said_to_be() {
             false,
         );
         for _ in 0..6 {
-            all.step(1.0 / 60.0, start, None);
+            all.step(1.0 / 60.0, 0.0, start, None);
             let at = all.all[&1].at;
             assert!(at.x >= was.x && at.x - was.x < 4.0, "{}", at.x - was.x);
             was = at;
         }
     }
     for _ in 0..30 {
-        all.step(1.0 / 60.0, start, None);
+        all.step(1.0 / 60.0, 0.0, start, None);
     }
     let a = &all.all[&1];
     assert!(a.at.distance(start + DVec3::X * 360.0) < 0.3);
@@ -103,7 +103,7 @@ fn those_rarely_told_of_go_evenly() {
                 let place = Place::new(at, turn, 0.0, Act::Idle, false);
                 all.told(news, vec![(1, place)], eye);
             }
-            all.step(1.0 / 60.0, eye, None);
+            all.step(1.0 / 60.0, 0.0, eye, None);
             let at = all.all[&1].at;
             let speed = at.distance(was) * 60.0;
             was = at;
@@ -123,7 +123,7 @@ fn going_uphill_their_heads_are_higher() {
         let m = Place::new(DVec3::ZERO, 1.0, lean, Act::Idle, false);
         let here = vec![info(Species::Bear, 0, false)];
         all.told(News::come(here), vec![(1, m)], DVec3::ZERO);
-        all.step(1.0 / 30.0, DVec3::ZERO, None);
+        all.step(1.0 / 30.0, 0.0, DVec3::ZERO, None);
         let rig = &all.rigs[all.all[&1].rig];
         let head = rig.parts.iter().position(|p| p.0 == Role::Head).unwrap();
         let placed = all.seen_in(ROUND).nth(head).unwrap();
@@ -151,7 +151,7 @@ fn their_feet_are_on_the_slope() {
         let here = vec![info(species, 0, false)];
         all.told(News::come(here), vec![(1, m)], DVec3::ZERO);
         for _ in 0..60 {
-            all.step(1.0 / 30.0, DVec3::ZERO, None);
+            all.step(1.0 / 30.0, 0.0, DVec3::ZERO, None);
         }
         let placed: Vec<_> = all.seen_in(ROUND).collect();
         let rig = &all.rigs[all.all[&1].rig];
@@ -223,7 +223,7 @@ fn they_are_no_larger_than_the_server_thinks() {
                 all.clear();
                 told(&mut all, &info(species, v, false), DVec3::ZERO, act, true);
                 for k in 0..150 {
-                    all.step(1.0 / 30.0, DVec3::ZERO, None);
+                    all.step(1.0 / 30.0, 0.0, DVec3::ZERO, None);
                     if k < 45 || k % 3 > 0 {
                         continue;
                     }
@@ -301,7 +301,7 @@ fn feet_stay_on_the_ground() {
         all.clear();
         told(&mut all, &info(species, 0, false), DVec3::ZERO, act, true);
         for _ in 0..200 {
-            all.step(1.0 / 60.0, DVec3::ZERO, None);
+            all.step(1.0 / 60.0, 0.0, DVec3::ZERO, None);
         }
         let lowest = (all.seen_in(ROUND))
             .flat_map(|(part, at, size, rot)| {
@@ -331,7 +331,7 @@ fn coyotes_howl_as_one_and_crows_caw() {
         let mut i = info(species, 0, false);
         i.id = id;
         told(&mut all, &i, DVec3::X * 40.0 * id as f64, act, new);
-        all.step(0.02, DVec3::ZERO, None);
+        all.step(0.02, 0.0, DVec3::ZERO, None);
         all.take_heard()
     };
     let mut heard = Vec::new();
@@ -352,11 +352,11 @@ fn a_skunk_sprays_once_and_backwards() {
     let (mut all, _) = Animals::new(0);
     let skunk = info(Species::Skunk, 0, false);
     told(&mut all, &skunk, DVec3::ZERO, Act::Idle, true);
-    all.step(0.1, DVec3::ZERO, None);
+    all.step(0.1, 0.0, DVec3::ZERO, None);
     told(&mut all, &skunk, DVec3::ZERO, Act::Spray, false);
     let mut puffs = Vec::new();
     for _ in 0..90 {
-        all.step(1.0 / 60.0, DVec3::ZERO, None);
+        all.step(1.0 / 60.0, 0.0, DVec3::ZERO, None);
         puffs.extend(all.take_puffs());
     }
     assert_eq!(puffs.len(), 1);
@@ -369,13 +369,16 @@ fn whats_aimed_at_is_found_and_says_what_e_does() {
     let (mut all, _) = Animals::new(0);
     let at = DVec3::new(0.0, 0.0, -200.0);
     told(&mut all, &info(Species::Cat, 0, false), at, Act::Sit, true);
-    all.step(0.1, DVec3::ZERO, None);
+    all.step(0.1, 0.0, DVec3::ZERO, None);
     let eye = DVec3::new(0.0, 50.0, 0.0);
     let dir = (at + DVec3::Y * 7.0 - eye).normalize();
-    assert_eq!(all.aimed(eye, dir, 480.0), Some(1));
+    assert_eq!(all.aimed(eye, dir, 480.0), Some(Who::One(1)));
     assert_eq!(all.aimed(eye, dir, 100.0), None, "behind something");
     assert_eq!(all.aimed(eye, DVec3::X, 480.0), None);
-    assert_eq!(all.labels(Some(1), eye)[0].1, "wild cat (E: feed)");
+    assert_eq!(
+        all.labels(Some(Who::One(1)), eye)[0].1,
+        "wild cat (E: feed)"
+    );
 }
 
 /// What a frame's share of them costs, up to a zoo of thousands within
@@ -416,7 +419,7 @@ fn what_animals_cost_a_frame() {
                 }
             }
             let t = std::time::Instant::now();
-            all.step(1.0 / 200.0, DVec3::ZERO, None);
+            all.step(1.0 / 200.0, 0.0, DVec3::ZERO, None);
             step += t.elapsed().as_secs_f64();
             let t = std::time::Instant::now();
             out.clear();
@@ -435,6 +438,27 @@ fn what_animals_cost_a_frame() {
             place * ms
         );
     }
+    // As many others of herds as there may be, a third of them on their way.
+    use brickstead_common::fauna::band::{Band, BandNews, Change};
+    let (mut all, _) = Animals::new(0);
+    let mut band = Band::new((Species::Deer, 2), 5, DVec3::ZERO, 0, 0.0);
+    for k in 0..64u8 {
+        let at = DVec3::new((k % 8) as f64 * 90.0, 0.0, (k / 8) as f64 * 90.0);
+        let to = at + DVec3::X * if k % 3 == 0 { 900.0 } else { 0.0 };
+        band.change(Change::Seat(k, band.trip(100, at, to, 600, 0.0)));
+    }
+    band.change(Change::Here(u64::MAX));
+    all.told_of_bands(&BandNews {
+        tick: 100,
+        come: vec![(1, band.clone()), (2, band)],
+        ..BandNews::default()
+    });
+    let t = std::time::Instant::now();
+    for f in 0..2000 {
+        all.step(1.0 / 200.0, 100.0 + 0.15 * f as f64, DVec3::ZERO, None);
+    }
+    let ms = t.elapsed().as_secs_f64() * 1e3 / 2000.0;
+    println!("128 in bands: {ms:.4} ms to step");
 }
 
 /// Going from one place to another as a witch does, there are bits at both
@@ -444,15 +468,15 @@ fn a_witch_is_gone_in_bits_and_one_beaten_comes_apart() {
     let (mut all, _) = Animals::new(0);
     let witch = info(Species::Witch, 0, false);
     told(&mut all, &witch, DVec3::ZERO, Act::Idle, true);
-    all.step(0.1, DVec3::ZERO, None);
+    all.step(0.1, 0.0, DVec3::ZERO, None);
     let there = DVec3::X * 600.0;
     told(&mut all, &witch, there, Act::Idle, false);
     assert_eq!(all.take_bits().len(), 2);
-    all.step(0.01, DVec3::ZERO, None);
+    all.step(0.01, 0.0, DVec3::ZERO, None);
     assert!(all.all[&1].at.distance(there) < 1.0);
     for _ in 0..3 {
         told(&mut all, &witch, there, Act::Crumble, false);
-        all.step(0.1, DVec3::ZERO, None);
+        all.step(0.1, 0.0, DVec3::ZERO, None);
     }
     assert_eq!(all.take_bits().len(), 1);
     // Nobody hits what's been beaten.
@@ -486,4 +510,75 @@ fn grades_are_told_apart_by_looking() {
         let gold = brickstead_common::colour::GOLD.0 as u32;
         assert!(dread.contains(&gold), "{species:?} has its crown");
     }
+}
+
+/// Those the server only says a band of are animals like any other: where they
+/// should be, facing the way they go, and there to be fed.
+#[test]
+fn the_others_of_a_herd_are_seen_as_animals() {
+    use brickstead_common::fauna::band::{Band, BandNews, Change};
+
+    let (mut all, _) = Animals::new(0);
+    let mut band = Band::new((Species::Deer, 2), 5, DVec3::ZERO, 0, 0.0);
+    for k in 0..6u8 {
+        let at = DVec3::X * 90.0 * k as f64;
+        let s = band.trip(100, at, at, 0, 0.0);
+        band.change(Change::Seat(k, s.then(Act::Forage, Some(1.0))));
+    }
+    band.change(Change::Here(0b11_1111));
+    let news = |come, gone, news| BandNews {
+        tick: 100,
+        come,
+        gone,
+        news,
+    };
+    all.told_of_bands(&news(vec![(7, band.clone())], vec![], vec![]));
+    let step = |all: &mut Animals, from: usize, to: usize| {
+        for t in from..to {
+            all.step(1.0 / 30.0, t as f64, DVec3::Z * 300.0, None);
+        }
+    };
+    step(&mut all, 100, 130);
+    assert_eq!(all.everyone().count(), 6);
+    assert!(all.everyone().all(|(_, a)| a.act == Act::Forage));
+    // One goes off at a run, along Z.
+    let from = DVec3::X * 90.0;
+    let s = band.trip(130, from, from + DVec3::Z * 500.0, 60, 0.0);
+    let change = Change::Seat(1, s.then(Act::Alert, None));
+    all.told_of_bands(&news(vec![], vec![], vec![(7, change.clone())]));
+    band.change(change);
+    step(&mut all, 130, 175);
+    let find = |all: &Animals, n: u8| {
+        let is = |w: Who| matches!(w, Who::Member { member, .. } if member == n);
+        let found = all.everyone().find(|(w, _)| is(*w));
+        found.map(|(w, a)| (w, a.act, a.at, a.yaw))
+    };
+    let (_, act, at, yaw) = find(&all, 1).unwrap();
+    assert_eq!(act, Act::Flee);
+    assert!(at.distance(band.place(1, 174.0).unwrap()) < 1.0);
+    assert!(wrapped(yaw - PI).abs() < 0.2, "{yaw}");
+    step(&mut all, 175, 200);
+    assert_eq!(find(&all, 1).unwrap().1, Act::Alert);
+    // Aimed at, it's offered food, and said to be the one it is.
+    let there = find(&all, 3).unwrap().2 + DVec3::Y * 20.0;
+    let eye = there + DVec3::new(0.0, 10.0, 150.0);
+    let who = all.aimed(eye, (there - eye).normalize(), 480.0);
+    assert!(
+        matches!(
+            who,
+            Some(Who::Member {
+                band: 7,
+                member: 3,
+                ..
+            })
+        ),
+        "{who:?}"
+    );
+    assert!(all.labels(who, eye).iter().any(|l| l.1.contains("E: feed")));
+    // Gone so far that it's another band, they're the same animals still.
+    let ages: f64 = all.everyone().map(|(_, a)| a.age).sum();
+    all.told_of_bands(&news(vec![(8, band)], vec![7], vec![]));
+    assert_eq!(all.everyone().map(|(_, a)| a.age).sum::<f64>(), ages);
+    all.told_of_bands(&news(vec![], vec![8], vec![]));
+    assert!(all.is_empty());
 }

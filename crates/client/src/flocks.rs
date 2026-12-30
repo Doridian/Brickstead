@@ -1,15 +1,19 @@
 //! Flocks of birds passing over, now and then, by day and in fair weather:
-//! starlings swarming, gulls by the sea, and geese in a V; at dusk bats, that
-//! hang in caves by day (`bats.rs`).
+//! starlings swarming, gulls by the sea, and geese in a V. The server says
+//! where each flock goes, and where each bird of it is follows from that
+//! (`common/src/fauna/band/`): everybody sees the same ones.
 //!
-//! Scenery only: each player's are their own, as leaves on the wind are.
-//! A flock follows a point that flies past; each bird also keeps clear of
-//! those next to it, flies as they do and stays among them.
+//! Buzzards in rising air, and at dusk bats, that hang in caves by day
+//! (`bats.rs`), are scenery only: each player's are their own, as leaves on
+//! the wind are. Such a flock follows a point that flies past; each bird also
+//! keeps clear of those next to it, flies as they do and stays among them.
 
 use crate::weather::{Clock, WeatherState};
 use std::f64::consts::TAU;
 
 use brickstead_common::colour as c;
+use brickstead_common::fauna::Species;
+use brickstead_common::fauna::band::{Band, BandNews, air, own};
 use brickstead_common::shape::Colour;
 use brickstead_worldgen::SEA_LEVEL;
 use glam::{DQuat, DVec3, Vec3};
@@ -22,8 +26,7 @@ use crate::renderer::Placed;
 use crate::sound::Sound;
 use crate::terrain::Terrain;
 
-/// How far off (units) they come into sight, and where they're forgotten.
-const FROM: f64 = 4600.0;
+/// How far off (units) they're forgotten.
 const GONE: f64 = 5200.0;
 /// The longest step (seconds) they're moved by at once.
 const STEP: f64 = 0.05;
@@ -41,6 +44,7 @@ enum Kind {
     Bat,
 }
 
+/// How those that are each player's own fly.
 struct Traits {
     /// Fewest and most in a flock.
     many: (u64, u64),
@@ -48,9 +52,6 @@ struct Traits {
     speed: f64,
     /// How much room each keeps (units).
     room: f64,
-    /// Wingbeats a second, and how much of the time it glides.
-    beat: f64,
-    glide: f64,
     /// How far over the ground they fly, at the least (units).
     over: f64,
     /// How much their way winds (radians).
@@ -68,53 +69,34 @@ impl Kind {
     /// Parts to a bird: its body and its wings, right and left.
     const PARTS: usize = 3;
 
-    fn traits(self) -> Traits {
+    /// Which one the server means.
+    fn of(kind: air::Kind) -> Self {
+        match kind {
+            air::Kind::Starling => Kind::Starling,
+            air::Kind::Goose => Kind::Goose,
+            air::Kind::Gull => Kind::Gull,
+        }
+    }
+
+    /// Wingbeats a second, and how much of the time it glides.
+    fn beats(self) -> (f64, f64) {
         match self {
-            Kind::Starling => Traits {
-                many: (45, 90),
-                speed: 330.0,
-                room: 24.0,
-                beat: 7.0,
-                glide: 0.25,
-                over: 450.0,
-                winds: 1.1,
-            },
-            Kind::Gull => Traits {
-                many: (6, 14),
-                speed: 210.0,
-                room: 70.0,
-                beat: 2.2,
-                glide: 0.6,
-                over: 350.0,
-                winds: 0.7,
-            },
-            Kind::Goose => Traits {
-                many: (7, 15),
-                speed: 270.0,
-                room: 26.0,
-                beat: 2.8,
-                glide: 0.0,
-                over: 700.0,
-                winds: 0.12,
-            },
-            Kind::Buzzard => Traits {
-                many: (3, 6),
-                speed: 190.0,
-                room: 85.0,
-                beat: 1.6,
-                glide: 0.93,
-                over: 1100.0,
-                winds: 0.0,
-            },
-            Kind::Bat => Traits {
-                many: (14, 32),
-                speed: 210.0,
-                room: 34.0,
-                beat: 8.0,
-                glide: 0.0,
-                over: 230.0,
-                winds: 1.3,
-            },
+            Kind::Starling => (7.0, 0.25),
+            Kind::Gull => (2.2, 0.6),
+            Kind::Goose => (2.8, 0.0),
+            Kind::Buzzard => (1.6, 0.93),
+            Kind::Bat => (8.0, 0.0),
+        }
+    }
+
+    /// What's heard of a flock, and how often (seconds).
+    fn calls(self) -> (Sound, f64) {
+        match self {
+            Kind::Starling => (Sound::Starlings, 5.0),
+            Kind::Gull => (Sound::Gull, 5.0),
+            Kind::Goose => (Sound::Goose, 2.5),
+            Kind::Buzzard => (Sound::Eagle, 25.0),
+            Kind::Bat => (Sound::Bat, 3.0),
         }
     }
 
@@ -193,6 +175,55 @@ struct Bird {
     own: f64,
 }
 
+impl Bird {
+    fn new(at: DVec3, vel: DVec3, (beat, own): (f64, f64)) -> Self {
+        Self {
+            at,
+            vel,
+            bank: 0.0,
+            beat,
+            own,
+        }
+    }
+
+    /// Its wings go on, by `dt` seconds.
+    fn beats(&mut self, kind: Kind, dt: f64) {
+        self.beat = (self.beat + kind.beats().0 * (0.9 + 0.2 * self.own) * dt).fract();
+    }
+
+    /// It's at `at`, `dt` seconds on: which way it flies and leans follows.
+    fn flies_to(&mut self, at: DVec3, dt: f64) {
+        if dt <= 0.0 {
+            return;
+        }
+        let vel = (at - self.at) / dt;
+        if self.vel == DVec3::ZERO || vel.length() > 2000.0 {
+            // (It's just come.)
+            self.vel = if vel.length() > 2000.0 { self.vel } else { vel };
+            self.at = at;
+            return;
+        }
+        let was = self.vel;
+        self.vel += (vel - self.vel) * (5.0 * dt).min(1.0);
+        self.at = at;
+        let across = DVec3::new(-was.z, 0.0, was.x).normalize_or_zero();
+        let push = (self.vel - was).dot(across) / dt;
+        let lean = (-push / (1.6 * self.vel.length().max(50.0))).clamp(-0.9, 0.9);
+        self.bank += (lean - self.bank) * (4.0 * dt).min(1.0);
+    }
+}
+
+/// One that the server says is there.
+struct Flight {
+    id: u16,
+    kind: Kind,
+    band: Band,
+    birds: Vec<Bird>,
+    age: f64,
+    call: f64,
+}
+
+/// One that's this player's own.
 struct Flock {
     kind: Kind,
     birds: Vec<Bird>,
@@ -215,6 +246,7 @@ struct Flock {
 pub struct Flocks {
     /// Its first part among the figures'.
     first: usize,
+    flights: Vec<Flight>,
     all: Vec<Flock>,
     /// Seconds until another comes, and until rising air's looked for.
     next: f64,
@@ -223,6 +255,8 @@ pub struct Flocks {
     heard: Vec<(Sound, DVec3)>,
     rng: Random,
     bats: bats::Bats,
+    /// Dev aid: how many flocks have been asked for.
+    asked: f64,
 }
 
 /// Random numbers.
@@ -240,6 +274,28 @@ impl Random {
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+impl Traits {
+    fn of(kind: Kind) -> Self {
+        match kind {
+            Kind::Buzzard => Self {
+                many: (3, 6),
+                speed: 190.0,
+                room: 85.0,
+                over: 1100.0,
+                winds: 0.0,
+            },
+            // (Bats: no others are a player's own.)
+            _ => Self {
+                many: (14, 32),
+                speed: 210.0,
+                room: 34.0,
+                over: 230.0,
+                winds: 1.3,
+            },
+        }
     }
 }
 
@@ -291,6 +347,7 @@ impl Flocks {
     }
 
     pub fn clear(&mut self) {
+        self.flights.clear();
         self.all.clear();
         self.bats.clear();
     }
@@ -299,7 +356,58 @@ impl Flocks {
         self.rng.chance()
     }
 
-    /// `dt` seconds on, seen from `eye`.
+    /// What the server says of them.
+    pub fn told(&mut self, news: &BandNews) {
+        self.flights.retain(|f| !news.gone.contains(&f.id));
+        for (id, band) in &news.come {
+            if band.species != Species::Flock {
+                continue;
+            }
+            let bird = |k| {
+                let at = band.place(k, news.tick as f64).unwrap_or(band.home());
+                let own = |n| own(band.seed, k, n);
+                Bird::new(at, DVec3::ZERO, (own(20), own(21)))
+            };
+            self.flights.retain(|f| f.id != *id);
+            self.flights.push(Flight {
+                id: *id,
+                kind: Kind::of(air::Kind::of(band.variant)),
+                birds: band.members().map(bird).collect(),
+                band: band.clone(),
+                age: 0.0,
+                call: 1.0,
+            });
+        }
+        for (id, change) in &news.news {
+            if let Some(f) = self.flights.iter_mut().find(|f| f.id == *id) {
+                f.band.change(change.clone());
+            }
+        }
+    }
+
+    /// Those the server says are there, `dt` seconds on, at `clock` by its
+    /// ticks.
+    pub fn fly(&mut self, dt: f64, clock: f64) {
+        for f in &mut self.flights {
+            f.age += dt;
+            f.band.forget(clock.max(0.0) as u32);
+            for (k, b) in f.birds.iter_mut().enumerate() {
+                if let Some(at) = f.band.place(k, clock) {
+                    b.flies_to(at, dt);
+                    b.beats(f.kind, dt);
+                }
+            }
+            f.call -= dt;
+            if f.call < 0.0 && !f.birds.is_empty() {
+                let (sound, every) = f.kind.calls();
+                f.call = every * (0.5 + self.rng.chance());
+                let who = (self.rng.chance() * f.birds.len() as f64) as usize;
+                self.heard.push((sound, f.birds[who].at));
+            }
+        }
+    }
+
+    /// `dt` seconds on for those of one's own, seen from `eye`.
     pub fn step(&mut self, dt: f64, eye: DVec3, out: &Out, terrain: &Terrain) {
         (self.bats).step(dt, eye, terrain, &mut self.rng, &mut self.heard);
         if !SKY.contains(&eye.y) {
@@ -310,15 +418,7 @@ impl Flocks {
         self.next -= dt;
         if self.next < 0.0 {
             self.next = 90.0 + 300.0 * self.chance();
-            if self.all.len() < 2 && out.fair() {
-                let kind = match self.chance() {
-                    _ if terrain.ground(eye.x, eye.z) < SEA_LEVEL as f64 + 20.0 => Kind::Gull,
-                    k if k < 0.6 => Kind::Starling,
-                    _ => Kind::Goose,
-                };
-                let from = self.chance() * TAU;
-                self.come(kind, eye, from, FROM, ground);
-            } else if self.all.len() < 2 && out.dusk() {
+            if self.all.len() < 2 && out.dusk() {
                 // (They're no higher than the trees, and seen only near by.)
                 self.next *= 0.3;
                 let from = self.chance() * TAU;
@@ -331,13 +431,7 @@ impl Flocks {
             f.step(dt, ground);
             f.call -= dt;
             if f.call < 0.0 {
-                let (sound, every) = match f.kind {
-                    Kind::Starling => (Sound::Starlings, 5.0),
-                    Kind::Gull => (Sound::Gull, 5.0),
-                    Kind::Goose => (Sound::Goose, 2.5),
-                    Kind::Buzzard => (Sound::Eagle, 25.0),
-                    Kind::Bat => (Sound::Bat, 3.0),
-                };
+                let (sound, every) = f.kind.calls();
                 f.call = every * (0.5 + chance);
                 let bird = &f.birds[(who * f.birds.len() as f64) as usize];
                 self.heard.push((sound, bird.at));
@@ -387,18 +481,15 @@ impl Flocks {
         std::mem::take(&mut self.heard)
     }
 
-    /// Dev aid: flocks of all kinds ahead, again and again, and bats in all
-    /// caves
-    /// (BRICKSTEAD_FLOCKS=1).
-    pub fn all_come(&mut self, eye: DVec3, yaw: f64, terrain: &Terrain) {
+    /// Dev aid: bats in all caves, and what to say to the server for flocks of
+    /// all kinds, one after another, `dt` seconds on (BRICKSTEAD_FLOCKS=1).
+    pub fn all_come(&mut self, dt: f64) -> Option<String> {
         self.bats.everywhere = true;
-        self.all.retain(|f| f.age < 3.5);
-        if self.all.is_empty() {
-            for (k, kind) in Kind::ALL.into_iter().take(3).enumerate() {
-                let from = yaw + TAU / 2.0 + 0.4 * (k as f64 - 1.0);
-                self.come(kind, eye, from, 1100.0, |x, z| terrain.ground(x, z));
-            }
-        }
+        let was = self.asked;
+        self.asked += dt / 3.0;
+        let due = self.asked.floor() > was.floor();
+        let kind = air::NAMES[self.asked as usize % air::NAMES.len()];
+        due.then(|| format!("/animal {kind}"))
     }
 
     /// A flock, `far` off at bearing `from`, to pass near by.
@@ -410,7 +501,7 @@ impl Flocks {
         far: f64,
         ground: impl Fn(f64, f64) -> f64,
     ) {
-        let t = kind.traits();
+        let t = Traits::of(kind);
         let off = DVec3::new(from.sin(), 0.0, from.cos()) * far;
         let mut lead = eye + off;
         let past = DVec3::new(self.chance() - 0.5, 0.0, self.chance() - 0.5) * 1600.0;
@@ -422,18 +513,16 @@ impl Flocks {
         let many = t.many.0 + (self.chance() * (t.many.1 - t.many.0 + 1) as f64) as u64;
         let wide = t.room * (many as f64).cbrt();
         let birds = (0..many)
-            .map(|_| Bird {
-                at: lead
+            .map(|_| {
+                let at = lead
                     + DVec3::new(
                         self.chance() - 0.5,
                         0.4 * (self.chance() - 0.5),
                         self.chance() - 0.5,
                     ) * 2.0
-                        * wide,
-                vel: DVec3::new(way.sin(), 0.0, way.cos()) * t.speed,
-                bank: 0.0,
-                beat: self.chance(),
-                own: self.chance(),
+                        * wide;
+                let vel = DVec3::new(way.sin(), 0.0, way.cos()) * t.speed;
+                Bird::new(at, vel, (self.chance(), self.chance()))
             })
             .collect();
         self.all.push(Flock {
@@ -455,20 +544,22 @@ impl Flocks {
         let hanging = self.bats.poses();
         let first = self.first_of(Kind::Bat);
         let hanging = hanging.flat_map(move |p| parts(first, p.at, 1.0, p.rot, p.wings));
-        (self.all.iter())
-            .flat_map(move |f| {
-                let first = self.first_of(f.kind);
-                let t = f.kind.traits();
+        let own = self.all.iter().map(|f| (f.kind, f.age, &f.birds));
+        let flights = self.flights.iter().map(|f| (f.kind, f.age, &f.birds));
+        own.chain(flights)
+            .flat_map(move |(kind, age, birds)| {
+                let first = self.first_of(kind);
+                let glide = kind.beats().1;
                 // (There from nothing, far off.)
-                let size = (f.age / 1.5).min(1.0);
-                f.birds.iter().flat_map(move |b| {
+                let size = (age / 1.5).min(1.0);
+                birds.iter().flat_map(move |b| {
                     let v = b.vel.normalize_or(DVec3::NEG_Z);
                     let body = DQuat::from_rotation_y((-v.x).atan2(-v.z))
                         * DQuat::from_rotation_x(v.y.clamp(-1.0, 1.0).asin())
                         * DQuat::from_rotation_z(b.bank);
                     // Beating its wings, or holding them out.
-                    let turn = (f.age * 0.35 + 7.0 * b.own).fract();
-                    let beats = ((turn - t.glide) * 8.0).clamp(0.0, 1.0);
+                    let turn = (age * 0.35 + 7.0 * b.own).fract();
+                    let beats = ((turn - glide) * 8.0).clamp(0.0, 1.0);
                     let up = 0.12 + beats * (0.1 + 0.65 * (b.beat * TAU).sin());
                     parts(first, b.at, size, body, up)
                 })
@@ -499,7 +590,7 @@ fn parts(first: usize, at: DVec3, size: f64, body: DQuat, up: f64) -> impl Itera
 
 impl Flock {
     fn step(&mut self, dt: f64, ground: impl Fn(f64, f64) -> f64) {
-        let t = self.kind.traits();
+        let t = Traits::of(self.kind);
         self.look -= dt;
         if self.look < 0.0 {
             // Over what's ahead in time.
@@ -537,17 +628,10 @@ impl Flock {
         let up = self.floor + self.high - self.lead.y;
         self.lead.y += up.clamp(-120.0, 220.0) * dt;
         let was: Vec<(DVec3, DVec3)> = self.birds.iter().map(|b| (b.at, b.vel)).collect();
-        let right = DVec3::new(-way.z, 0.0, way.x);
         let near = 3.0 * t.room;
         for (i, b) in self.birds.iter_mut().enumerate() {
             let mut push = DVec3::ZERO;
-            if self.kind == Kind::Goose {
-                // Its place in the V.
-                let k = i.div_ceil(2) as f64;
-                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-                let place = self.lead + (right * side - way) * k * t.room;
-                push += (place - b.at) * 1.6 + (way * t.speed - b.vel) * 1.8;
-            } else {
+            {
                 let (mut apart, mut flow, mut middle, mut n) =
                     (DVec3::ZERO, DVec3::ZERO, DVec3::ZERO, 0.0);
                 for (j, &(at, vel)) in was.iter().enumerate() {
@@ -584,7 +668,7 @@ impl Flock {
             b.at += b.vel * dt;
             let lean = (-push.dot(across) / (1.6 * t.speed)).clamp(-0.9, 0.9);
             b.bank += (lean - b.bank) * (4.0 * dt).min(1.0);
-            b.beat = (b.beat + t.beat * (0.9 + 0.2 * b.own) * dt).fract();
+            b.beats(self.kind, dt);
         }
     }
 }
@@ -592,12 +676,13 @@ impl Flock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brickstead_common::fauna::band::{Change, Lead};
 
-    /// Flocks of all kinds, after `secs` over ground at `y`.
+    /// One's own flocks, after `secs` over ground at `y`.
     fn flown(secs: f64, y: f64) -> Vec<Flock> {
         let (mut flocks, _) = Flocks::new(0, 7);
-        for kind in Kind::ALL {
-            flocks.come(kind, DVec3::ZERO, 1.0, FROM, |_, _| y);
+        for kind in [Kind::Buzzard, Kind::Bat] {
+            flocks.come(kind, DVec3::ZERO, 1.0, 4600.0, |_, _| y);
         }
         for f in &mut flocks.all {
             for _ in 0..(secs * 60.0) as usize {
@@ -610,7 +695,7 @@ mod tests {
     #[test]
     fn a_flock_stays_together_and_apart() {
         for f in flown(12.0, 0.0) {
-            let t = f.kind.traits();
+            let t = Traits::of(f.kind);
             let n = f.birds.len() as f64;
             let middle = f.birds.iter().map(|b| b.at).sum::<DVec3>() / n;
             let wide = f.birds.iter().map(|b| b.at.distance(middle)).sum::<f64>() / n;
@@ -631,7 +716,7 @@ mod tests {
             let near = f.lead.with_y(0.0).length();
             // (Bats flit about, and take their time.)
             let on = if f.kind == Kind::Bat { 80.0 } else { 800.0 };
-            assert!(near < FROM - on, "{:?} came no nearer: {near}", f.kind);
+            assert!(near < 4600.0 - on, "{:?} came no nearer: {near}", f.kind);
             for b in &f.birds {
                 assert!(b.at.y > 900.0, "{:?} at {}", f.kind, b.at.y);
             }
@@ -657,10 +742,48 @@ mod tests {
     fn birds_are_drawn_by_their_own_parts() {
         let (mut flocks, meshes) = Flocks::new(5, 7);
         assert_eq!(meshes.len(), Kind::ALL.len() * Kind::PARTS);
-        flocks.come(Kind::Goose, DVec3::ZERO, 0.0, FROM, |_, _| 0.0);
+        flocks.told(&BandNews {
+            tick: 100,
+            come: vec![(9, geese())],
+            ..BandNews::default()
+        });
+        for k in 0..60 {
+            flocks.fly(1.0 / 60.0, 100.0 + 0.5 * k as f64);
+        }
         let drawn: Vec<Placed> = flocks.placed().collect();
-        assert_eq!(drawn.len(), flocks.all[0].birds.len() * Kind::PARTS);
+        assert_eq!(drawn.len(), 9 * Kind::PARTS);
         assert!(drawn.iter().all(|p| (11..14).contains(&p.0)));
+        // They fly nose first, the way they go.
+        for b in &flocks.flights[0].birds {
+            assert!((b.vel - DVec3::X * 270.0).length() < 40.0, "{}", b.vel);
+        }
+        flocks.told(&BandNews {
+            gone: vec![9],
+            ..BandNews::default()
+        });
+        assert_eq!(flocks.placed().count(), 0);
+    }
+
+    /// Nine that fly along X.
+    fn geese() -> Band {
+        let what = (Species::Flock, air::Kind::Goose as u8);
+        let mut band = Band::new(what, 3, DVec3::Y * 900.0, 9, 50.0);
+        for tick in [90, 200] {
+            let secs = (tick - 90) as f64 / 30.0;
+            let knot = band.knot(
+                tick,
+                &Lead {
+                    at: DVec3::new(270.0 * secs, 900.0, 0.0),
+                    vel: DVec3::X * 270.0,
+                    clear: 900.0,
+                    down: 200.0,
+                    up: 200.0,
+                    alarm: 0.0,
+                },
+            );
+            band.change(Change::Knot(knot));
+        }
+        band
     }
 
     #[test]

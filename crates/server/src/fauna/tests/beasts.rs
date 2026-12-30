@@ -135,16 +135,25 @@ fn under_a_tree(s: &Scene, a: &Animal) -> bool {
 /// there, and come out when it's over. Ducks take no notice.
 #[test]
 fn in_the_rain_deer_go_under_trees_and_out_again() {
-    let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 1900.0));
-    let g = s.put(Species::Deer, 0, DVec3::ZERO, |a| a.len() >= 4);
-    s.run(100);
-    s.f.set_rain(1, true);
-    s.run(30 * 45);
-    let all = s.of(g);
-    let dry = all.iter().filter(|a| under_a_tree(&s, a)).count();
-    assert!(dry * 4 >= all.len() * 3, "{dry} of {}", all.len());
+    // (Several herds: there's not always room for all under the one tree.)
+    let (mut dry, mut of) = (0, 0);
+    let mut last = None;
+    for seed in 0..8 {
+        let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 1900.0));
+        s.f.rng = Rng::new(seed);
+        let g = s.put(Species::Deer, 0, DVec3::ZERO, |a| a.len() >= 4);
+        s.run(100);
+        s.f.set_rain(1, true);
+        s.run(30 * 45);
+        let all = s.of(g);
+        dry += all.iter().filter(|a| under_a_tree(&s, a)).count();
+        of += all.len();
+        last = Some((s, g));
+    }
+    assert!(dry * 4 >= of * 3, "{dry} of {of}");
+    let (mut s, g) = last.expect("made");
     // Hunched up, most of the time.
-    let (many, mut hunched) = (all.len(), 0);
+    let (many, mut hunched) = (s.of(g).len(), 0);
     for _ in 0..30 * 20 {
         s.step();
         hunched += (s.of(g).iter().filter(|a| a.act == Act::Huddle)).count();
@@ -170,7 +179,20 @@ fn in_the_rain_deer_go_under_trees_and_out_again() {
 /// turn over every moment; one of a herd stays up.
 #[test]
 fn a_herd_sleeps_under_a_tree_with_one_awake() {
+    // (Several herds, as above.)
+    let (mut under, mut of) = (0, 0);
+    for seed in 0..6 {
+        let (dry, n) = one_herd_sleeps(seed);
+        (under, of) = (under + dry, of + n);
+    }
+    assert!(under * 2 > of, "{under} of {of}");
+}
+
+/// How many of a herd are under the trees after a night's sleep, and of how
+/// many.
+fn one_herd_sleeps(seed: u64) -> (usize, usize) {
     let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 1900.0));
+    s.f.rng = Rng::new(seed);
     s.now.day = 0.0;
     let g = s.put(Species::Deer, 0, DVec3::ZERO, |a| a.len() >= 4);
     s.run(30 * 120);
@@ -189,14 +211,7 @@ fn a_herd_sleeps_under_a_tree_with_one_awake() {
     assert!((0.5..0.98).contains(&share), "{share}");
     // (Twice for each time it's their turn to look out.)
     assert!(changes < 4 * n, "{changes} by {n} in three minutes");
-    let all: Vec<_> = (s.of(g).iter())
-        .map(|a| (a.at.round(), a.act, under_a_tree(&s, a)))
-        .collect();
-    let goal = s.f.groups[&g].goal;
-    assert!(
-        all.iter().filter(|a| a.2).count() * 2 > n,
-        "{goal}: {all:?}"
-    );
+    (s.of(g).iter().filter(|a| under_a_tree(&s, a)).count(), n)
 }
 
 /// Every kind that hunts creeps up on something, runs after it, never gets

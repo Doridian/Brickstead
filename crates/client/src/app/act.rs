@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use brickstead_common::fauna::{Deed, Touch, Who};
 use brickstead_common::plumb::PUMPS;
 use brickstead_common::power;
 use brickstead_common::protocol::{EditOp, WireBrick};
@@ -336,10 +337,12 @@ impl App {
     /// Feed the animal under the crosshair, or tell it to stay or come if
     /// it's ours.
     pub(super) fn greet(&mut self) {
-        if let Some(id) = self.aimed_animal {
-            self.session.greet(id);
-            self.tick();
+        match self.aimed_animal {
+            Some(Who::One(id)) => self.session.greet(id),
+            Some(who) => self.session.touch(Touch::Do(Deed::Feed, who)),
+            None => return,
         }
+        self.tick();
     }
 
     /// The tool in the player's hand, as the hotbar has it: and what to do

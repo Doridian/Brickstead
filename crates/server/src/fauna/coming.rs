@@ -119,7 +119,7 @@ impl Fauna {
             if shore && !b.frozen() && !b.sandy() && vast < 0.3 && self.rng.chance(0.5) {
                 return Some((Duck, 0));
             }
-            // (Fish and such come in shoals: `bands/`.)
+            // (Fish and such come in shoals, and so do crabs: `bands/`.)
             return None;
         }
         if s.roof - s.ground < 40.0 {
@@ -128,10 +128,6 @@ impl Fauna {
         let sea = SEA_LEVEL as f64;
         if !b.frozen() && s.ground < sea + 400.0 && self.gulls_like(p, sea) {
             return Some((Gull, 0));
-        }
-        if s.ground >= sea && s.ground < sea + 13.0 && !b.frozen() && self.rng.chance(0.6) {
-            let warm = biome::warm_water(seed, p.x, p.z);
-            return Some((Crab, warm as u8 & self.rng.chance(0.4) as u8));
         }
         // Up in the mountains there are the cats that climb.
         if s.ground > HIGH && self.rng.chance(0.12) {
@@ -404,16 +400,14 @@ impl Fauna {
                 1 => (vec![0, 1], 0),
                 _ => (vec![0, 1], two(rng, 3, 6)),
             },
-            Fish => (vec![variant; two(rng, 5, 9)], 0),
-            Crab => (vec![variant; two(rng, 2, 4)], 0),
             Parrot => (vec![variant; two(rng, 2, 4)], 0),
             Songbird => (vec![variant; two(rng, 3, 6)], 0),
             Crow => (vec![variant; two(rng, 2, 5)], 0),
             Gull => (vec![variant; two(rng, 3, 6)], two(rng, 0, 2)),
             Bee | Hive => (vec![0; two(rng, 4, 6)], 0),
             Butterfly => (vec![variant; two(rng, 2, 4)], 0),
-            // (In bands: `summon_band`.)
-            Sea => return None,
+            // (In bands: `summon_band` and `summon_flight`.)
+            Sea | Flock => return None,
             RustHound => (vec![variant; two(rng, 3, 4)], 0),
             Cinder => (vec![variant; two(rng, 1, 3)], 0),
             Wrecker | Witch | Colossus => (vec![variant], 0),
@@ -510,6 +504,7 @@ impl Fauna {
             }
             self.add(now, species, v.0, v.1, at, g);
         }
+        self.has_others(g, variant, now);
         Some(g)
     }
 
@@ -530,6 +525,7 @@ impl Fauna {
             Box::new(Group {
                 species,
                 members: Vec::new(),
+                with: None,
                 home,
                 goal: home,
                 mood: Mood::Rest,
@@ -598,7 +594,7 @@ impl Fauna {
             // Not all at once.
             think_at: now.tick + id as u64 % 12,
             mode: match species {
-                Species::Fish | Species::Sea => Mode::Under,
+                Species::Sea => Mode::Under,
                 Species::Bee | Species::Hive | Species::Butterfly => Mode::Air,
                 Species::Cinder | Species::Witch => Mode::Air,
                 Species::Moth | Species::Fairy => Mode::Air,
@@ -741,6 +737,13 @@ impl Fauna {
                 |n| format!("{n}: {what}"),
             );
         }
+        if species == Species::Flock {
+            let n = self.summon_flight(client, variant.unwrap_or(0), now);
+            return n.map_or_else(
+                || format!("too many flocks already for a {what}"),
+                |n| format!("{n}: {what}, before you"),
+            );
+        }
         let m = medium(species);
         for far in [300.0, 400.0, 220.0, 550.0, 800.0, 1100.0, 1500.0] {
             for turn in [0.0, 0.3, -0.3, 0.7, -0.7] {
@@ -755,7 +758,8 @@ impl Fauna {
                     if species.hostile() {
                         self.regrade(g, grade);
                     }
-                    let n = self.groups[&g].members.len();
+                    let g = &self.groups[&g];
+                    let n = g.members.len() + self.others_of(g, now.tick).len();
                     return format!("{n}: {what}");
                 }
             }

@@ -67,27 +67,6 @@ fn lone_ducks_pair_up_and_have_ducklings() {
     assert!(family(&s.of(g)), "and their ducklings");
 }
 
-#[test]
-fn fish_keep_in_a_shoal_and_in_the_water() {
-    let mut s = Scene::new(lake(), DVec3::new(1500.0, 0.0, 0.0));
-    let g = s.put(Species::Fish, 2, DVec3::ZERO, |a| a.len() >= 6);
-    s.run(200);
-    let mut together = 0;
-    for _ in 0..3000 {
-        s.step();
-        let all = s.of(g);
-        for a in &all {
-            let spot = s.f.map.at(a.at).unwrap();
-            assert!(
-                spot.water
-                    .is_some_and(|w| a.at.y < w && a.at.y > spot.ground)
-            );
-        }
-        together += (spread(&all) < 160.0) as usize;
-    }
-    assert!(together > 2700, "{together}");
-}
-
 /// A tree at the origin (a trunk 20 wide, 60 high), and flowers about.
 fn orchard() -> Map {
     let mut map = land(|x, z| {

@@ -105,22 +105,8 @@ impl Animal {
                 want = self.pace;
             }
         }
-        // Crabs go sideways, everyone else the way they face.
-        let sideways = self.species == Species::Crab;
-        let facing = if sideways {
-            // Whichever side's nearer.
-            let q = std::f64::consts::FRAC_PI_2;
-            let (a, b) = (self.course + q, self.course - q);
-            if way::wrapped(a - self.yaw).abs() < way::wrapped(b - self.yaw).abs() {
-                a
-            } else {
-                b
-            }
-        } else {
-            self.course
-        };
         // (To the last bit of a turn it never would get.)
-        let off = way::wrapped(facing - self.yaw);
+        let off = way::wrapped(self.course - self.yaw);
         let off = if off.abs() < 1e-6 { 0.0 } else { off };
         let faced = self.yaw;
         if want > 0.0 || self.aim.is_none() {
@@ -135,11 +121,7 @@ impl Animal {
             self.speed = 0.0;
         }
         if self.speed > 0.5 {
-            let way = if sideways {
-                way::ahead(self.course)
-            } else {
-                way::ahead(self.yaw)
-            };
+            let way = way::ahead(self.yaw);
             let mut step = way * self.speed * dt;
             let fits = |p: DVec3| {
                 // (Not past a fence, however long the step.)

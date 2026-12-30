@@ -7,8 +7,10 @@
 //! Only one that somebody has to do with becomes an animal of its own, right
 //! where it was, and goes back once it's left alone (`strays.rs`).
 //!
-//! Who lives where is in `homes.rs`, how they get about in `leading.rs` and
-//! `bottom.rs`, and what they do to people in `harm.rs`.
+//! Who lives where in the water is in `homes.rs`, how they get about in
+//! `leading.rs` and `bottom.rs`, and what they do to people in `harm.rs`. On
+//! land bands are what most of a herd or a swarm is (`following.rs`), and high
+//! up in the air flocks that pass over (`flights.rs`).
 
 use std::collections::HashMap;
 
@@ -25,13 +27,19 @@ use homes::{HOMES, Home, SQUARE};
 
 mod bottom;
 mod fished;
+mod flights;
+mod following;
 mod harm;
+mod herds;
 mod homes;
 mod leading;
 mod room;
 mod strays;
+mod wings;
 
 pub use fished::Fished;
+use flights::Flight;
+use following::Following;
 pub(super) use harm::Sting;
 pub(super) use strays::wet_beside;
 pub use strays::{KEPT, Stray};
@@ -52,6 +60,9 @@ const BEHIND: f64 = 450.0;
 /// Players are told of those this near, and no longer once they're further
 /// off than that by a bit.
 const TOLD: f64 = 2300.0;
+/// The same of those with a group on land, and of those high up.
+const TOLD_LAND: f64 = brickstead_common::fauna::SEEN;
+const TOLD_HIGH: f64 = 6200.0;
 /// Knots and what frightens them are said this many ticks before they count:
 /// till then everybody's been told.
 const AHEAD: u64 = 8;
@@ -100,6 +111,8 @@ pub struct Lot {
     /// Nothing's hunted, or minded, until then.
     calm_until: u64,
     sources: [Option<Source>; FEARS],
+    /// They live on the shore, not under water.
+    ashore: bool,
     /// Who holds on to which of them.
     held: Vec<(u32, u8)>,
     /// When each of those on the bottom goes somewhere else.
@@ -122,6 +135,7 @@ impl Lot {
             hunt: None,
             calm_until: 0,
             sources: Default::default(),
+            ashore: false,
             held: Vec::new(),
             hops: Vec::new(),
         }
@@ -182,9 +196,24 @@ impl Nearby {
     }
 }
 
+/// A band as players are told of it.
+struct Shown<'a> {
+    id: u16,
+    band: &'a Band,
+    news: &'a [(u64, Change)],
+    at: DVec3,
+    told: f64,
+}
+
 #[derive(Default)]
 pub struct Bands {
+    /// Those in the water, or at its edge.
     pub all: quick::Map<u16, Lot>,
+    /// Those with a group on land.
+    pub with: quick::Map<u16, Following>,
+    /// Those passing over; and when the next do by each player.
+    pub flights: quick::Map<u16, Flight>,
+    flies: HashMap<u32, u64>,
     next: u16,
     /// Those who're known to live somewhere there's a band of already.
     settled: quick::Map<Key, u16>,
@@ -213,18 +242,58 @@ impl Bands {
         }
     }
 
-    fn add(&mut self, lot: Lot) -> u16 {
+    /// The number of the next band there is.
+    fn free_id(&mut self) -> u16 {
         loop {
             self.next = self.next.wrapping_add(1);
-            if self.next != 0 && !self.all.contains_key(&self.next) {
-                break;
+            let id = self.next;
+            let taken = self.all.contains_key(&id) || self.with.contains_key(&id);
+            if id != 0 && !taken && !self.flights.contains_key(&id) {
+                return id;
             }
         }
+    }
+
+    fn add(&mut self, lot: Lot) -> u16 {
+        let id = self.free_id();
         if let Some(key) = lot.key {
-            self.settled.insert(key, self.next);
+            self.settled.insert(key, id);
         }
-        self.all.insert(self.next, lot);
-        self.next
+        self.all.insert(id, lot);
+        id
+    }
+
+    fn adds_with(&mut self, others: Following) -> u16 {
+        let id = self.free_id();
+        self.with.insert(id, others);
+        id
+    }
+
+    /// All there are: what's known of each, what's new of it, where it is, and
+    /// how near (units) players are told of it.
+    fn each(&self, tick: u64) -> impl Iterator<Item = Shown<'_>> {
+        let sea = self.all.iter().map(move |(&id, l)| Shown {
+            id,
+            band: &l.band,
+            news: &l.news,
+            at: l.at(tick),
+            told: TOLD,
+        });
+        let with = self.with.iter().map(move |(&id, f)| Shown {
+            id,
+            band: &f.band,
+            news: &f.news,
+            at: f.places(tick).next().map_or(f.band.home(), |p| p.1),
+            told: TOLD_LAND,
+        });
+        let high = self.flights.iter().map(move |(&id, f)| Shown {
+            id,
+            band: &f.band,
+            news: &f.news,
+            at: f.at(tick),
+            told: TOLD_HIGH,
+        });
+        sea.chain(with).chain(high)
     }
 
     /// Nobody's here.
@@ -240,6 +309,7 @@ impl Bands {
     pub fn keep_clients(&mut self, here: impl Fn(u32) -> bool) {
         self.told.retain(|c, _| here(*c));
         self.cursor.retain(|c, _| here(*c));
+        self.flies.retain(|c, _| here(*c));
         self.acted.retain(|c, _| here(*c));
         for lot in self.all.values_mut() {
             lot.held.retain(|h| here(h.0));
@@ -251,6 +321,8 @@ impl Fauna {
     /// The bands' tick.
     pub(super) fn bands_tick(&mut self, now: Now) {
         self.settle_bands(now);
+        self.others_tick(now);
+        self.flights_tick(now);
         let people = Nearby::new(self.watchers.iter().map(|w| w.feet));
         if now.tick.is_multiple_of(30) {
             self.leave_bands(now);
@@ -289,10 +361,13 @@ impl Fauna {
             if lot.kind.swims().is_some() {
                 lot.lay(&look, &mut self.rng, now);
             } else if (now.tick + id as u64).is_multiple_of(3) {
-                let by: Vec<DVec3> = (people.of(lot.band.home()))
-                    .map(|k| self.watchers[k].feet + DVec3::Y * 10.0)
+                let home = lot.band.home();
+                let by: Vec<(DVec3, f64)> = (people.of(home))
+                    .map(|k| &self.watchers[k])
+                    .map(|w| (w.feet + DVec3::Y * 10.0, super::mind::manner(w, home)))
                     .collect();
-                lot.hop(&look, &mut self.rng, now, &by);
+                let rests = lot.ashore && now.night();
+                lot.hop(&look, &mut self.rng, now, &by, rests);
             }
         }
         self.bands_harm(&people, now);
@@ -408,36 +483,30 @@ impl Fauna {
     /// What to tell player `client`, at `eye`, of the bands there.
     pub fn tell_bands(&mut self, client: u32, eye: DVec3, tick: u64) -> Option<ServerMsg> {
         let b = &mut self.bands;
-        let (since, known) = b.told.entry(client).or_default();
+        let (since, was) = b.told.remove(&client).unwrap_or_default();
+        let mut known: quick::Map<u16, ()> = Default::default();
         let mut out = BandNews {
             tick: tick as u32,
             ..BandNews::default()
         };
-        for (&id, lot) in &b.all {
-            let far = lot.at(tick).distance_squared(eye);
-            let knows = known.contains_key(&id);
-            let near = if knows { TOLD + 200.0 } else { TOLD };
-            if far > near * near {
+        for s in b.each(tick) {
+            let knows = was.contains_key(&s.id);
+            let near = s.told + if knows { 200.0 } else { 0.0 };
+            if s.at.distance_squared(eye) > near * near {
                 continue;
             }
+            known.insert(s.id, ());
             if knows {
-                let new = lot.news.iter().filter(|n| n.0 > *since);
-                out.news.extend(new.map(|n| (id, n.1.clone())));
+                let new = s.news.iter().filter(|n| n.0 > since);
+                out.news.extend(new.map(|n| (s.id, n.1.clone())));
             } else {
-                known.insert(id, ());
-                out.come.push((id, lot.band.clone()));
+                out.come.push((s.id, s.band.clone()));
             }
         }
-        known.retain(|id, ()| {
-            let lot = b.all.get(id);
-            let far = TOLD + 200.0;
-            let stays = lot.is_some_and(|l| l.at(tick).distance_squared(eye) <= far * far);
-            if !stays {
-                out.gone.push(*id);
-            }
-            stays
-        });
-        *since = tick;
+        out.gone = (was.keys().copied())
+            .filter(|id| !known.contains_key(id))
+            .collect();
+        b.told.insert(client, (tick, known));
         let said = !(out.come.is_empty() && out.gone.is_empty() && out.news.is_empty());
         said.then_some(ServerMsg::Bands(out))
     }
@@ -451,7 +520,14 @@ impl Fauna {
             for turn in [0.0, 0.3, -0.3, 0.7, -0.7] {
                 let at = w.feet + super::way::ahead(w.yaw + turn) * far;
                 let look = Look::new(&self.map, at.y);
-                let Some((lo, hi)) = room::column(&look, at) else {
+                // (Crabs live on the shore, too.)
+                let dry = || {
+                    let s = look
+                        .at(at)
+                        .filter(|s| kind == Kind::Crab && s.water.is_none())?;
+                    Some((s.ground, s.roof))
+                };
+                let Some((lo, hi)) = room::column(&look, at).or_else(dry) else {
                     continue;
                 };
                 if hi < lo + 2.0 * body {
@@ -577,5 +653,7 @@ impl Lot {
     }
 }
 
+#[cfg(test)]
+mod land_tests;
 #[cfg(test)]
 mod tests;

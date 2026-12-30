@@ -58,6 +58,9 @@ pub(super) struct Dweller {
     pub way: DVec3,
     /// How far through its steps or strokes it is (turns).
     pub beat: f64,
+    /// How far a crab has its claws up, and has dug itself in, 0 to 1.
+    pub claws: f64,
+    pub dug: f64,
 }
 
 impl Dweller {
@@ -180,7 +183,7 @@ impl SeaLife {
             Kind::Crab => {
                 let step = |late: f64| d.out * (TAU * (d.beat - late)).sin();
                 let up = 0.7 * d.out * (2.0 * TAU * d.beat).sin().abs();
-                let at = d.at + DVec3::Y * up;
+                let at = d.at + DVec3::Y * (up - 9.0 * d.dug * size);
                 let body = yaw * z(0.05 * step(0.0));
                 out.push(put(rig.first, at, body, size));
                 for k in 1..5 {
@@ -190,7 +193,7 @@ impl SeaLife {
                     } else {
                         // Claws up at whoever comes.
                         let feels = 0.12 * (1.7 * t + side).sin();
-                        x(0.9 * alarm + feels) * y(side * 0.15 * (1.1 * t).sin())
+                        x(0.9 * alarm.max(d.claws) + feels) * y(side * 0.15 * (1.1 * t).sin())
                     };
                     out.push(put(
                         rig.first + k,

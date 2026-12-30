@@ -39,8 +39,6 @@ pub enum Role {
 pub enum Gait {
     Beast,
     Bird,
-    Fish,
-    Crab,
     Bug,
     /// In the air, hanging there.
     Hover,
@@ -365,8 +363,7 @@ pub fn shape(species: Species, look: u8, lit: bool) -> Shape {
         Species::Skunk => small::skunk(),
         Species::Deer => beasts::deer(look),
         Species::Duck => birds::duck(look),
-        Species::Fish | Species::Sea => others::fish(look),
-        Species::Crab => others::crab(look),
+        Species::Sea | Species::Flock => others::unseen(),
         Species::Parrot => birds::parrot(look),
         Species::Songbird => birds::songbird(look),
         Species::Crow => birds::crow(),

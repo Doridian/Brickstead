@@ -340,6 +340,9 @@ pub struct Group {
     pub species: Species,
     /// Ids, the leader first.
     pub members: Vec<u16>,
+    /// The band of the others that are with them, if there are more
+    /// (`bands/following.rs`).
+    pub with: Option<u16>,
     home: DVec3,
     goal: DVec3,
     mood: Mood,
@@ -681,7 +684,6 @@ pub fn layer_of(p: DVec3) -> Layer {
 /// What `species` gets about in.
 fn medium(species: Species) -> Medium {
     match species {
-        Species::Fish => Medium::Water { deep: 14.0 },
         Species::Sea => Medium::Water { deep: 4.0 },
         s => Medium::land(s.traits(), s.swims()),
     }
@@ -690,7 +692,7 @@ fn medium(species: Species) -> Medium {
 /// How high up `species` is at `s`, standing or swimming there.
 fn surface(species: Species, s: &Spot) -> f64 {
     match species {
-        Species::Fish | Species::Sea => s.ground + 0.5 * s.depth(),
+        Species::Sea => s.ground + 0.5 * s.depth(),
         Species::Duck | Species::Gull => s.footing(true),
         Species::Bee | Species::Butterfly | Species::Moth => s.ground + 20.0,
         Species::Fairy => s.ground + 30.0,

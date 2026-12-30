@@ -129,7 +129,7 @@ Tools are on the last page of the hotbar (Shift Q from the first), and under Too
 
 ## Life in the water
 
-Look at something that lives in water, and it says what it is and what you can do with it. E feeds it, picks it up if it sits on the bottom (crabs, starfish, seahorses), or holds on to a manta or a turtle, which takes you up for air and along until you press E again. With a net or a rod you catch fish.
+Look at something that lives in water, or at a crab on the beach, and it says what it is and what you can do with it. E feeds it, picks it up if it sits on the bottom (crabs, starfish, seahorses; go near for those that eat), or holds on to a manta or a turtle, which takes you up for air and along until you press E again. With a net or a rod you catch fish.
 
 What you've caught is among the tools in your inventory. With it in hand, right click at water lets it go, and there it lives from then on, in the sea or in a tank of yours that's a brick deep or more; left click eats it when you're hurt, in survival. You can keep 40 of them.
 

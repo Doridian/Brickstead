@@ -364,16 +364,6 @@ const fn kind(species: Species) -> Kind {
             swims: true,
             ..KIND
         },
-        Species::Fish => Kind {
-            variants: &["clownfish", "blue tang", "trout", "herring"],
-            traits: traits(4.0, 5.0, 32.0, 150.0, (0, 0, 4000), 190.0),
-            ..KIND
-        },
-        Species::Crab => Kind {
-            variants: &["crab", "blue crab"],
-            traits: traits(6.0, 5.0, 26.0, 85.0, (13, 24, 60), 230.0),
-            ..KIND
-        },
         Species::Parrot => Kind {
             variants: &["scarlet macaw", "blue macaw", "green parrot"],
             traits: traits(9.0, 5.0, 200.0, 280.0, (5, 12, 0), 330.0),
@@ -403,6 +393,13 @@ const fn kind(species: Species) -> Kind {
             variants: &super::band::sea::NAMES,
             // (Each kind has its own: `band::sea::Kind::swims`.)
             traits: traits(6.0, 8.0, 40.0, 150.0, (0, 0, 4000), 0.0),
+            ..KIND
+        },
+        Species::Flock => Kind {
+            variants: &super::band::air::NAMES,
+            // (Each kind has its own: `band::air::Kind::traits`.)
+            traits: traits(8.0, 8.0, 270.0, 330.0, (0, 0, 0), 0.0),
+            eats: false,
             ..KIND
         },
         Species::Bee | Species::Hive | Species::Butterfly => insect(species),

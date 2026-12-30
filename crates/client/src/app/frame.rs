@@ -473,6 +473,8 @@ impl App {
             self.animals.told(news, moves, self.camera.pos);
         }
         for news in self.session.take_bands() {
+            self.flocks.told(&news);
+            self.animals.told_of_bands(&news);
             self.sealife.told(news, self.camera.pos);
         }
         self.show_zoo();
@@ -483,8 +485,10 @@ impl App {
                 self.audio.play_at(Sound::Whale, at);
             }
         }
+        let clock = self.sealife.clock();
         self.animals
-            .step(dt, self.camera.pos, self.session.terrain());
+            .step(dt, clock, self.camera.pos, self.session.terrain());
+        self.flocks.fly(dt, clock);
         self.audio
             .hear_from(self.camera.pos, self.camera.yaw as f64);
         for (sound, at) in (self.animals.take_heard().into_iter()).chain(self.flocks.take_heard()) {
@@ -743,8 +747,8 @@ impl App {
             self.particles
                 .blow(self.camera.pos, wind, &self.weather, t, shed, dt);
             if self.dev.flocks {
-                self.flocks
-                    .all_come(self.camera.pos, self.camera.yaw as f64, t);
+                let asks = self.flocks.all_come(dt);
+                asks.into_iter().for_each(|a| self.session.chat(a));
             }
             self.flocks.step(dt, self.camera.pos, &out, t);
             (self.flocks).soar(dt, self.camera.pos, &out, (&self.weather, clock));

@@ -15,6 +15,8 @@ pub use kinds::Kind;
 pub use telling::{Info, Known, News, Place, SEEN, crowd, told_every};
 pub use touch::{Deed, Line, Touch, Who};
 
+use band::sea::Kind as SeaKind;
+
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, bitcode::Encode, bitcode::Decode,
 )]
@@ -37,8 +39,6 @@ pub enum Species {
     Skunk,
     Deer,
     Duck,
-    Fish,
-    Crab,
     Parrot,
     Songbird,
     Crow,
@@ -77,6 +77,9 @@ pub enum Species {
     /// One by itself of those that live in the water in bands (`band/sea.rs`):
     /// its variant says which kind.
     Sea,
+    /// Those passing over high up, in bands only (`band/air.rs`): the variant
+    /// says which kind.
+    Flock,
 }
 
 /// How many grades there are of each foe: plain, hardened and dread ones.
@@ -157,7 +160,7 @@ impl Body {
 }
 
 impl Species {
-    pub const ALL: [Species; 39] = [
+    pub const ALL: [Species; 38] = [
         Self::Bear,
         Self::Wolf,
         Self::Coyote,
@@ -176,8 +179,6 @@ impl Species {
         Self::Skunk,
         Self::Deer,
         Self::Duck,
-        Self::Fish,
-        Self::Crab,
         Self::Parrot,
         Self::Songbird,
         Self::Crow,
@@ -197,6 +198,7 @@ impl Species {
         Self::Snowman,
         Self::Colossus,
         Self::Sea,
+        Self::Flock,
     ];
 
     /// What its variants are called, in order.
@@ -228,6 +230,15 @@ impl Species {
     /// variants', with dashes or spaces.
     pub fn by_name(name: &str) -> Option<(Self, Option<u8>)> {
         let name = name.to_lowercase().replace('-', " ");
+        // (Any will do.)
+        let any = match &name[..] {
+            "fish" => Some(SeaKind::Perch),
+            "crab" => Some(SeaKind::Crab),
+            _ => None,
+        };
+        if let Some(kind) = any {
+            return Some((Self::Sea, Some(kind as u8)));
+        }
         Self::ALL
             .into_iter()
             .find(|s| format!("{s:?}").to_lowercase() == name)
@@ -471,6 +482,9 @@ mod tests {
             Some((Species::Bear, Some(2)))
         );
         assert_eq!(Species::by_name("dragon"), None);
+        let crab = band::sea_variant(SeaKind::Crab, 0);
+        assert_eq!(Species::by_name("crab"), Some((Species::Sea, Some(crab))));
+        assert_eq!(Species::by_name("goose"), Some((Species::Flock, Some(1))));
         assert_eq!(grade_named("dread-witch"), (2, "witch"));
         assert_eq!(grade_named("dreadful"), (0, "dreadful"));
         assert_eq!(Species::Witch.graded(1, 1), "hardened wizard");

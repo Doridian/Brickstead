@@ -19,21 +19,21 @@ use crate::fauna::{Animal, Fauna, Now, Pet, Watcher};
 const MOST: usize = 40;
 const PER_PLAYER: usize = 8;
 /// How long (seconds) one's left alone till it goes back.
-const ALONE: (f64, f64) = (12.0, 20.0);
+pub(super) const ALONE: (f64, f64) = (12.0, 20.0);
 /// How near its place (units) it's back among them.
 const BACK: f64 = 9.0;
 /// Most let go that are kept for one player, wherever they are.
 pub const KEPT: usize = 40;
 /// How long ago (ticks) somebody may have seen what they reach for, and how
 /// far ahead their clock may be.
-const AGO: f64 = 75.0;
-const SOON: f64 = 6.0;
+pub(super) const AGO: f64 = 75.0;
+pub(super) const SOON: f64 = 6.0;
 
 /// What one that's by itself has besides.
 #[derive(Clone, Debug, Default)]
 pub struct Stray {
     /// Its band and its place in that, and where they live.
-    from: Option<(u16, u8)>,
+    pub(super) from: Option<(u16, u8)>,
     key: Option<Key>,
     /// Whose doing it is that it's out.
     by: u32,
@@ -46,6 +46,23 @@ pub struct Stray {
     pub pool: Option<(DVec3, DVec3)>,
     /// There's none where it is: it waits for some.
     pub dry: bool,
+}
+
+impl Stray {
+    /// One of a band, `from` there by the doing of player `by`.
+    pub(super) fn out_of(from: (u16, u8), by: u32, busy_until: u64) -> Self {
+        Self {
+            from: Some(from),
+            by,
+            busy_until,
+            ..Self::default()
+        }
+    }
+
+    /// Where it goes back to, once it's been left alone for long enough.
+    pub(super) fn goes_back(&self, tick: u64) -> Option<(u16, u8)> {
+        self.from.filter(|_| tick > self.busy_until && !self.hurt)
+    }
 }
 
 impl Animal {
@@ -131,13 +148,18 @@ impl Fauna {
         may
     }
 
-    /// Member `member` of `band` becomes an animal of its own, by the doing of
-    /// player `client`. None if there are too many of those already.
-    pub fn split(&mut self, band: u16, member: u8, client: u32, now: Now) -> Option<u16> {
+    /// Whether another may be out by the doing of player `client`.
+    pub(super) fn may_split(&self, client: u32) -> bool {
         let out = self.animals.iter().filter_map(|a| a.stray.as_ref());
         let out = out.filter(|s| s.from.is_some());
         let (all, theirs) = out.fold((0, 0), |n, s| (n.0 + 1, n.1 + (s.by == client) as usize));
-        if all >= MOST || theirs >= PER_PLAYER {
+        all < MOST && theirs < PER_PLAYER
+    }
+
+    /// Member `member` of `band` becomes an animal of its own, by the doing of
+    /// player `client`. None if there are too many of those already.
+    pub fn split(&mut self, band: u16, member: u8, client: u32, now: Now) -> Option<u16> {
+        if !self.may_split(client) {
             return None;
         }
         let lot = self.bands.all.get(&band)?;
@@ -153,11 +175,8 @@ impl Fauna {
         }
         a.speed = went.length() * 10.0;
         a.stray = Some(Box::new(Stray {
-            from: Some((band, member)),
             key,
-            by: client,
-            busy_until,
-            ..Stray::default()
+            ..Stray::out_of((band, member), client, busy_until)
         }));
         self.leaves_band(band, member, now);
         Some(id)
@@ -195,6 +214,15 @@ impl Fauna {
         lot.treat = Some((eye + (at - eye).normalize_or_zero() * 70.0, now.tick + 600));
         lot.calm_until = now.tick + 1200;
         lot.hunt = None;
+        if lot.ashore {
+            // (They come for it, and needn't be animals of their own.)
+            let ground = Look::new(&self.map, feet.y).ground(feet).unwrap_or(feet.y);
+            let off = (at - feet).with_y(0.0).normalize_or(DVec3::X) * 45.0;
+            lot.treat = Some(((feet + off).with_y(ground), now.tick + 600));
+            // (Out they come, those that have dug themselves in, too.)
+            lot.hops.fill(now.tick);
+            return Some(format!("the {called} eats out of your hand"));
+        }
         match self.split(band, member, client, now) {
             Some(id) => self.greet(client, id, now),
             None => Some(format!("the {called} eats out of your hand")),
@@ -252,7 +280,7 @@ impl Fauna {
         let id = match who {
             Who::Member { band, member, .. } => {
                 let lot = self.bands.all.get_mut(&band)?;
-                if matches!(lot.kind, Kind::Shark | Kind::Eel) {
+                if lot.ashore || matches!(lot.kind, Kind::Shark | Kind::Eel) {
                     // (That's enough for a shark, and nothing to an eel.)
                     let kind = lot.kind;
                     lot.calms(now, 900);

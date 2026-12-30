@@ -66,7 +66,7 @@ pub fn shape(kind: Kind, look: usize) -> Shape {
             [c::ORANGE, c::CORAL, c::LAVENDER][look],
             [c::YELLOW, c::CREAM, c::WHITE][look],
         ),
-        Kind::Crab => crab(),
+        Kind::Crab => crab(look),
     }
 }
 

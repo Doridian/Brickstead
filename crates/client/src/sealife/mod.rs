@@ -11,7 +11,7 @@ use std::f64::consts::{PI, TAU};
 
 use brickstead_common::fauna::band::sea::Kind;
 use brickstead_common::fauna::band::{Band, BandNews, own, sea_kind, sea_look};
-use brickstead_common::fauna::{Species, Who};
+use brickstead_common::fauna::{Act, Species, Who};
 use brickstead_worldgen::SEA_LEVEL;
 use glam::{DQuat, DVec3};
 
@@ -64,6 +64,9 @@ struct Member {
     /// long (seconds) that's good for.
     lift: f64,
     looks: f64,
+    /// A crab's claws are up, and it's dug itself in, 0 to 1.
+    claws: f64,
+    dug: f64,
     /// It's been seen before.
     known: bool,
 }
@@ -190,6 +193,8 @@ impl Member {
             out: self.out,
             way: self.way,
             beat: self.beat,
+            claws: self.claws,
+            dug: self.dug,
         }
     }
 }
@@ -227,7 +232,13 @@ impl Group {
             if near < shy * (0.8 + 0.4 * m.own) {
                 worst = worst.max(1.0 - 0.6 * near / shy);
             }
-            let going = self.band.seat(k).and_then(|s| s.going(clock));
+            let seat = self.band.seat_at(k, clock);
+            let going = seat.and_then(|s| s.going(clock));
+            if self.kind == Kind::Crab
+                && let Some(s) = seat
+            {
+                m.holds(s.act, s.faces().filter(|_| going.is_none()), dt);
+            }
             m.dwells_at(
                 self.kind,
                 at,
@@ -245,6 +256,22 @@ impl Group {
 type Ground<'a> = (DVec3, Option<&'a Terrain>);
 
 impl Member {
+    /// A crab does `act`, and turns to `face` for that.
+    fn holds(&mut self, act: Act, face: Option<f64>, dt: f64) {
+        let goes = |v: &mut f64, to: bool| {
+            *v += (to as u8 as f64 - *v).clamp(-3.0 * dt, 3.0 * dt);
+        };
+        goes(&mut self.claws, matches!(act, Act::Warn));
+        goes(&mut self.dug, act == Act::Hide);
+        if act == Act::Eat {
+            self.beat = (self.beat + 0.4 * dt).fract();
+            self.claws = 0.35 + 0.3 * (TAU * 2.0 * self.beat).sin();
+        }
+        if let Some(yaw) = face {
+            self.yaw += wrapped(yaw - self.yaw) * (6.0 * dt).min(1.0);
+        }
+    }
+
     /// One on the bottom's at `at`, so far on its way to somewhere else.
     fn dwells_at(
         &mut self,
@@ -336,6 +363,11 @@ impl SeaLife {
         self.groups.clear();
         self.strays.clear();
         (self.heard, self.fresh) = (false, FRESH);
+    }
+
+    /// What the server's clock says by now (ticks).
+    pub fn clock(&self) -> f64 {
+        self.clock
     }
 
     /// What the server says of them, to somebody at `eye`.
@@ -593,6 +625,8 @@ impl SeaLife {
                 out: 0.0,
                 way: DVec3::Y,
                 beat,
+                claws: 0.0,
+                dug: 0.0,
             };
             self.dweller((kind, 0), &d, (self.age, 0.0), size, &mut out);
         }
@@ -639,6 +673,8 @@ impl SeaLife {
                     out: 1.0,
                     way: DVec3::Y,
                     beat: 0.0,
+                    claws: 0.0,
+                    dug: 0.0,
                 };
                 self.dweller((kind, look), &d, (self.age, 0.0), 1.0, out);
             }

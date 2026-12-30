@@ -16,8 +16,6 @@ pub enum Mind {
     Bird,
     Gull,
     Duck,
-    Fish,
-    Crab,
     Squirrel,
     Bee,
     /// And moths.
@@ -253,18 +251,8 @@ impl Kind for Species {
                 flees: (260.0, 460.0),
                 ..BEAST
             },
-            Self::Fish => &Ways {
-                mind: Mind::Fish,
-                lots: 2,
-                ..BEAST
-            },
             Self::Sea => &Ways {
                 mind: Mind::Stray,
-                ..BEAST
-            },
-            Self::Crab => &Ways {
-                mind: Mind::Crab,
-                flees: (60.0, 160.0),
                 ..BEAST
             },
             Self::Parrot => &Ways {
@@ -282,7 +270,8 @@ impl Kind for Species {
                 mind: Mind::Bee,
                 ..BEAST
             },
-            Self::Hive => &Ways {
+            // (Never one by itself.)
+            Self::Hive | Self::Flock => &Ways {
                 mind: Mind::None,
                 ..BEAST
             },

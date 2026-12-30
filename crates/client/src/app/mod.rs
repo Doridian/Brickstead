@@ -170,7 +170,7 @@ struct App {
     /// tools whose use has been told.
     tool_parts: usize,
     tools_known: Vec<Tool>,
-    aimed_animal: Option<u16>,
+    aimed_animal: Option<brickstead_common::fauna::Who>,
     aimed_sea: Option<crate::sealife::Aimed>,
     /// The one of the sea they hold on to.
     holds_on: Option<crate::sealife::Aimed>,

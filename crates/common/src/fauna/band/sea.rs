@@ -231,7 +231,7 @@ impl Kind {
     /// How many looks it has; of jellyfish, not counting that they glow.
     pub fn looks(self) -> u8 {
         match self {
-            Self::Anthias | Self::Tang => 2,
+            Self::Anthias | Self::Tang | Self::Crab => 2,
             Self::Jelly | Self::Starfish => 3,
             _ => 1,
         }

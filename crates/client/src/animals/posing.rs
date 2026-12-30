@@ -136,17 +136,6 @@ impl Animal {
                     lift += 1.6 * self.stride * step(0.0).abs() * rig.leg * 0.5;
                 }
             }
-            Gait::Fish => {
-                pitch = (self.climb / (self.speed + 20.0)).clamp(-0.6, 0.6);
-                let beat = (t * (1.2 + 0.035 * self.speed) * TAU).sin();
-                sway = 0.12 * beat;
-                roll = (-0.12 * self.turning).clamp(-0.4, 0.4);
-            }
-            Gait::Crab => {
-                lift += 0.4 * self.stride * (step(0.0) * 2.0).sin().abs();
-                roll = 0.03 * self.stride * step(0.0);
-                pitch = 0.18 * (h.open - 0.3).max(0.0);
-            }
             Gait::Bug => {
                 pitch = -0.1;
                 if self.act == Act::Fly {
@@ -213,10 +202,6 @@ impl Animal {
                 Role::Leg(k) if ring => body * round * x(0.5 * k as f64 + 0.7 * t),
                 Role::Leg(k) => self.leg(rig, k, (&root, &body), upright),
                 Role::Tail => match rig.gait {
-                    Gait::Fish => {
-                        let beat = (t * (1.2 + 0.035 * self.speed) * TAU + 1.2).cos();
-                        body * y(0.45 * beat)
-                    }
                     Gait::Bird => {
                         let fan = if flies { 0.0 } else { 0.25 * h.pitch };
                         body * y(0.1 * step(0.0) * self.stride) * x(fan)
@@ -356,13 +341,6 @@ impl Animal {
         let x = DQuat::from_rotation_x;
         let front = k < 2;
         match rig.gait {
-            Gait::Crab => {
-                let off = if k == 0 || k == 3 { 0.0 } else { 0.5 };
-                let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
-                let reach = 0.32 * self.stride * step(off);
-                let up = 0.22 * self.stride * step(off + 0.25).max(0.0);
-                *body * DQuat::from_rotation_z(side * (up + 0.35 * reach))
-            }
             Gait::Sprite => {
                 // A little kick, now one, now the other.
                 let kick = 0.12 * (self.time * 3.4 + k as f64 * PI).sin();

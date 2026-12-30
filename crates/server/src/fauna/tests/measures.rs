@@ -55,13 +55,17 @@ fn what_animals_cost() {
             end.send(ClientMsg::Position(*at)).unwrap();
             ends.push(end);
         }
-        let mut bytes = 0;
+        // (Of animals by themselves, and of bands.)
+        let mut bytes = [0; 2];
         let mut drain = |ends: &[brickstead_common::protocol::ClientEnd]| {
             for e in ends {
                 while let Ok(Some(m)) = e.try_recv() {
-                    if matches!(m, ServerMsg::Animals(..)) {
-                        bytes += brickstead_common::protocol::to_wire(&m).len();
-                    }
+                    let which = match m {
+                        ServerMsg::Animals(..) => 0,
+                        ServerMsg::Bands(..) => 1,
+                        _ => continue,
+                    };
+                    bytes[which] += brickstead_common::protocol::to_wire(&m).len();
                 }
             }
             std::mem::take(&mut bytes)
@@ -125,7 +129,7 @@ fn what_animals_cost() {
         let all: Duration = took.iter().sum();
         took.sort();
         println!(
-            "animals {on}: {} of them, {} groups, {} players; a tick {:.3} ms, middle {:.3}, 99% {:.3}, worst {:.3}; {:.2} kB/s a player",
+            "animals {on}: {} of them, {} groups, {} players; a tick {:.3} ms, middle {:.3}, 99% {:.3}, worst {:.3}; {:.2} kB/s a player, and {:.2} of bands",
             server.fauna.animals.len(),
             server.fauna.groups.len(),
             ends.len(),
@@ -133,7 +137,16 @@ fn what_animals_cost() {
             took[took.len() / 2].as_secs_f64() * 1000.0,
             took[took.len() * 99 / 100].as_secs_f64() * 1000.0,
             took[took.len() - 1].as_secs_f64() * 1000.0,
-            sent as f64 / 60.0 / 1000.0 / ends.len() as f64,
+            sent[0] as f64 / 60.0 / 1000.0 / ends.len() as f64,
+            sent[1] as f64 / 60.0 / 1000.0 / ends.len() as f64,
+        );
+        let b = &server.fauna.bands;
+        let with: usize = b.with.values().map(|f| f.band.many()).sum();
+        println!(
+            "  {with} more with {} groups, {} flocks, {} bands of the sea",
+            b.with.len(),
+            b.flights.len(),
+            b.all.len()
         );
         println!(
             "  the map: {} tiles, {} on their way, of {} watchers",
@@ -261,7 +274,7 @@ fn what_a_zoo_costs() {
             let mut bytes = 0;
             for e in &ends {
                 while let Ok(Some(m)) = e.try_recv() {
-                    if matches!(m, ServerMsg::Animals(..)) {
+                    if matches!(m, ServerMsg::Animals(..) | ServerMsg::Bands(..)) {
                         bytes += brickstead_common::protocol::to_wire(&m).len();
                     }
                 }
@@ -332,7 +345,7 @@ fn what_foes_cost() {
 
     let seed = 55;
     let land = std::env::var("AREA").is_ok_and(|a| a == "land");
-    let who = |k: usize| Species::ALL[if land { 34 } else { 27 } + k % 4];
+    let who = |k: usize| Species::ALL[if land { 32 } else { 25 } + k % 4];
     // On open land, five to a place.
     let mut spots = Vec::new();
     let mut rng = Rng::new(9);

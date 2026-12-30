@@ -1,5 +1,5 @@
-//! Who lives where in the water, and when: it's divided into squares, each
-//! home to a few by the seed, the day and whether it's night.
+//! Who lives where in the water and on its shores, and when: it's divided into
+//! squares, each home to a few by the seed, the day and whether it's night.
 
 use brickstead_common::fauna::band::sea::Kind;
 use brickstead_common::fauna::band::sea_variant;
@@ -38,8 +38,12 @@ pub struct Place {
 }
 
 /// How many each part of the water may be home to: a shoal, something large
-/// or drifting, and something on the bottom.
-pub const HOMES: usize = 3;
+/// or drifting, and something on the bottom; and to crabs, where there's a
+/// shore.
+pub const HOMES: usize = 4;
+const SHORE: u8 = 3;
+/// How high (units) over the sea a shore goes.
+const BEACH: f64 = 13.0;
 
 /// Who lives in a place, by `h`, which is that place's own.
 pub fn lives(at: Place, home: usize, h: u64) -> Option<Kind> {
@@ -55,7 +59,7 @@ pub fn lives(at: Place, home: usize, h: u64) -> Option<Kind> {
             (Kind::Minnow, 55, depth > 18.0),
             (Kind::Perch, 30, depth > 28.0),
         ],
-        (false, _) => &[],
+        (_, 3..) | (false, _) => &[],
         (true, 0) => &[
             (
                 Kind::Anthias,
@@ -117,6 +121,9 @@ pub fn home(map: &Map, seed: u64, key: Key, day: i64, night: bool) -> Result<Opt
     let (i, j, k) = key;
     let own = own(seed, (i as i64, j as i64), k as usize, day);
     let part = |shift: u32| ((own >> shift) % 1024) as f64 / 1024.0;
+    if k == SHORE {
+        return shore(map, seed, key, own);
+    }
     let mut known = false;
     // (Rivers are narrow: they're looked for in a few places.)
     let spot = (0..if k == 0 { 8 } else { 1 }).find_map(|n| {
@@ -165,11 +172,43 @@ pub fn home(map: &Map, seed: u64, key: Key, day: i64, night: bool) -> Result<Opt
     let look = match kind {
         // Pale ones by day where it's deep: others look black there.
         Kind::Jelly if !night && at.y < SEA_LEVEL as f64 - 350.0 => 1 + (own >> 32) as u8 % 2,
+        // (Those are red.)
+        Kind::Crab => 0,
         k => (own >> 32) as u8 % k.looks(),
     };
     Ok(Some(Home {
         kind,
         variant: sea_variant(kind, look),
+        at,
+        own,
+    }))
+}
+
+/// The crabs on the shore there, in six of ten places that have one.
+fn shore(map: &Map, seed: u64, (i, j, _): Key, own: u64) -> Result<Option<Home>, ()> {
+    let sea = SEA_LEVEL as f64;
+    let mut known = false;
+    let spot = (0..12).find_map(|n| {
+        let of = |shift: u32, by: f64| {
+            let part = ((own >> shift) % 1024) as f64 / 1024.0;
+            (part + by * n as f64).fract()
+        };
+        let (x, z) = (i as f64 + of(8, 0.755), j as f64 + of(20, 0.57));
+        let at = DVec3::new(x * SQUARE, sea, z * SQUARE);
+        let s = map.at(at)?;
+        known = true;
+        let low = (sea..sea + BEACH).contains(&s.ground);
+        let open = s.water.is_none() && s.roof - s.ground > 40.0;
+        (low && open && !biome::biome(seed, at.x, at.z).frozen()).then(|| at.with_y(s.ground))
+    });
+    let Some(at) = spot.filter(|_| (own >> 40) % 10 < 6) else {
+        return if known { Ok(None) } else { Err(()) };
+    };
+    // (Blue ones where it's warm.)
+    let blue = biome::warm_water(seed, at.x, at.z) && (own >> 32) % 10 < 4;
+    Ok(Some(Home {
+        kind: Kind::Crab,
+        variant: sea_variant(Kind::Crab, blue as u8),
         at,
         own,
     }))

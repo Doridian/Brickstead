@@ -258,8 +258,8 @@ pub(super) fn starfish(skin: Colour, knobs: Colour) -> Shape {
 }
 
 /// Its shell; its legs, right and left; its claws, right and left.
-pub(super) fn crab() -> Shape {
-    let (shell, under) = (c::ORANGE, c::CREAM);
+pub(super) fn crab(look: usize) -> Shape {
+    let (shell, under) = [(c::ORANGE, c::CREAM), (c::BLUE, c::MEDIUM_BLUE)][look];
     let mut b = Model::default();
     b.block(
         0.0,

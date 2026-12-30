@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 use brickstead_common::fauna::{
-    Act, Bond, GRADES, How, Info, News, Place, REACH, SMASH, STOMP, Species, grown, told_every,
+    Act, Bond, GRADES, How, Info, News, Place, REACH, SMASH, STOMP, Species, Who, grown, told_every,
 };
 use brickstead_worldgen::SEA_LEVEL;
 use glam::{DQuat, DVec3};
@@ -26,6 +26,7 @@ use crate::sealife::Stray;
 use crate::sound::Sound;
 use crate::terrain::Terrain;
 
+mod followers;
 mod holding;
 mod kinds;
 pub(crate) mod models;
@@ -167,6 +168,10 @@ pub struct Animals {
     /// Which rig each species' first look has.
     first: HashMap<Species, usize>,
     all: HashMap<u16, Animal>,
+    /// The others of herds and swarms.
+    herds: Vec<followers::Herd>,
+    /// The server's clock (ticks), as last said.
+    clock: f64,
     /// How long (seconds) coyotes are to be left to finish: one sound's a
     /// whole pack of them.
     chorus: f64,
@@ -293,7 +298,7 @@ impl Animals {
                 let fly = act == 12
                     || !matches!(
                         self.rigs[self.first[&species]].gait,
-                        Gait::Beast | Gait::Bird | Gait::Crab | Gait::Hover | Gait::Ball
+                        Gait::Beast | Gait::Bird | Gait::Hover | Gait::Ball
                     );
                 let to = at + p + DVec3::Y * if fly { 16.0 } else { 0.0 };
                 p.x += wide;
@@ -306,11 +311,19 @@ impl Animals {
 
     pub fn clear(&mut self) {
         self.all.clear();
+        self.herds.clear();
         self.thrown.clear();
     }
 
     pub fn is_empty(&self) -> bool {
-        self.all.is_empty()
+        self.all.is_empty() && self.herds.is_empty()
+    }
+
+    /// Which rig one has.
+    fn rig_of(&self, i: &Info) -> usize {
+        let look = models::look(i.species, i.variant, i.young);
+        let grade = i.grade.min(models::grades(i.species) - 1) as usize;
+        self.first[&i.species] + look + grade * models::looks(i.species)
     }
 
     /// What the server says of them, to somebody at `eye`: what's new, and
@@ -320,19 +333,15 @@ impl Animals {
             self.all.remove(id);
         }
         let crowd = news.crowd();
-        let rigs = |i: &Info| {
-            let look = models::look(i.species, i.variant, i.young);
-            let grade = i.grade.min(models::grades(i.species) - 1) as usize;
-            self.first[&i.species] + look + grade * models::looks(i.species)
-        };
         let mut new: HashMap<u16, Info> = news.here.into_iter().map(|i| (i.id, i)).collect();
         for (id, to) in moves {
             let to_now = (to.at(), to.facing(), to.lean());
             let info = new.remove(&id);
+            let rig = info.as_ref().map(|i| self.rig_of(i));
             match self.all.get_mut(&id) {
                 Some(a) => {
-                    if let Some(info) = info {
-                        a.rig = rigs(&info);
+                    if let (Some(info), Some(rig)) = (info, rig) {
+                        a.rig = rig;
                         a.info = info;
                     }
                     if to.act != a.act {
@@ -359,23 +368,34 @@ impl Animals {
                     a.heads_for(to_now, eye, crowd);
                 }
                 None => {
-                    let Some(info) = info else { continue };
-                    let rig = rigs(&info);
-                    self.all.insert(id, Animal::new(info, rig, &to));
+                    let (Some(info), Some(rig)) = (info, rig) else {
+                        continue;
+                    };
+                    let mut a = Animal::new(info, rig, &to);
+                    // (Out of a herd: it's been there all along.)
+                    if self.herds.iter().any(|h| h.had(a.info.species, a.at)) {
+                        a.age = GROW;
+                    }
+                    self.all.insert(id, a);
                 }
             }
         }
     }
 
-    /// `dt` seconds on. Those in the sea ride its swell.
-    pub fn step(&mut self, dt: f64, eye: DVec3, terrain: Option<&Terrain>) {
+    /// `dt` seconds on, at `clock` by the server's (ticks). Those in the sea
+    /// ride its swell.
+    pub fn step(&mut self, dt: f64, clock: f64, eye: DVec3, terrain: Option<&Terrain>) {
+        self.clock = clock;
+        self.herds_go(dt, clock, eye, terrain);
+        let many = self.everyone().count();
         let sea: Option<(&Terrain, &Surface)> =
             terrain.and_then(|t| Some((t, t.surface.as_ref()?)));
         // (Sounds: one animal a frame has a chance to.)
-        let who = (self.chance() * self.all.len() as f64) as usize;
-        let odds = self.chance() / dt.max(1e-3) / self.all.len().max(1) as f64;
+        let who = (self.chance() * many as f64) as usize;
+        let odds = self.chance() / dt.max(1e-3) / many.max(1) as f64;
         let mut heard = Vec::new();
-        for (k, a) in self.all.values_mut().enumerate() {
+        let herds = self.herds.iter_mut().flat_map(|h| h.shown_mut());
+        for (k, a) in self.all.values_mut().chain(herds).enumerate() {
             let rig = &self.rigs[a.rig];
             a.step(dt, rig, eye, sea);
             let near = a.at.distance(eye) < 3500.0;
@@ -465,7 +485,8 @@ impl Animals {
 
     fn seen_in(&mut self, view: View) -> impl Iterator<Item = Placed> {
         self.drawn.clear();
-        for a in self.all.values() {
+        let mut drawn = std::mem::take(&mut self.drawn);
+        for (_, a) in self.everyone() {
             let mut rig = &self.rigs[a.rig];
             if let Some(lit) = rig.lit.filter(|_| a.glows(self.hour)) {
                 rig = &self.rigs[lit];
@@ -480,17 +501,18 @@ impl Animals {
                     s => s == Species::Squirrel,
                 };
             if hidden
-                || a.info.species == Species::Sea
+                || matches!(a.info.species, Species::Sea | Species::Flock)
                 || small(500.0)
                 || !view.shows(a.at, SHADOW + 3.0 * rig.top)
             {
                 continue;
             }
             match rig.stiff.filter(|_| small(STIFF)).and_then(|s| a.stiff(s)) {
-                Some(one) => self.drawn.push(one),
-                None => a.pose(rig, &mut self.drawn),
+                Some(one) => drawn.push(one),
+                None => a.pose(rig, &mut drawn),
             }
         }
+        self.drawn = drawn;
         self.drawn.iter().copied()
     }
 
@@ -507,7 +529,7 @@ impl Animals {
     }
 
     /// The nearest one looked at from `eye` along `dir`, within reach.
-    pub fn aimed(&self, eye: DVec3, dir: DVec3, within: f64) -> Option<u16> {
+    pub fn aimed(&self, eye: DVec3, dir: DVec3, within: f64) -> Option<Who> {
         let tame =
             |i: &Info| i.species != Species::Sea && (i.species.eats() || i.bond == Bond::Yours);
         self.nearest(eye, dir, within, tame)
@@ -520,8 +542,10 @@ impl Animals {
 
     /// The nearest foe there, still to be beaten.
     pub fn foe(&self, eye: DVec3, dir: DVec3, within: f64) -> Option<u16> {
-        self.nearest(eye, dir, within, |i| i.species.hostile())
-            .filter(|id| self.all[id].act != Act::Crumble)
+        match self.nearest(eye, dir, within, |i| i.species.hostile())? {
+            Who::One(id) => Some(id).filter(|id| self.all[id].act != Act::Crumble),
+            Who::Member { .. } => None,
+        }
     }
 
     fn nearest(
@@ -530,11 +554,10 @@ impl Animals {
         dir: DVec3,
         within: f64,
         which: impl Fn(&Info) -> bool,
-    ) -> Option<u16> {
-        self.all
-            .values()
-            .filter(|a| which(&a.info))
-            .filter_map(|a| {
+    ) -> Option<Who> {
+        self.everyone()
+            .filter(|(_, a)| which(&a.info))
+            .filter_map(|(who, a)| {
                 let t = a.info.species.traits();
                 let small = if a.info.young { 0.6 } else { 1.0 };
                 let mid = a.at + DVec3::Y * 0.5 * t.tall * small;
@@ -544,7 +567,7 @@ impl Animals {
                 let along = d.dot(dir);
                 let off = (d - dir * along).length();
                 let near = d.length() < REACH.min(within + r) && along > 0.0;
-                (near && off < r).then_some((a.info.id, along))
+                (near && off < r).then_some((who, along))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|a| a.0)
@@ -552,16 +575,26 @@ impl Animals {
 
     /// Tags: over the one aimed at, what it is and what E does; and pets'
     /// names, near by.
-    pub fn labels(&self, aimed: Option<u16>, eye: DVec3) -> Vec<(DVec3, String)> {
+    pub fn labels(&self, aimed: Option<Who>, eye: DVec3) -> Vec<(DVec3, String)> {
+        // (They're meant a frame later, too.)
+        let same = |who: Who| match (aimed, who) {
+            (
+                Some(Who::Member { band, member, .. }),
+                Who::Member {
+                    band: b, member: m, ..
+                },
+            ) => (band, member) == (b, m),
+            (aimed, who) => aimed == Some(who),
+        };
         let mut out = Vec::new();
-        for a in self.all.values() {
+        for (who, a) in self.everyone() {
             let i = &a.info;
             let called = i
                 .name
                 .as_deref()
                 .unwrap_or(i.species.called(i.variant, i.young));
             let over = a.at + DVec3::Y * (self.rigs[a.rig].top * a.size() + 12.0);
-            if aimed == Some(i.id) {
+            if same(who) {
                 let hint = match i.bond {
                     Bond::Yours => " (E: stay or come)",
                     Bond::Theirs => "",
@@ -740,7 +773,6 @@ impl Animal {
             Gait::Bird => 2.6 * leg + 2.0,
             // (Once round.)
             Gait::Ball => TAU * leg,
-            Gait::Crab => 7.0,
             _ => 20.0,
         };
         self.phase = (self.phase + gone / one.max(1.0)).fract();

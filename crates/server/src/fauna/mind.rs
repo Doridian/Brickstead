@@ -85,7 +85,6 @@ pub(super) fn hunts(hunter: Species, prey: Species) -> f64 {
         (s, Rabbit) if s.big_cat() => 280.0,
         // (They don't notice.)
         (Cat, Butterfly) => 40.0,
-        (Bear, Fish) => 90.0,
         _ => 0.0,
     }
 }
@@ -209,7 +208,7 @@ impl Fauna {
         let turns = pressing.is_some_and(|m| m != g.mood);
         let over = matches!(g.mood, Mood::Sleep | Mood::Shelter) && pressing.is_none();
         let minds = match g.species {
-            Duck | Fish | Crab | Butterfly | Moth | Fairy => false,
+            Duck | Butterfly | Moth | Fairy => false,
             _ => turns || over,
         };
         if now.tick < g.until && !minds {
@@ -251,22 +250,6 @@ impl Fauna {
                         g.until = secs(&mut self.rng, 9.0, 18.0);
                     }
                 }
-            }
-            Fish => {
-                let deep = |s: &super::Spot| s.depth() > 24.0;
-                let from = if at.distance(g.home) > 600.0 {
-                    g.home
-                } else {
-                    at
-                };
-                if let Some(p) = self.somewhere(Fish, from, None, (100.0, 420.0), deep)
-                    && let Some(s) = self.map.at(p)
-                {
-                    let up = self.rng.range(0.35, 0.85);
-                    g.goal = p.with_y(s.ground + up * s.depth());
-                    g.mood = Mood::Travel;
-                }
-                g.until = secs(&mut self.rng, 6.0, 12.0);
             }
             Parrot | Songbird | Crow => {
                 let big = g.species == Parrot;
@@ -315,7 +298,7 @@ impl Fauna {
                 g.until = secs(&mut self.rng, 10.0, 20.0);
             }
             Fairy => self.plan_fairies(g, at, now),
-            Butterfly | Moth | Crab => {
+            Butterfly | Moth => {
                 g.mood = if asleep { Mood::Rest } else { Mood::Feed };
                 g.until = secs(&mut self.rng, 10.0, 20.0);
             }
@@ -372,6 +355,25 @@ impl Fauna {
             }
             for p in self.peeks.feared(g.species, a.at) {
                 let d = p.at.distance(a.at);
+                if threat.is_none_or(|t| d < t.1) {
+                    threat = Some((p.at, d, Foe::Animal(p.id)));
+                }
+            }
+        }
+        // And those with them.
+        for at in self.others_of(g, now.tick) {
+            for w in &self.watchers {
+                let d = at.distance(w.feet);
+                if d < shy * manner(w, at) {
+                    if threat.is_none_or(|t| d < t.1) {
+                        threat = Some((w.feet, d, Foe::Player(w.client)));
+                    }
+                } else if d < 1.7 * shy * w.posture.noticed() {
+                    watched = Some(watched.map_or(d, |v: f64| v.min(d)));
+                }
+            }
+            for p in self.peeks.feared(g.species, at) {
+                let d = p.at.distance(at);
                 if threat.is_none_or(|t| d < t.1) {
                     threat = Some((p.at, d, Foe::Animal(p.id)));
                 }
@@ -463,7 +465,7 @@ impl Fauna {
                 continue;
             }
             let near = match self.animals[i].species {
-                Species::Fish | Species::Sea | Species::Duck | Species::Butterfly => 5,
+                Species::Sea | Species::Duck | Species::Butterfly => 5,
                 Species::Fairy => 5,
                 Species::Hive => 900,
                 _ => 7,
@@ -564,8 +566,6 @@ impl Fauna {
             Mind::Bird => self.bird(i, g, now),
             Mind::Gull => self.gull(i, g, now),
             Mind::Duck => self.duck(i, g, now),
-            Mind::Fish => self.fish(i, g, now),
-            Mind::Crab => self.crab(i, g, now),
             Mind::Squirrel => self.squirrel(i, g, now),
             Mind::Bee => self.bee(i, g, now),
             Mind::Butterfly => self.butterfly(i, g, now),

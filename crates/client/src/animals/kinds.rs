@@ -56,8 +56,8 @@ impl Kind for Species {
                 cries: &[(Act::Warn, Sound::Growl), (Act::Charge, Sound::BearRoar)],
                 ..BEAST
             },
-            // (Drawn with the rest of sea life: `sealife/`.)
-            Self::Sea => BEAST,
+            // (Drawn elsewhere: `sealife/` and `flocks.rs`.)
+            Self::Sea | Self::Flock => BEAST,
             Self::Wolf => Ways {
                 reach: -0.95,
                 tail: -0.95,
@@ -235,7 +235,7 @@ impl Kind for Species {
             },
             Self::Bramble | Self::Scarecrow | Self::Snowman | Self::Colossus => roamer(self),
             Self::Unicorn | Self::Fairy | Self::Moth => skyborn(self),
-            Self::Fish | Self::Crab | Self::Hive | Self::Butterfly => BEAST,
+            Self::Hive | Self::Butterfly => BEAST,
         }
     }
 }

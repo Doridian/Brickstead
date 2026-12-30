@@ -71,7 +71,6 @@ impl Animal {
     /// How it should hold itself, doing what it does.
     pub(super) fn hold(&self, rig: &Rig) -> Held {
         let t = self.time;
-        let slow = |every: f64| self.slow(every);
         // Looking about: a glance now one way, now the other.
         let glance = (0.9 * (t * 0.7).sin() + 0.5 * (t * 1.9).sin()).clamp(-0.8, 0.8);
         let glance = if glance.abs() < 0.45 { 0.0 } else { glance };
@@ -96,15 +95,6 @@ impl Animal {
             }
             Gait::Bird => self.hold_bird(rig, stand, glance),
             Gait::Sprite => self.hold_fairy(rig, stand, glance),
-            Gait::Crab => Held {
-                open: match self.act {
-                    Act::Warn => 1.0,
-                    Act::Forage | Act::Eat => 0.35 + 0.3 * slow(0.7),
-                    _ => 0.15,
-                },
-                sink: if self.act == Act::Hide { 9.0 } else { 0.0 },
-                ..stand
-            },
             // (How far out what goes round it is, or how high its wand.)
             Gait::Hover => Held {
                 open: match self.act {

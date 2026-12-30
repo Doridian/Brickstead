@@ -8,16 +8,18 @@
 //! changes slowly, and follows a little later than the one in front, so that
 //! a turn runs through all of them. What they fear pushes them apart round it
 //! ([`Fear`]), and they close up again behind it. Those on the bottom sit in
-//! their seats instead, and go from one to another ([`Seat`]).
+//! their seats instead, and go from one to another ([`Seat`]); and so do those
+//! on land, and those that go from flower to flower or tree to tree.
 //!
 //! All of this is sums, products and roots, which are the same everywhere:
 //! no sines from a library here ([`wave`]).
 
 use glam::DVec3;
 
-use super::Species;
+use super::{Act, Species};
 use sea::Kind;
 
+pub mod air;
 pub mod sea;
 
 /// Ticks a second, as the server counts them.
@@ -98,7 +100,7 @@ pub struct Fear {
     hard: u8,
 }
 
-/// Where one on the bottom sits, or is off to since `tick`.
+/// Where one sits or stands, or is off to since `tick`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub struct Seat {
     pub tick: u32,
@@ -107,6 +109,10 @@ pub struct Seat {
     /// How long that takes it (ticks), and how high it rises on its way.
     takes: u16,
     rises: u8,
+    /// What it does once it's there, and which way it faces then, in 256ths of
+    /// a turn: on its way, that way.
+    pub act: Act,
+    face: Option<u8>,
 }
 
 /// What's new of a band.
@@ -143,7 +149,8 @@ pub struct Band {
     here: u64,
     knots: Vec<Knot>,
     fears: [Vec<Fear>; FEARS],
-    seats: Vec<Seat>,
+    /// Each one's last but one, till the last begins, and its last.
+    seats: Vec<[Seat; 2]>,
 }
 
 /// How a kind keeps together. Lengths in units.
@@ -157,30 +164,47 @@ pub struct Manner {
     pub stirs: f64,
     /// How high they are, next to how wide.
     pub flat: f64,
+    /// How far they go to and fro among each other, as a share of that.
+    pub sways: f64,
+    /// They fly in a V, each behind the one before.
+    pub vee: bool,
 }
 
 impl Manner {
     /// How those of `species` do, if they go about in bands.
     pub fn of(species: Species, variant: u8) -> Option<Self> {
+        let still = Self {
+            room: 0.0,
+            shy: 0.0,
+            stirs: 0.0,
+            flat: 1.0,
+            sways: 0.13,
+            vee: false,
+        };
+        if species == Species::Flock {
+            let (kind, t) = (air::Kind::of(variant), air::Kind::of(variant).traits());
+            return Some(Self {
+                room: t.room,
+                stirs: 0.11,
+                flat: 0.5,
+                sways: 0.34,
+                vee: kind == air::Kind::Goose,
+                ..still
+            });
+        }
+        // (The others that go about in bands do so from seat to seat.)
         if species != Species::Sea {
-            return None;
+            return Some(still);
         }
         let t = sea_kind(variant).swims();
-        Some(t.map_or(
-            Self {
-                room: 0.0,
-                shy: 0.0,
-                stirs: 0.0,
-                flat: 1.0,
-            },
-            |t| Self {
-                room: t.room,
-                shy: t.shy,
-                // (Quick ones change places in some eight seconds.)
-                stirs: (0.045 + t.speed / t.room * 0.02).min(0.14),
-                flat: 0.6,
-            },
-        ))
+        Some(t.map_or(still, |t| Self {
+            room: t.room,
+            shy: t.shy,
+            // (Quick ones change places in some eight seconds.)
+            stirs: (0.045 + t.speed / t.room * 0.02).min(0.14),
+            flat: 0.6,
+            ..still
+        }))
     }
 }
 
@@ -215,6 +239,12 @@ pub fn own(seed: u32, member: usize, n: u32) -> f64 {
     ((h ^ (h >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
+/// Whether member `k` of a herd of `species` is a young one, which keeps by the
+/// one before it. (That one never is.)
+pub fn young(species: Species, seed: u32, k: usize) -> bool {
+    species == Species::Deer && !k.is_multiple_of(2) && own(seed, k, 30) < 0.45
+}
+
 /// Where member `k` is among them, as they're wide: no two too near each
 /// other.
 fn among(seed: u32, k: usize) -> DVec3 {
@@ -231,15 +261,40 @@ fn among(seed: u32, k: usize) -> DVec3 {
 impl Seat {
     /// Whether it's sat down again by `now`.
     pub fn is_over(&self, now: u32) -> bool {
-        self.tick + self.takes as u32 <= now
+        self.ends() <= now
     }
 
     /// How far it is on its way at `t`, 0 to 1, and which way that is, a unit
     /// long; none if it sits.
     pub fn going(&self, t: f64) -> Option<(f64, DVec3)> {
-        let k = between(t, self.tick, self.tick + self.takes as u32);
+        let k = between(t, self.tick, self.ends());
         let way = of_spot(self.to) - of_spot(self.from);
         (k > 0.0 && k < 1.0).then(|| (k, way.normalize_or(DVec3::Y)))
+    }
+
+    /// Which way it faces once it's there, if that's been said: radians about
+    /// +Y, 0 along -Z.
+    pub fn faces(&self) -> Option<f64> {
+        let turn = |f: u8| f as f64 / 256.0 * std::f64::consts::TAU;
+        self.face.map(turn)
+    }
+
+    /// Where it's off to, if it isn't there by `now`: how fast (units a
+    /// second), level.
+    pub fn pace(&self) -> f64 {
+        self.long() * HZ / self.takes.max(1) as f64
+    }
+
+    pub fn ends(&self) -> u32 {
+        self.tick.saturating_add(self.takes as u32)
+    }
+
+    /// The same, doing `act` once it's there, and facing `yaw` then, if that
+    /// matters.
+    pub fn then(self, act: Act, yaw: Option<f64>) -> Self {
+        let turns = |yaw: f64| (yaw / std::f64::consts::TAU * 256.0).round();
+        let face = yaw.map(|y| turns(y).rem_euclid(256.0) as u8);
+        Self { act, face, ..self }
     }
 
     /// How far (units) it goes.
@@ -337,8 +392,20 @@ impl Band {
         self.fears.get(slot)?.last()
     }
 
+    /// The last that's been said of where one sits.
     pub fn seat(&self, member: usize) -> Option<&Seat> {
-        self.seats.get(member)
+        self.seats.get(member).map(|s| &s[1])
+    }
+
+    /// The one that counts at `t`.
+    pub fn seat_at(&self, member: usize, t: f64) -> Option<&Seat> {
+        let [was, last] = self.seats.get(member)?;
+        Some(if t < last.tick as f64 { was } else { last })
+    }
+
+    /// Where the last word has it going.
+    pub fn bound(&self, member: usize) -> Option<DVec3> {
+        Some(self.home() + of_spot(self.seat(member)?.to))
     }
 
     /// A knot to lay.
@@ -371,6 +438,8 @@ impl Band {
             to: spot(to - self.home()),
             takes,
             rises: rises.clamp(0.0, 255.0) as u8,
+            act: Act::Idle,
+            face: None,
         }
     }
 
@@ -407,9 +476,9 @@ impl Band {
             Change::Seat(k, s) => {
                 let (k, many) = (k as usize, self.seats.len());
                 if let Some(seat) = self.seats.get_mut(k) {
-                    *seat = s;
+                    *seat = [seat[1], s];
                 } else if k == many && many < MOST {
-                    self.seats.push(s);
+                    self.seats.push([s, s]);
                 }
             }
             Change::Here(here) => self.here = here,
@@ -463,17 +532,20 @@ impl Band {
 
     /// Where `member` is at `t`, whether it's among them now or not.
     pub fn place(&self, member: usize, t: f64) -> Option<DVec3> {
-        if let Some(s) = self.seats.get(member) {
-            let k = between(t, s.tick, s.tick + s.takes as u32);
+        if let Some(s) = self.seat_at(member, t) {
+            let k = between(t, s.tick, s.ends());
             let up = 4.0 * s.rises as f64 * k * (1.0 - k);
             return Some(self.home() + of_spot(s.from).lerp(of_spot(s.to), k) + DVec3::Y * up);
         }
         let how = Manner::of(self.species, self.variant)?;
+        if how.vee {
+            return self.in_line(member, how.room, t);
+        }
         let own = |n: u32| own(self.seed, member, n);
         let lead = self.lead(t - LATE * HZ * own(0))?;
         let secs = t / HZ;
         let stir = |n: u32| wave(secs * how.stirs * (0.7 + 0.6 * own(n)) + own(n + 3));
-        let place = among(self.seed, member) + 0.13 * DVec3::new(stir(1), stir(2), stir(3));
+        let place = among(self.seed, member) + how.sways * DVec3::new(stir(1), stir(2), stir(3));
         // As much room as there is, and as they're frightened.
         let wide = self.wide() * (1.0 + 0.45 * lead.alarm);
         let across = wide.min(lead.clear);
@@ -495,6 +567,20 @@ impl Band {
         }
         off.y = off.y.min(up).max(-down);
         Some(lead.at + off)
+    }
+
+    /// Its place in the V behind the first of them, `room` from the next.
+    fn in_line(&self, member: usize, room: f64, t: f64) -> Option<DVec3> {
+        let lead = self.lead(t)?;
+        let way = lead.vel.with_y(0.0).normalize_or(DVec3::X);
+        let right = DVec3::new(-way.z, 0.0, way.x);
+        let k = member.div_ceil(2) as f64;
+        let side = if member.is_multiple_of(2) { 1.0 } else { -1.0 };
+        let own = |n: u32| own(self.seed, member, n);
+        // (Never quite in its place.)
+        let off = |n: u32| 0.16 * wave(t / HZ * (0.1 + 0.1 * own(n)) + own(n + 3));
+        let off = DVec3::new(off(1), off(2), off(3));
+        Some(lead.at + ((right * side - way) * k + off) * room)
     }
 
     /// How far (units) from the middle any of them may be.

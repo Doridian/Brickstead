@@ -217,7 +217,7 @@ pub fn wrapped(a: f64) -> f64 {
 
 /// How far it gets from `from` going `yaw`, of `far` units, with `wide`
 /// clear on either side of it (0: that doesn't matter).
-fn clear(look: &Look, m: &Medium, from: DVec3, yaw: f64, far: f64, wide: f64) -> f64 {
+pub(super) fn clear(look: &Look, m: &Medium, from: DVec3, yaw: f64, far: f64, wide: f64) -> f64 {
     let Some(mut was) = look.at(from) else {
         return 0.0;
     };
