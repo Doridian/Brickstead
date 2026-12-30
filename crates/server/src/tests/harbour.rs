@@ -316,11 +316,8 @@ fn what_harbours_cost() {
     }
 }
 
-/// A jet stands in every airstrip's hangar, still and in one piece; whoever
-/// gets in flies it, and from then on it's theirs: another isn't put there.
-#[test]
-fn the_jet_in_a_hangar_can_be_flown_out() {
-    use brickstead_common::power::{Input, Key};
+/// Somebody by the hangar of an airstrip, and the jet in it (its index).
+fn by_a_hangar() -> (Server, ClientEnd, brickstead_worldgen::towns::Town, usize) {
     use brickstead_worldgen::towns;
     let seed = 55;
     let mut server = Server::new(seed, None);
@@ -342,8 +339,23 @@ fn the_jet_in_a_hangar_can_be_flown_out() {
     server.berths.on = true;
     let a = join(&mut server, at.as_dvec3());
     wait_for_boats(&mut server, &a);
-    let jet = |s: &Server| s.constructs.iter().position(|c| c.berth == Some(berth.at));
-    let k = jet(&server).expect("a jet in the hangar");
+    let k = (server
+        .constructs
+        .iter()
+        .position(|c| c.berth == Some(berth.at)))
+    .expect("a jet in the hangar");
+    (server, a, strip, k)
+}
+
+/// A jet stands in every airstrip's hangar, still and in one piece; whoever
+/// gets in flies it, and from then on it's theirs: another isn't put there.
+#[test]
+fn the_jet_in_a_hangar_can_be_flown_out() {
+    use brickstead_common::power::{Input, Key};
+    let (mut server, a, _, k) = by_a_hangar();
+    let berth = server.constructs[k].berth.unwrap();
+    let whole = server.constructs[k].bricks.len();
+    let jet = |s: &Server| s.constructs.iter().position(|c| c.berth == Some(berth));
     let (id, body) = (server.constructs[k].id, server.constructs[k].body);
     let parked = server.physics.pose(body).0;
     for _ in 0..TICK_HZ * 5 {
@@ -353,7 +365,7 @@ fn the_jet_in_a_hangar_can_be_flown_out() {
     assert!(still.distance(parked) < 5.0, "{parked} to {still}");
     let k = jet(&server).expect("still there");
     let count = server.constructs[k].bricks.len();
-    assert_eq!(count, berth.bricks.len());
+    assert_eq!(count, whole);
     let seat = (server.constructs[k].bricks.iter())
         .find(|b| (server.reg.get(b.kind.shape)).is_some_and(|s| s.is_seat()))
         .map(WireBrick::new)
@@ -372,7 +384,78 @@ fn the_jet_in_a_hangar_can_be_flown_out() {
         (None, count),
         "theirs, and whole"
     );
-    assert_eq!(server.berths.taken(), [berth.at]);
+    assert_eq!(server.berths.taken(), [berth]);
     wait_for_boats(&mut server, &a);
     assert!(jet(&server).is_none(), "no other in its place");
+}
+
+/// Taxied from its hangar round to the end of the runway, clear of the lamps
+/// along it, the jet gets off on what its battery came with.
+#[test]
+fn the_jet_in_a_hangar_has_power_to_fly() {
+    use brickstead_common::power::{Input, Key};
+    let (mut server, a, strip, k) = by_a_hangar();
+    let (id, body) = (server.constructs[k].id, server.constructs[k].body);
+    let seat = (server.constructs[k].bricks.iter())
+        .find(|b| (server.reg.get(b.kind.shape)).is_some_and(|s| s.is_seat()))
+        .copied()
+        .unwrap();
+    // (Its bricks lie as it stands: their way ahead is the hangar's.)
+    let nose = seat.orient.apply_dir(Dir::NegZ).vec().as_dvec3();
+    let along = if nose.x == 0.0 { DVec3::X } else { DVec3::Z };
+    let corner = DVec3::new(strip.x0 as f64, 0.0, strip.z0 as f64);
+    let seat = WireBrick::new(&seat);
+    a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+    let start = server.physics.pose(body).0.y;
+    // By studs along the runway and across it.
+    let mut ways = vec![(80.0, 110.0), (16.0, 114.0), (10.0, 160.0), (900.0, 166.0)];
+    ways.reverse();
+    let mut highest = start;
+    for _ in 0..TICK_HZ * 60 {
+        let (at, rot) = server.physics.pose(body);
+        highest = highest.max(at.y);
+        let moves = server.physics.motion_of(body);
+        let speed = moves.speed.length();
+        let (faces, from) = (rot * nose, (at - corner) / UNITS_PER_STUD as f64);
+        let &(mut i, j) = ways.last().unwrap();
+        if ways.len() == 1 {
+            // Along the middle of the runway, not just to its far end: there
+            // are lamps at its edges.
+            i = from.dot(along) + 40.0;
+        }
+        let to = along * (i - from.dot(along)) + nose * (j - from.dot(nose));
+        if to.length() < 8.0 {
+            ways.pop();
+            continue;
+        }
+        // (Letting go before it's in line, as it turns on for a bit.)
+        let off = faces.cross(to.normalize()).y - 0.3 * moves.spin.y as f64;
+        let ahead = faces.dot(to.normalize()) > 0.9;
+        let runs = ways.len() == 1 && ahead;
+        let mut keys = 0;
+        if off.abs() > if runs { 0.12 } else { 0.05 } {
+            keys |= if off > 0.0 {
+                Key::A.bit()
+            } else {
+                Key::D.bit()
+            };
+        }
+        if runs || ahead && speed < 1.5 {
+            keys |= Key::W.bit();
+        } else if speed > 2.0 {
+            keys |= Key::S.bit();
+        }
+        if runs && speed > 8.0 {
+            keys |= Key::SPACE.bit();
+        }
+        a.send(ClientMsg::Drive(Input::keys(keys))).unwrap();
+        server.tick();
+        if highest > start + 300.0 {
+            break;
+        }
+    }
+    assert!(highest > start + 300.0, "it flies: {start} to {highest}");
+    let c = server.constructs.iter().find(|c| c.id == id).unwrap();
+    let left = c.fills_now().values().copied().fold(1.0, f32::min);
+    assert!(left > 0.5, "with power left: {left}");
 }

@@ -282,7 +282,7 @@ fn the_showroom_vehicles_drive() {
         let wheels = kinetic::wheels(&reg, &bricks);
         let driven = wheels.iter().filter(|w| w.driven).count();
         let want = match name {
-            "hovercraft" | "helicopter" => (0, 0),
+            "hovercraft" | "helicopter" | "boat" => (0, 0),
             "buggy" => (4, 4),
             "jet" => (4, 0),
             _ => (4, 2),
@@ -414,11 +414,18 @@ fn the_showroom_vehicles_drive() {
         for _ in 0..60 {
             server.tick();
         }
-        assert_eq!(
-            lit(&a, id),
-            Some(Vec::new()),
-            "{name}'s fibres go dark when left"
-        );
+        // (All but what its headlamps' NOT gate makes of L not being pressed.)
+        let logic = matches!(name, "hovercraft" | "buggy") as usize;
+        let left = lit(&a, id).map(|pipes| pipes.len());
+        assert_eq!(left, Some(logic), "{name}'s fibres go dark when left");
+        // Out of the next one's way.
+        let (at, rot) = server.physics.pose(body);
+        let away = crate::physics::Motion {
+            at: at + DVec3::new(2000.0, 400.0, 0.0),
+            speed: glam::Vec3::ZERO,
+            spin: glam::Vec3::ZERO,
+        };
+        server.physics.go_on(body, away.at, rot, away);
         drain(&a);
     }
 }

@@ -428,11 +428,15 @@ impl Terrain {
             }
             ServerMsg::ConstructLit {
                 id,
+                lamps,
+                crewed,
                 pipes,
                 batteries,
                 looks,
             } => {
                 if let Some(c) = self.constructs.get_mut(&id) {
+                    c.crewed = crewed;
+                    c.shining = lamps.into_iter().map(I64Vec3::from_array).collect();
                     c.lit = pipes
                         .into_iter()
                         .map(|(p, l)| (I64Vec3::from_array(p), l))

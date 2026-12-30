@@ -407,7 +407,9 @@ fn a_hovercraft_leaves_a_wake() {
         "a wake: {pushes} pushes, deepest {deepest}"
     );
     assert!(deepest > -waves_most(), "gently: {deepest}");
-    assert!(low > -15.0, "rides over it: {low}");
+    // (The swell alone takes it some way up and down.)
+    let floats = start.y - hovering.y;
+    assert!(floats < -20.0 && low > floats, "rides over it: {low}");
 }
 
 /// Not a test: a world for trying out wakes, in `BRICKSTEAD_DEMO`/seed-1:

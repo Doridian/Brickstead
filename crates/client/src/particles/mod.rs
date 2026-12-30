@@ -12,7 +12,7 @@
 //!   and many in a storm, tumbling along until they land; in a gale bits of
 //!   grass and snow off the ground too, and spray off the great oceans'
 //!   breaking crests;
-//! - what foes' blows throw up (`fights.rs`).
+//! - what foes' blows throw up (`fights.rs`), and wheels (`wheels.rs`).
 //!
 //! Everything is meshed around the camera, so only what's within reach of
 //! it (half the grid) is drawn.
@@ -24,6 +24,7 @@ use glam::DVec3;
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
 mod fights;
+mod wheels;
 
 /// Units per mesh unit: particles are placed to a unit.
 pub const SCALE: f32 = 1.0;
@@ -258,6 +259,9 @@ pub struct Particles {
     list: Vec<Particle>,
     /// What blows have thrown up; not there yet before its age is 0.
     fights: Vec<Particle>,
+    /// The wheels near the camera a frame ago: which, where their middle
+    /// was, and how big they are.
+    rolled: Vec<((u32, usize), DVec3, f64)>,
     /// xorshift state.
     rng: u64,
     /// Where the camera is, which the mesh is built around.

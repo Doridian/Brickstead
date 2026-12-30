@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
+use brickstead_common::footing::Footing;
 use brickstead_common::lattice::{SectionPos, WorldBox};
 use brickstead_common::protocol::{Push, ServerMsg};
 use brickstead_common::quick::{Map, Set};
@@ -34,6 +35,7 @@ mod afloat;
 mod blows;
 mod bodies;
 mod cells;
+mod cushion;
 mod drive;
 mod flight;
 mod ground;
@@ -48,6 +50,7 @@ mod yard;
 use crate::crew::Crew;
 pub use blows::{Blow, Motion};
 pub use bodies::BLADES;
+pub use cushion::Cushion;
 use drive::Driver;
 pub use drive::{Drive, PropDrive, THRUST, WheelDrive};
 pub use flight::{JET_PUSH, JET_SPEED, JetDrive, takeoff};
@@ -462,12 +465,14 @@ impl Physics {
 
     /// Start driving body `h` as `drive` says, facing `forward` (its own
     /// frame).
-    pub fn drive(&mut self, h: BodyId, drive: Drive, forward: DVec3) {
+    pub fn drive(&mut self, h: BodyId, mut drive: Drive, forward: DVec3) {
+        drive.sort_out();
         self.yard_mut(h).grip(h, 0.0);
         self.loose_mut(h).driver = Some(Driver {
             drive,
             forward,
             sticks: Vec::new(),
+            on: Vec::new(),
         });
     }
 
@@ -482,8 +487,25 @@ impl Physics {
         if let Some(d) = &mut self.loose_mut(h).driver {
             d.drive.wheels = now.wheels;
             d.drive.propellers = now.propellers;
+            d.drive.sort_out();
             d.drive.jets = now.jets;
             self.wake(h);
+        }
+    }
+
+    /// Where the bottoms of driven body `h`'s wheels are (units).
+    pub fn wheels(&self, h: BodyId) -> Vec<DVec3> {
+        let (pos, rot) = self.pose(h);
+        let wheels = self.loose(h).driver.iter().flat_map(|d| &d.drive.wheels);
+        wheels
+            .map(|w| pos + rot * w.at - rot * DVec3::Y * w.radius)
+            .collect()
+    }
+
+    /// What each of those is on.
+    pub fn stand_on(&mut self, h: BodyId, on: Vec<Footing>) {
+        if let Some(d) = &mut self.loose_mut(h).driver {
+            d.on = on;
         }
     }
 
@@ -495,7 +517,7 @@ impl Physics {
         }
     }
 
-    /// Stop driving body `h`: no more springs or engine.
+    /// Stop driving body `h`: no more engine.
     pub fn release(&mut self, h: BodyId) {
         if self.loose_mut(h).driver.take().is_some() {
             self.yard_mut(h).grip(h, 1.0);

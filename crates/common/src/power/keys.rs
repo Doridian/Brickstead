@@ -119,6 +119,8 @@ impl Input {
 impl Key {
     pub const A: Key = Key(1);
     pub const D: Key = Key(4);
+    /// The one ready-made vehicles have for their lamps.
+    pub const L: Key = Key(12);
     pub const S: Key = Key(19);
     pub const W: Key = Key(23);
     pub const SPACE: Key = Key(37);

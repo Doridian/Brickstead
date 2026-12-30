@@ -405,8 +405,9 @@ impl Server {
             .filter(|m| exits.contains(&m.rope.b()))
             .copied()
             .collect();
+        let held = c.fills_now();
         let fills: HashMap<I64Vec3, f32> = (bricks.iter())
-            .filter_map(|b| Some((b.pos, *c.fills.get(&b.pos)?)))
+            .filter_map(|b| Some((b.pos, *held.get(&b.pos)?)))
             .collect();
         let crumb = bricks.len() <= CRUMB;
         let k = self.add_construct(bricks, cables, fills, None);

@@ -227,10 +227,13 @@ pub(crate) struct SavedPlayer {
 /// before it are still read.
 pub(crate) const PLAYERS_MAGIC: &[u8] = b"SBP1";
 pub(crate) const CLOCK_MAGIC: &[u8] = b"SBT1";
-pub(crate) const CONSTRUCTS_MAGIC: &[u8] = b"SBC2";
+pub(crate) const CONSTRUCTS_MAGIC: &[u8] = b"SBC3";
+/// That of 0.2.7 to 0.4.5, of [`OldStored`].
+pub(crate) const CONSTRUCTS_MAGIC_2: &[u8] = b"SBC2";
 /// Up to 0.2.6 ([`FirstConstructs`]).
 pub(crate) const FIRST_CONSTRUCTS_MAGIC: &[u8] = b"SBC1";
-pub(crate) const AWAY_MAGIC: &[u8] = b"SBA1";
+pub(crate) const AWAY_MAGIC: &[u8] = b"SBA2";
+pub(crate) const AWAY_MAGIC_1: &[u8] = b"SBA1";
 pub(crate) const SIGNALS_MAGIC: &[u8] = b"SBS2";
 /// As it was without plumbing ([`SignalsBefore`]).
 pub(crate) const SIGNALS_BEFORE: &[u8] = b"SBS1";
@@ -304,6 +307,56 @@ pub(crate) struct SavedConstruct {
     pub fills: Vec<([i64; 3], f32)>,
     /// The ropes tying it to the world.
     pub ropes: Vec<Mooring>,
+    /// How its machinery was, if it has any that goes on with nobody aboard.
+    pub parked: Option<Parked>,
+}
+
+/// How a construct's machinery was at a tick (`parked.rs`): the rest follows
+/// from its bricks.
+#[derive(Clone, Debug, Default, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub(crate) struct Parked {
+    pub at: u64,
+    /// Its pipes and fibres carrying a signal, at what level (percent).
+    pub pipes: Vec<([i64; 3], i8)>,
+    /// How much of each of its panels sees the sky, 0 to 1.
+    pub open: Vec<([i64; 3], f32)>,
+}
+
+/// [`SavedConstruct`] up to 0.4.5.
+#[derive(bitcode::Encode, bitcode::Decode)]
+pub(crate) struct OldConstruct {
+    pub id: u32,
+    pub bricks: Vec<WireBrick>,
+    pub centre: [i64; 3],
+    pub at: [f64; 3],
+    pub rot: [f64; 4],
+    pub rotor: Option<SavedRotor>,
+    pub cables: Vec<Cable>,
+    pub fills: Vec<([i64; 3], f32)>,
+    pub ropes: Vec<Mooring>,
+}
+
+impl From<OldConstruct> for SavedConstruct {
+    fn from(o: OldConstruct) -> Self {
+        Self {
+            id: o.id,
+            bricks: o.bricks,
+            centre: o.centre,
+            at: o.at,
+            rot: o.rot,
+            rotor: o.rotor,
+            cables: o.cables,
+            fills: o.fills,
+            ropes: o.ropes,
+            parked: None,
+        }
+    }
+}
+
+#[derive(bitcode::Encode, bitcode::Decode)]
+pub(crate) struct OldAlone {
+    pub shapes: Vec<String>,
+    pub it: OldConstruct,
 }
 
 /// A construct with the names of the shapes in it, so it survives shapes
@@ -331,7 +384,46 @@ pub(crate) struct Stored {
     /// Counts up with each that's put away, so of two copies the newer's
     /// known.
     pub stamp: u64,
+    /// Whether what's packed is an [`OldAlone`].
+    old: bool,
     data: Vec<u8>,
+}
+
+/// [`Stored`] up to 0.4.5.
+#[derive(bitcode::Encode, bitcode::Decode)]
+pub(crate) struct OldStored {
+    pub id: u32,
+    pub at: [f64; 3],
+    pub reach: f64,
+    pub tended: u64,
+    pub debris: bool,
+    pub turns: bool,
+    pub stamp: u64,
+    pub data: Vec<u8>,
+}
+
+impl From<OldStored> for Stored {
+    fn from(o: OldStored) -> Self {
+        Self {
+            id: o.id,
+            at: o.at,
+            reach: o.reach,
+            tended: o.tended,
+            debris: o.debris,
+            turns: o.turns,
+            stamp: o.stamp,
+            // (Unpacked once somebody comes near it: there may be thousands.)
+            old: true,
+            data: o.data,
+        }
+    }
+}
+
+#[derive(bitcode::Encode, bitcode::Decode)]
+pub(crate) struct OldConstructs {
+    pub list: Vec<OldStored>,
+    pub left: Vec<(u32, u64)>,
+    pub taken: Vec<(i64, i64)>,
 }
 
 /// `constructs.bin` after its header: those that were near someone, and
@@ -351,7 +443,7 @@ pub(crate) struct SavedConstructs {
 #[derive(bitcode::Encode, bitcode::Decode)]
 pub(crate) struct FirstConstructs {
     pub shapes: Vec<String>,
-    pub list: Vec<SavedConstruct>,
+    pub list: Vec<OldConstruct>,
     pub taken: Vec<(i64, i64)>,
 }
 
@@ -388,6 +480,7 @@ impl Stored {
             debris,
             turns: it.rotor.is_some(),
             stamp: 0,
+            old: false,
             data: bitcode::encode(&Alone { shapes, it }),
         }
     }
@@ -404,7 +497,13 @@ impl Stored {
 
     /// All of it, its shapes as `reg` numbers them.
     pub fn read(&self, reg: &ShapeRegistry) -> Result<SavedConstruct, bitcode::Error> {
-        let Alone { shapes, it } = bitcode::decode(&self.data)?;
+        let (shapes, it) = if self.old {
+            let OldAlone { shapes, it } = bitcode::decode(&self.data)?;
+            (shapes, it.into())
+        } else {
+            let Alone { shapes, it } = bitcode::decode(&self.data)?;
+            (shapes, it)
+        };
         let mut list = [it];
         migrate(&mut list, &shapes, reg);
         let [it] = list;
@@ -417,9 +516,14 @@ impl Stored {
 pub(crate) fn read_away(saves: &mut Option<Box<dyn Saves>>, others: &SavedConstructs) -> Away {
     let mut all = Vec::new();
     for k in 0..FILES {
-        let read = |data: &[u8]| match data.strip_prefix(AWAY_MAGIC) {
-            Some(rest) => bitcode::decode::<Vec<Stored>>(rest).map_err(|e| e.to_string()),
-            None => Err("it's of another version".into()),
+        let read = |data: &[u8]| {
+            if let Some(rest) = data.strip_prefix(AWAY_MAGIC) {
+                return bitcode::decode::<Vec<Stored>>(rest).map_err(|e| e.to_string());
+            }
+            let rest = data.strip_prefix(AWAY_MAGIC_1);
+            let rest = rest.ok_or("it's of another version")?;
+            let old: Vec<OldStored> = bitcode::decode(rest).map_err(|e| e.to_string())?;
+            Ok(old.into_iter().map(Stored::from).collect())
         };
         let list = read_with(saves, &away_file(k), |s| s.load_away(k), read);
         all.extend(list.unwrap_or_default().into_iter().map(|it| (k, it)));
@@ -438,14 +542,25 @@ pub(crate) fn read_constructs(
         if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC) {
             return bitcode::decode(rest).map_err(|e| e.to_string());
         }
+        if let Some(rest) = data.strip_prefix(CONSTRUCTS_MAGIC_2) {
+            let old: OldConstructs = bitcode::decode(rest).map_err(|e| e.to_string())?;
+            return Ok(SavedConstructs {
+                list: old.list.into_iter().map(Stored::from).collect(),
+                left: old.left,
+                taken: old.taken,
+            });
+        }
         let Some(rest) = data.strip_prefix(FIRST_CONSTRUCTS_MAGIC) else {
             return Err("it's of another version".into());
         };
-        let mut first: FirstConstructs = bitcode::decode(rest).map_err(|e| e.to_string())?;
-        migrate(&mut first.list, &first.shapes, reg);
-        let list = first.list.into_iter();
+        let first: FirstConstructs = bitcode::decode(rest).map_err(|e| e.to_string())?;
+        let mut list: Vec<_> = first.list.into_iter().map(SavedConstruct::from).collect();
+        migrate(&mut list, &first.shapes, reg);
         Ok(SavedConstructs {
-            list: list.map(|it| Stored::new(it, now, reg)).collect(),
+            list: list
+                .into_iter()
+                .map(|it| Stored::new(it, now, reg))
+                .collect(),
             left: Vec::new(),
             taken: first.taken,
         })

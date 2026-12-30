@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use brickstead_common::power::Input;
+use brickstead_common::power::{Input, Key};
 use brickstead_common::rules::Storms;
 use brickstead_common::season;
 use brickstead_common::weather::Weather;
@@ -365,14 +365,25 @@ impl App {
         }
     }
 
+    /// The keys that what they drive goes by, a bit each.
+    pub(super) fn keys_read(&self) -> u64 {
+        let ride = self.session.riding();
+        ride.and_then(|r| Some(self.session.terrain()?.keys_read(r.id)))
+            .unwrap_or(0)
+    }
+
     /// Riding: sit in the seat, turning with the vehicle, and send the
     /// controls when they change.
     fn sit(&mut self) {
         let Some(ride) = self.session.riding() else {
             self.ride_yaw = None;
             self.driven = Default::default();
+            self.touch.lamps = false;
             return;
         };
+        if self.touch.on {
+            self.touch.lamps = self.keys_read() & Key::L.bit() != 0;
+        }
         let seat = (self.renderer.as_ref())
             .and_then(|r| r.construct_point(ride.id, DVec3::from_array(ride.seat)));
         if let Some((seat, rot)) = seat {
@@ -406,7 +417,6 @@ impl App {
     /// What the gamepad holds, for getting about on foot: nothing while
     /// something else is open. Its shoulder buttons go along the hotbar.
     pub(super) fn pad_on_foot(&mut self) -> Input {
-        use brickstead_common::power::{Input, Key};
         let busy = self.busy();
         let pad = if busy {
             Input::default()
@@ -774,6 +784,8 @@ impl App {
             if let Some(t) = self.session.terrain() {
                 self.particles.lava(self.camera.pos, t, &vents, dt);
                 self.particles.jets(self.camera.pos, t.jets(), dt);
+                let wet = self.weather.wet();
+                self.particles.wheels(self.camera.pos, t, wet, dt);
                 self.particles.drips(self.camera.pos, t, dt);
             }
         }

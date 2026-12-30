@@ -1,6 +1,7 @@
 //! What solar panels see of the sky (§5.2). A panel's sky is looked at
 //! when its section is, and again when something over it changes; for the
-//! panels of a vehicle being driven, every so often as it goes.
+//! panels of a vehicle, every so often as it goes, and less often as it
+//! stands (`parked.rs`).
 //!
 //! What players have changed, and what's loaded, is looked at here and
 //! now. The rest is as generated, however far up: that's done on the
@@ -37,26 +38,31 @@ impl Server {
             return;
         }
         for k in 0..self.constructs.len() {
-            let c = &self.constructs[k];
-            let Some(mut points) = c.machine.as_ref().map(|m| m.skywards()) else {
-                continue;
-            };
-            if points.is_empty() {
-                continue;
+            if self.constructs[k].ride.is_some() {
+                self.look_up_aboard(k);
             }
-            // Where they are now: on their side or upside down, they see
-            // nothing.
-            let (moved, turned) = self.physics.pose(c.body);
-            let centre = c.centre.as_dvec3();
-            let up = (turned * DVec3::Y).y > 0.2;
-            for p in &mut points {
-                let at = moved + turned * (p.at.as_dvec3() - centre);
-                p.at = at.ceil().as_i64vec3();
-                p.shaded = !up;
-            }
-            let id = c.id;
-            self.look_up(Panels::Construct(id), points);
         }
+    }
+
+    /// Look at what's over construct `k`'s panels.
+    pub(crate) fn look_up_aboard(&mut self, k: usize) {
+        let c = &self.constructs[k];
+        let points = c.machine.as_ref().map(|m| m.skywards());
+        let Some(mut points) = points.filter(|p| !p.is_empty()) else {
+            return;
+        };
+        // Where they are now: on their side or upside down, they see
+        // nothing.
+        let (moved, turned) = self.physics.pose(c.body);
+        let centre = c.centre.as_dvec3();
+        let up = (turned * DVec3::Y).y > 0.2;
+        for p in &mut points {
+            let at = moved + turned * (p.at.as_dvec3() - centre);
+            p.at = at.ceil().as_i64vec3();
+            p.shaded = !up;
+        }
+        let id = c.id;
+        self.look_up(Panels::Construct(id), points);
     }
 
     /// Find what's over `of`'s panels: at once (`seen`), or as soon as a

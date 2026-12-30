@@ -38,8 +38,9 @@ impl Pad {
         }
     }
 
-    fn label(self, walking: bool) -> &'static str {
+    fn label(self, walking: bool, lamps: bool) -> &'static str {
         match self {
+            Pad::Fly if lamps => "Lights",
             Pad::Break => "Break",
             Pad::Place => "Place",
             Pad::Jump if walking => "Jump",
@@ -144,6 +145,9 @@ pub struct Touch {
     pub on: bool,
     /// Nobody flies in survival: there's no button for it then.
     pub grounded: bool,
+    /// They drive something whose lamps go by a key: the button for flying is
+    /// that then.
+    pub lamps: bool,
     /// Who only looks on has the buttons for that, and no hotbar.
     pub looks_on: bool,
     /// How it's built, as its button says.
@@ -341,7 +345,7 @@ impl Touch {
     }
 
     fn pads(&self, size: Vec2, slots: usize) -> impl Iterator<Item = (Pad, Rect)> + use<> {
-        let (grounded, looks_on) = (self.grounded, self.looks_on);
+        let (grounded, looks_on) = (self.grounded && !self.lamps, self.looks_on);
         let looks = |p| matches!(p, Pad::Menu | Pad::Chat | Pad::Jump | Pad::Down);
         pads(size, slots)
             .filter(move |p| !(grounded && p.0 == Pad::Fly) && (!looks_on || looks(p.0)))
@@ -392,6 +396,7 @@ impl Touch {
             (x > 40, Key::D),
             (self.holds(Pad::Jump), Key::SPACE),
             (self.holds(Pad::Down), Key::SHIFT),
+            (self.lamps && self.holds(Pad::Fly), Key::L),
         ] {
             if on {
                 input.keys |= k.bit();
@@ -407,7 +412,7 @@ impl Touch {
             let held = self.holds(p);
             let label = match p {
                 Pad::Ways if !self.way.is_empty() => self.way,
-                _ => p.label(walking),
+                _ => p.label(walking, self.lamps),
             };
             let px = (r.size.x * 0.86 / ui::text_width("Bricks", 1.0)).floor();
             let px = px.max(1.0);
@@ -495,6 +500,13 @@ mod tests {
         assert!(t.input(size).keys & Key::PAD_A.bit() != 0);
         assert_eq!(t.up(3), Did::Release(Pad::Jump));
         assert!(t.driving(size).keys & Key::W.bit() != 0);
+        // Driving something with lamps, the button for flying is theirs.
+        for lamps in [false, true] {
+            t.lamps = lamps;
+            t.down(4, middle(Pad::Fly, size), size, SLOTS);
+            assert_eq!(t.driving(size).keys & Key::L.bit() != 0, lamps);
+            t.up(4);
+        }
         t.up(1);
         assert_eq!(t.input(size), Input::default());
     }

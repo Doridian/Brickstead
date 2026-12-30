@@ -512,6 +512,16 @@ impl BrickShape {
         self.sway.is_some()
     }
 
+    /// How much of it (units, from its bottom up as it's modelled) gives way to
+    /// what it's driven over: the cloth of a hovercraft's skirt.
+    pub fn gives(&self) -> i32 {
+        if self.name.starts_with("skirt_") {
+            8
+        } else {
+            0
+        }
+    }
+
     /// Whether it holds on to walls ([`ConnectorKind::Clip`]).
     pub fn clips(&self) -> bool {
         // (There's nothing else to such a piece.)

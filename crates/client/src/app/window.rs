@@ -448,6 +448,8 @@ impl App {
                 }
             }
             Act::Settle => self.settle(),
+            // (What they drive may have lamps that go by the same key.)
+            Act::Flashlight if self.keys_held.bits() & self.keys_read() != 0 => {}
             Act::Flashlight => self.flick(),
             Act::Tip => {
                 self.builder.tip(self.tip_axis());

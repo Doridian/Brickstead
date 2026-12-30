@@ -33,9 +33,6 @@ pub use sky::{firelight, realm_sky, sky, wind};
 /// Seconds the local weather takes to come most of the way to the
 /// field's.
 const EASE: f64 = 6.0;
-/// Seconds the ground takes to get wet in heavy rain, and to dry.
-const SOAK: f64 = 14.0;
-const DRY: f64 = 90.0;
 
 /// What's drawn falling and blowing as snow is. (Numbered as in
 /// `weather.wgsl`.)
@@ -458,8 +455,7 @@ impl WeatherState {
         self.snowed[1] += dt * blows[0];
         self.snowed[2] += dt * blows[1];
         let rain = (dry[1] * (1.0 - dry[2])).clamp(0.0, 1.0) as f64;
-        let wet = self.wet.unwrap_or(rain.min(1.0 / SOAK) * SOAK);
-        let wet = (wet + dt * (rain / SOAK - (1.0 - rain) / DRY)).clamp(0.0, 1.0);
+        let wet = brickstead_common::footing::soaked(self.wet, rain, dt);
         self.wet = Some(wet);
         let roofs = world.and_then(|(reg, w)| self.roofs.update(dt, cam, reg, w));
         self.shut_in -= dt;
@@ -501,6 +497,11 @@ impl WeatherState {
             },
             sounds,
         )
+    }
+
+    /// How wet the ground is, 0 to 1.
+    pub fn wet(&self) -> f64 {
+        self.wet.unwrap_or(0.0)
     }
 
     /// How high what stands at (x, z) reaches, if that's near the camera.

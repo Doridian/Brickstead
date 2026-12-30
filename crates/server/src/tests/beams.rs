@@ -1,6 +1,7 @@
 //! The beams of lamps, as those are told who are far from their bricks.
 
 use brickstead_common::colour as c;
+use brickstead_common::power::{Input, Key};
 use brickstead_common::protocol::{BeamOf, Shining};
 use brickstead_worldgen::lighthouses::{self, Lighthouse};
 
@@ -210,11 +211,25 @@ fn headlamps_of_a_buggy_left_behind_shine_for_those_far_off() {
         );
     }
     let to = floor + I64Vec3::new(40, 8, 30);
-    let (_, bricks, ..) = showroom::vehicles(&ShapeRegistry::builtin(), to).swap_remove(1);
-    server.lift_out(bricks, None);
-    let id = server.constructs[0].id;
+    let reg = ShapeRegistry::builtin();
+    let (_, bricks, cables, seat) = showroom::vehicles(&reg, to).swap_remove(1);
+    let (_, id) = server.set_loose(&bricks, &cables, I64Vec3::ZERO, 1.0);
     let mut told = HashMap::new();
-    ticks(&mut server, 200, &a, &mut told);
+    ticks(&mut server, 100, &a, &mut told);
+    assert!(server.constructs[0].lamps.is_empty(), "off till it's asked");
+    // Somebody gets in, puts them on, and gets out.
+    a.send(ClientMsg::Position(to.as_dvec3() + DVec3::Y * 80.0))
+        .unwrap();
+    let seat = WireBrick::new(&seat);
+    a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+    for keys in [0, Key::L.bit(), 0] {
+        a.send(ClientMsg::Drive(Input::keys(keys))).unwrap();
+        ticks(&mut server, 30, &a, &mut told);
+    }
+    a.send(ClientMsg::Leave).unwrap();
+    ticks(&mut server, 60, &a, &mut told);
+    assert_eq!(server.constructs[0].lamps.len(), 2, "still on");
+    assert!(!server.constructs[0].crewed);
     assert_eq!(
         told,
         HashMap::new(),
@@ -232,6 +247,7 @@ fn headlamps_of_a_buggy_left_behind_shine_for_those_far_off() {
         "{beam:?}"
     );
     let before = told.clone();
+    server.save();
     drop(a);
     drop(server);
 
@@ -239,13 +255,63 @@ fn headlamps_of_a_buggy_left_behind_shine_for_those_far_off() {
     let a = join(&mut server, spawn + away);
     let mut told = HashMap::new();
     ticks(&mut server, 40, &a, &mut told);
-    assert_eq!(told, before, "still, after a restart");
+    // (A hair off, as its place is worked out from what's saved of it.)
+    let alike = |told: &HashMap<BeamOf, Shining>| {
+        let at = |s: &Shining| match s {
+            Shining::Beam(b) => b.at(),
+            _ => DVec3::INFINITY,
+        };
+        told.len() == before.len()
+            && (told.iter())
+                .all(|(k, s)| before.get(k).is_some_and(|b| at(b).distance(at(s)) < 1.0))
+    };
+    assert!(alike(&told), "still, after a restart: {told:?}");
+    // Somebody comes back before its battery's flat, and it's still on.
+    let a_day = (protocol::DAY_SECONDS * TICK_HZ as f64) as u64;
+    server.ticks += a_day / 2;
     a.send(ClientMsg::Position(spawn)).unwrap();
     ticks(&mut server, 300, &a, &mut told);
     assert_eq!(server.constructs.len(), 1);
     assert_eq!(told, HashMap::new(), "its own bricks say so");
+    assert_eq!(server.constructs[0].lamps.len(), 2);
+    let fill = |s: &Server| {
+        s.constructs[0]
+            .fills_now()
+            .into_values()
+            .fold(1.0, f32::min)
+    };
+    let left = fill(&server);
+    assert!((0.3..0.8).contains(&left), "{left}");
+    // Left again, with nobody near, it goes out as it runs flat.
+    a.send(ClientMsg::Position(spawn + away)).unwrap();
+    ticks(&mut server, 300, &a, &mut told);
+    assert!(alike(&told), "on again from afar");
+    server.ticks += a_day;
+    ticks(&mut server, 301, &a, &mut told);
+    assert_eq!(told, HashMap::new(), "flat");
+    a.send(ClientMsg::Position(spawn)).unwrap();
+    ticks(&mut server, 300, &a, &mut told);
+    assert_eq!((fill(&server), server.constructs[0].lamps.len()), (0.0, 0));
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Its batteries are worked out as it's put away, so that's when they're saved
+/// as of: or what it drew since they last were would be drawn again.
+#[test]
+fn a_buggy_put_away_is_saved_as_it_is_then() {
+    let mut server = Server::new(1, None);
+    let reg = ShapeRegistry::builtin();
+    let at = I64Vec3::new(400, 4000, 0);
+    let (_, bricks, cables, _) = showroom::vehicles(&reg, at).swap_remove(1);
+    server.set_loose(&bricks, &cables, I64Vec3::ZERO, 1.0);
+    let mut buggy = server.constructs.remove(0);
+    buggy.assemble(&reg, 0);
+    server.ticks = 250;
+    server.leave_beams(&mut buggy);
+    assert!(buggy.machine.is_none(), "its lamps are seen to from afar");
+    let saved = buggy.stored(&server.physics, &reg).read(&reg).unwrap();
+    assert_eq!(saved.parked.map(|p| p.at), Some(250));
 }
 
 /// What a tick with as many lamps to look at as there can be takes: `cargo

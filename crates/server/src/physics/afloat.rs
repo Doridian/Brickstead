@@ -9,8 +9,9 @@ use glam::{DQuat, DVec3};
 
 use super::GRAVITY;
 use super::cells::{Cells, Steps};
+use super::drive::Driver;
 use super::pools::{Look, Pools, find};
-use super::units::{STUD, UNITS_PER_METRE, from_r, gv, to_r};
+use super::units::{STUD, UNITS_PER_METRE, from_r, gv, rv, to_r};
 use super::yard::{Around, Felt, Loose, Stirred, Yard, nearest};
 
 /// How much of a brick floats under water at rest: water pushes up this
@@ -28,8 +29,20 @@ const QUICK: f64 = 300.0;
 /// How far (units) from the water a cell may be to be in it later in the
 /// tick, if it's not quick.
 const SOON: f64 = 12.0;
-/// How deep (units) a hovercraft right down on the water presses it.
-const CUSHION: f64 = 6.0;
+/// How dense water is (kg/m³) next to bricks, which float half under, and how
+/// far (units) over it a cushion of air still presses it down.
+const WATER: f32 = 1.0 / FLOAT_DEPTH;
+const PRESSES: f64 = 60.0;
+/// How much of that is made of it, for a wake that isn't out of scale with
+/// what boats leave; and how fast (units a second) it has to go to leave one:
+/// one that only drifts has no need to tell everybody so all the time.
+const PRESSED: f64 = 0.2;
+const DRIFTS: f64 = 60.0;
+/// The drag along the way it faces on a hull that's being driven, per second:
+/// `HULL`, and `BLUNT` more by how wide it is for its length (squared).
+/// Sideways it's [`WATER_DRAG`] as for anything.
+const HULL: f32 = 0.5;
+const BLUNT: f32 = 2.0;
 
 /// How much the water by a body is raised, over the cells of the waves it may
 /// be in; dropped, it puts that with the rest.
@@ -92,6 +105,24 @@ pub struct Soaked {
     bottom: f64,
     top: f64,
     flow: rapier3d::math::Vector,
+}
+
+impl Driver {
+    /// Which way (its own frame) a hull goes through the water most easily,
+    /// and how much less drag it has that way than any other.
+    fn keel(&self) -> Option<(DVec3, f32)> {
+        let corners = &self.drive.corners;
+        let across = |a: DVec3| {
+            let on = corners.iter().map(|c| c.dot(a));
+            let (lo, hi) = on.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            hi - lo
+        };
+        let way = self.forward.with_y(0.0).try_normalize()?;
+        let (long, wide) = (across(way), across(way.cross(DVec3::Y)));
+        let blunt = (wide / long.max(1.0)) as f32;
+        let drag = HULL + BLUNT * blunt * blunt;
+        (drag < WATER_DRAG).then_some((way, WATER_DRAG - drag))
+    }
 }
 
 impl Loose {
@@ -197,6 +228,9 @@ impl Yard {
             }
             let (centre, rot) = origin.pose_of(b);
             let density_ratio = 1.0 / FLOAT_DEPTH;
+            // Along its keel, if it has one and is driven.
+            let keel = (loose.driver.as_ref()).and_then(|d| d.keel());
+            let keel = keel.map(|(way, eased)| (rv((rot * way).as_vec3()), eased));
             // Each cell of it, about a stud across, held up by as much
             // of it as is under water there: so a hull is pushed up
             // where it dips and is righted.
@@ -225,7 +259,11 @@ impl Yard {
                 // Dragged towards the water's own speed.
                 let v = b.velocity_at_point(point) - cell.flow;
                 let lift = rapier3d::math::Vector::new(0.0, pushed * GRAVITY, 0.0);
-                b.add_force_at_point(lift - v * (pushed * WATER_DRAG), point, false);
+                let mut drag = v * WATER_DRAG;
+                if let Some((way, eased)) = keel {
+                    drag -= way * (v.dot(way) * eased);
+                }
+                b.add_force_at_point(lift - drag * pushed, point, false);
             }
         }
     }
@@ -314,47 +352,22 @@ impl Yard {
                     }
                 }
             }
-            // A hovercraft over water presses it down under itself, as
-            // deep as `CUSHION` where it's right down on it, none at the
-            // springs' reach: over its bottom's footprint, in a grid of
-            // points, each lowering the water where it is now and letting
-            // it up where it was a tick ago.
-            let Some(d) = &loose.driver else {
-                continue;
-            };
-            if d.drive.flies(b.mass() * GRAVITY)
-                || !d.drive.wheels.is_empty()
-                || d.drive.corners.is_empty()
-            {
-                continue;
-            }
-            let pos = centre;
-            let (mut lo, mut hi) = (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN));
-            for &k in &d.drive.corners {
-                (lo, hi) = (lo.min(k), hi.max(k));
-            }
-            const N: usize = 4;
-            let area = (hi.x - lo.x) * (hi.z - lo.z) / (N * N) as f64;
+            // What's on a cushion of air presses the water down under it, as
+            // deep as that air pushes: where it is now, and lets it up where
+            // it was a tick ago.
+            let cushion = loose.driver.as_ref().and_then(|d| d.drive.cushion.as_ref());
             let v = from_r(b.linvel()).with_y(0.0) - flow;
-            for i in 0..N {
-                for j in 0..N {
-                    let (fx, fz) = ((i as f64 + 0.5) / N as f64, (j as f64 + 0.5) / N as f64);
-                    let p = pos
-                        + rot
-                            * DVec3::new(
-                                lo.x + (hi.x - lo.x) * fx,
-                                lo.y,
-                                lo.z + (hi.z - lo.z) * fz,
-                            );
-                    let Some(pool) = self.pools.pool_at(p).filter(|q| q.fluid == Fluid::Water)
-                    else {
+            let cushion = cushion.filter(|_| v.length() > DRIFTS);
+            for q in cushion.into_iter().flat_map(|c| &c.quarters) {
+                let deep = PRESSED * (q.push / (WATER * GRAVITY)) as f64 * UNITS_PER_METRE;
+                let pressed = deep * q.floor() / q.spots.len().max(1) as f64 * gain;
+                for &p in q.spots.iter().filter(|_| pressed > 0.0) {
+                    let p = centre + rot * p;
+                    let near = (self.pools.pool_at(p))
+                        .filter(|w| w.fluid == Fluid::Water && p.y - (w.top as f64) < PRESSES);
+                    if near.is_none() {
                         continue;
-                    };
-                    let top = pool.top as f64
-                        + self.pools.swell_part(pool, &sea, p.x, p.z)
-                            * sea.height(p.x, p.z, self.now);
-                    let squeeze = (1.0 - (p.y - top) / d.drive.reach).clamp(0.0, 1.0);
-                    let pressed = CUSHION * squeeze * area * gain;
+                    }
                     let was = p - v * dt;
                     sheet.spread(p.x, p.z, -pressed);
                     sheet.spread(was.x, was.z, pressed);

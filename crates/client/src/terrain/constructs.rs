@@ -7,6 +7,10 @@ use crate::tools::light::{Shines, Source};
 /// A construct as the client knows it, for aiming at.
 pub(super) struct Loose {
     pub world: World,
+    /// Its lamps that are lit, and whether somebody drives it, so that its
+    /// motors run.
+    pub shining: Set<I64Vec3>,
+    pub crewed: bool,
     /// Its light pipes and fibres lit (§5.3), and how many gauge segments
     /// its batteries show (§5.2), as the server says.
     pub lit: Map<I64Vec3, i8>,
@@ -25,6 +29,8 @@ pub(super) struct Loose {
     /// Its jets that are running: where their nozzles are, as it was built,
     /// and which way what comes out goes.
     pub jets: Vec<(DVec3, DVec3)>,
+    /// Its wheels' middles, as it was built, and how big they are.
+    pub wheels: Vec<(DVec3, f64)>,
     /// The beams its lamps throw, and what the others light about it.
     pub beams: Vec<brickstead_common::beam::Beam>,
     pub lamps: Vec<lamps::Lamps>,
@@ -57,6 +63,8 @@ impl Terrain {
             id,
             Loose {
                 world,
+                shining: Set::default(),
+                crewed: false,
                 lit: Map::default(),
                 levels: Map::default(),
                 looks: Map::default(),
@@ -69,6 +77,7 @@ impl Terrain {
                 offset: glam::DVec3::ZERO,
                 rot: glam::DQuat::IDENTITY,
                 jets: Vec::new(),
+                wheels: Vec::new(),
                 beams: Vec::new(),
                 lamps: Vec::new(),
                 told: false,
@@ -179,7 +188,7 @@ impl Terrain {
         self.out(TerrainEvent::ConstructGone(id), emit);
     }
 
-    /// Mesh construct `id` as it's drawn now (its pipes and fibres lit and
+    /// Mesh construct `id` as it's drawn now (its lamps, pipes and fibres lit and
     /// its batteries as full as the server says; full, new, if it hasn't)
     /// and hand it over.
     pub(super) fn mesh_construct(&mut self, id: u32, emit: &mut impl FnMut(TerrainEvent)) {
@@ -190,7 +199,7 @@ impl Terrain {
         let full = brickstead_common::power::GAUGE;
         let said = crate::power::Said {
             roles: self.power.roles(),
-            lamp: &|_| true,
+            lamp: &|p| c.shining.contains(&p),
             pipes: &c.lit,
             level: &|p| Some(c.levels.get(&p).copied().unwrap_or(full)),
             look: &|p| c.looks.get(&p).copied(),
@@ -229,12 +238,13 @@ impl Terrain {
             .collect();
         let mut machine = brickstead_common::machine::Machine::new(reg, &all, &c.cables, &fills);
         machine.carry(|p| c.lit.get(&p).copied().unwrap_or(0));
+        machine.crew(c.crewed);
         let props = brickstead_common::kinetic::propellers_of(&machine.turning());
-        // (Of a parked vehicle nothing's lit, and its jets are off, though
-        // one that isn't wired would run.)
+        let wheels = brickstead_common::kinetic::wheels_of(&machine.turning());
+        let wheels = wheels.iter().map(|w| (w.centre, w.radius)).collect();
         let jets = brickstead_common::kinetic::jets_of(&machine.turning())
             .into_iter()
-            .filter(|j| j.level != 0.0 && !c.lit.is_empty())
+            .filter(|j| j.level != 0.0)
             .map(|j| {
                 (
                     j.centre - j.front * 30.0,
@@ -302,6 +312,7 @@ impl Terrain {
         let centre_at = c.centre;
         if let Some(c) = self.constructs.get_mut(&id) {
             (c.jets, c.lamps, c.beams) = (jets, lamps, beams);
+            c.wheels = wheels;
         }
         let bounds = bounds.unwrap_or(WorldBox {
             min: centre,
@@ -384,6 +395,17 @@ impl Terrain {
         })
     }
 
+    /// Every construct's wheels: which, where their middle is now, and how big
+    /// they are.
+    pub fn wheels(&self) -> impl Iterator<Item = ((u32, usize), DVec3, f64)> {
+        self.constructs.iter().flat_map(|(&id, c)| {
+            c.wheels.iter().enumerate().map(move |(k, &(at, r))| {
+                let at = c.centre + c.offset + c.rot * (at - c.centre);
+                ((id, k), at, r)
+            })
+        })
+    }
+
     /// The lights of every construct's lamps, where they are now.
     pub fn lamps(&self) -> impl Iterator<Item = sight::Light> {
         self.constructs.iter().flat_map(|(&id, c)| {
@@ -441,6 +463,18 @@ impl Terrain {
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, id, seat)| (id, seat))
+    }
+
+    /// The keys that key sensors aboard construct `id` read, a bit each.
+    pub fn keys_read(&self, id: u32) -> u64 {
+        use brickstead_common::power::Key;
+        let sensor = self.ctx.reg.by_name("key_sensor");
+        let bricks = (self.constructs.get(&id).into_iter())
+            .flat_map(|c| c.world.sections())
+            .flat_map(|(_, s)| s.iter());
+        bricks
+            .filter(|(_, b)| Some(b.kind.shape) == sensor)
+            .fold(0, |all, (_, b)| all | Key::of_state(b.state).bit())
     }
 
     /// Where a point of construct `id` is now, given as it was built, and

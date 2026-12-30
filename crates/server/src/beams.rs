@@ -6,7 +6,8 @@
 //! have the bricks.
 //!
 //! A lamp is looked at when something near it has changed, or it has gone on
-//! or off, a few each tick. What was found stays known when its section is
+//! or off, a few each tick; those of constructs away are `parked.rs`'s
+//! business. What was found stays known when its section is
 //! forgotten, and is saved.
 
 use std::collections::VecDeque;
@@ -15,14 +16,12 @@ use brickstead_common::beam::{self, Beam};
 use brickstead_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
 use brickstead_common::protocol::{BeamOf, ServerMsg, Shining};
 use brickstead_common::quick::{Map, Set};
-use brickstead_common::world::{Brick, World};
 use brickstead_common::{colour, compress};
 use brickstead_worldgen::lighthouses::{self, Lighthouse};
 use glam::{I64Vec3, IVec2, IVec3};
 
 use crate::Server;
 use crate::ahead::Job;
-use crate::constructs::Construct;
 use crate::grid::Changes;
 use crate::saving::{Saves, read_with};
 
@@ -36,8 +35,6 @@ const SECTIONS: usize = 8;
 const LAMPS: usize = 64;
 /// How far from a lamp's place what matters to it may be (units).
 const NEAR: i64 = 60;
-/// A construct's beams, at most.
-const LOOSE: usize = 6;
 
 /// What a file of them holds.
 #[derive(Default, bitcode::Encode, bitcode::Decode)]
@@ -54,8 +51,10 @@ pub(crate) struct Beams {
     /// The lamps that aren't as the seed has them, by section: their beams, or
     /// none where the seed has one.
     lamps: Map<SectionPos, Map<I64Vec3, Option<Beam>>>,
-    /// Those of constructs put away.
+    /// Those of constructs put away: none, if its lamps are out by now, and
+    /// may come on again.
     away: Map<u32, Vec<Beam>>,
+    pub lones: crate::parked::Lones,
     /// The seed's lighthouses, by square.
     seeded: Map<IVec2, Vec<Lighthouse>>,
     /// Sections whose lamps are to be looked at, and lamps.
@@ -123,6 +122,7 @@ impl Beams {
         for (id, mut all) in saved.away {
             all.retain(Beam::sane);
             out.away.insert(id, all);
+            out.lones.unread.push(id);
         }
         out
     }
@@ -161,11 +161,26 @@ impl Beams {
 
     /// Construct `id` is in the world again.
     pub fn back(&mut self, id: u32) {
+        self.lones.forget(id);
         if let Some(all) = self.away.remove(&id) {
             let gone = told(id, &all).map(|(of, _)| (of, Shining::AsSeeded));
             self.news.extend(gone);
             self.unsaved = true;
         }
+    }
+
+    /// Construct `id`, put away, throws `beams` now.
+    pub fn shine(&mut self, id: u32, beams: Vec<Beam>) {
+        let was = self.away.get(&id);
+        if was.is_some_and(|w| *w == beams) {
+            return;
+        }
+        let was = was.map_or(0, Vec::len);
+        self.news.extend(told(id, &beams));
+        let gone = (beams.len()..was).map(|k| (BeamOf::Away(id, k as u8), Shining::AsSeeded));
+        self.news.extend(gone);
+        self.away.insert(id, beams);
+        self.unsaved = true;
     }
 
     /// Of constructs away there are only `left`.
@@ -406,39 +421,5 @@ impl Server {
         });
         self.beams.found(p, beam, seeded);
         true
-    }
-
-    /// Keep the beams of construct `c`, about to be put away, for players to
-    /// see where it's left.
-    pub(crate) fn leave_beams(&mut self, c: &Construct) {
-        let lamps: Vec<&Brick> = (c.bricks.iter())
-            .filter(|b| b.kind.colour == colour::LAMP)
-            .collect();
-        if lamps.is_empty() {
-            return;
-        }
-        let mut world = World::new();
-        for b in &c.bricks {
-            // (They fitted when they were built.)
-            let _ = world.place(&self.reg, *b);
-        }
-        let (at, rot) = self.physics.pose(c.body);
-        let thrown = lamps
-            .iter()
-            .filter_map(|l| beam::thrown(&self.reg, &world, l));
-        let placed = thrown.map(|(b, _)| Beam {
-            at: (at + rot * (b.at() - c.centre.as_dvec3())).to_array(),
-            along: (rot * b.along(0.0)).as_vec3().normalize().to_array(),
-            turn: None,
-            ..b
-        });
-        let mut all = beam::merged(placed.filter(Beam::sane));
-        all.truncate(LOOSE);
-        if all.is_empty() {
-            return;
-        }
-        self.beams.news.extend(told(c.id, &all));
-        self.beams.away.insert(c.id, all);
-        self.beams.unsaved = true;
     }
 }

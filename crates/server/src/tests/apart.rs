@@ -74,7 +74,7 @@ fn vehicles_land_whole_from_five_metres_and_lose_parts_from_ten() {
     let all = |v: &str| hard.iter().find(|c| c.0 == v).unwrap().1.clone();
     let buggy = all("buggy");
     assert!(buggy.len() > 1 && buggy[0] > 20, "{buggy:?}");
-    assert_eq!(buggy.iter().sum::<usize>(), 40, "none are lost");
+    assert_eq!(buggy.iter().sum::<usize>(), 52, "none are lost");
     // The better they hold, the less that does.
     let tough = dropped(1000.0, 4.0);
     assert!(tough.iter().all(|c| c.1.len() == 1), "{tough:?}");
@@ -120,7 +120,7 @@ fn whoever_drives_stays_in_their_seat_but_is_hurt() {
     // (Just come, one's safe for a while.)
     settle_in(&mut server, &a);
     let id = aboard(&mut server, &a, &cars);
-    send_off(&mut server, id, 1000.0, glam::Vec3::ZERO);
+    send_off(&mut server, id, 800.0, glam::Vec3::ZERO);
     for _ in 0..90 {
         server.tick();
     }

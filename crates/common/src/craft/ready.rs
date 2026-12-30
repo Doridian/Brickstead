@@ -9,26 +9,29 @@ use glam::I64Vec3;
 
 use crate::cable::{self, Cable};
 use crate::colour as c;
+use crate::kinetic::MotorSetting;
 use crate::orientation::{Dir, Orientation};
-use crate::shape::ShapeRegistry;
+use crate::shape::{Colour, ShapeRegistry};
 use crate::world::Brick;
 
 /// What each of [`vehicles`] is called, the shape that stands for it, and how
 /// it's driven.
-pub const NAMES: [&str; 5] = ["hovercraft", "buggy", "cart", "helicopter", "jet"];
-pub const SHOWN: [&str; 5] = [
+pub const NAMES: [&str; 6] = ["hovercraft", "buggy", "cart", "helicopter", "jet", "boat"];
+pub const SHOWN: [&str; 6] = [
     "propeller",
     "wheel",
     "solar_panel_2x2",
     "rotor",
     "jet_engine",
+    "seat_2x2",
 ];
-pub const HOW: [&str; 5] = [
-    "W and S go, A and D turn",
-    "W and S go, A and D turn",
+pub const HOW: [&str; 6] = [
+    "W and S go, A and D turn, L turns its lamps on and off",
+    "W and S go, A and D turn, L turns its lamps on and off",
     "W and S go, A and D turn, by the sun",
     "Space goes up, Shift down",
     "W and S go, A and D turn; when it's fast, Space takes off and Shift comes down and brakes",
+    "W and S go, A and D turn, on the water",
 ];
 
 /// A vehicle: its name, bricks, the fibres between them, and its
@@ -49,6 +52,7 @@ pub fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
         cart(&kit),
         helicopter(&kit),
         jet(&kit),
+        boat(&kit),
     ]
 }
 
@@ -160,197 +164,168 @@ impl Kit<'_> {
     }
 }
 
-/// Headlamps of the hovercraft, one stud each, on the front of its deck:
-/// shut in by bricks on all sides but the front (-z), which is all it takes
-/// to throw a beam.
-fn deck_lamps(kit: &Kit, b: &mut Vec<Brick>) {
-    let across = facing(Dir::NegX);
-    let mut add = |name: &str, colour, turned, x: i64, y, z| {
-        b.push(piece(kit.reg, name, colour, turned, kit.v(x, y, z)));
-    };
-    for x in [0, 50] {
-        add("brick_1x1", c::LAMP, across, x + 10, 4, 0);
-        add("brick_1x1", c::WHITE, across, x + 10, 4, 10);
-        // (Two deep, so that they hold.)
-        add("brick_1x2", c::WHITE, Orientation::IDENTITY, x, 4, 0);
-        add("brick_1x2", c::WHITE, Orientation::IDENTITY, x + 20, 4, 0);
-        add("plate_2x3", c::WHITE, across, x, 16, 0);
-    }
+/// Two headlamps, one stud each, on copper whose top is at `y`, their fronts
+/// at `z`: each shut in by bricks of `colour` on all sides but the front
+/// (-z), which is all it takes to throw a beam. On top of each lies the light
+/// pipe that switches it: a fibre hub. Returns those.
+fn headlamps(kit: &Kit, b: &mut Vec<Brick>, colour: Colour, y: i64, z: i64) -> [Brick; 2] {
+    let level = Orientation::IDENTITY;
+    [(10, 10), (60, 50)].map(|(x, over)| {
+        let mut add = |name: &str, colour, x, y, z| {
+            let p = piece(kit.reg, name, colour, level, kit.v(x, y, z));
+            b.push(p);
+            p
+        };
+        add("brick_1x1", c::LAMP, x, y, z);
+        add("brick_1x1", colour, x, y, z + 10);
+        add("brick_1x1", colour, x - 10, y, z);
+        add("brick_1x1", colour, x + 10, y, z);
+        add("fiber_hub", c::MEDIUM_BLUE, over, y + 12, z)
+    })
 }
 
-/// The buggy's, on plates under the front of its chassis. The motors behind
-/// close their backs. (No bigger, as a front wheel comes off in a fall that
-/// much sooner the more is near it.)
-fn front_lamps(kit: &Kit, b: &mut Vec<Brick>) {
-    let across = facing(Dir::NegX);
-    let mut add = |name: &str, colour, x: i64, y| {
-        b.push(piece(kit.reg, name, colour, across, kit.v(x, y, -10)));
+/// A key that turns what's beside `hubs` on, and pressed again off, as a
+/// stack of logic 2 x 2 studs wide standing at (x, y, z) on copper. The key
+/// sensor is on top. While it's only just been pressed, a gate delay long,
+/// it's on and what NOT makes of it still is too: that's what AND sees. XOR
+/// is fed its own light, so it stays as it is, till that flash turns it over;
+/// its light leaves it towards `out`, along z.
+fn light_key(
+    kit: &Kit,
+    (b, cables): (&mut Vec<Brick>, &mut Vec<Cable>),
+    (x, y, z): (i64, i64, i64),
+    hubs: [Brick; 2],
+    out: Dir,
+) {
+    let level = Orientation::IDENTITY;
+    let mut add = |name: &str, colour, turned, up| {
+        let p = piece(kit.reg, name, colour, turned, kit.v(x, y + up, z));
+        b.push(p);
+        p
     };
-    for x in [0, 50] {
-        add("plate_2x3", c::COPPER, x, 12);
-        add("brick_1x1", c::YELLOW, x, 16);
-        add("brick_1x1", c::LAMP, x + 10, 16);
-        add("brick_1x1", c::YELLOW, x + 20, 16);
-        add("plate_1x3", c::YELLOW, x, 28);
-    }
+    // (What's between them, which carries their power, keeps the ends of
+    // their fibres from touching, and has them long enough to be strung.)
+    let turned = if out == Dir::PosZ {
+        level
+    } else {
+        facing(Dir::PosZ)
+    };
+    let xor = add("gate_xor", c::ORANGE, turned, 0);
+    add("plate_1x2", c::COPPER, level, 4);
+    add("plate_1x2", c::COPPER, level, 8);
+    let and = add("gate_and", c::MEDIUM_BLUE, facing(Dir::NegX), 12);
+    add("plate_1x2", c::COPPER, level, 16);
+    add("plate_1x2", c::COPPER, level, 20);
+    let not = add("gate_not", c::RED, level, 24);
+    let key = add("key_l", c::DARK_GREY, level, 28);
+    let at = |b: &Brick, d| exit_of(kit.reg, b, d, 0);
+    cables.extend([
+        fiber(at(&key, Dir::NegZ), at(&and, Dir::NegZ)),
+        fiber(at(&and, Dir::NegZ), at(&not, Dir::NegZ)),
+        fiber(at(&not, Dir::PosZ), at(&and, Dir::PosZ)),
+        fiber(at(&and, Dir::PosX), at(&xor, Dir::PosX)),
+        // Its own light comes back to it from the lamps.
+        fiber(at(&xor, out), at(&hubs[1], Dir::PosY)),
+        fiber(at(&hubs[1], Dir::PosY), at(&hubs[0], Dir::PosY)),
+        fiber(at(&hubs[0], Dir::PosY), at(&xor, Dir::NegX)),
+    ]);
 }
 
-/// A hovercraft: a copper deck with a seat and a windscreen, and at its
-/// back two motors on pillars, each turning a propeller that pushes it.
-/// Each pillar is copper, topped with a wire connector the motor takes
-/// its power from.
-/// Forwards they push it forwards; one each way turns it.
+/// A hovercraft: a copper floor with a skirt hanging under its edge and a hole
+/// in its middle, over which a fan stands on a motor of its own and blows it
+/// up. Behind that two motors on pillars, each turning a propeller that pushes
+/// it: both the same way it goes, one each way it turns. Every motor takes its
+/// power from the wire connector it touches.
 fn hovercraft(kit: &Kit) -> Vehicle {
-    let mut b = vec![
-        piece(
-            kit.reg,
-            "plate_8x8",
-            c::COPPER,
-            Orientation::IDENTITY,
-            kit.v(0, 0, 0),
-        ),
-        piece(
-            kit.reg,
-            "plate_4x8",
-            c::COPPER,
-            facing(Dir::NegX),
-            kit.v(0, 0, 80),
-        ),
-    ];
-    let seat = piece(
-        kit.reg,
-        "seat_2x2",
-        c::BLACK,
-        Orientation::IDENTITY,
-        kit.v(30, 4, 50),
-    );
-    b.push(seat);
-    b.push(piece(
-        kit.reg,
-        "slope_2x2",
-        c::WHITE,
-        Orientation::IDENTITY,
-        kit.v(30, 4, 30),
-    ));
-    b.push(piece(
-        kit.reg,
-        "battery_2x2",
-        c::BLACK,
-        Orientation::IDENTITY,
-        kit.v(30, 4, 10),
-    ));
-    let mut motors = Vec::new();
-    for x in [0, 60] {
-        // Across the deck's seam, holding it together.
-        b.push(piece(
-            kit.reg,
-            "brick_2x4",
-            c::COPPER,
-            Orientation::IDENTITY,
-            kit.v(x, 4, 70),
-        ));
-        b.push(piece(
-            kit.reg,
-            "plate_2x4",
-            c::COPPER,
-            Orientation::IDENTITY,
-            kit.v(x, 16, 70),
-        ));
-        b.push(piece(
-            kit.reg,
-            "wire_connector",
-            c::DARK_GREY,
-            Orientation::IDENTITY,
-            kit.v(x, 20, 70),
-        ));
-        let m = piece(
-            kit.reg,
-            "motor",
-            c::DARK_GREY,
-            facing(Dir::PosZ),
-            kit.v(x, 28, 70),
-        );
-        b.push(m);
-        motors.push(m);
-        b.push(piece(
-            kit.reg,
-            "propeller",
-            c::WHITE,
-            Orientation::IDENTITY,
-            kit.v(x - 20, 8, 110),
-        ));
+    let (level, across) = (Orientation::IDENTITY, facing(Dir::NegX));
+    let up = Orientation::nearest(glam::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2));
+    let mut b = Vec::new();
+    let mut put = |name: &str, colour, orient, x, y, z| {
+        let p = piece(kit.reg, name, colour, orient, kit.v(x, y, z));
+        b.push(p);
+        p
+    };
+    // The skirt, over the seams of the floor above it.
+    for z in [0, 190] {
+        put("skirt_1x4", c::BLACK, across, 0, 0, z);
+        put("skirt_1x4", c::BLACK, across, 40, 0, z);
     }
-    // Key sensors up on copper stacks before the motors (a motor
-    // passes no power on, so they can't sit on it), level with the
-    // motors' sides. Each wires to both motors, which add up what
-    // they're sent: W forwards (+100%), S back (-100%), A (+100%) and
-    // D (-100%) straight to the right motor, and to the left one
-    // added up and turned the other way by an inverter on a little
-    // tower beside it.
-    for x in [0, 60] {
-        for y in [4, 16, 28] {
-            b.push(piece(
-                kit.reg,
-                "brick_2x4",
-                c::COPPER,
-                Orientation::IDENTITY,
-                kit.v(x, y, 30),
-            ));
+    for x in [0, 70] {
+        for z in [10, 50, 90, 130] {
+            put("skirt_1x4", c::BLACK, level, x, 0, z);
         }
+        put("skirt_1x2", c::BLACK, level, x, 0, 170);
     }
-    let (w, s, a, d) = (
-        kit.key("key_w", 0, 40, 50),
-        kit.key("key_s-", 0, 40, 30),
-        kit.key("key_a", 60, 40, 50),
-        kit.key("key_d-", 60, 40, 30),
-    );
-    b.extend([w, s, a, d]);
-    b.push(piece(
-        kit.reg,
-        "brick_2x2",
-        c::COPPER,
-        Orientation::IDENTITY,
-        kit.v(20, 4, 70),
-    ));
-    b.push(piece(
-        kit.reg,
-        "brick_2x2",
-        c::COPPER,
-        Orientation::IDENTITY,
-        kit.v(20, 16, 70),
-    ));
-    b.push(piece(
-        kit.reg,
-        "plate_2x2",
-        c::COPPER,
-        Orientation::IDENTITY,
-        kit.v(20, 28, 70),
-    ));
-    let inv = piece(
-        kit.reg,
-        "inverter",
-        c::PURPLE,
-        Orientation::IDENTITY,
-        kit.v(20, 32, 70),
-    );
-    b.push(inv);
-    let (left, right) = (motors[0], motors[1]);
-    let input = |m: &Brick, d: Dir, k| exit_of(kit.reg, m, d, k);
-    let side = |k: &Brick, d: Dir| exit_of(kit.reg, k, d, 0);
-    let (out_l, in_l) = (Dir::NegX, Dir::PosX);
-    let (inv_in, inv_out) = (Dir::NegZ, Dir::PosZ);
-    let cables = vec![
-        fiber(side(&w, out_l), input(&left, out_l, 0)),
-        fiber(side(&w, in_l), input(&right, out_l, 0)),
-        fiber(side(&s, out_l), input(&left, out_l, 1)),
-        fiber(side(&s, in_l), input(&right, out_l, 1)),
-        fiber(side(&a, in_l), input(&right, in_l, 0)),
-        fiber(side(&d, in_l), input(&right, in_l, 1)),
-        fiber(side(&a, out_l), side(&inv, inv_in)),
-        fiber(side(&d, out_l), side(&inv, inv_in)),
-        fiber(side(&inv, inv_out), input(&left, in_l, 0)),
+    for x in [0, 60] {
+        put("plate_2x6", c::COPPER, level, x, 12, 60);
+        // (And over them, to hold it together beside the hole.)
+        put("plate_2x4", c::COPPER, level, x, 16, 40);
+        put("plate_2x4", c::COPPER, level, x, 16, 100);
+        put("plate_2x4", c::COPPER, level, x, 16, 140);
+    }
+    for (name, z) in [
+        ("plate_4x8", 0),
+        ("plate_2x8", 40),
+        ("plate_4x8", 120),
+        ("plate_4x8", 160),
+    ] {
+        put(name, c::COPPER, across, 0, 12, z);
+    }
+    // The fan, on a beam over the hole.
+    put("plate_2x8", c::COPPER, across, 0, 16, 80);
+    put("wire_connector", c::DARK_GREY, level, 10, 20, 80);
+    let fan = put("motor", c::DARK_GREY, up, 30, 20, 80).key();
+    put("propeller", c::WHITE, up, 10, 60, 60);
+
+    let seat = put("seat_2x2", c::BLACK, level, 30, 16, 40);
+    put("slope_2x2", c::WHITE, level, 30, 16, 0);
+    put("battery_2x2", c::BLACK, level, 0, 16, 20);
+    put("battery_2x2", c::BLACK, level, 0, 20, 40);
+
+    let [left, right] = [0, 60].map(|x| {
+        put("brick_2x2", c::COPPER, level, x, 20, 120);
+        put("wire_connector", c::DARK_GREY, level, x, 32, 120);
+        put("propeller", c::WHITE, level, x - 20, 20, 160);
+        put("motor", c::DARK_GREY, facing(Dir::PosZ), x, 40, 120)
+    });
+    // W (+100%) and S (-100%) on one fibre to both motors' sides, and A and D
+    // on another, to the light pipe on top of the right one and, turned the
+    // other way by an inverter, to that on top of the left one. A motor adds
+    // up what it's sent, as a fibre does.
+    let mut key = |name: &str, x, z| put(name, c::DARK_GREY, level, x, 16, z);
+    let (w, s) = (key("key_w", 20, 120), key("key_s-", 40, 120));
+    let (a, d) = (key("key_a", 20, 140), key("key_d-", 40, 140));
+    let turns = put("fiber_hub", c::MEDIUM_BLUE, level, 60, 60, 140);
+    let other = put("fiber_hub", c::MEDIUM_BLUE, level, 0, 60, 140);
+    let inverter = put("inverter", c::PURPLE, facing(Dir::PosX), 60, 60, 120);
+    let at = |b: &Brick, d| exit_of(kit.reg, b, d, 0);
+    let mut cables = vec![
+        fiber(at(&w, Dir::PosY), at(&left, Dir::PosX)),
+        fiber(at(&w, Dir::PosY), at(&right, Dir::NegX)),
+        fiber(at(&s, Dir::PosY), at(&right, Dir::NegX)),
+        fiber(at(&a, Dir::PosY), at(&turns, Dir::NegX)),
+        fiber(at(&d, Dir::PosY), at(&turns, Dir::NegX)),
+        fiber(at(&turns, Dir::PosX), at(&inverter, Dir::PosX)),
+        fiber(at(&inverter, Dir::NegX), at(&other, Dir::PosX)),
     ];
-    deck_lamps(kit, &mut b);
+    let hubs = headlamps(kit, &mut b, c::WHITE, 16, 0);
+    // (Up over the batteries, for its fibres to clear them.)
+    b.push(piece(
+        kit.reg,
+        "brick_2x2",
+        c::COPPER,
+        level,
+        kit.v(60, 20, 40),
+    ));
+    light_key(kit, (&mut b, &mut cables), (60, 32, 40), hubs, Dir::NegZ);
+    // (Half again as fast as built, which lifts it well clear.)
+    let fast = MotorSetting {
+        speed: 9,
+        ..Default::default()
+    };
+    if let Some(m) = b.iter_mut().find(|b| b.key() == fan) {
+        m.state = fast.state();
+    }
     ("hovercraft", b, cables, seat)
 }
 
@@ -358,6 +333,7 @@ fn hovercraft(kit: &Kit) -> Vehicle {
 /// between, the seat and battery up on the motors. A wire connector on
 /// each motor: the back ones beside the battery, wired to the front.
 fn buggy(kit: &Kit) -> Vehicle {
+    let level = Orientation::IDENTITY;
     let mut b = Vec::new();
     let mut cables = Vec::new();
     kit.chassis(&mut b);
@@ -460,7 +436,24 @@ fn buggy(kit: &Kit) -> Vehicle {
         Orientation::IDENTITY,
         kit.v(30, 20, 50),
     ));
-    front_lamps(kit, &mut b);
+    // Its headlamps on plates under the front of its chassis, and the key for
+    // them on the battery at the back. The light between them goes over the front motors,
+    // by hubs on the connectors there.
+    for x in [0, 60] {
+        let plate = kit.v(x, 12, -20);
+        b.push(piece(kit.reg, "plate_2x3", c::COPPER, level, plate));
+    }
+    let lamps = headlamps(kit, &mut b, c::YELLOW, 16, -20);
+    let over = [(10, 0), (50, 1)].map(|(x, k)| {
+        let hub = piece(kit.reg, "fiber_hub", c::MEDIUM_BLUE, level, kit.v(x, 48, 0));
+        b.push(hub);
+        cables.push(fiber(
+            exit_of(kit.reg, &hub, Dir::NegZ, 0),
+            exit_of(kit.reg, &lamps[k], Dir::PosY, 0),
+        ));
+        hub
+    });
+    light_key(kit, (&mut b, &mut cables), (30, 52, 100), over, Dir::NegZ);
     ("buggy", b, cables, seat)
 }
 
@@ -707,6 +700,70 @@ fn jet(kit: &Kit) -> Vehicle {
     ("jet", b, cables, seat)
 }
 
+/// A boat: a hull of two courses of bricks, a motor on either side of its
+/// stern turning a propeller under water, and a copper deck, on whose either
+/// edge a row of key sensors has all it's to do next to it: all on one input,
+/// which adds them up.
+fn boat(kit: &Kit) -> Vehicle {
+    let (level, across) = (Orientation::IDENTITY, facing(Dir::NegX));
+    let mut b = Vec::new();
+    let mut cables = Vec::new();
+    let mut put = |name: &str, colour, orient, x, y, z| {
+        let p = piece(kit.reg, name, colour, orient, kit.v(x, y, z));
+        b.push(p);
+        p
+    };
+    for z in [0, 40, 80] {
+        put("brick_4x8", c::RED, across, 0, 20, z);
+        put("plate_4x8", c::COPPER, across, 0, 44, z);
+    }
+    put("brick_4x4", c::RED, level, 20, 20, 120);
+    put("brick_2x8", c::WHITE, across, 0, 32, 0);
+    for z in [20, 60] {
+        put("brick_4x8", c::WHITE, across, 0, 32, z);
+    }
+    put("brick_4x6", c::WHITE, level, 20, 32, 100);
+    put("plate_4x4", c::COPPER, level, 20, 44, 120);
+    put("plate_4x8", c::COPPER, across, 0, 48, 100);
+    put("plate_2x8", c::COPPER, across, 0, 48, 140);
+    let sides = [(0, Dir::NegX), (60, Dir::PosX)].map(|(x, out)| {
+        put("brick_2x2", c::WHITE, level, x, 32, 100);
+        put("propeller", c::WHITE, level, x - 20, 0, 160);
+        for z in [120, 140] {
+            put("wire_connector", c::DARK_GREY, level, x, 40, z);
+        }
+        (
+            x,
+            out,
+            put("motor", c::DARK_GREY, facing(Dir::PosZ), x, 20, 120),
+        )
+    });
+    for z in [110, 130] {
+        put("battery_2x2", c::BLACK, level, 30, 52, z);
+    }
+    put("slope_2x2", c::WHITE, level, 30, 48, 20);
+    let seat = put("seat_2x2", c::BLACK, level, 30, 48, 60);
+    for (x, out, motor) in sides {
+        let turns = if x == 0 {
+            ["key_a-", "key_d"]
+        } else {
+            ["key_a", "key_d-"]
+        };
+        for (name, z) in ["key_w", "key_s-"]
+            .into_iter()
+            .chain(turns)
+            .zip([20, 40, 60, 80])
+        {
+            let k = put(name, c::DARK_GREY, level, x, 48, z);
+            cables.push(fiber(
+                exit_of(kit.reg, &k, out, 0),
+                exit_of(kit.reg, &motor, out, 0),
+            ));
+        }
+    }
+    ("boat", b, cables, seat)
+}
+
 /// A piece turned by `orient` whose bounds start at `min`.
 pub fn piece(
     reg: &ShapeRegistry,
@@ -730,6 +787,7 @@ pub fn piece(
                 "d" => Key::D,
                 "space" => Key::SPACE,
                 "shift" => Key::SHIFT,
+                "l" => Key::L,
                 _ => return None,
             };
             Some((reg.by_name("key_sensor")?, key.code()))

@@ -696,18 +696,19 @@ fn panels_need_the_sky() {
     }
 }
 
-/// A vehicle's panels are looked over as it's driven: under a roof they
-/// charge nothing.
+/// A vehicle's panels charge it as it stands, but under a roof they charge
+/// nothing.
 #[test]
 fn a_vehicles_panels_need_the_sky() {
     use brickstead_common::colour as c;
-    use brickstead_common::machine::Machine;
     use brickstead_common::orientation::Orientation;
     let id = Orientation::IDENTITY;
     let charge = |roof: bool| {
         let mut server = Server::new(1, None);
         server.set_day(0.45);
         let at = I64Vec3::new(0, 3000, -300);
+        // (Somebody by it, or it's put away.)
+        let _a = join(&mut server, at.as_dvec3() + DVec3::new(20.0, 60.0, 100.0));
         // A floor for it to stand on.
         put_piece(&mut server, "plate_8x8", c::RED, id, at, true);
         let v = |x, y, z| at + I64Vec3::new(x, y, z);
@@ -722,9 +723,9 @@ fn a_vehicles_panels_need_the_sky() {
         let k_id = server.constructs[k].id;
         let con = &mut server.constructs[k];
         let empty = HashMap::from([(battery.pos, 0.0)]);
-        con.machine = Some(Machine::new(&server.reg, &con.bricks, &[], &empty));
-        // (The first moments, before it's been looked over, don't count.)
-        for _ in 0..40 {
+        con.fills = empty;
+        // (What it's done before it's been looked over doesn't count.)
+        for _ in 0..310 {
             server.tick();
         }
         let fill = |server: &Server| {
@@ -732,7 +733,7 @@ fn a_vehicles_panels_need_the_sky() {
             con.machine.as_ref().unwrap().fills()[0].1
         };
         let was = fill(&server);
-        for _ in 0..60 {
+        for _ in 0..330 {
             server.tick();
         }
         fill(&server) - was

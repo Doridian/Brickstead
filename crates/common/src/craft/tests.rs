@@ -100,3 +100,38 @@ fn a_hovercraft_and_a_buggy_have_headlamps_that_shine_ahead() {
         assert_eq!(ways, [Some([0.0, 0.0, -1.0]); 2], "{name}");
     }
 }
+
+/// L turns them on, and pressed again off; let go, they stay as they are, in
+/// or out of it.
+#[test]
+fn a_key_turns_the_headlamps_on_and_off() {
+    use crate::power::{Input, Key};
+    let reg = ShapeRegistry::builtin();
+    for (name, bricks, cables, _) in ready::vehicles(&reg, I64Vec3::ZERO).into_iter().take(2) {
+        let full = bricks.iter().map(|b| (b.pos, 1.0)).collect();
+        let mut m = crate::machine::Machine::new(&reg, &bricks, &cables, &full);
+        let key = Input::keys(Key::L.bit());
+        let press = |m: &mut crate::machine::Machine, steps| {
+            for input in [key, Input::default()] {
+                for _ in 0..steps {
+                    m.step(&input, 0.0);
+                }
+            }
+            m.lamps().len()
+        };
+        assert_eq!(m.lamps().len(), 0, "{name}");
+        // (However long it's held.)
+        for (steps, lit) in [(1, 2), (9, 0), (4, 2)] {
+            // (A tap goes through the gates after the key's let go.)
+            press(&mut m, steps);
+            (0..4).for_each(|_| _ = m.step(&Input::default(), 0.0));
+            assert_eq!(m.lamps().len(), lit, "{name}");
+        }
+        m.crew(false);
+        assert!(m.rest(0.5, 0.5), "{name}: its logic is at rest");
+        assert_eq!(m.lamps().len(), 2, "{name}");
+        let left = m.fills().iter().map(|f| f.1).fold(1.0, f32::min);
+        assert!(left < 0.9, "{name}: {left}");
+        assert_eq!(press(&mut m, 5), 0, "{name}: off again, boarded or not");
+    }
+}

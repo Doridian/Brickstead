@@ -1,11 +1,17 @@
-//! A vehicle's own machinery (§5.3, §5.5): the power, logic and turning
-//! parts among its bricks and the fibres strung between them, run on
-//! their own while it's driven. Key sensors read the pilot's keys; motors
-//! run as their inputs say, and turn its wheels and propellers.
+//! A vehicle's own machinery (§5.3, §5.5): the power, logic, lamps and
+//! turning parts among its bricks and the fibres strung between them. Key
+//! sensors read the pilot's keys; motors run as their inputs say, and turn
+//! its wheels and propellers.
 //!
 //! Its power networks store and spend energy as the world's do (§5.2):
 //! its batteries start as full as they were, its panels charge them as
-//! the sun shines, and its motors draw while they run.
+//! the sun shines, and its motors, lamps and logic draw while they're on.
+//!
+//! With nobody aboard its motors and jets are off, whatever is wired to
+//! them, and no key is held. Its lamps stay as its logic has them, and draw
+//! as ever; the logic only does along with them, or whatever has a switch
+//! would be flat in a day or two. As nothing else happens to it then, that
+//! can be worked out for any time gone by at once ([`Machine::rest`]).
 
 use std::collections::HashMap;
 
@@ -44,7 +50,21 @@ pub struct Machine {
     /// What the pilot held, and whether it was day, at the last step.
     input: power::Input,
     day: bool,
+    /// Whether somebody drives it (as it is till it's told otherwise).
+    crewed: bool,
+    /// Whether it hangs on what its motors turn, which so never stand; and
+    /// the motors of propellers that stand up, and jets that do.
+    hangs: bool,
+    lifters: Vec<usize>,
+    /// Its lamps, each with the light pipes that switch it, if any do.
+    lamps: Vec<(usize, Vec<usize>)>,
 }
+
+/// How many gate delays what nobody drives is given to come to rest in: what
+/// takes longer likely never does.
+const SETTLES: usize = 32;
+/// How many days [`Machine::rest`] goes through slot by slot at most.
+const DAYS: usize = 64;
 
 impl Machine {
     /// The machinery among `bricks` (in world units) and `cables`, with
@@ -103,7 +123,7 @@ impl Machine {
         }
         let circuit = power::circuit(&parts);
         let signals = vec![0.0; circuit.signals];
-        let turning = parts
+        let turning: Vec<(usize, Turning)> = parts
             .iter()
             .enumerate()
             .filter_map(|(i, p)| match p.role {
@@ -111,7 +131,7 @@ impl Machine {
                 _ => None,
             })
             .collect();
-        let belts = cables
+        let belts: Vec<(I64Vec3, I64Vec3)> = cables
             .iter()
             .filter(|c| c.kind() == CableKind::Belt)
             .map(|c| (c.a(), c.b()))
@@ -131,7 +151,17 @@ impl Machine {
             .zip(stored)
             .map(|(n, s)| Flow::new(n, s))
             .collect();
+        let switched: HashMap<usize, &Vec<usize>> =
+            circuit.lamps.iter().map(|(i, n)| (*i, n)).collect();
+        let lamps = (0..parts.len())
+            .filter(|&i| parts[i].role == Role::Lamp)
+            .map(|i| (i, switched.get(&i).map_or(Vec::new(), |n| (*n).clone())))
+            .collect();
         let mut m = Self {
+            crewed: true,
+            hangs: false,
+            lifters: lifters(&turning, &belts),
+            lamps,
             live: Vec::new(),
             of,
             flows,
@@ -178,9 +208,13 @@ impl Machine {
             changed |= self.parts[*i].role != role;
             self.parts[*i].role = role;
         }
-        if !changed {
-            return;
+        if changed {
+            self.resun();
         }
+    }
+
+    /// Its panels make something else now.
+    fn resun(&mut self) {
         let (_, nets) = power::networks(&self.parts, |_| true);
         for (f, n) in self.flows.iter_mut().zip(&nets) {
             f.panels = n.panels;
@@ -209,6 +243,42 @@ impl Machine {
             .collect();
     }
 
+    /// Have somebody drive it, or nobody.
+    pub fn crew(&mut self, crewed: bool) {
+        self.crewed = crewed;
+    }
+
+    /// Whether it hangs in the air on what its motors turn: then those draw
+    /// all they can the whole time, asked to go up or down or not.
+    pub fn hang(&mut self, hangs: bool) {
+        self.hangs = hangs;
+    }
+
+    /// How much of each panel sees the sky (0 to 1, by its brick's
+    /// position), to keep while nobody looks.
+    pub fn open(&self) -> Vec<(I64Vec3, f32)> {
+        let share = |&(i, most, _): &(usize, f32, Vec<Point>)| {
+            let Role::Panel(now) = self.parts[i].role else {
+                return (self.parts[i].pos + self.shift, 0.0);
+            };
+            (self.parts[i].pos + self.shift, now / most.max(1e-9))
+        };
+        self.panels.iter().map(share).collect()
+    }
+
+    /// Its panels see as much of the sky as [`open`](Self::open) said.
+    pub fn reopen(&mut self, open: &[([i64; 3], f32)]) {
+        let known: HashMap<I64Vec3, f32> = (open.iter())
+            .map(|&(p, o)| (I64Vec3::from_array(p), o.clamp(0.0, 1.0)))
+            .collect();
+        for (i, most, _) in &self.panels {
+            if let Some(o) = known.get(&(self.parts[*i].pos + self.shift)) {
+                self.parts[*i].role = Role::Panel(most * o);
+            }
+        }
+        self.resun();
+    }
+
     /// Whether part `i` has power now.
     fn powered(&self, i: usize) -> bool {
         self.live[i] && self.flows[self.of[i]].on
@@ -220,13 +290,7 @@ impl Machine {
     pub fn step(&mut self, input: &power::Input, day: f64) -> bool {
         let from = self.last.unwrap_or(day);
         self.last = Some(day);
-        let demand = power::demand(
-            &self.parts,
-            &self.of,
-            self.flows.len(),
-            &self.circuit,
-            &self.signals,
-        );
+        let demand = self.demand();
         let mut changed = false;
         let sun = |d: f64| power::sun(d);
         for (f, d) in self.flows.iter_mut().zip(demand) {
@@ -234,24 +298,173 @@ impl Machine {
             f.advance(from, day, d, sun);
             changed |= (f.on, f.gauge()) != was;
         }
-        let powered: Vec<bool> = self
-            .circuit
-            .elements
-            .iter()
-            .map(|e| self.powered(e.part))
-            .collect();
-        let sunny = power::sun(day) > 0.02;
+        let sunny = is_day(day);
         if (sunny, *input) != (self.day, self.input) {
             (self.day, self.input) = (sunny, *input);
             changed = true;
         }
-        let next = self.circuit.step(&self.signals, &powered, sunny, input);
-        if next != self.signals {
+        self.think() | changed
+    }
+
+    /// One gate delay on for its logic alone. Whether any signal changed.
+    fn think(&mut self) -> bool {
+        let elements = self.circuit.elements.iter();
+        let powered: Vec<bool> = elements.map(|e| self.powered(e.part)).collect();
+        let next = (self.circuit).step(&self.signals, &powered, self.day, &self.input);
+        let changed = next != self.signals;
+        if changed {
             self.signals = next;
             self.relive();
-            changed = true;
         }
         changed
+    }
+
+    /// What each network's parts that are on draw.
+    fn demand(&self) -> Vec<f32> {
+        let nets = self.flows.len();
+        if self.crewed {
+            let signals = &self.signals;
+            let mut out = power::demand(&self.parts, &self.of, nets, &self.circuit, signals);
+            if self.hangs {
+                // (What they aren't asked to go up or down by holds it there.)
+                let drive = self.circuit.motor_drive(signals);
+                for &i in &self.lifters {
+                    let Role::Turning(t) = self.parts[i].role else {
+                        continue;
+                    };
+                    let most = match t.kind {
+                        KineticKind::Jet => kinetic::JET_LOAD,
+                        _ => t.motor.power(),
+                    };
+                    let asked = drive.get(&i).copied().unwrap_or(1.0).abs();
+                    out[self.of[i]] += most * (1.0 - asked);
+                }
+            }
+            return out;
+        }
+        let mut out = vec![0.0; nets];
+        for &(i, ref by) in &self.lamps {
+            if self.switched_on(by) {
+                out[self.of[i]] += power::LAMP;
+            }
+        }
+        // (On a flat network it goes on asking, or that would come on again
+        // for want of anything that draws, and at once be flat.)
+        let asks = out.iter().zip(&self.flows).map(|(d, f)| *d > 0.0 || !f.on);
+        let asks: Vec<bool> = asks.collect();
+        for (p, &n) in self.parts.iter().zip(&self.of) {
+            if asks[n] && p.role.is_logic() {
+                out[n] += power::LOGIC;
+            }
+        }
+        out
+    }
+
+    fn switched_on(&self, by: &[usize]) -> bool {
+        by.is_empty() || power::level(&self.signals, by) > 0.0
+    }
+
+    /// `elapsed` days gone by with nobody aboard, it being `day` now: its
+    /// panels charge, its lamps draw, and what's switched by daylight or by
+    /// there being power is. Whether its logic is at rest at the end of it
+    /// (one that blinks never is).
+    pub fn rest(&mut self, elapsed: f64, day: f64) -> bool {
+        self.last = Some(day);
+        self.input = power::Input::default();
+        let mut left = elapsed.max(0.0);
+        let mut t = (day - left).rem_euclid(1.0);
+        self.day = is_day(t);
+        self.settle();
+        let mut demand = self.demand();
+        // How it was a day ago, and whether a network has gone on or off
+        // since.
+        let mut before = self.held();
+        let mut flipped = false;
+        for slot in 1..=DAYS * power::SLOTS {
+            if left < 1e-9 {
+                break;
+            }
+            let edge = ((t * power::SLOTS as f64 + 1e-6).floor() + 1.0) / power::SLOTS as f64;
+            let dt = (edge - t).min(left);
+            let sunny = is_day(t);
+            let mut changed = sunny != self.day;
+            self.day = sunny;
+            for (f, d) in self.flows.iter_mut().zip(&demand) {
+                let was = f.on;
+                f.advance(t, t + dt, *d, |_| power::sun(t));
+                changed |= f.on != was;
+                flipped |= f.on != was;
+            }
+            if changed {
+                self.settle();
+                demand = self.demand();
+            }
+            t = (t + dt).rem_euclid(1.0);
+            left -= dt;
+            if slot % power::SLOTS != 0 {
+                continue;
+            }
+            let now = self.held();
+            left -= self.skip(&before, &now, flipped, left);
+            (before, flipped) = (self.held(), false);
+        }
+        self.day = is_day(day);
+        self.settle()
+    }
+
+    /// How much each of its networks holds, whether it's on, and its signals.
+    fn held(&self) -> (Vec<(f32, bool)>, Vec<f32>) {
+        let flows = self.flows.iter().map(|f| (f.stored, f.on));
+        (flows.collect(), self.signals.clone())
+    }
+
+    /// Having gone from `before` to `now` in a day, go on as many whole days
+    /// of the `left` as go just like it. How many those are.
+    fn skip(
+        &mut self,
+        before: &(Vec<(f32, bool)>, Vec<f32>),
+        now: &(Vec<(f32, bool)>, Vec<f32>),
+        flipped: bool,
+        left: f64,
+    ) -> f64 {
+        let alike = (before.0.iter().zip(&now.0)).all(|(a, b)| a.1 == b.1);
+        if !alike || before.1 != now.1 {
+            return 0.0;
+        }
+        let gained: Vec<f32> = (before.0.iter().zip(&now.0))
+            .map(|(a, b)| b.0 - a.0)
+            .collect();
+        let mut days = left.floor();
+        for (f, &g) in self.flows.iter().zip(&gained) {
+            if g.abs() <= 1e-4 * f.capacity {
+                continue;
+            }
+            // (Till it's nearly flat or full, and only if it was neither.)
+            let room = if g < 0.0 {
+                f.stored
+            } else {
+                f.capacity - f.stored
+            };
+            let last = (room / g.abs()).floor() as f64 - 1.0;
+            days = days.min(if flipped { 0.0 } else { last });
+        }
+        let days = days.max(0.0);
+        for (f, g) in self.flows.iter_mut().zip(gained) {
+            f.stored = (f.stored + g * days as f32).clamp(0.0, f.capacity);
+        }
+        days
+    }
+
+    /// Have its logic come to rest. Whether it did.
+    fn settle(&mut self) -> bool {
+        (0..SETTLES).any(|_| !self.think())
+    }
+
+    /// Its lamps that are lit, by brick position.
+    pub fn lamps(&self) -> Vec<I64Vec3> {
+        let on = |(i, by): &&(usize, Vec<usize>)| self.powered(*i) && self.switched_on(by);
+        let lit = self.lamps.iter().filter(on);
+        lit.map(|(i, _)| self.parts[*i].pos + self.shift).collect()
     }
 
     /// How full each battery is, 0 to 1, by its brick's position: to keep
@@ -321,7 +534,7 @@ impl Machine {
     pub fn turning(&self) -> Vec<(Turning, Option<f32>, f32, f32)> {
         let parts: Vec<Turning> = self.turning.iter().map(|t| t.1).collect();
         let drive = self.circuit.motor_drive(&self.signals);
-        let live = |k: usize| self.powered(self.turning[k].0);
+        let live = |k: usize| self.crewed && self.powered(self.turning[k].0);
         let run = |k: usize| live(k).then(|| drive.get(&self.turning[k].0).copied().unwrap_or(1.0));
         let mut now = kinetic::solve_with(&parts, &self.belts, run);
         for (k, _) in (parts.iter().enumerate()).filter(|(_, t)| t.kind == KineticKind::Jet) {
@@ -346,6 +559,30 @@ impl Machine {
             .map(|(((t, w), f), q)| (t, w, f, q))
             .collect()
     }
+}
+
+/// Which parts turn propellers that stand up, or are jets that do.
+fn lifters(turning: &[(usize, Turning)], belts: &[(I64Vec3, I64Vec3)]) -> Vec<usize> {
+    let parts: Vec<Turning> = turning.iter().map(|t| t.1).collect();
+    let trains = kinetic::train_ratios(&parts, belts);
+    let upright = |t: &Turning| t.axis == 1;
+    let lifts: Vec<usize> = (parts.iter().zip(&trains))
+        .filter(|(t, _)| matches!(t.kind, KineticKind::Propeller(_)) && upright(t))
+        .map(|(_, train)| train.0)
+        .collect();
+    (turning.iter().zip(&trains))
+        .filter(|((_, t), train)| match t.kind {
+            KineticKind::Motor => lifts.contains(&train.0),
+            KineticKind::Jet => upright(t),
+            _ => false,
+        })
+        .map(|((i, _), _)| *i)
+        .collect()
+}
+
+/// Whether it's day for a daylight sensor.
+fn is_day(day: f64) -> bool {
+    power::sun(day) > 0.02
 }
 
 #[cfg(test)]
@@ -617,5 +854,88 @@ mod tests {
         assert_eq!(fill(&machine), 0.0);
         assert_eq!(motor(&machine), Some(0.0), "flat");
         assert_eq!(machine.levels()[0].1, 0);
+    }
+
+    /// A battery and a lamp, wired as `name` says: a daylight sensor beside it
+    /// turning it on by day, or nothing at all.
+    fn lamp_on_a_battery(reg: &ShapeRegistry, sensor: bool, panel: bool) -> Vec<Brick> {
+        let id = Orientation::IDENTITY;
+        let mut bricks = vec![
+            piece(reg, "plate_8x8", colour::COPPER, id, [0, 0, 0]),
+            piece(reg, "battery_1x1", colour::BLACK, id, [0, 4, 0]),
+            piece(reg, "brick_1x1", colour::LAMP, id, [20, 4, 20]),
+        ];
+        if sensor {
+            bricks.push(piece(
+                reg,
+                "daylight_sensor",
+                colour::BLACK,
+                id,
+                [40, 4, 20],
+            ));
+            bricks.push(piece(reg, "pipe_1x2", colour::WHITE, id, [30, 4, 20]));
+        }
+        if panel {
+            bricks.push(piece(
+                reg,
+                "solar_panel_2x2",
+                colour::BLACK,
+                id,
+                [40, 4, 40],
+            ));
+        }
+        bricks
+    }
+
+    /// Left alone, a lamp has a small battery flat in a day, however that's
+    /// looked at: all at once or bit by bit; and by a panel it's lit by day.
+    #[test]
+    fn a_lamp_left_on_runs_its_battery_flat() {
+        let reg = ShapeRegistry::builtin();
+        let of = |bricks: &[Brick]| {
+            let mut m = Machine::new(&reg, bricks, &[], &full(bricks));
+            m.crew(false);
+            m.rest(0.0, 0.0);
+            m
+        };
+        let bricks = lamp_on_a_battery(&reg, false, false);
+        let mut m = of(&bricks);
+        assert_eq!(m.lamps(), vec![bricks[2].pos]);
+        assert!(m.rest(0.5, 0.5));
+        assert!((m.fills()[0].1 - 0.5).abs() < 1e-3, "{:?}", m.fills());
+        assert_eq!(m.lamps().len(), 1);
+        m.rest(0.6, 0.1);
+        assert_eq!((m.fills()[0].1, m.lamps().len()), (0.0, 0));
+        // With a panel, over ten years, in one go and in hours.
+        let bricks = lamp_on_a_battery(&reg, false, true);
+        let (mut once, mut often) = (of(&bricks), of(&bricks));
+        for k in 1..=24 * 40 {
+            often.rest(1.0 / 24.0, k as f64 / 24.0 % 1.0);
+        }
+        once.rest(40.0, 0.0);
+        assert!((once.fills()[0].1 - often.fills()[0].1).abs() < 0.02);
+        assert_eq!(once.lamps(), often.lamps());
+        once.rest(3650.5, 0.5);
+        assert_eq!(once.lamps().len(), 1, "by day");
+    }
+
+    /// What's switched by daylight is as long as there's power, and draws
+    /// only while it's on.
+    #[test]
+    fn a_lamp_left_to_a_daylight_sensor_goes_on_and_off() {
+        let reg = ShapeRegistry::builtin();
+        let bricks = lamp_on_a_battery(&reg, true, false);
+        let mut m = Machine::new(&reg, &bricks, &[], &full(&bricks));
+        m.crew(false);
+        m.rest(0.0, 0.0);
+        assert!(m.lamps().is_empty(), "at night");
+        m.rest(0.1, 0.1);
+        assert_eq!(m.fills()[0].1, 1.0, "in the dark nothing's drawn");
+        m.rest(0.4, 0.5);
+        assert_eq!(m.lamps().len(), 1, "at noon");
+        let fill = m.fills()[0].1;
+        assert!((0.5..0.9).contains(&fill), "{fill}");
+        m.rest(5.0, 0.5);
+        assert!(m.lamps().is_empty(), "flat");
     }
 }

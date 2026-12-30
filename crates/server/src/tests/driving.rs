@@ -44,16 +44,12 @@ fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
     let body = server.constructs[0].body;
     let (start, _) = server.physics.pose(body);
 
-    // It rises onto its springs and hovers.
+    // Nothing holds it up, either: it stands as it stood.
     for _ in 0..45 {
         server.tick();
     }
-    let (hover, _) = server.physics.pose(body);
-    assert!(hover.y > start.y + 5.0, "hovers: {start} -> {hover}");
-    assert!(
-        hover.y < start.y + 60.0,
-        "not flying off: {start} -> {hover}"
-    );
+    let (stands, _) = server.physics.pose(body);
+    assert!(start.distance(stands) < 2.0, "{start} -> {stands}");
 
     // Nothing drives it: W does nothing.
     a.send(ClientMsg::Drive(brickstead_common::power::Input::keys(
@@ -65,8 +61,8 @@ fn a_seat_drives_what_is_built_around_it_and_parks_when_left() {
     }
     let (ahead, _) = server.physics.pose(body);
     assert!(
-        (ahead - hover).length() < 30.0,
-        "stayed: {hover} -> {ahead}"
+        (ahead - stands).length() < 2.0,
+        "stayed: {stands} -> {ahead}"
     );
 
     // Getting out leaves it parked, still a body.

@@ -377,6 +377,25 @@ pub(super) fn propeller(name: &str, r: i32, blades: usize) -> BrickShape {
     kinetic(s, crate::kinetic::KineticKind::Propeller(r), c, true)
 }
 
+/// A length of a hovercraft's skirt (§5.5), a brick high, that hangs under the
+/// edge of its floor: folds of cloth on a strip that's all of it that's firm
+/// ([`BrickShape::gives`]).
+pub(super) fn skirt(name: &str, studs: i32) -> BrickShape {
+    let l = studs * S;
+    let mut s = BrickShape::new(
+        name,
+        vec![bx(0, 0, 0, S, B, l)],
+        connectors(1, studs, Some(B), true),
+    );
+    s.solid = vec![bx(0, B - P, 0, S, B, l)];
+    for k in 0..studs * 2 {
+        // (A fold every half stud, each other one further in.)
+        let (z, inset) = (k * S / 2, k % 2);
+        s.solid.push(bx(inset, 0, z, S - inset, B - P, z + S / 2));
+    }
+    s
+}
+
 /// A turntable: a module cube with an axle socket and anti-studs at its
 /// back and studs on its front, which turns (slowly: a worm drive inside)
 /// with what drives its back, carrying round what's built on it.

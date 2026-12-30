@@ -345,7 +345,7 @@ impl Server {
 
     pub(crate) fn put_far_away(&mut self) {
         let is_far = |s: &Self, c: &Construct| {
-            let stays = c.ride.is_some() || c.machine.is_some() || c.rotor.is_some();
+            let stays = c.ride.is_some() || c.rotor.is_some();
             // (Of a berth's boat or a crumb nothing's saved.)
             let stays = stays || c.berth.is_some() || c.crumb.is_some();
             let (at, _) = s.physics.pose(c.body);
@@ -371,8 +371,8 @@ impl Server {
                 continue;
             }
             most -= 1;
-            let c = self.constructs.remove(k);
-            self.leave_beams(&c);
+            let mut c = self.constructs.remove(k);
+            self.leave_beams(&mut c);
             self.away.put(c.stored(&self.physics, &self.reg));
             self.take_away(&c);
             self.constructs_unsaved = true;

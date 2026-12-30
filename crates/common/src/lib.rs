@@ -12,6 +12,7 @@ pub mod connect;
 pub mod craft;
 pub mod encode;
 pub mod fauna;
+pub mod footing;
 pub mod goals;
 pub mod hub;
 pub mod kinetic;

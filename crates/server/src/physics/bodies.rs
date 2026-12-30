@@ -2,7 +2,7 @@
 
 use brickstead_common::shape::ShapeRegistry;
 use brickstead_common::world::Brick;
-use glam::{DQuat, DVec3, I64Vec3};
+use glam::{DQuat, DVec3, I64Vec3, IVec3};
 use rapier3d::prelude::*;
 
 use super::cells::Part;
@@ -74,7 +74,15 @@ pub fn make(
         if soft(reg, b) && !all_soft {
             continue;
         }
-        solid.extend(world_boxes(reg, b));
+        // (What gives only does hanging down as it's meant to.)
+        let shape = reg
+            .get(b.kind.shape)
+            .filter(|_| b.orient.apply(IVec3::Y) == IVec3::Y);
+        let gives = shape.map_or(0, |s| s.gives()) as i64;
+        solid.extend(world_boxes(reg, b).map(|mut w| {
+            w.min.y += gives;
+            w
+        }));
     }
     // What bricks fill together counts, not each.
     for (half, mid) in merged(solid).into_iter().map(extents) {

@@ -329,6 +329,11 @@ impl Roles {
         matches!(self.shapes.get(&shape), Some(Role::Battery(_)))
     }
 
+    /// Whether bricks of `shape` are solar panels.
+    pub fn is_panel(&self, shape: ShapeId) -> bool {
+        matches!(self.shapes.get(&shape), Some(Role::Panel(_)))
+    }
+
     /// Whether bricks of `shape` hold something that isn't saved with them:
     /// batteries their charge, tanks their water.
     pub fn holds(&self, shape: ShapeId) -> bool {

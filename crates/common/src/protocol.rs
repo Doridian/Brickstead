@@ -348,12 +348,16 @@ pub enum ServerMsg {
     },
     /// You're now driving construct `id` (or nothing).
     Riding(Option<Ride>),
-    /// The light pipes and fibres on construct `id` carrying a signal
-    /// now, all of them (as in its `ConstructSpawn`: bricks by position,
-    /// fibres by their first end; none when it isn't driven), and how
-    /// many gauge segments its batteries show (those not said: none).
+    /// What's on aboard construct `id` now, all of it (as in its
+    /// `ConstructSpawn`: bricks by position, fibres by their first end),
+    /// and how many gauge segments its batteries show (those not said:
+    /// none).
     ConstructLit {
         id: u32,
+        /// Its lamps that are lit.
+        lamps: Vec<[i64; 3]>,
+        /// Whether somebody drives it, so that its motors and jets run.
+        crewed: bool,
         /// Its pipes carrying a signal, and at what level (percent, -100
         /// to 100, never 0).
         pipes: Vec<([i64; 3], i8)>,

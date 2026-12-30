@@ -206,10 +206,24 @@ fn what_is_left_of_a_construct_with_pieces_long_gone_is_still_there() {
 /// turntable.
 #[test]
 fn a_boat_a_buggy_and_a_turntable_saved_by_0_2_6_are_as_they_were() {
-    let (dir, saves) = temp_saves("constructs-0.2.6");
-    std::fs::create_dir_all(&dir).unwrap();
     let file = include_bytes!("saved/constructs-0.2.6.bin");
-    std::fs::write(dir.join("constructs.bin"), file).unwrap();
+    are_as_they_were(&[("constructs.bin", file)]);
+}
+
+/// The same, loaded and saved again by 0.4.5, which put two of them away.
+#[test]
+fn a_boat_a_buggy_and_a_turntable_saved_by_0_4_5_are_as_they_were() {
+    let near = include_bytes!("saved/constructs-0.4.5.bin");
+    let away = include_bytes!("saved/away.24-0.4.5.bin");
+    are_as_they_were(&[("constructs.bin", near), ("away.24.bin", away)]);
+}
+
+fn are_as_they_were(files: &[(&str, &[u8])]) {
+    let (dir, saves) = temp_saves("constructs-saved");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, data) in files {
+        std::fs::write(dir.join(name), data).unwrap();
+    }
     // (Read as it is, then in the form it's written in anew.)
     for _ in 0..2 {
         let mut server = Server::new(55, Some(saves()));
@@ -244,7 +258,9 @@ fn a_boat_a_buggy_and_a_turntable_saved_by_0_2_6_are_as_they_were() {
         server.constructs_unsaved = true;
         server.save();
     }
-    assert!(!dir.join("unreadable.constructs.bin").exists());
+    for (name, _) in files {
+        assert!(!dir.join(format!("unreadable.{name}")).exists());
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

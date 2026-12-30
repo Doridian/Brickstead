@@ -156,6 +156,7 @@ pub fn all() -> Vec<BrickShape> {
     all.push(lamp_hood("lamp_hood"));
     all.extend([fishing_net(), fishing_rod()]);
     all.extend(fish());
+    all.extend([skirt("skirt_1x2", 2), skirt("skirt_1x4", 4)]);
     // (Newer ones go here.)
     all
 }

@@ -107,6 +107,8 @@ impl App {
                 }
                 self.tick();
             }
+            // (It's what they drive that has it then.)
+            Did::Press(Pad::Fly) if self.touch.lamps => {}
             Did::Press(Pad::Fly) => {
                 self.fly.act(Act::Fly, true);
                 self.tick();

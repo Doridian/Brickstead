@@ -69,6 +69,8 @@ pub(crate) fn drives(
                 axis,
                 push: physics::THRUST * p.full.abs() * (p.radius as f32 / 30.0).powi(2),
                 dir,
+                radius: p.radius,
+                level: if p.full == 0.0 { 0.0 } else { p.speed / p.full },
             }
         })
         .collect();
@@ -80,6 +82,8 @@ pub(crate) fn drives(
         axis: DVec3::Y,
         push: if j.powered { physics::JET_PUSH } else { 0.0 },
         dir: j.level.signum() * (j.level != 0.0) as u8 as f32,
+        radius: 0.0,
+        level: j.level,
     }));
     let jets = jets.into_iter().map(|j| physics::JetDrive {
         at: j.centre - centre,
@@ -232,6 +236,7 @@ impl Server {
             return;
         };
         let forward = seat.orient.apply(IVec3::NEG_Z).as_dvec3();
+        let day = self.day();
         let c = &mut self.constructs[k];
         let (lo, hi) = c
             .bricks
@@ -256,41 +261,52 @@ impl Server {
         // Its own machinery runs while it's driven: key sensors read the
         // pilot's keys, motors run as they're wired, and its wheels and
         // propellers drive it (§5.5).
-        let machine =
-            brickstead_common::machine::Machine::new(&self.reg, &c.bricks, &c.cables, &c.fills);
-        let driven = drives(&machine, centre, forward);
-        let lift: f32 = driven
-            .propellers
-            .iter()
+        c.assemble(&self.reg, self.ticks);
+        c.rest(self.ticks, day);
+        let machine = c.machine.as_mut().expect("just put together");
+        machine.crew(true);
+        let driven = drives(machine, centre, forward);
+        // Those standing up over holes in its floor blow air under it, and the
+        // others lift it.
+        let mut cushion = physics::Cushion::of(&self.reg, &c.bricks, c.centre, &driven.propellers);
+        let mut others = driven.propellers.clone();
+        if let Some(c) = &mut cushion {
+            // (As they'd blow run as fast as they go.)
+            others.iter_mut().for_each(|p| p.level = 1.0);
+            c.take_fans(&mut others);
+        }
+        let carried = cushion.as_ref().map(|c| c.carries());
+        let lift: f32 = (others.iter())
             .filter(|p| p.axis.y.abs() > 0.7)
             .map(|p| p.push)
             .sum();
-        // On wheels, each wheel holds it up where it is; without, springs
-        // at its bottom corners.
-        let mut drive = if driven.wheels.is_empty() {
-            physics::Drive::hover(corners)
-        } else {
-            physics::Drive::default()
-        };
         let any_driven = driven.wheels.iter().any(|w| w.speed.is_some())
             || driven.propellers.iter().any(|p| p.push > 0.0)
             || !driven.jets.is_empty();
         let jets = !driven.jets.is_empty();
         let has_keys = machine.has_keys();
-        drive.wheels = driven.wheels;
-        drive.propellers = driven.propellers;
-        drive.jets = driven.jets;
-        drive.wing = crate::wings::area(&self.reg, &c.bricks);
+        let drive = physics::Drive {
+            corners,
+            cushion,
+            wing: crate::wings::area(&self.reg, &c.bricks),
+            ..driven
+        };
         let takeoff = physics::takeoff(drive.wing, self.physics.weight(c.body));
         c.ride = Some(Driving { client: id, seat });
-        c.machine = Some(machine);
         c.input = Default::default();
         c.crumb = None;
         c.asleep = false;
         self.physics.wake(c.body);
-        self.physics.drive(c.body, drive, forward);
         let weight = self.physics.weight(c.body);
-        let say = if lift > 0.0 && lift < weight {
+        // (What hangs on its propellers has their motors turn all the time.)
+        machine.hang(drive.flies(weight) && carried.is_none());
+        self.physics.drive(c.body, drive, forward);
+        let say = if let Some(most) = carried.filter(|c| *c < weight) {
+            Some(format!(
+                "its fans carry only {:.0}% of its weight: more or faster ones, a wider floor, or a skirt all round it",
+                100.0 * most / weight
+            ))
+        } else if lift > 0.0 && lift < weight {
             Some(format!(
                 "its propellers lift only {:.0}% of its weight: more, bigger or faster ones",
                 100.0 * lift / weight
@@ -334,9 +350,10 @@ impl Server {
         let day = self.day();
         for k in 0..self.constructs.len() {
             let c = &mut self.constructs[k];
-            let Some(m) = c.machine.as_mut() else {
+            let Some(m) = c.machine.as_mut().filter(|_| c.ride.is_some()) else {
                 continue;
             };
+            c.rested = self.ticks;
             self.physics.steer(c.body, stick(&c.input));
             if m.step(&c.input, day) {
                 let forward = self.physics.forward(c.body).unwrap_or(DVec3::NEG_Z);
@@ -347,7 +364,7 @@ impl Server {
         }
     }
 
-    /// Tell players which of construct `k`'s pipes and fibres are lit
+    /// Tell players which of construct `k`'s lamps, pipes and fibres are lit
     /// (those its machine lights, or none if it has none) and how full its
     /// batteries look, if that changed.
     pub(crate) fn light_up(&mut self, k: usize) {
@@ -377,9 +394,15 @@ impl Server {
             .unwrap_or_default();
         looks.extend(&c.still.looks);
         looks.sort_unstable();
-        if lit == c.lit && levels == c.levels && looks == c.looks {
+        let lamps = c.machine.as_ref().map(|m| m.lamps()).unwrap_or_default();
+        let mut lamps: Vec<[i64; 3]> = lamps.into_iter().map(|p| p.to_array()).collect();
+        lamps.sort_unstable();
+        let crewed = c.ride.is_some();
+        let same = (&lit, &levels, &looks) == (&c.lit, &c.levels, &c.looks);
+        if same && (&lamps, crewed) == (&c.lamps, c.crewed) {
             return;
         }
+        (c.lamps, c.crewed) = (lamps, crewed);
         c.lit = lit;
         c.levels = levels;
         c.looks = looks;
@@ -394,14 +417,23 @@ impl Server {
     /// Client `id` stops driving, if they were: their vehicle coasts and
     /// lands like anything else.
     pub(crate) fn release(&mut self, id: u32) {
+        let day = self.day();
         for k in 0..self.constructs.len() {
             let c = &mut self.constructs[k];
             if c.ride.as_ref().is_some_and(|r| r.client == id) {
                 c.ride = None;
                 c.tended = self.ticks;
                 c.fills = c.fills_now();
-                c.machine = None;
                 c.input = Default::default();
+                // (Its panels and lamps go on, `parked.rs`.)
+                if c.still.wired {
+                    if let Some(m) = &mut c.machine {
+                        m.crew(false);
+                    }
+                    c.rest(self.ticks, day);
+                } else {
+                    c.machine = None;
+                }
                 self.physics.release(c.body);
                 self.light_up(k);
             }

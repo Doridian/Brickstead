@@ -1264,6 +1264,8 @@ fn propellers_turn_as_their_fibres_say() {
     for level in [100, -50, 0] {
         let lit = ServerMsg::ConstructLit {
             id: 1,
+            lamps: Vec::new(),
+            crewed: true,
             pipes: vec![(fibre.a().to_array(), level)],
             batteries: batteries.clone(),
             looks: Vec::new(),

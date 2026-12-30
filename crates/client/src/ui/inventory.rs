@@ -151,6 +151,7 @@ fn category(name: &str) -> usize {
         "belt",
         "propeller",
         "rotor",
+        "skirt_",
         "jet_",
         "turntable",
         "water_",

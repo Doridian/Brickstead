@@ -102,7 +102,7 @@ To make a plan, press O and right click two corners of a box. Hold the right but
 
 P opens your plans, to search, rename, export and set down, and to see what each takes. Export saves a plan as an LDraw model. Drop an LDraw or Studio model, or a plan's file, on the window to import it.
 
-The last row of the inventory, Vehicles, has some that are ready to go: a hovercraft, a buggy, a cart, a helicopter and a jet. The hovercraft and the buggy have headlamps.
+The last row of the inventory, Vehicles, has some that are ready to go: a hovercraft, a buggy, a cart, a helicopter, a jet and a boat. The hovercraft and the buggy have headlamps: L turns them on and off.
 
 ## Survival
 
@@ -145,7 +145,15 @@ A vehicle moves only by its own wheels and propellers, turned by motors, or by j
 2. String **fibres** from them to the motors' inputs. A motor runs forward while the front half of its side is lit, backward while the red back half is, and stands still with both or neither. With nothing wired, it just runs.
 3. Steer wheeled vehicles like a tank, one side against the other.
 
+Mind the **ground and the weather**. Wheels hold best on a dry road, worse in the wet, and hardly at all on ice. Rain turns bare earth to mud that slows you down; dry sand and snow do too, while wet sand is firmer. Water slows wheels the deeper it is, and at speed they lose their hold on it. What the wheels throw up shows what you're on.
+
 A **jet engine** needs no motor: fibres go straight into it. With one and **wings** (anything flat, level and at most two plates thick) a vehicle flies. Once it's fast enough, hold Space to climb and Shift to come down. On the ground Shift brakes.
+
+A **boat** is anything that floats, with a seat, a battery, and a motor turning a propeller that lies along it. Under water a propeller pushes harder than above. With one on each side you steer by running them against each other.
+
+A **hovercraft** rides on air. Stand a propeller on an upright motor over a hole in its floor, and it blows air under it. Hang **skirts** under the floor's edge all round to keep the air in, and give it propellers to push it along, for it slides like nothing else. If its fan is too weak, you're told when you get in.
+
+**Lamps** aboard need power like everything else. They light when they touch what's powered, or, with a fibre hub or light pipe against them, while that's on: so a switch, a key sensor or a daylight sensor can work them. They stay on when you get out, until the battery is flat. Solar panels charge it.
 
 Other parts that do something:
 

@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use brickstead_common::cable::{self, Cable, Mooring};
+use brickstead_common::colour;
 use brickstead_common::lattice::UNITS_PER_STUD;
 use brickstead_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
 use brickstead_common::plumb::{self, Fixture, Says};
@@ -54,8 +55,14 @@ pub(crate) struct Construct {
     pub crumb: Option<u64>,
     /// The tick a player last did something with it, or it came to be.
     pub tended: u64,
-    /// Its machinery, run while it's driven, and what its pilot holds.
+    /// Its machinery, once it's run: while it's driven, and after it if that
+    /// goes on with nobody aboard (`parked.rs`); how that was when it was
+    /// saved, till then; the tick it's been worked out to, and whether its
+    /// logic is still at it. And what its pilot holds.
     pub machine: Option<brickstead_common::machine::Machine>,
+    pub parked: Option<crate::saving::Parked>,
+    pub rested: u64,
+    pub stirs: bool,
     pub input: brickstead_common::power::Input,
     /// Its pipes and fibres lit, as players were last told.
     pub lit: Vec<([i64; 3], i8)>,
@@ -67,8 +74,13 @@ pub(crate) struct Construct {
     /// its tanks, whose `fills` are what's in them.
     pub still: Still,
     pub levels: Vec<([i64; 3], u8)>,
-    /// How its logic parts look, as players were last told.
+    /// How its logic parts look, its lamps that are lit, and whether it's
+    /// driven, as players were last told.
     pub looks: Vec<([i64; 3], u32)>,
+    pub lamps: Vec<[i64; 3]>,
+    pub crewed: bool,
+    /// How the ground is about it, while it's driven (`road.rs`).
+    pub weathered: Option<crate::road::Weathered>,
 }
 
 /// What a construct's plumbing is and looks like.
@@ -76,6 +88,9 @@ pub(crate) struct Construct {
 pub(crate) struct Still {
     pub looks: Vec<([i64; 3], u32)>,
     tanks: HashSet<I64Vec3>,
+    /// Whether it has a battery or panel, and a lamp or panel: something goes
+    /// on by itself.
+    pub wired: bool,
 }
 
 impl Still {
@@ -86,8 +101,18 @@ impl Still {
         fills: &HashMap<I64Vec3, f32>,
     ) -> Self {
         let roles = Roles::new(reg);
+        let panel = |b: &Brick| roles.is_panel(b.kind.shape);
+        let mut from = bricks
+            .iter()
+            .filter(|b| panel(b) || roles.is_battery(b.kind.shape));
+        let wired = from.next().is_some()
+            && (bricks.iter()).any(|b| panel(b) || b.kind.colour == colour::LAMP);
+        let mut out = Self {
+            wired,
+            ..Self::default()
+        };
         if !bricks.iter().any(|b| roles.fixture(b.kind.shape).is_some()) {
-            return Self::default();
+            return out;
         }
         let mut world = World::new();
         for &b in bricks {
@@ -97,7 +122,6 @@ impl Still {
             .flat_map(|(pos, s)| power::parts(reg, &roles, pos.origin(), s.iter().map(|(_, b)| b)))
             .collect();
         parts.extend(power::cable_parts(cables.iter().copied()));
-        let mut out = Self::default();
         for (i, arms) in plumb::plumbing(&parts, |_| false).arms {
             out.looks.push((parts[i].pos.to_array(), arms));
         }
@@ -178,6 +202,7 @@ impl Construct {
                 .map(|(p, f)| (p.to_array(), f))
                 .collect(),
             ropes: self.ropes.clone(),
+            parked: self.parked_now(),
         };
         Stored::new(it, self.tended, reg)
     }
@@ -229,8 +254,14 @@ impl Construct {
             crumb: None,
             tended,
             machine: None,
+            parked: s.parked,
+            rested: 0,
+            stirs: false,
             input: Default::default(),
             lit: Vec::new(),
+            lamps: Vec::new(),
+            crewed: false,
+            weathered: None,
             fills: (s.fills.into_iter())
                 .map(|(p, f)| (I64Vec3::from_array(p), f))
                 .collect(),
@@ -274,6 +305,8 @@ impl Construct {
     pub(crate) fn lit_msg(&self) -> ServerMsg {
         ServerMsg::ConstructLit {
             id: self.id,
+            lamps: self.lamps.clone(),
+            crewed: self.crewed,
             pipes: self.lit.clone(),
             batteries: self.levels.clone(),
             looks: self.looks.clone(),
@@ -417,8 +450,14 @@ impl Server {
             crumb: None,
             tended: self.ticks,
             machine: None,
+            parked: None,
+            rested: self.ticks,
+            stirs: false,
             input: Default::default(),
             lit: Vec::new(),
+            lamps: Vec::new(),
+            crewed: false,
+            weathered: None,
             still,
             fills,
             levels: Vec::new(),

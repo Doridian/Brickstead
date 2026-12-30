@@ -5,7 +5,7 @@ use glam::{DVec3, Vec3};
 use rapier3d::prelude::*;
 
 use super::GRAVITY;
-use super::drive::{Driver, WHEEL_TRAVEL};
+use super::drive::Driver;
 use super::units::{UNITS_PER_METRE, gv, rv, to_r};
 use super::yard::Yard;
 
@@ -103,11 +103,9 @@ impl Yard {
             return Some(carried);
         }
         // What it stands on, and how far below that is when it does.
-        let feet = (d.drive.wheels.iter()).map(|w| (w.at, w.radius + WHEEL_TRAVEL));
-        let corners = d.drive.corners.iter().map(|&c| (c, d.drive.reach));
         let filter = QueryFilter::default().exclude_rigid_body(h);
         let down = rapier3d::math::Vector::new(0.0, -1.0, 0.0);
-        let stands = feet.chain(corners).any(|(at, reach)| {
+        let stands = d.drive.feet().any(|(at, reach)| {
             let at = pos + rot * at;
             let ray = Ray::new(self.origin.to(at), down);
             let far = (reach / UNITS_PER_METRE) as f32;

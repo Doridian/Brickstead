@@ -46,6 +46,7 @@ pub mod listing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 mod old_void;
+mod parked;
 mod physics;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod revoked;
@@ -75,7 +76,8 @@ mod plumbing;
 mod post;
 mod power;
 mod rain;
-pub mod roster;
+pub mod road;
+mod roster;
 mod rotor;
 mod rules;
 mod running;
@@ -411,6 +413,7 @@ impl Server {
         self.finish_lookups();
         // (First: a boat's only put out where nothing lies.)
         self.tend_away();
+        self.tend_parked();
         if self.ticks.is_multiple_of(berths::INTERVAL) {
             self.tend_berths();
         }
@@ -418,6 +421,8 @@ impl Server {
         self.turn_rotors();
         if self.ticks.is_multiple_of(grid::GATE_TICKS) {
             self.run_machines();
+            self.feel_the_road();
+            self.blink();
         }
         self.times.done("machines");
         self.step_constructs();
