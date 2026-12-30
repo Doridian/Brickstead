@@ -796,7 +796,7 @@ impl Draft {
 fn edge(m: &Mask, side: usize, a: i64) -> i64 {
     let has = |i: &i64| if side < 2 { m.has(a, *i) } else { m.has(*i, a) };
     let mut all = 0..if side < 2 { m.z + m.d } else { m.x + m.w };
-    let found = if side % 2 == 0 {
+    let found = if side.is_multiple_of(2) {
         all.find(has)
     } else {
         all.rev().find(has)

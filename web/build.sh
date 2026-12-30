@@ -19,6 +19,7 @@ fi
 
 profile="${1:-release}"
 # Shared memory of up to 4 GB, and what a thread needs to set itself up.
+# (Without simd128: with it, meshing takes 5% longer and nothing is quicker.)
 flags=(-C target-feature=+atomics,+bulk-memory)
 for arg in --shared-memory --import-memory --max-memory=4294967296 \
   --export=__wasm_init_tls --export=__tls_size --export=__tls_align \

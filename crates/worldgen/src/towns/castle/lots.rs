@@ -89,7 +89,7 @@ impl Lot {
 }
 
 fn lies(f: &Frame) -> ((i64, i64), (i64, i64)) {
-    let size = if f.turn % 2 == 0 {
+    let size = if f.turn.is_multiple_of(2) {
         (f.w, f.d)
     } else {
         (f.d, f.w)

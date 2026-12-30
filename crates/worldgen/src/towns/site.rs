@@ -93,7 +93,7 @@ fn wider(seed: u64, (ox, oz): (i64, i64), t: Town) -> Town {
         let off = (biome::natural_height(seed, x, z) - out.ground as f64).abs();
         let own = if off > 150.0 {
             studs / 4
-        } else if rnd(h, 10 + k as u64) % 4 == 0 {
+        } else if rnd(h, 10 + k as u64).is_multiple_of(4) {
             studs / 8
         } else {
             0
