@@ -52,7 +52,8 @@ struct Globals {
     water: vec4<f32>,
     // x: 1 when `scene_colour` holds the scene behind the water. y: the
     // camera's y, wrapped to WAVE_PERIOD. z: how many times as bright as
-    // their colour things that glow are drawn.
+    // their colour things that glow are drawn. w: 1 when the clouds have been
+    // found as they're seen from under water.
     refract: vec4<f32>,
     // Ripples on the water: camera-relative x and z, age (seconds), and
     // strength (0 for none).
@@ -63,7 +64,8 @@ struct Globals {
     // The weather here (weather.rs): cloud cover, rain, share of it
     // falling as snow, and lightning's flash.
     weather: vec4<f32>,
-    // The sky's colour over the water, seen from under it.
+    // The sky's colour, and the fog's density per unit, in the air: as `sky`,
+    // but under water too.
     over: vec4<f32>,
     // y: the camera's height (world units), for the clouds. x and z: the
     // wind that drives snow (units a second). w: seconds, which wrap at 40

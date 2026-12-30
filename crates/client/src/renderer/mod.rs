@@ -75,6 +75,8 @@ pub struct Renderer {
     ui: crate::ui::UiPass,
     /// Clouds, rain and snow, and the weather they show.
     clouds: crate::clouds::Clouds,
+    /// What the water reads (`Targets::surface_bind`).
+    surface_bind: wgpu::BindGroup,
     sky_gpu: crate::sky_gpu::SkyGpu,
     far_lights: crate::far_lights::FarLights,
     /// The beams of lighthouses.
@@ -208,6 +210,7 @@ impl Renderer {
             &targets.water_near,
             noises,
         );
+        let surface_bind = targets.surface_bind(&device, &layouts, clouds.found());
         progress.go_on()?;
         let depth = targets::DEPTH_FORMAT;
         let shared = shared::Shared::new(&device, &layouts.globals);
@@ -245,6 +248,7 @@ impl Renderer {
                 targets,
                 post,
                 clouds,
+                surface_bind,
                 world: world::World {
                     ghost_fits: true,
                     ..Default::default()
@@ -282,6 +286,7 @@ impl Renderer {
         self.post
             .resize(&self.device, &targets.scene, &targets.shown);
         self.clouds.resize(&self.device, size, &targets.water_near);
+        self.surface_bind = targets.surface_bind(&self.device, &self.layouts, self.clouds.found());
     }
 
     /// The window's size in pixels.
@@ -484,6 +489,11 @@ impl Renderer {
                 .draw(&mut f.encoder, scene, &self.shared.bind, depth, times);
         }
         let clear = SeeThrough::of(&drawn, under);
+        if self.clouds_from_under(camera.pos.y) && clear.any_water() {
+            let times = f.times.as_mut();
+            self.clouds
+                .find(&mut f.encoder, &self.shared.bind, depth, times);
+        }
         self.draw_water(f, &clear);
         if clouds && clear.any_water() {
             let times = f.times.as_mut();

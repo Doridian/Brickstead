@@ -315,3 +315,64 @@ fn what_harbours_cost() {
         }
     }
 }
+
+/// A jet stands in every airstrip's hangar, still and in one piece; whoever
+/// gets in flies it, and from then on it's theirs: another isn't put there.
+#[test]
+fn the_jet_in_a_hangar_can_be_flown_out() {
+    use brickstead_common::power::{Input, Key};
+    use brickstead_worldgen::towns;
+    let seed = 55;
+    let mut server = Server::new(seed, None);
+    let strip = (0..40i64)
+        .flat_map(|r| (-r..=r).flat_map(move |x| (-r..=r).map(move |z| (x, z))))
+        .find_map(|(x, z)| {
+            let t = towns::town(seed, x, z);
+            let t = t.as_ref().as_ref()?;
+            (t.kind == towns::Kind::Airstrip).then(|| t.clone())
+        })
+        .expect("an airstrip");
+    let square = |v: i64| (v, v + strip.size);
+    let berth = (server
+        .wg
+        .berths(&server.reg, square(strip.x0), square(strip.z0)))
+    .remove(0);
+    let stud = UNITS_PER_STUD as i64;
+    let at = I64Vec3::new(berth.at.0 * stud, strip.ground + 120, berth.at.1 * stud);
+    server.berths.on = true;
+    let a = join(&mut server, at.as_dvec3());
+    wait_for_boats(&mut server, &a);
+    let jet = |s: &Server| s.constructs.iter().position(|c| c.berth == Some(berth.at));
+    let k = jet(&server).expect("a jet in the hangar");
+    let (id, body) = (server.constructs[k].id, server.constructs[k].body);
+    let parked = server.physics.pose(body).0;
+    for _ in 0..TICK_HZ * 5 {
+        server.tick();
+    }
+    let still = server.physics.pose(body).0;
+    assert!(still.distance(parked) < 5.0, "{parked} to {still}");
+    let k = jet(&server).expect("still there");
+    let count = server.constructs[k].bricks.len();
+    assert_eq!(count, berth.bricks.len());
+    let seat = (server.constructs[k].bricks.iter())
+        .find(|b| (server.reg.get(b.kind.shape)).is_some_and(|s| s.is_seat()))
+        .map(WireBrick::new)
+        .expect("a seat");
+    a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+    let bits = Key::W.bit();
+    a.send(ClientMsg::Drive(Input::keys(bits))).unwrap();
+    for _ in 0..TICK_HZ * 2 {
+        server.tick();
+    }
+    let out = server.physics.pose(body).0 - parked;
+    assert!(out.with_y(0.0).length() > 300.0, "it goes: {out}");
+    let c = server.constructs.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(
+        (c.berth, c.bricks.len()),
+        (None, count),
+        "theirs, and whole"
+    );
+    assert_eq!(server.berths.taken(), [berth.at]);
+    wait_for_boats(&mut server, &a);
+    assert!(jet(&server).is_none(), "no other in its place");
+}

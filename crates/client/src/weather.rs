@@ -532,10 +532,9 @@ impl WeatherState {
         let gale = smoothstep(250.0, 1100.0, more[0].hypot(more[1]) as f64) as f32;
         let loud = &mut mix[Ambience::Wind as usize];
         *loud = loud.max(0.9 * gale * (0.7 + 0.5 * self.gust) * (0.25 + 0.75 * out));
-        // Before a tornado it wails, up and down as a siren does; and then
-        // there's the roar of the thing itself.
-        let wail = 0.5 - 0.5 * (self.secs * std::f64::consts::TAU / 7.0).cos() as f32;
-        mix[Ambience::Heights as usize] += 0.7 * more[4] * wail * (0.3 + 0.7 * out);
+        // Before a tornado the wind gets up in gusts, and then there's the
+        // roar of the thing itself.
+        *loud = loud.max(0.9 * more[4] * (0.45 + 0.55 * self.gust) * (0.25 + 0.75 * out));
         mix[Ambience::Waterfall as usize] += self.roar * (0.5 + 0.5 * out);
     }
 

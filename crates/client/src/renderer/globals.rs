@@ -206,6 +206,7 @@ impl Renderer {
         let underwater = inside.is_some();
         let (above, below) = realms::depth(camera.pos.y);
         // Under water, the world fades into murky blue close by.
+        let fog_in_air = FOG_DENSITY * self.fog_scale;
         let fog_density = match inside {
             Some(Fluid::Water) => {
                 colour = WATER_FOG * (0.25 + 0.75 * sky.ambient);
@@ -219,7 +220,7 @@ impl Renderer {
                 colour = AETHER_FOG;
                 IN_AETHER_FOG
             }
-            None => FOG_DENSITY * self.fog_scale,
+            None => fog_in_air,
         };
         let shadow_proj = self.shadow.proj(camera.pos);
         // More of it when it's wet.
@@ -270,10 +271,15 @@ impl Renderer {
                     underwater as u8 as f32,
                 ]
             },
-            refract: [1.0, camera.pos.y.rem_euclid(WAVE_PERIOD) as f32, GLOW, 0.0],
+            refract: [
+                1.0,
+                camera.pos.y.rem_euclid(WAVE_PERIOD) as f32,
+                GLOW,
+                self.clouds_from_under(camera.pos.y) as u8 as f32,
+            ],
             lod_fade: [fade.0 as f32, fade.1 as f32, 1.0, self.sea.warmth],
             weather: [0.0; 4],
-            over: above_water.extend(0.0).to_array(),
+            over: above_water.extend(fog_in_air).to_array(),
             cloud_cam: [0.0; 4],
             rain: [0.0; 4],
             precip: [0.0; 4],
@@ -384,6 +390,11 @@ impl Renderer {
             self.weather_globals(&mut globals, w, camera.pos);
         }
         globals
+    }
+
+    /// Whether the clouds are found to be seen from under water.
+    pub(super) fn clouds_from_under(&self, y: f64) -> bool {
+        self.sea.inside == Some(Fluid::Water) && self.weather.is_some() && realms::buried(y) <= 0.9
     }
 
     /// Something of each light that moves about.

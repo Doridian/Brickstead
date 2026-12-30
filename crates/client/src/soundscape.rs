@@ -310,11 +310,16 @@ impl Around {
         set(Ambience::JungleNight, 0.45 * jungle * night * life);
         set(Ambience::Desert, 0.4 * desert * open * (1.0 - self.high));
         set(Ambience::City, 0.4 * city * (0.4 + 0.6 * day) * life);
+        // (Up among the islands it's mostly moving air, too.)
+        let aloft = self.sky * (1.0 - 0.6 * self.heaven) * indoors;
         set(
             Ambience::Breeze,
-            0.25 * (1.0 - desert - bare).max(0.0) * open,
+            0.25 * (1.0 - desert - bare).max(0.0) * open + 0.25 * aloft,
         );
-        set(Ambience::Wind, (0.2 * bare + 0.35 * self.high) * open);
+        set(
+            Ambience::Wind,
+            (0.2 * bare + 0.35 * self.high) * open + 0.2 * aloft,
+        );
         set(Ambience::Sea, 0.8 * self.sea * open);
         // (These are loud enough to be heard in caves too.)
         set(Ambience::Stream, 0.6 * self.stream * world * indoors);
@@ -325,10 +330,10 @@ impl Around {
         );
         set(Ambience::Cave, 0.6 * self.deep * world);
         set(Ambience::Depths, 0.8 * self.hell.max(0.6 * self.warm));
-        set(
-            Ambience::Heights,
-            0.6 * self.sky * (1.0 - 0.6 * self.heaven),
-        );
+        // (One steady note between 300 and 1300 Hz, where ears are keen: it
+        // measures 12 dB(A) over the wind at the same volume, and is a loud hum
+        // unless it's kept far behind it.)
+        set(Ambience::Heights, 0.07 * aloft);
         set(Ambience::Heaven, 0.45 * self.heaven);
         mix
     }
@@ -487,6 +492,22 @@ mod tests {
         assert_eq!(loud(wood.mix(&winter), Ambience::Crickets), 0.0);
         assert!(!heard(&wood, &winter, Sound::Cricket) && heard(&wood, &winter, Sound::Owl));
         assert!(heard(&wood, &NIGHT, Sound::Owl) && !heard(&wood, &DRY, Sound::Owl));
+    }
+
+    /// Among the sky islands the air's heard, and the hum of the heights only
+    /// faintly behind it.
+    #[test]
+    fn up_in_the_sky_the_wind_is_over_the_hum() {
+        let up = Around {
+            sky: 1.0,
+            ..on(Biome::Forest)
+        };
+        let mix = up.mix(&DRY);
+        let hum = mix[Ambience::Heights as usize];
+        assert!(hum > 0.0 && hum < 0.1, "{hum}");
+        assert!(mix[Ambience::Wind as usize] > 2.0 * hum);
+        assert!(mix[Ambience::Breeze as usize] > 2.0 * hum);
+        assert_eq!(mix[Ambience::Woods as usize], 0.0);
     }
 
     #[test]

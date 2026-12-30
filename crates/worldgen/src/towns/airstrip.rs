@@ -1,7 +1,14 @@
 //! Airstrips: a runway out in the country with room for a jet to get off
-//! and down again, a hangar its wings fit into, and somebody to wave.
+//! and down again, a hangar with one in it, ready to fly, and somebody to
+//! wave.
+
+use brickstead_common::craft::{Craft, ready};
+use brickstead_common::orientation::Dir;
+use brickstead_common::shape::ShapeRegistry;
+use glam::DVec3;
 
 use super::*;
+use crate::harbour::Berth;
 
 /// How long and wide a strip's square is, in studs. (The ready jet is off
 /// the ground after 110 and stands 70 after coming down.)
@@ -14,6 +21,35 @@ const TAXI: (i64, i64) = (116, 8);
 const HANGAR: (i64, i64) = (56, 64);
 const ROOM: (i64, i64) = (48, 24);
 const HIGH: i64 = 10;
+
+/// How far (studs) into the hangar the middle of its jet is: clear of the
+/// spare engine at the back, and all of it under the roof.
+const JET: i64 = 16;
+
+/// Whether a strip runs along z, not x.
+fn turned(t: &Town) -> bool {
+    rnd(t.seed, 30).is_multiple_of(2)
+}
+
+/// The jet in strip `t`'s hangar, its nose out of the door. (It isn't in the
+/// world's bricks: it's put out as boats are.)
+pub(super) fn parked(reg: &ShapeRegistry, t: &Town) -> Option<Berth> {
+    let turned = turned(t);
+    let (i, j) = (HANGAR.0 + ROOM.0 / 2, HANGAR.1 + JET);
+    let (i, j) = if turned { (j, i) } else { (i, j) };
+    let (x, z) = (t.x0 + i * STUD, t.z0 + j * STUD);
+    let (_, bricks, cables, _) = ready::jet_at(reg, I64Vec3::ZERO);
+    let out = if turned { Dir::PosX } else { Dir::PosZ };
+    // (On the floor's tiles.)
+    let at = DVec3::new(x as f64, (t.ground + PLATE) as f64, z as f64);
+    let jet = Craft::new(&bricks, &cables).set_at(reg, at, ready::facing(out))?;
+    Some(Berth {
+        at: (x / STUD, z / STUD),
+        bricks: jet.bricks.iter().filter_map(|b| b.brick(reg)).collect(),
+        cables: jet.cables,
+        ropes: Vec::new(),
+    })
+}
 
 /// What's built along a strip, by studs along the runway and across it: it
 /// runs along x, or along z if it's `turned`.
@@ -55,7 +91,7 @@ pub(super) fn airstrip(b: &mut Build, t: &Town, sides: [bool; 4]) {
         b,
         plan: Plan::new(STUDS),
         t,
-        turned: rnd(h, 30).is_multiple_of(2),
+        turned: turned(t),
     };
     let [z0, z1, x0, x1] = sides;
     let sides = if s.turned {

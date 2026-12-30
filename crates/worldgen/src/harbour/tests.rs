@@ -58,8 +58,13 @@ fn harbour_boats_hang_together_and_are_tied_at_both_ends() {
                 continue;
             }
             let span = |lo: i64| ((lo - 60) * STUD, (lo + t.size + 60) * STUD);
-            let berths = wg.berths(&reg, span(t.x0), span(t.z0));
-            let again = wg.berths(&reg, span(t.x0), span(t.z0));
+            // (There may be an airstrip by it, whose jet isn't tied up.)
+            let boats = || {
+                let mut all = wg.berths(&reg, span(t.x0), span(t.z0));
+                all.retain(|b| b.cables.is_empty());
+                all
+            };
+            let (berths, again) = (boats(), boats());
             let all = |b: &[Berth]| -> Vec<_> {
                 b.iter()
                     .map(|b| (b.at, b.bricks.clone(), b.ropes.clone()))

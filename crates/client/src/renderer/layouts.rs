@@ -15,8 +15,10 @@ pub(super) struct Layouts {
     /// What glass reads: the scene's depth and colour before it, how far
     /// the water in front is, and how deep the nearest glass.
     pub(super) near: BindGroupLayout,
-    /// What the water reads: the opaque scene's depth and colour.
+    /// The opaque scene's depth and colour.
     pub(super) water: BindGroupLayout,
+    /// What the water reads: those, and the clouds as seen from under it.
+    pub(super) surface: BindGroupLayout,
     /// The scene's depth alone.
     pub(super) depth: BindGroupLayout,
     /// The lighthouses' beams (`beams.rs`).
@@ -122,6 +124,7 @@ impl Layouts {
             ),
             near: layout("water near", &[depth(0), texels(1), texels(2), depth(3)]),
             water: layout("water", &[depth(0), texels(1)]),
+            surface: layout("water's surface", &[depth(0), texels(1), texels(4)]),
             depth: layout("depth", &[depth(0)]),
             beams: layout("beams", &[storage(0, ShaderStages::VERTEX_FRAGMENT)]),
             texels: layout("texels", &[texels(0)]),

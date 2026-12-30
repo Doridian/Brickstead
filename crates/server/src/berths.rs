@@ -3,7 +3,8 @@
 //! they cost nothing till then and aren't saved. That's until a player does
 //! something to one (sets it down, or takes off a rope of its): from then on
 //! it's a construct like any other, saved with them, and its berth is noted
-//! as taken, never to be filled again.
+//! as taken, never to be filled again. The jets in airstrips' hangars are
+//! berths as well, with no ropes: they're a player's once driven or pushed.
 
 use std::collections::{HashMap, HashSet};
 
@@ -165,10 +166,10 @@ impl Server {
             .copied()
             .collect();
         // (Nor adrift, its bollards gone.)
-        if blocked || ropes.is_empty() {
+        if blocked || ropes.len() < b.ropes.len().min(1) {
             return true;
         }
-        let k = self.add_construct(b.bricks.clone(), Vec::new(), HashMap::new(), None);
+        let k = self.add_construct(b.bricks.clone(), b.cables.clone(), HashMap::new(), None);
         self.constructs[k].berth = Some(b.at);
         self.moor(k, ropes);
         true

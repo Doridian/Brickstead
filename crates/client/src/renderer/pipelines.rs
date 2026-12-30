@@ -104,7 +104,7 @@ impl Pipelines {
         // Glass also reads how far off the water in front of it is
         // (`water_near`), to be seen through it.
         let glass = layout("glass", &[globals, section, shadow, &layouts.near]);
-        let water = layout("water", &[globals, section, shadow, &layouts.water]);
+        let water = layout("water", &[globals, section, shadow, &layouts.surface]);
         let glow = layout("glow", &[globals, &layouts.texels]);
 
         let sides = |n: u32| format!("const SEGMENTS = {n}u;");

@@ -113,7 +113,7 @@ impl Renderer {
         pass.set_bind_group(0, &self.shared.bind, &[]);
         self.meshes.corners.bind(&mut pass);
         pass.set_bind_group(2, &self.shadow.bind, &[]);
-        pass.set_bind_group(3, &self.targets.water_bind, &[]);
+        pass.set_bind_group(3, &self.surface_bind, &[]);
         pass.set_pipeline(&self.pipelines.far_water);
         for &(i, g) in &clear.far_water {
             pass.set_bind_group(1, &g.bind, &[]);

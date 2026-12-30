@@ -681,7 +681,7 @@ impl Clouds {
         for (i, (t, ground, water)) in view.twisters.iter().enumerate().take(TWISTERS) {
             let at = (DVec3::new(t.x, *ground, t.z) - cam).as_vec3();
             out.twisters[i] = [at.x, at.y, at.z, t.wide as f32];
-            let turned = (view.secs * 3.1).rem_euclid(std::f64::consts::TAU) as f32;
+            let turned = lap(view.secs * 3.1);
             let turned = if *water { turned - 100.0 } else { turned };
             out.twists[i] = [t.lean.0 as f32, t.lean.1 as f32, t.down as f32, turned];
         }
@@ -746,8 +746,31 @@ impl Clouds {
         pass.draw(0..3, 0..1);
     }
 
-    /// Draw the clouds over `scene`, with the globals and the scene's depth
-    /// to read by.
+    /// The clouds as `find` leaves them.
+    pub fn found(&self) -> &wgpu::TextureView {
+        &self.sized.soft
+    }
+
+    /// Find where there are clouds, with the globals and the scene's depth to
+    /// read by, and draw them nowhere yet.
+    pub fn find(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        globals: &wgpu::BindGroup,
+        depth: &wgpu::BindGroup,
+        times: Option<&mut GpuTimes>,
+    ) {
+        let at = &self.sized;
+        let mut pass = Passes {
+            encoder,
+            groups: [globals, depth, &self.noise],
+            times,
+        };
+        pass.run("clouds", &self.march, None, &[&at.cloud, &at.far]);
+        pass.run("cloud soft", &self.soft, Some(&at.from_cloud), &[&at.soft]);
+    }
+
+    /// Find the clouds and draw them over `scene`.
     pub fn draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -756,50 +779,69 @@ impl Clouds {
         depth: &wgpu::BindGroup,
         mut times: Option<&mut GpuTimes>,
     ) {
+        self.find(encoder, globals, depth, times.as_deref_mut());
         let at = &self.sized;
-        let mut run =
-            |name, pipeline, from: Option<&wgpu::BindGroup>, to: &[&wgpu::TextureView]| {
-                let load = match name {
-                    "cloud blend" => wgpu::LoadOp::Load,
-                    _ => wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                };
-                let targets: Vec<_> = (to.iter())
-                    .map(|view| {
-                        Some(wgpu::RenderPassColorAttachment {
-                            view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })
-                    })
-                    .collect();
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some(name),
-                    color_attachments: &targets,
-                    depth_stencil_attachment: None,
-                    timestamp_writes: times.as_mut().and_then(|t| t.pass(name)),
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, globals, &[]);
-                pass.set_bind_group(1, depth, &[]);
-                pass.set_bind_group(2, &self.noise, &[]);
-                if let Some(from) = from {
-                    pass.set_bind_group(3, from, &[]);
-                }
-                pass.draw(0..3, 0..1);
-            };
-        run("clouds", &self.march, None, &[&at.cloud, &at.far]);
-        run("cloud soft", &self.soft, Some(&at.from_cloud), &[&at.soft]);
+        let mut pass = Passes {
+            encoder,
+            groups: [globals, depth, &self.noise],
+            times,
+        };
         if self.rays_show {
-            run("sun rays", &self.gaps, Some(&at.from_soft), &[&at.gaps]);
-            run("sun rays", &self.rays, Some(&at.from_gaps), &[&at.rays]);
+            pass.run("sun rays", &self.gaps, Some(&at.from_soft), &[&at.gaps]);
+            pass.run("sun rays", &self.rays, Some(&at.from_gaps), &[&at.rays]);
         }
-        run("cloud blend", &self.blend, Some(&at.to_blend), &[scene]);
+        pass.run("cloud blend", &self.blend, Some(&at.to_blend), &[scene]);
+    }
+}
+
+/// Passes over all of what they draw to, one after another.
+struct Passes<'a> {
+    encoder: &'a mut wgpu::CommandEncoder,
+    groups: [&'a wgpu::BindGroup; 3],
+    times: Option<&'a mut GpuTimes>,
+}
+
+impl Passes<'_> {
+    fn run(
+        &mut self,
+        name: &'static str,
+        pipeline: &wgpu::RenderPipeline,
+        from: Option<&wgpu::BindGroup>,
+        to: &[&wgpu::TextureView],
+    ) {
+        let load = match name {
+            "cloud blend" => wgpu::LoadOp::Load,
+            _ => wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+        };
+        let targets: Vec<_> = (to.iter())
+            .map(|view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            })
+            .collect();
+        let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(name),
+            color_attachments: &targets,
+            depth_stencil_attachment: None,
+            timestamp_writes: self.times.as_mut().and_then(|t| t.pass(name)),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        for (i, group) in (0..).zip(self.groups) {
+            pass.set_bind_group(i, group, &[]);
+        }
+        if let Some(from) = from {
+            pass.set_bind_group(3, from, &[]);
+        }
+        pass.draw(0..3, 0..1);
     }
 }
 
@@ -879,6 +921,12 @@ impl AtSize {
     }
 }
 
+/// The angle a tornado has turned, kept small: two whole turns a lap, as its
+/// bends sway by half of it, and would jump to the other side after one.
+fn lap(angle: f64) -> f32 {
+    angle.rem_euclid(2.0 * std::f64::consts::TAU) as f32
+}
+
 /// How high over their base heaps reach where they `tower` so (as in
 /// `layers.wgsl`).
 fn heap_height(tower: f32) -> f32 {
@@ -902,6 +950,19 @@ fn sun_on_screen(view_proj: Mat4, dir: Vec3) -> ([f32; 2], f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Neither what goes by how far it's turned nor what goes by half of that
+    /// (the bends in it) jumps where the angle starts over.
+    #[test]
+    fn a_tornado_turns_on_without_a_jump() {
+        for k in 0..20_000 {
+            let (a, b) = (k as f64 * 0.01, (k + 1) as f64 * 0.01);
+            for part in [1.0, 0.5] {
+                let at = |angle: f64| glam::Vec2::from_angle(lap(angle) * part);
+                assert!(at(a).distance(at(b)) < 0.02, "at {a}, {part} of it");
+            }
+        }
+    }
 
     #[test]
     fn noises_tile_and_span_their_range() {

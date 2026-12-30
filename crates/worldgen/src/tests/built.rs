@@ -541,7 +541,7 @@ fn runways_are_clear_from_end_to_end() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
     let mut strips = 0;
-    for (tx, tz) in (-12..12).flat_map(|z| (-12..12).map(move |x| (x, z))) {
+    for (tx, tz) in (-40..40).flat_map(|z| (-40..40).map(move |x| (x, z))) {
         let t = towns::town(SEED, tx, tz);
         let Some(t) = t.as_ref().as_ref() else {
             continue;
@@ -580,6 +580,53 @@ fn runways_are_clear_from_end_to_end() {
         }
     }
     assert!(strips > 2, "only {strips} strips");
+}
+
+/// Airstrips are a find, and no two are near each other; and each has a jet in
+/// its hangar, in one piece, with nothing of the hangar's in it.
+#[test]
+fn airstrips_are_rare_and_have_a_jet() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let cells = 60;
+    let mut strips = Vec::new();
+    for (tx, tz) in (-cells..cells).flat_map(|z| (-cells..cells).map(move |x| (x, z))) {
+        let t = towns::town(SEED, tx, tz);
+        if let Some(t) = t.as_ref().as_ref()
+            && t.kind == towns::Kind::Airstrip
+        {
+            strips.push((tx, tz, t.clone()));
+        }
+    }
+    // In the 4.6 km square of a world. (A quarter of that at least is sea.)
+    eprintln!("{} strips", strips.len());
+    assert!((10..80).contains(&strips.len()), "{} strips", strips.len());
+    for (i, (x, z, t)) in strips.iter().enumerate() {
+        let near = |o: &(i64, i64, _)| (o.0 - x).abs().max((o.1 - z).abs()) <= 4;
+        assert!(!strips[..i].iter().any(near), "one by that in {x}, {z}");
+        let square = ((t.x0, t.x0 + t.size), (t.z0, t.z0 + t.size));
+        let berths = wg.berths(&reg, square.0, square.1);
+        let [jet] = &berths[..] else {
+            panic!("{} jets at {x}, {z}", berths.len());
+        };
+        let craft = brickstead_common::craft::Craft::new(&jet.bricks, &jet.cables);
+        assert!(craft.sound(&reg).is_some(), "in one piece");
+        let boxes: Vec<_> = (jet.bricks.iter())
+            .flat_map(|b| {
+                let shape = reg.get(b.kind.shape).unwrap();
+                shape.placed_boxes(b.orient).map(|x| x.to_world(b.pos))
+            })
+            .collect();
+        let low = boxes.iter().map(|b| b.min.y).min();
+        assert_eq!(low, Some(t.ground + PLATE), "on the floor");
+        towns::boxes_in(&wg, square.0, square.1, |lo, hi, _| {
+            let hits = |b: &&brickstead_common::lattice::WorldBox| {
+                b.min.cmplt(hi).all() && b.max.cmpgt(lo).all()
+            };
+            let hit = boxes.iter().find(hits);
+            assert!(hit.is_none(), "{lo} to {hi} is in the jet's {hit:?}");
+        });
+    }
 }
 
 /// Where the lighthouses in an area are, asked for in pieces from the far end,

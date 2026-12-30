@@ -300,8 +300,8 @@ impl WorldGen {
         )
     }
 
-    /// The boats tied up at jetties whose corners are in an area (units):
-    /// they're constructs, not in the sections generated.
+    /// The boats tied up at jetties, and the jets in hangars, that are at a
+    /// place in an area (units): they're constructs, not in the sections generated.
     pub fn berths(&self, reg: &ShapeRegistry, x: (i64, i64), z: (i64, i64)) -> Vec<harbour::Berth> {
         let mut out = towns::berths(self, reg, x, z);
         out.extend(city::berths(self, reg, x, z));

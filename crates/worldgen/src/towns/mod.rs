@@ -238,7 +238,8 @@ pub fn for_each(
     }
 }
 
-/// The boats tied up at the harbours that reach into an area (units).
+/// The boats tied up at the harbours that reach into an area (units), and the
+/// jets in airstrips' hangars.
 pub fn berths(
     wg: &WorldGen,
     reg: &brickstead_common::shape::ShapeRegistry,
@@ -249,10 +250,14 @@ pub fn berths(
     for tz in z.0.div_euclid(TOWN)..=(z.1 - 1).div_euclid(TOWN) {
         for tx in x.0.div_euclid(TOWN)..=(x.1 - 1).div_euclid(TOWN) {
             let town = town(wg.seed, tx, tz);
-            if let Some(t) = town.as_ref()
-                && let Some((_, docks)) = t.docks.as_ref().filter(|_| t.meets(x, z))
-            {
+            let Some(t) = town.as_ref().as_ref().filter(|t| t.meets(x, z)) else {
+                continue;
+            };
+            if let Some((_, docks)) = &t.docks {
                 out.extend(docks.docks(wg.seed).berths(wg, reg));
+            }
+            if t.kind == Kind::Airstrip {
+                out.extend(parked(reg, t));
             }
         }
     }

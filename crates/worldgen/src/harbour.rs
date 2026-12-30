@@ -188,14 +188,18 @@ pub struct Docks {
     light: Option<(i64, i64)>,
 }
 
-/// A boat tied up at a jetty: a construct, not part of the world's bricks.
+/// A boat tied up at a jetty, or a jet in its hangar: a construct, not part
+/// of the world's bricks.
 #[derive(Clone, Debug)]
 pub struct Berth {
     /// Which it is: the stud its corner's at, in the world.
     pub at: (i64, i64),
-    /// Its bricks, where they float in a calm.
+    /// Its bricks, where they float in a calm, or stand.
     pub bricks: Vec<Brick>,
-    /// Its ropes, from bollards (`a`) to studs of its own (`b`).
+    /// What's strung between those.
+    pub cables: Vec<Cable>,
+    /// Its ropes, from bollards (`a`) to studs of its own (`b`): none if it
+    /// isn't tied to anything.
     pub ropes: Vec<Mooring>,
 }
 
@@ -729,6 +733,7 @@ impl Docks {
         Some(Berth {
             at: self.at.place(boat.x, boat.z),
             bricks: hull,
+            cables: Vec::new(),
             ropes,
         })
     }

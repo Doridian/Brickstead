@@ -32,6 +32,7 @@ pub(super) struct Targets {
     /// A copy of the scene as it was before the water, or the glass, for
     /// them to bend.
     copy: wgpu::Texture,
+    copy_view: wgpu::TextureView,
     /// The scene as it's shown (`post`), menus and all, and a depth for
     /// their bricks. By then the copy and the scene's depth have been of
     /// use, so it's those if they're big enough.
@@ -132,6 +133,7 @@ impl Targets {
             scene,
             scene_view,
             copy,
+            copy_view,
             shown,
             shown_view,
             shown_depth,
@@ -139,6 +141,24 @@ impl Targets {
             ao,
             glow,
         }
+    }
+
+    /// What the water reads, `clouds` being those seen from under it.
+    pub(super) fn surface_bind(
+        &self,
+        device: &wgpu::Device,
+        layouts: &Layouts,
+        clouds: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        let views = [(0, &self.depth), (1, &self.copy_view), (4, clouds)];
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("water's surface"),
+            layout: &layouts.surface,
+            entries: &views.map(|(binding, view)| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            }),
+        })
     }
 
     /// Copy the scene as it is now, for what's drawn next to bend.

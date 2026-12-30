@@ -437,9 +437,10 @@ impl Server {
         let Some(eye) = client.pos else {
             return;
         };
-        let Some(c) = self.constructs.iter_mut().find(|c| c.id == id) else {
+        let Some(k) = self.constructs.iter().position(|c| c.id == id) else {
             return;
         };
+        let c = &mut self.constructs[k];
         let bounds = self.physics.bounds(c.body);
         let near = |p: DVec3| {
             p.cmpge(bounds.min.as_dvec3() - NEAR).all()
@@ -459,6 +460,10 @@ impl Server {
         // (Somebody cares for it.)
         c.crumb = c.crumb.map(|_| self.ticks + crate::apart::CLEARED);
         self.physics.shove_body(c.body, at, dir, speed);
+        // (A boat stays where it's tied. What isn't goes where it's pushed.)
+        if self.constructs[k].ropes.is_empty() {
+            self.take_berth(k);
+        }
     }
 
     /// Simulate the constructs for a tick. Those at rest sleep, and are

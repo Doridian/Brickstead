@@ -130,6 +130,27 @@ struct Light {
     haze: vec3<f32>,
 };
 
+// `haze_colour` of the air, which is that whether or not the eye is under
+// water.
+fn air_haze(dir: vec3<f32>) -> vec3<f32> {
+    if g.sunset.w <= 0.0 {
+        return g.over.rgb;
+    }
+    return dusky(g.over.rgb, vec3(dir.x, 0.0, dir.z) / max(length(dir.xz), 1e-4));
+}
+
+// Which way one looks on, looking along `dir` up through flat water: a little
+// over the skyline where that mirrors, so that there's something to be seen
+// there when a wave bends it, and down for none at all.
+fn out_of_water(dir: vec3<f32>) -> vec3<f32> {
+    if dir.y < 0.5 {
+        return vec3(0.0, -1.0, 0.0);
+    }
+    let out = refract(dir, vec3(0.0, -1.0, 0.0), 1.33);
+    let level = vec3(normalize(dir.xz + vec2(1e-5, 0.0)), 0.01).xzy;
+    return normalize(select(level, out, out.y > 0.01));
+}
+
 fn light_along(dir: vec3<f32>) -> Light {
     // The sun, which reaches up here a while after it's set below, from
     // under; or by night the moon, as much as there is of it.
@@ -148,8 +169,8 @@ fn light_along(dir: vec3<f32>) -> Light {
     out.colour += vec3(0.34, 0.33, 0.55) * g.realm.x * (1.0 - 0.6 * length(g.sun.xyz));
     let c = dot(dir, out.to);
     out.ahead = 0.72 * sends(c, -0.12) + 0.28 * min(sends(c, 0.68), 5.0);
-    out.haze = haze_colour(dir);
-    out.sky = mix(g.sky.rgb, out.haze, 0.35) * 0.62 + vec3(0.07) * g.sun.w + vec3(0.7, 0.75, 1.0) * 0.3 * g.weather.w;
+    out.haze = air_haze(dir);
+    out.sky = mix(g.over.rgb, out.haze, 0.35) * 0.62 + vec3(0.07) * g.sun.w + vec3(0.7, 0.75, 1.0) * 0.3 * g.weather.w;
     // Green under a storm that may have a tornado.
     let green = mix(vec3(1.0), vec3(0.66, 0.84, 0.66), layers.air.z);
     out.sky *= green * mix(1.0, 0.75, layers.air.z);
@@ -191,7 +212,7 @@ fn snowed(cloud: Laid, t: f32) -> Laid {
 // How much of a cloud `t` away is lost in the haze.
 fn lost(t: f32) -> f32 {
     // (Rain thickens it, but it's under the clouds.)
-    return 1.0 - exp(-t * g.sky.w * mix(0.7, 0.28, g.weather.y));
+    return 1.0 - exp(-t * g.over.w * mix(0.7, 0.28, g.weather.y));
 }
 
 // Cloud between `p` and the light, in optical depths: five looks (or three),
@@ -591,8 +612,8 @@ fn funnels(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             let tip = 1.0 - down * 1.25;
             let ends = smoothstep(tip, tip + 0.22, u);
             let funnel = wide * (0.6 + 1.3 * u + 3.4 * u * u * u * u * u) * ends;
-            // Wound round it, and turning: whole turns between one frame's
-            // `turned` and the next lap's.
+            // Wound round it, and turning. (`turned` starts over after two
+            // whole turns: by it or half of it nothing jumps.)
             let swirl = turned + 5.0 * u - 1.6 * log(max(r, 40.0) / wide);
             let c = cos(swirl);
             let s = sin(swirl);
@@ -695,7 +716,7 @@ fn curtains(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
     }
     let a = 1.0 - exp(-haze / f32(looks) * (below - start) * RAIN_HAZE);
     // (In a fog all but the nearest is lost.)
-    let fog = (1.0 - exp(-0.25 * below * g.sky.w)) * smoothstep(0.0, 0.4, layers.glide.w);
+    let fog = (1.0 - exp(-0.25 * below * g.over.w)) * smoothstep(0.0, 0.4, layers.glide.w);
     return Laid(a * mix(light.sky * 0.8, light.haze, fog), 1.0 - a);
 }
 
@@ -823,7 +844,7 @@ fn rags(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
     if seen > 0.0 {
         let shown = (1.0 - smoothstep(0.5 * RAGS_FAR, RAGS_FAR, gone / seen)) * smoothstep(0.0, 0.35, murk);
         // (The fog's between them and the eye, as before all else.)
-        let fog = 1.0 - exp(-gone / seen * g.sky.w);
+        let fog = 1.0 - exp(-gone / seen * g.over.w);
         out.col = mix(out.col, haze_colour(dir) * seen, fog) * shown;
         out.trans = 1.0 - seen * shown;
     }
@@ -1013,8 +1034,20 @@ fn fs_main(in: CloudOut) -> Found {
     let d = min(min(textureLoad(depth_tex, min(px, last), 0), textureLoad(depth_tex, min(px + vec2(o, 0), last), 0)),
         min(textureLoad(depth_tex, min(px + vec2(0, o), last), 0), textureLoad(depth_tex, min(px + o, last), 0)));
     let far = g.inv_view_proj * vec4(in.clip, 1.0, 1.0);
-    let dir = normalize(far.xyz / far.w);
-    let scene = scene_far(in.clip, d);
+    var dir = normalize(far.xyz / far.w);
+    var scene = scene_far(in.clip, d);
+    if g.water.w > 0.5 {
+        // From under water they're found as its surface, were it flat, shows
+        // them: bent, and all the sky in one round window. What waves do to
+        // that, and what's in the way, the water sees to (`clouds_out` in
+        // fluids.wgsl). (1920 x 1080, RX 7900 XTX: 0.32 ms, as much as over
+        // it.)
+        dir = out_of_water(dir);
+        scene = SKY_FAR;
+        if dir.y <= 0.0 {
+            return Found(vec4(0.0, 0.0, 0.0, 1.0), scene / FAR_UNIT);
+        }
+    }
     // Sixteen ways to start over every 4 x 4 pixels, which the blend evens
     // out exactly, leaving no pattern.
     let c = vec2<u32>(in.pos.xy) & vec2(3u);

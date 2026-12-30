@@ -370,6 +370,29 @@ fn falling(across: f32, down: f32) -> f32 {
     return 0.5 + 0.5 * smoothstep(0.25, 0.75, streak);
 }
 
+// The clouds as they're seen from under flat water (`fs_main` in clouds.wgsl,
+// smoothed): light added, and what's let through.
+@group(3) @binding(4) var clouds_out: texture_2d<f32>;
+
+// Those along `out`, a way out of the water: where on screen flat water shows
+// that, between the four pixels round it.
+fn clouds_along(out: vec3<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(clouds_out));
+    let c = g.view_proj * vec4(refract(out, vec3(0.0, -1.0, 0.0), 1.0 / 1.33), 0.0);
+    let uv = clamp(vec2(c.x, -c.y) / max(c.w, 1e-3) * 0.5 + 0.5, vec2(0.0), vec2(1.0));
+    let p = uv * size - 0.5;
+    let base = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    let last = vec2<i32>(size) - 1;
+    var rows: array<vec4<f32>, 2>;
+    for (var j = 0; j < 2; j++) {
+        let a = textureLoad(clouds_out, clamp(base + vec2(0, j), vec2(0), last), 0);
+        let b = textureLoad(clouds_out, clamp(base + vec2(1, j), vec2(0), last), 0);
+        rows[j] = mix(a, b, f.x);
+    }
+    return mix(rows[0], rows[1], f.y);
+}
+
 // The surface seen from under water, its waves' normal `n` (up): the sky
 // and what stands by the shore squeezed into a bright round window
 // overhead, and round that the depths mirrored.
@@ -398,6 +421,10 @@ fn from_under(in: VsOut, n: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
         // The sun, dancing.
         let lit = max(dot(out, normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0))), 0.0);
         over += open_here * vec3(1.0, 0.95, 0.85) * length(g.sun.xyz) * (6.0 * pow(lit, 900.0) + 0.5 * pow(lit, 30.0));
+        if g.refract.w > 0.5 && out.y > 0.0 {
+            let cloud = clouds_along(out);
+            over = over * cloud.a + open_here * cloud.rgb;
+        }
         // What stands over the water there.
         if g.refract.x > 0.5 {
             let to = clamp(pixel_of(in.rel + out * 400.0), vec2(0), vec2<i32>(g.screen.xy) - 1);

@@ -52,6 +52,11 @@ pub fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
     ]
 }
 
+/// The jet by itself.
+pub fn jet_at(reg: &ShapeRegistry, at: I64Vec3) -> Vehicle {
+    jet(&Kit { reg, at })
+}
+
 /// What the vehicles below are put together with, from `at`.
 struct Kit<'a> {
     reg: &'a ShapeRegistry,

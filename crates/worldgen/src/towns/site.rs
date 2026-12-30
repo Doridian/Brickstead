@@ -20,23 +20,25 @@ fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
     if !spawn && let Some(t) = by_sea(seed, (ox, oz), biome, h) {
         return Some(t);
     }
+    let strip = !spawn && strip_may_be(seed, tx, tz);
     let kind = match biome {
+        Biome::Temperate | Biome::Forest | Biome::Desert | Biome::Snowy | Biome::Tropical
+            if strip =>
+        {
+            Kind::Airstrip
+        }
         // (Always by spawn.)
-        Biome::Temperate | Biome::Forest if spawn || roll < 52 => Kind::Village,
-        Biome::Temperate | Biome::Forest if roll < 80 => Kind::Airstrip,
+        Biome::Temperate | Biome::Forest if spawn || roll < 80 => Kind::Village,
         Biome::Temperate | Biome::Forest => Kind::Castle,
         Biome::Rainforest if roll < 35 => Kind::Station,
         Biome::Jungle if roll < 30 => Kind::Resort,
         Biome::Jungle | Biome::Rainforest => Kind::Village,
         Biome::Magical => Kind::Magic,
         Biome::Desert if roll < 40 => Kind::Station,
-        Biome::Desert if roll < 70 => Kind::Airstrip,
         Biome::Snowy if roll < 40 => Kind::Station,
-        Biome::Snowy if roll < 55 => Kind::Airstrip,
         Biome::Snowy if roll >= 70 => Kind::Castle,
         Biome::Desert | Biome::Snowy => Kind::Village,
         Biome::Tropical if roll < 65 => Kind::Resort,
-        Biome::Tropical if roll < 80 => Kind::Airstrip,
         Biome::Tropical => Kind::Village,
         _ => unreachable!("built as another biome's"),
     };
@@ -49,6 +51,21 @@ fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
             .or_else(|| place(Kind::Village)),
         _ => place(kind),
     }
+}
+
+/// How many cells round an airstrip's have none.
+pub(super) const STRIPS_APART: i64 = 4;
+
+/// Whether the town in cell (tx, tz) may be an airstrip: of all the cells
+/// with towns round it, it has the highest number drawn, so no two are near
+/// each other.
+fn strip_may_be(seed: u64, tx: i64, tz: i64) -> bool {
+    let drawn = |x, z| (hash2(seed ^ SALT ^ 0x57_21b5, x, z), x, z);
+    let own = drawn(tx, tz);
+    let r = STRIPS_APART;
+    (tz - r..=tz + r)
+        .flat_map(|z| (tx - r..=tx + r).map(move |x| (x, z)))
+        .all(|(x, z)| drawn(x, z) <= own || !may_have_town(seed, x, z))
 }
 
 /// Castle `t` in the cell at (ox, oz) as big as its seed and the land let it
