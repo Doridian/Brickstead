@@ -39,6 +39,7 @@ pub(crate) use self::below::{
     level as ruins_level, roof as ruins_roof, tamed as ruined_land, urban as ruins,
 };
 pub use self::lots::Mass;
+pub(crate) use self::lots::car as parked_car;
 pub use self::region::{HOME, land, tamed, urban};
 pub use self::ruin::masses as ruin_masses;
 pub(crate) use self::ruin::{

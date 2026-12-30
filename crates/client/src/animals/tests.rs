@@ -346,6 +346,26 @@ fn coyotes_howl_as_one_and_crows_caw() {
     assert_eq!(one(9, Species::Crow, Act::Bark, false)[0].0, Sound::Crow);
 }
 
+#[test]
+fn foxes_bark_by_day_and_scream_at_night_too() {
+    let screams = |hour: f64| {
+        let (mut all, _) = Animals::new(0);
+        all.set_hour(hour);
+        let fox = info(Species::Fox, 0, false);
+        let mut heard = Vec::new();
+        for k in 0..200 {
+            let act = [Act::Sit, Act::Bark][k % 2];
+            told(&mut all, &fox, DVec3::X * 40.0, act, k == 0);
+            all.step(0.02, 0.0, DVec3::ZERO, None);
+            heard.extend(all.take_heard());
+        }
+        assert_eq!(heard.len(), 100);
+        heard.iter().filter(|h| h.0 == Sound::FoxScream).count()
+    };
+    assert_eq!(screams(0.5), 0);
+    assert!((20..60).contains(&screams(0.0)));
+}
+
 /// One cloud for each time a skunk turns its back, and out behind it.
 #[test]
 fn a_skunk_sprays_once_and_backwards() {

@@ -198,8 +198,10 @@ impl Terrain {
         let reg = &self.ctx.reg;
         let full = brickstead_common::power::GAUGE;
         let said = crate::power::Said {
+            swings: &|_| false,
             roles: self.power.roles(),
             lamp: &|p| c.shining.contains(&p),
+            tube: &|_| true,
             pipes: &c.lit,
             level: &|p| Some(c.levels.get(&p).copied().unwrap_or(full)),
             look: &|p| c.looks.get(&p).copied(),
@@ -277,7 +279,7 @@ impl Terrain {
                 // Its ratio about its own (drawn) axis, not the world's.
                 let sign = (t.axis.x + t.axis.y + t.axis.z).signum() as f32;
                 // (A hood stands as it's built: its beam does.)
-                let train = trains.get(&t.at).filter(|_| !t.hood);
+                let train = trains.get(&t.at).filter(|_| t.by == crate::mesh::By::Power);
                 t.train = train.map(|&(root, r)| (root, r * sign));
                 t.spin = props
                     .iter()

@@ -273,7 +273,7 @@ pub fn struck(c: Colour) -> Option<Struck> {
         Finish::Snow => Some(Struck::Snow),
         Finish::Stone | Finish::Ore => Some(Struck::Rock),
         Finish::Grainy if c == colour::ASPHALT => Some(Struck::Rock),
-        Finish::Grainy | Finish::Turf => Some(Struck::Soil),
+        Finish::Grainy | Finish::Turf | Finish::Carpet => Some(Struck::Soil),
         Finish::Bark | Finish::Birch | Finish::Wood | Finish::Leaf | Finish::Cactus => {
             Some(Struck::Wood)
         }

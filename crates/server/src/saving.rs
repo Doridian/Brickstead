@@ -57,6 +57,9 @@ pub trait Saves: Send {
     /// The beams that lamps throw (`beams.rs`), if any.
     fn load_beams(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_beams(&mut self, data: &[u8]) -> std::io::Result<()>;
+    /// The backrooms' circuits that are dead (`breakers.rs`), if any.
+    fn load_breakers(&mut self) -> std::io::Result<Option<Vec<u8>>>;
+    fn save_breakers(&mut self, data: &[u8]) -> std::io::Result<()>;
     /// The saved world clock (as [`Server::save`] wrote it), if any.
     fn load_clock(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_clock(&mut self, data: &[u8]) -> std::io::Result<()>;
@@ -85,6 +88,9 @@ pub(crate) const SIGNALS_FILE: &str = "signals.bin";
 
 /// File the beams lamps throw are saved in, in a world's folder.
 pub(crate) const BEAMS_FILE: &str = "beams.bin";
+
+/// File the backrooms' dead circuits are saved in, in a world's folder.
+pub(crate) const BREAKERS_FILE: &str = "breakers.bin";
 
 /// File the world's clock is saved in, in a world's folder.
 pub(crate) const CLOCK_FILE: &str = "clock.bin";
@@ -170,6 +176,14 @@ where
 
     fn save_beams(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.backend_mut().write_file(BEAMS_FILE, data)
+    }
+
+    fn load_breakers(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.backend_mut().read_file(BREAKERS_FILE)
+    }
+
+    fn save_breakers(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.backend_mut().write_file(BREAKERS_FILE, data)
     }
 
     fn load_clock(&mut self) -> std::io::Result<Option<Vec<u8>>> {
@@ -771,6 +785,7 @@ impl Server {
         }
         if let Some(saves) = self.saves.as_mut() {
             self.beams.save(saves.as_mut());
+            self.breakers.save(saves.as_mut());
         }
         if self.unsaved.is_empty() || self.saves.is_none() {
             return;

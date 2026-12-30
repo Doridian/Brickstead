@@ -70,6 +70,10 @@ fn bits_of(species: Species) -> u16 {
 const DUSTY: f64 = 480.0;
 /// Seconds an animal takes to be there when it comes into sight.
 const GROW: f64 = 0.5;
+/// How often a fox that barks at night screams instead, and how long that is
+/// (seconds).
+const SCREAMS: f64 = 0.4;
+const SCREAM: f64 = 1.2;
 /// How long (seconds) one that leaps after something is off the ground.
 const LEAP: f64 = 0.55;
 /// And a skunk takes to turn its tail on somebody.
@@ -138,6 +142,8 @@ struct Animal {
     act: Act,
     /// How long it's been at that.
     acting: f64,
+    /// It's a fox, and screams rather than barks.
+    screams: bool,
     afloat: bool,
     /// As shown.
     at: DVec3,
@@ -395,10 +401,14 @@ impl Animals {
         // (Sounds: one animal a frame has a chance to.)
         let who = (self.chance() * many as f64) as usize;
         let odds = self.chance() / dt.max(1e-3) / many.max(1) as f64;
+        let screams = !(0.22..0.8).contains(&self.hour) && self.chance() < SCREAMS;
         let mut heard = Vec::new();
         let herds = self.herds.iter_mut().flat_map(|h| h.shown_mut());
         for (k, a) in self.all.values_mut().chain(herds).enumerate() {
             let rig = &self.rigs[a.rig];
+            if a.acting == 0.0 {
+                a.screams = screams && a.act == Act::Bark && a.info.species == Species::Fox;
+            }
             a.step(dt, rig, eye, sea);
             let near = a.at.distance(eye) < 3500.0;
             if near && (a.acting == 0.0 || k == who) {
@@ -624,6 +634,7 @@ impl Animal {
             since: 0.0,
             act: place.act,
             acting: 10.0,
+            screams: false,
             afloat: place.afloat,
             at: to.0,
             yaw: to.1,
@@ -687,6 +698,9 @@ impl Animal {
     fn sound(&self, odds: f64) -> Option<Sound> {
         let (species, ways) = (self.info.species, self.info.species.ways());
         if self.acting == 0.0 {
+            if self.screams {
+                return Some(Sound::FoxScream);
+            }
             if let Some(cry) = ways.cries.iter().find(|c| c.0 == self.act) {
                 return Some(cry.1);
             }

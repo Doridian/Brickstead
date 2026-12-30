@@ -423,6 +423,53 @@ pub(super) fn switch(name: &str, on: bool) -> BrickShape {
     paint(s, |i| colours[i], 5, c::DARK_GREY)
 }
 
+/// The box with a circuit's breakers (`circuit.rs`), as deep as a wall and
+/// set in one, open towards +z. Its back and sides are the brick's own
+/// colour, which is the wall's: only the front shows there's one.
+pub(super) fn breaker(name: &str, on: bool) -> BrickShape {
+    let (w, h, d) = (2 * S, 2 * B, S);
+    let mut parts = vec![
+        (bx(0, 0, 0, w, h, 4), None),
+        (bx(0, 0, 4, 1, h, d - 1), None),
+        (bx(w - 1, 0, 4, w, h, d - 1), None),
+        (bx(1, 0, 4, w - 1, h, 5), Some(c::DARK_GREY)),
+        // Its frame, with a yellow strip to say what's in it.
+        (bx(1, 0, 5, 2, h, d - 1), Some(c::LIGHT_GREY)),
+        (bx(w - 2, 0, 5, w - 1, h, d - 1), Some(c::LIGHT_GREY)),
+        (bx(0, 0, d - 1, 2, h, d), Some(c::LIGHT_GREY)),
+        (bx(w - 2, 0, d - 1, w, h, d), Some(c::LIGHT_GREY)),
+        (bx(2, 0, 5, w - 2, 3, d), Some(c::LIGHT_GREY)),
+        (bx(2, h - 4, 5, w - 2, h, d), Some(c::YELLOW)),
+        (bx(9, 3, 5, 11, 15, 6), Some(c::BLACK)),
+        // The big one over the rest, and what it says.
+        (
+            if on {
+                bx(7, 17, 5, 13, 19, 9)
+            } else {
+                bx(7, 15, 5, 13, 17, 9)
+            },
+            Some(c::BLACK),
+        ),
+        (
+            bx(15, 16, 5, 17, 18, 6),
+            Some(if on { c::LIME } else { c::RED }),
+        ),
+    ];
+    for k in 0..6 {
+        let (left, y) = (k % 2 == 0, 4 + 4 * (k / 2));
+        // (Thrown towards the middle when they're on.)
+        let x = if left == on { 5 } else { 3 } + if left { 0 } else { 9 };
+        parts.push((bx(x, y, 5, x + 3, y + 2, 8), Some(c::WHITE)));
+    }
+    building::made_of(
+        name,
+        &parts,
+        vec![bx(0, 0, 0, w, h, d)],
+        vec![bx(0, 0, 0, w, h, 5)],
+        connectors(2, 1, Some(h), true),
+    )
+}
+
 /// A daylight sensor: a 1 × 1 plate with a window on top, on while the
 /// sun is up.
 pub(super) fn sensor(name: &str) -> BrickShape {

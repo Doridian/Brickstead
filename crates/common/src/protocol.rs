@@ -5,6 +5,7 @@
 use glam::{DVec3, IVec3};
 
 use crate::cable::Cable;
+use crate::circuit::Circuit;
 use crate::lattice::SectionPos;
 use crate::layer::{Layer, Mask};
 use crate::survival::bag::Bag;
@@ -444,6 +445,14 @@ pub enum ServerMsg {
     /// from the client, where that's not as the seed alone has it: all of them
     /// on joining, then what changes.
     Beams(Vec<(BeamOf, Shining)>),
+    /// Circuits of the backrooms' lamps (`circuit.rs`) that went dead, or are
+    /// back, wherever they are: all that are dead on joining, then what
+    /// changes. And the boxes (by brick position) that blew up.
+    Circuits {
+        dead: Vec<Circuit>,
+        back: Vec<Circuit>,
+        blown: Vec<[i64; 3]>,
+    },
 }
 
 /// Whose beam it is.

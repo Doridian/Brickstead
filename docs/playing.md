@@ -130,7 +130,7 @@ Tools are on the last page of the hotbar (Shift Q from the first), and under Too
 ## Far up and far down
 
 - **Space** is over the sky islands. Above them everything weighs less and less, until nothing weighs anything: W pushes you where you look, letting go lets you drift, and Space kicks you off from what you touch. On a touch screen the stick and Jump do the same. The rocks there are full of ore, metal and crystal. An aircraft or a staircase gets you up; to come back, push yourself down until you fall, and have a glider with you.
-- **The backrooms** are under hell. Small yellow houses there have stairs down to them, and there's always another way down, and one up. Stay where the lamps are lit: in the dark something comes for you, if the world has foes. Bring a flashlight, and lamps to put up. `/find backrooms` tells you where the nearest way in is.
+- **The backrooms** are under hell. Small yellow houses there have stairs down to them, and there's always another way down, and one up. Stay where the lamps are lit: in the dark something comes for you, if the world has foes. The lights hang on breakers, in boxes in the walls that are seldom where their lights are: use one (E) to switch it, and don't hit one that's on. Bring a flashlight, and lamps to put up. The pools there have slides: step onto one at the top and it takes you down. `/find backrooms` tells you where the nearest way in is.
 
 ## Life in the water
 

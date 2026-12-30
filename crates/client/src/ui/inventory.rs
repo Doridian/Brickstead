@@ -135,6 +135,7 @@ fn category(name: &str) -> usize {
         "attenuator",
         "amplifier",
         "switch_",
+        "breaker_",
         "daylight",
         "relay",
         "motor",
@@ -839,7 +840,8 @@ mod tests {
             inv.set_open(true);
             let mut seen = std::collections::HashSet::new();
             let first = inv.layout(&reg, screen).cells[0];
-            assert_eq!(first.rect.size, Vec2::splat(TILE));
+            let off = (first.rect.size - Vec2::splat(TILE)).abs();
+            assert!(off.max_element() < 0.001, "{off}");
             let all = inv.layout(&reg, screen).cells.len();
             for _ in 0..40 {
                 let l = inv.layout(&reg, screen);

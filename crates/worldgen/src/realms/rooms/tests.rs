@@ -2,6 +2,7 @@
 //! up, on foot.
 
 use super::*;
+use brickstead_common::circuit::Circuit;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const SEED: u64 = 0x5eed;
@@ -38,7 +39,9 @@ impl Solid {
                 if self.reg.get(b.kind.shape).is_some_and(|s| s.name == "coin") {
                     continue;
                 }
-                let b = b.bounds(&self.reg);
+                let mut b = b.bounds(&self.reg);
+                // (What reaches out of it is a car's, in a bay.)
+                (b.max.x, b.max.z) = (b.max.x.min(SIZE as i32), b.max.z.min(SIZE as i32));
                 for (x, z) in (b.min.z / 10..(b.max.z + 9) / 10)
                     .flat_map(|z| (b.min.x / 10..(b.max.x + 9) / 10).map(move |x| (x, z)))
                 {
@@ -137,7 +140,7 @@ fn one_can_walk_everywhere_and_down_and_up() {
             // To each room of the block in the middle that isn't solid.
             for f in &floors {
                 let plan = Plan::of(seed, *f, b);
-                for m in plan.modules.iter().filter(|m| !m.solid) {
+                for m in (plan.modules.iter()).filter(|m| !m.solid && !lobby::is_void(m)) {
                     let has = seen.iter().any(|&(x, y, z)| {
                         (m.lo.0 + 1..m.hi.0).contains(&x)
                             && (m.lo.1 + 1..m.hi.1).contains(&z)
@@ -175,13 +178,185 @@ fn stairs_can_be_walked_up() {
             );
             let seen = solid.walk(from, b, 0, (w.bottom / PLATE, w.ceiling / PLATE));
             assert!(
-                seen.contains(&(w.x - 3, f.floor / PLATE, w.z + 2)),
+                // (Or in a puddle there.)
+                (0..=3).any(|k| seen.contains(&(w.x - 3, f.floor / PLATE - k, w.z + 2))),
                 "{:?} floor {}",
                 f.kind,
                 f.nth
             );
         }
     }
+}
+
+/// Nearly every lamp's circuit has its box, which knows it's that one's; and
+/// many a box is neither on the floor nor in the block it's for.
+#[test]
+fn lamps_are_on_circuits_with_a_box_somewhere_odd() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let on = reg
+        .by_name(brickstead_common::circuit::BREAKERS[0])
+        .unwrap();
+    let (mut lamps, mut boxes) = (HashMap::new(), HashSet::new());
+    for (d, x, z) in (1..=6).flat_map(|d| (0..16).map(move |k| (d, k % 4, k / 4))) {
+        let pos = SectionPos(IVec3::new(x, section_of(d as i64) as i32, z));
+        for (_, b) in wg.generate(&reg, pos).iter() {
+            let at = pos.origin() + b.pos.get().as_i64vec3();
+            if b.kind.colour == colour::TUBE {
+                let c = circuit(SEED, at).unwrap();
+                assert!(c.may_reach(pos), "{c:?} at {at}");
+                lamps.entry(c).or_insert(at);
+            } else if b.kind.shape == on {
+                assert!(
+                    !wired_to(SEED, at).is_empty(),
+                    "nothing's on the one at {at}"
+                );
+                boxes.insert(at);
+            }
+        }
+    }
+    // (Of the next plots there are only the edges.)
+    lamps.retain(|c, _| c.plot.iter().all(|p| (0..2).contains(p)));
+    let there = |c: &&Circuit| breaker(SEED, c).is_some_and(|b| boxes.contains(&b.at));
+    let with = lamps.keys().filter(there).count();
+    assert!(with * 100 > lamps.len() * 95, "{with} of {}", lamps.len());
+    let odd = lamps.iter().filter(|(c, at)| {
+        let b = breaker(SEED, c).map_or(**at, |b| b.at);
+        SectionPos::containing(b) != SectionPos::containing(**at)
+            || circuit(SEED, b).unwrap().floor != c.floor
+    });
+    let odd = odd.count();
+    assert!(odd * 2 > lamps.len(), "{odd} of {}", lamps.len());
+}
+
+/// However they're moved about, no two are in sight of each other just
+/// because they're side by side.
+#[test]
+fn boxes_are_few_and_far_apart() {
+    for storey in 1..=3 {
+        let at = |x, z| SectionPos(IVec3::new(x, section_of(storey) as i32, z));
+        let plots = (0..36).map(|k| (k % 6, k / 6));
+        let mut by_floor: HashMap<u8, Vec<I64Vec3>> = HashMap::new();
+        for (_, b) in plots.flat_map(|(x, z)| breakers::near(SEED, at(4 * x, 4 * z))) {
+            let floor = circuit(SEED, b.at).unwrap().floor;
+            by_floor.entry(floor).or_default().push(b.at);
+        }
+        for all in by_floor.values() {
+            // (Of 24 blocks by 24.)
+            assert!(all.len() < 24 * 24 / 4, "{} boxes", all.len());
+            for (k, a) in all.iter().enumerate() {
+                for b in &all[k + 1..] {
+                    let far = (a - b).with_y(0).abs().max_element();
+                    assert!(far >= 40 * STUD, "{a} and {b}");
+                }
+            }
+        }
+    }
+}
+
+/// No piece is in another, in any kind of room, also where they reach over
+/// from one section into the next.
+#[test]
+fn nothing_in_them_is_in_anything_else() {
+    use brickstead_common::world::{Brick, World};
+    let reg = ShapeRegistry::builtin();
+    std::thread::scope(|s| {
+        for d in 1..=6 {
+            let reg = &reg;
+            s.spawn(move || {
+                let wg = WorldGen::new(SEED, reg);
+                let mut world = World::new();
+                for (x, z) in (0..25).map(|k| (k % 5, k / 5)) {
+                    let pos = SectionPos(IVec3::new(x, section_of(d as i64) as i32, z));
+                    for (_, b) in wg.generate(reg, pos).iter() {
+                        let brick = Brick {
+                            kind: b.kind,
+                            pos: pos.origin() + b.pos.get().as_i64vec3(),
+                            orient: b.orient,
+                            flags: b.flags,
+                            state: b.state,
+                        };
+                        let name = &reg.get(b.kind.shape).unwrap().name;
+                        let at = brick.pos;
+                        assert!(world.place(reg, brick).is_ok(), "{d}: {name} at {at}");
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Halls two floors high are open all the way up in their middle, and
+/// upstairs nobody falls in.
+#[test]
+fn tall_halls_are_open_to_the_floor_over_them() {
+    let mut solid = Solid::new(SEED);
+    let mut seen = 0;
+    for f in Floor::all(SEED, 1) {
+        for b in (0..36).map(|k| (k % 6, k / 6)) {
+            if Space::of(SEED, &f, b) != Space::Tall {
+                continue;
+            }
+            seen += 1;
+            let above = f.above(SEED).unwrap();
+            assert_eq!(Space::of(SEED, &above, b), Space::Gallery);
+            let at = |k: i64| (b.0 * N + 31 + k % 26, b.1 * N + 31 + k / 26);
+            // (But for posts, walls, and lamps on their wires.)
+            let open = (0..26 * 26).filter(|&k| {
+                let (x, z) = at(k);
+                (f.ceiling / PLATE - 3..above.floor / PLATE + 3).all(|y| !solid.at(x, y, z))
+            });
+            let open = open.count();
+            assert!(open > 400, "{b:?}: {open}");
+            for k in 31..57 {
+                let rim = solid.at(b.0 * N + k, above.floor / PLATE + 3, b.1 * N + 30);
+                assert!(rim, "{b:?}: a gap in the parapet at {k}");
+            }
+        }
+    }
+    assert!(seen >= 3, "{seen}");
+}
+
+/// Most of the water one can swim in is in pools bigger than a room, and
+/// there are few that are smaller than one.
+#[test]
+fn pools_are_big_ones() {
+    let floor = (1..=6).flat_map(|d| Floor::all(SEED, d));
+    let floor = floor.into_iter().find(|f| f.kind == Kind::Pools).unwrap();
+    const BLOCKS: i64 = 6;
+    let mut deep = HashSet::new();
+    for b in (0..BLOCKS * BLOCKS).map(|k| (k % BLOCKS, k / BLOCKS)) {
+        let plan = Plan::of(SEED, floor, b);
+        for k in 0..plan.modules.len() {
+            let (lo, hi) = (plan.modules[k].lo, plan.modules[k].hi);
+            for (x, z) in (lo.1 + 1..hi.1).flat_map(|z| (lo.0..hi.0).map(move |x| (x, z))) {
+                if things::spot(&plan, k, x, z).sunk > 6 {
+                    deep.insert((x, z));
+                }
+            }
+            // (The lines between two, for it to go on across them.)
+            for x in lo.0..hi.0 {
+                if things::spot(&plan, k, x, lo.1).sunk > 6 {
+                    deep.insert((x, lo.1));
+                }
+            }
+        }
+    }
+    let all = deep.len();
+    let (mut pools, mut in_big) = (0, 0);
+    while let Some(&from) = deep.iter().next() {
+        deep.remove(&from);
+        let (mut next, mut size) = (vec![from], 0);
+        while let Some((x, z)) = next.pop() {
+            size += 1;
+            let round = [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)];
+            next.extend(round.into_iter().filter(|p| deep.remove(p)));
+        }
+        pools += 1;
+        in_big += if size > 400 { size } else { 0 };
+    }
+    assert!(all > 5000 && all / pools > 150, "{pools} pools of {all}");
+    assert!(in_big * 2 > all, "{in_big} of {all}");
 }
 
 #[test]
@@ -208,7 +383,7 @@ fn it_is_the_same_whoever_asks_and_different_everywhere() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
     let at = |x, d: i32, z| {
-        let pos = SectionPos(IVec3::new(x, ROOMS_TO + 1 - d, z));
+        let pos = SectionPos(IVec3::new(x, section_of(d as i64) as i32, z));
         wg.generate(&reg, pos)
             .iter()
             .map(|(_, b)| b)
@@ -245,9 +420,66 @@ fn some_of_it_is_dark_and_more_further_down() {
 #[ignore = "prints places to look at"]
 fn places_to_look_at() {
     for d in 1..=6 {
-        let f = Floor::all(55, d).next().unwrap();
+        // (The second, which has the tall halls.)
+        let f = Floor::all(55, d).nth(1).unwrap();
         for b in (0..200).map(|k| (k % 20, k / 20)) {
             let plan = Plan::of(55, f, b);
+            // The corners of halls and canals, from where the slides are seen.
+            let bath = f.bath(55, b);
+            if f.kind == Kind::Pools && bath != Bath::Rooms && !plan.modules[0].dark {
+                let (x, y, z) = (b.0 * SIZE + 600, f.floor + 60, b.1 * SIZE + 600);
+                let (u, v) = (b.0 * SIZE + 160, b.1 * SIZE + 160);
+                println!(
+                    "{bath:?} @{x},{y},{z},45,-15 @{u},{},{v},270,-5",
+                    f.floor + 50
+                );
+            }
+            for c in breakers::near(
+                55,
+                SectionPos(IVec3::new(b.0 as i32, 0, b.1 as i32).with_y(section_of(d) as i32)),
+            ) {
+                let (at, out) = (c.1.at, c.1.orient.apply(IVec3::Z).as_i64vec3() * 45);
+                let yaw = if out.x > 0 {
+                    90
+                } else if out.z > 0 {
+                    0
+                } else {
+                    180
+                };
+                let p = at + out + I64Vec3::new(5, 25, 5);
+                if circuit(55, p).is_some_and(|c| c.floor == 1) {
+                    println!("Breaker-{:?} @{},{},{},{yaw},-10", f.kind, p.x, p.y, p.z);
+                }
+            }
+            let space = Space::of(55, &f, b);
+            if space != Space::Rooms && !plan.modules[0].dark {
+                let (x, z) = (b.0 * SIZE + 610, b.1 * SIZE + 610);
+                println!("{space:?} @{x},{},{z},45,-5", f.floor + 55);
+            }
+            for m in plan.modules.iter().filter(|m| !m.dark) {
+                let core = furnish::Core::of(m).filter(|_| f.kind == Kind::Garage);
+                if let Some((what, door)) = core.map(|c| c.door(m)) {
+                    let (x, z) = (door.0 * STUD, door.1 * STUD);
+                    println!("{what} @{x},{},{z},0,-5", f.floor + 50);
+                    println!("{what}-in @{x},{},{},0,-10", f.floor + 50, z - 80);
+                }
+            }
+            if matches!(f.kind, Kind::Lobby | Kind::Hotel) {
+                for m in plan.modules.iter().filter(|m| !m.dark && !m.is_way()) {
+                    let at = |v: i64| (v - 2) * STUD;
+                    if furnish::is_furnished(&f, m) && m.north == Way::Wall {
+                        let (x, z) = (at(m.hi.0), at(m.hi.1));
+                        println!("{:?}-room @{x},{},{z},45,-12", f.kind, f.floor + 60);
+                    }
+                }
+            }
+            let pipes = plan.modules.iter().filter(|_| f.kind == Kind::Pipes);
+            for m in pipes.filter(|m| !m.dark) {
+                if let Some(plant) = pipes::plant(m) {
+                    let (x, z) = ((m.lo.0 + 2) * STUD, (m.lo.1 + 2) * STUD);
+                    println!("{plant:?} @{x},{},{z},225,-10", f.floor + 60);
+                }
+            }
             let own = |i, j| plan.modules.iter().rfind(|m| m.at == (i, j)).unwrap();
             let (way, room) = (own(0, 1), own(2, 2));
             let mid = |m: &Module| ((m.lo.0 + m.hi.0 + 1) * 5, (m.lo.1 + m.hi.1 + 1) * 5);

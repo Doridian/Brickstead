@@ -62,7 +62,8 @@ impl Server {
             }
             if self.ticks.is_multiple_of(5 * PLAYERS_INTERVAL) {
                 let lit = self.grid.lit_lamps();
-                self.fauna.mind_lamps(|p| lit.contains(p));
+                let (breakers, seed) = (&self.breakers, self.seed);
+                self.fauna.mind_lamps(|l| breakers.shines(seed, l, lit));
             }
             for slab in self.fauna.wants(self.ticks) {
                 self.look_over(slab);

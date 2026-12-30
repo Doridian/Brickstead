@@ -3,6 +3,7 @@
 //! for is on. Their walls are ground nobody gets up on, and what sheds light
 //! is noted, for those who shun it (`fauna/foes/dark.rs`).
 
+use brickstead_common::shape::Colour;
 use brickstead_worldgen::realms::rooms::Floor;
 
 use super::*;
@@ -17,6 +18,7 @@ const WORDS: usize = HIGH / 64;
 pub struct Lamp {
     pub at: I64Vec3,
     pub powered: bool,
+    pub colour: Colour,
     /// It does so right now.
     pub on: bool,
 }
@@ -46,6 +48,7 @@ pub(super) fn look(reg: &ShapeRegistry, pos: SectionPos, section: &Section) -> S
             lamps.push(Lamp {
                 at: pos.origin() + local.as_i64vec3(),
                 powered,
+                colour: c,
                 on: !powered,
             });
         }

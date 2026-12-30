@@ -124,6 +124,56 @@ impl Terrain {
         tips.into_iter().map(|t| (t, floor(t))).collect()
     }
 
+    /// Where steam comes out within `far` of `eye`, and which way: at the
+    /// metal cones of the boiler rooms that are where they were made.
+    pub fn steaming(&self, eye: DVec3, far: f64) -> Vec<(DVec3, DVec3)> {
+        use brickstead_common::colour;
+        use brickstead_common::orientation::Dir;
+        use brickstead_common::section::BrickFlags;
+        use brickstead_worldgen::realms::rooms::{Floor, Kind};
+        let reg = &self.ctx.reg;
+        let cone = reg.by_name("cone_1x1");
+        let floor = Floor::at(self.seed(), eye.y as i64);
+        let Some(floor) = floor.filter(|f| f.kind == Kind::Pipes && cone.is_some()) else {
+            return Vec::new();
+        };
+        let region = WorldBox {
+            min: (eye - far).floor().as_i64vec3().with_y(floor.floor),
+            max: (eye + far).ceil().as_i64vec3().with_y(floor.ceiling),
+        };
+        let mut out = Vec::new();
+        self.world.query(reg, region, |_, b| {
+            let made = b.flags.contains(BrickFlags::NATURAL);
+            if !made || Some(b.kind.shape) != cone || b.kind.colour != colour::METAL {
+                return;
+            }
+            let Some(at) = reg.get(b.kind.shape).map(|s| s.placed_bounds(b.orient)) else {
+                return;
+            };
+            let at = at.to_world(b.pos);
+            let way = b.orient.apply_dir(Dir::PosY).vec().as_dvec3();
+            let middle = (at.min + at.max).as_dvec3() / 2.0;
+            out.push((middle + 7.0 * way, way));
+        });
+        out
+    }
+
+    /// How high the water stands that `floor` (on the ground) is under.
+    pub fn water_top(&self, floor: DVec3) -> Option<f64> {
+        let at = floor.floor().as_i64vec3();
+        let region = WorldBox {
+            min: at,
+            max: at + I64Vec3::new(1, 200, 1),
+        };
+        let mut top: Option<i64> = None;
+        self.fluid_boxes(region, |b, f| {
+            if f == Fluid::Water {
+                top = top.max(Some(b.max.y));
+            }
+        });
+        top.map(|y| y as f64)
+    }
+
     /// Every occupancy box of the bricks whose bounds meet `region`: what
     /// walking collides with. (Plants don't: they give way.)
     pub fn solid_boxes(&self, region: WorldBox, mut f: impl FnMut(WorldBox)) {
@@ -177,5 +227,50 @@ impl Terrain {
                 .columns
                 .get(&column(pos))
                 .is_some_and(|&top| pos.0.y > top)
+    }
+}
+
+#[cfg(test)]
+impl Terrain {
+    /// One with those sections of the seed's world in it already.
+    pub(crate) fn made(seed: u64, sections: impl IntoIterator<Item = SectionPos>) -> Self {
+        let mut t = Self::new(seed);
+        for pos in sections {
+            let section = t.ctx.wg.generate(&t.ctx.reg, pos);
+            t.world.insert_section(pos, section);
+            t.known.insert(pos);
+        }
+        t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brickstead_worldgen::realms::rooms::{Floor, Kind};
+
+    use super::*;
+
+    /// Of a boiler room's vents one that's taken away is quiet, and one
+    /// hears of the others wherever one stands on the floor.
+    #[test]
+    fn steam_comes_from_the_vents_that_are_still_there() {
+        let seed = 55;
+        let pipes = |f: &Floor| f.kind == Kind::Pipes;
+        let floor = (1..=6).flat_map(|d| Floor::all(seed, d)).find(pipes);
+        let floor = floor.expect("one of each kind");
+        let at = SectionPos::containing(I64Vec3::new(0, floor.floor, 0)).0;
+        let near = (0..9).map(|k| SectionPos(at + glam::IVec3::new(k % 3, 0, k / 3)));
+        let mut t = Terrain::made(seed, near);
+        let eye = DVec3::new(960.0, floor.floor as f64 + 50.0, 960.0);
+        let all = t.steaming(eye, 900.0);
+        assert!(all.len() > 4, "{}", all.len());
+        let (from, way) = all[0];
+        let (cone, ..) = t
+            .world
+            .raycast(&t.ctx.reg, from, -way, 9.0)
+            .map(|h| (h.brick, h.t))
+            .unwrap();
+        t.world.remove(&t.ctx.reg, cone);
+        assert_eq!(t.steaming(eye, 900.0).len(), all.len() - 1);
     }
 }

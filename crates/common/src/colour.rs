@@ -601,6 +601,14 @@ pub const COLOURS: &[ColourDef] = &[
         name: "fluorescent",
         rgb: [255, 246, 214],
     },
+    ColourDef {
+        name: "slide",
+        rgb: [250, 176, 32],
+    },
+    ColourDef {
+        name: "red_carpet",
+        rgb: [112, 26, 28],
+    },
 ];
 
 /// How the fluids besides water are drawn (`water::Fluid`). Not for
@@ -685,6 +693,10 @@ pub const CARPET: Colour = Colour(120);
 pub const POOL_TILE: Colour = Colour(121);
 /// A fluorescent tube behind its cover: glows as fire does, without power.
 pub const TUBE: Colour = Colour(122);
+/// A water slide's wet plastic: feet and wheels slide on it, and down it.
+pub const SLIDE: Colour = Colour(123);
+/// What hotels have on their floors.
+pub const CARPET_RED: Colour = Colour(124);
 
 /// How a colour's bricks are moulded. Most are the plain shiny plastic;
 /// materials have a surface that suits them, like the grained and ribbed
@@ -725,6 +737,9 @@ pub enum Finish {
     Paper,
     /// Small glazed tiles with grout between them.
     Tiled,
+    /// Short loops in rows, trodden flat and stained here and there, that go
+    /// on from piece to piece.
+    Carpet,
 }
 
 /// The finish of bricks of this colour.
@@ -749,7 +764,7 @@ pub fn finish(c: Colour) -> Finish {
         CACTUS => Finish::Cactus,
         WALLPAPER => Finish::Paper,
         POOL_TILE => Finish::Tiled,
-        CARPET => Finish::Turf,
+        CARPET | CARPET_RED => Finish::Carpet,
         WHITE | LIGHT_GREY | DARK_GREY | TAN | DARK_TAN | CREAM | SAND_GREEN => Finish::Plaster,
         _ => Finish::Gloss,
     }
@@ -782,7 +797,7 @@ pub fn is_glass(c: Colour) -> bool {
 
 /// Whether feet, wheels and what's pushed over it slide on `c`.
 pub fn is_slippery(c: Colour) -> bool {
-    c == ICE
+    c == ICE || c == SLIDE
 }
 
 /// Whether bricks of this colour light what's round them as lamps do, but
@@ -857,11 +872,13 @@ mod tests {
             (CARPET, "carpet"),
             (POOL_TILE, "pool_tile"),
             (TUBE, "fluorescent"),
+            (SLIDE, "slide"),
+            (CARPET_RED, "red_carpet"),
         ] {
             assert_eq!(get(c).unwrap().name, name);
             assert!(is_buildable(c));
         }
-        assert_eq!(COLOURS.len(), TUBE.0 as usize + 1);
+        assert_eq!(COLOURS.len(), CARPET_RED.0 as usize + 1);
         assert!(!is_buildable(LAVA) && !is_buildable(AETHER));
         assert_eq!(finish(RED), Finish::Gloss);
         assert_eq!(finish(BARK), Finish::Bark);

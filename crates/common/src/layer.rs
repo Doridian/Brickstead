@@ -14,7 +14,7 @@ pub const FLOOR: i64 = -3240;
 /// The first section (its y) of the sky, and the last of the depths.
 pub const SKY_FROM: i32 = 80;
 pub const SKY_TO: i32 = SKY_FROM + 15;
-pub const HELL_TO: i32 = -75;
+pub const HELL_TO: i32 = -31;
 pub const HELL_FROM: i32 = HELL_TO - 8;
 
 /// The ground's lowest and highest sections: nothing the generator makes
@@ -32,8 +32,10 @@ pub const STOREYS: usize = ((DEEP_TO - DEEP_FROM + 1) / STOREY) as usize;
 const _: () = assert!((DEEP_TO - DEEP_FROM + 1) % STOREY == 0);
 
 /// Where the backrooms begin, under hell's floor: one section to each of
-/// their storeys, and on down to the end of the world.
+/// their storeys, and on down to the end of the world. The first few are
+/// solid rock, with only the stairs down through them.
 pub const ROOMS_TO: i32 = HELL_FROM - 1;
+pub const CRUST: i32 = 4;
 /// Where space begins, over the islands, and how many sections there are to
 /// each of its storeys: they go on up to the end of the world.
 pub const SPACE_FROM: i32 = 120;

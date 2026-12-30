@@ -57,6 +57,12 @@ impl Well {
         self.bottom < hi && self.ceiling + HOOD > lo
     }
 
+    /// Whether stud (x, z) is in it or one of its walls.
+    pub(super) fn has_near(&self, x: i64, z: i64) -> bool {
+        let (u, v) = (x - self.x, z - self.z);
+        (-1..=WIDE).contains(&u) && (-1..=WIDE).contains(&v)
+    }
+
     /// The top of its steps over (u, v), the highest first: those over its
     /// bottom.
     fn steps(&self, along: i64) -> impl Iterator<Item = i64> + use<> {

@@ -164,6 +164,7 @@ impl App {
             pads: crate::input::gamepad::Pads::new(),
             pad_keys: 0,
             eye_open: None,
+            damp: 0.0,
             figures: HashMap::new(),
             animals: Default::default(),
             flocks: Default::default(),

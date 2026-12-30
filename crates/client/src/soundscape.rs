@@ -168,7 +168,7 @@ impl Around {
         (a.sky, a.hell) = realms::depth(at.y);
         a.out = realms::space::out(at.y);
         a.rooms = realms::rooms::Floor::at(terrain.seed(), at.y as i64)
-            .map(|f| (f.kind, !f.is_dark(at.x, at.z)));
+            .map(|f| (f.kind, !f.is_dark(at.x, at.z) && !terrain.is_cut_off(at)));
         let lava = |x: f64, z: f64| {
             let at = at + DVec3::new(x, 0.0, z);
             Some((at.with_y(terrain.lava_top(at)?) - at).length() + x.hypot(z))
@@ -272,15 +272,15 @@ impl Around {
             return mix;
         }
         if let Some((kind, lit)) = self.rooms {
-            // Only the lamps are ever heard, or in the dark that they aren't.
-            // (Steady, and 4 dB(A) over the wind at the same volume: any more
-            // of it would wear one out.)
-            set(Ambience::Hum, if lit { 0.24 } else { 0.03 });
+            // The lamps, or in the dark that they aren't, and what it's like.
+            // (Steady: any more of it would wear one out.)
+            set(Ambience::Hum, if lit { 0.32 } else { 0.04 });
             set(Ambience::Cave, if lit { 0.1 } else { 0.5 });
             match kind {
-                Kind::Pools => set(Ambience::Stream, 0.07),
-                Kind::Pipes => set(Ambience::Pump, 0.16),
-                Kind::Garage | Kind::Stores => set(Ambience::Depths, 0.1),
+                Kind::Pools => set(Ambience::Baths, 0.3),
+                Kind::Pipes => set(Ambience::Boiler, if lit { 0.34 } else { 0.18 }),
+                Kind::Garage => set(Ambience::CarPark, 0.3),
+                Kind::Stores => set(Ambience::Depths, 0.1),
                 Kind::Lobby | Kind::Hotel => {}
             }
             return mix;
@@ -322,7 +322,7 @@ impl Around {
         let city = self.land(|b| if b == City { 1.0 } else { 0.0 });
         set(
             Ambience::Woods,
-            0.4 * woods * day * life * (1.0 - 0.75 * out.winter),
+            0.28 * woods * day * life * (1.0 - 0.75 * out.winter),
         );
         set(
             Ambience::Crickets,
@@ -367,9 +367,23 @@ impl Around {
             return Vec::new();
         }
         if let Some((kind, lit)) = self.rooms {
-            let wet = if kind == Kind::Pools { 9.0 } else { 0.6 };
+            // (Near by one hears the pools' own drops fall: `particles`.)
+            let of = |k: Kind, much: f32| if kind == k { much } else { 0.0 };
             let dark = if lit { 0.0 } else { 1.0 };
-            return vec![(Sound::Drip, wet), (Sound::Groan, 0.2 + 1.3 * dark)];
+            let calls = [
+                (
+                    Sound::Drip,
+                    0.6 + of(Kind::Pools, 4.0) + of(Kind::Pipes, 2.0),
+                ),
+                (Sound::Groan, 0.2 + 1.3 * dark),
+                (
+                    Sound::PipeKnock,
+                    of(Kind::Pipes, 3.0) + of(Kind::Hotel, 0.4),
+                ),
+                (Sound::Flicker, 1.2 * (1.0 - dark)),
+                (Sound::FarDoor, 0.35 - of(Kind::Pools, 0.35)),
+            ];
+            return calls.into_iter().filter(|c| c.1 > 0.0).collect();
         }
         let world = 1.0 - (self.sky + self.hell).min(1.0);
         let life = world * (1.0 - self.deep) * (1.0 - self.high) * (1.0 - 0.8 * out.rain);
@@ -378,21 +392,11 @@ impl Around {
         let on = |all: &[Biome]| self.land(|b| all.contains(&b) as u8 as f32);
         use Biome::*;
         let trees = on(&[Forest, Temperate, Autumn, Taiga, Magical]);
+        // (No birds there are to be seen: those call for themselves, where they
+        // are, and one looks for them.)
         let calls = [
-            (Sound::Woodpecker, 0.8 * trees * day),
-            (
-                Sound::Crow,
-                0.6 * (trees + on(&[Steppe, Meadow, City])) * day,
-            ),
-            (
-                Sound::Songbird,
-                1.5 * (trees + on(&[Meadow])) * day * (1.0 - 0.8 * out.winter),
-            ),
+            (Sound::Woodpecker, 0.5 * trees * day),
             (Sound::Owl, 1.5 * trees * night),
-            (
-                Sound::Eagle,
-                0.6 * on(&[Steppe, Badlands, Desert, Snowy]) * day,
-            ),
             (Sound::Coyote, 0.5 * on(&[Desert, Badlands, Steppe]) * night),
             (
                 Sound::JungleCall,
@@ -405,10 +409,6 @@ impl Around {
                     * (1.0 - out.winter),
             ),
             (Sound::Dog, 0.6 * on(&[City]) * (day + night)),
-            (
-                Sound::Gull,
-                2.0 * smooth(0.3, 0.8, self.sea as f64) * day * (1.0 - on(&[Arctic])),
-            ),
             (
                 Sound::ShipHorn,
                 0.4 * smooth(0.2, 0.6, self.sea as f64) * on(&[City]) * life,
@@ -473,16 +473,16 @@ impl Soundscape {
         for (sound, often) in self.around.calls(out) {
             if self.rng.next() < often / 60.0 * dt as f32 {
                 let volume = 0.25 + 0.6 * self.rng.next();
-                let pan = 1.6 * self.rng.next() - 0.8;
+                let way = std::f32::consts::TAU * self.rng.next();
                 let volume = volume * (1.0 - 0.6 * out.roofed * (1.0 - self.around.deep));
-                self.calls.push((sound, volume, pan));
+                self.calls.push((sound, volume, way));
             }
         }
         self.now
     }
 
-    /// Calls from afar since last taken: how loud, and from the left (-1)
-    /// to the right (1).
+    /// Calls from afar since last taken: how loud, and from which way
+    /// round (radians).
     pub fn take_calls(&mut self) -> Vec<(Sound, f32, f32)> {
         std::mem::take(&mut self.calls)
     }
@@ -511,7 +511,7 @@ mod tests {
     fn birds_sing_by_day_and_crickets_by_night() {
         let wood = on(Biome::Forest);
         let loud = |mix: Mix, what: Ambience| mix[what as usize];
-        assert!(loud(wood.mix(&DRY), Ambience::Woods) > 0.2);
+        assert!(loud(wood.mix(&DRY), Ambience::Woods) > 0.15);
         assert_eq!(loud(wood.mix(&DRY), Ambience::Crickets), 0.0);
         assert_eq!(loud(wood.mix(&NIGHT), Ambience::Woods), 0.0);
         assert!(loud(wood.mix(&NIGHT), Ambience::Crickets) > 0.1);
@@ -576,11 +576,7 @@ mod tests {
         assert_eq!(a.mix(&DRY)[Ambience::Woods as usize], 0.0, "{a:?}");
         assert!(a.mix(&DRY)[Ambience::Wind as usize] > 0.05, "{a:?}");
         let calls = a.calls(&DRY);
-        assert!(
-            !calls
-                .iter()
-                .any(|c| matches!(c.0, Sound::Songbird | Sound::Crow))
-        );
+        assert!(!calls.iter().any(|c| c.0 == Sound::Woodpecker));
     }
 
     /// Out on the ice of a cold lake it's wind and creaking ice: no birds
@@ -594,11 +590,7 @@ mod tests {
         assert!(mix[Ambience::Sea as usize] < 0.05, "{a:?}");
         assert!(mix[Ambience::Wind as usize] > 0.1, "{a:?}");
         let calls = a.calls(&DRY);
-        assert!(
-            !calls
-                .iter()
-                .any(|c| matches!(c.0, Sound::Songbird | Sound::Woodpecker))
-        );
+        assert!(!calls.iter().any(|c| c.0 == Sound::Woodpecker));
         assert!(calls.iter().any(|c| c.0 == Sound::Ice));
     }
 
@@ -612,7 +604,7 @@ mod tests {
             s.go(1.0 / 60.0, &DRY);
         }
         let n = s.take_calls().len();
-        assert!((10..60).contains(&n), "{n} in ten minutes");
+        assert!((1..15).contains(&n), "{n} in ten minutes");
     }
 
     /// Looking round in a real world finds what's there.

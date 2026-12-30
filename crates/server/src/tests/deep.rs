@@ -49,7 +49,7 @@ fn only_what_shows_of_the_deep_is_sent() {
     let msgs = drain(&above);
     assert!(buried_in(&msgs).keys().all(|k| !k.2.is_deep()));
 
-    let at = in_solid_rock(&server.wg.clone(), -40);
+    let at = in_solid_rock(&server.wg.clone(), -20);
     let digger = join(&mut server, at);
     for _ in 0..4 {
         server.tick();
@@ -80,7 +80,7 @@ fn only_what_shows_of_the_deep_is_sent() {
 #[test]
 fn what_is_behind_is_there_before_one_digs_to_it() {
     let mut server = Server::new(1, None);
-    let at = in_solid_rock(&server.wg.clone(), -40);
+    let at = in_solid_rock(&server.wg.clone(), -20);
     let digger = join(&mut server, at);
     let other = join(&mut server, at + DVec3::X * 4.0 * SIZE as f64);
     for _ in 0..6 {
@@ -389,7 +389,7 @@ fn constructs_in_the_void_have_room() {
 fn an_edit_waits_for_its_land_and_the_next_waits_behind_it() {
     let mut server = Server::new(1, None);
     server.work_ahead();
-    let at = in_solid_rock(&server.wg.clone(), -40);
+    let at = in_solid_rock(&server.wg.clone(), -20);
     let digger = join(&mut server, at);
     // (Far enough off that nobody's made them.)
     let here = SectionPos::containing(at.as_i64vec3()).0;

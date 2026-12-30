@@ -130,8 +130,9 @@ pub(super) struct Globals {
     /// and 1 if there's one; and which way.
     pub(super) seen_from: [[f32; 4]; LIGHTS],
     pub(super) seen_along: [[f32; 4]; LIGHTS],
-    /// How far out in space the camera is, and how far in the backrooms;
-    /// and how far under level the world's edge is from there.
+    /// How far out in space the camera is, how far in the backrooms;
+    /// how far under level the world's edge is from there; and how wet the
+    /// floors are about it.
     pub(super) beyond: [f32; 4],
 }
 
@@ -141,10 +142,10 @@ pub const MAX_WALKERS: usize = 16;
 /// `GRASS_FADE` in free.wgsl.
 pub(super) const GRASS_FADE: [f32; 2] = [1400.0, 2000.0];
 
-/// `Globals::beyond` at height `y`.
-fn beyond(y: f64) -> [f32; 4] {
+/// `Globals::beyond` at height `y`, where floors are so wet.
+fn beyond(y: f64, damp: f32) -> [f32; 4] {
     use realms::{rooms, space};
-    [space::out(y), rooms::inside(y), space::dip(y), 0.0]
+    [space::out(y), rooms::inside(y), space::dip(y), damp]
 }
 
 /// How dense (per unit, at sea level) the mist lying in the low land is,
@@ -166,7 +167,7 @@ fn mist(sun: f32, y: f64) -> f32 {
 /// Ripples on the water drawn at once.
 pub const MAX_RIPPLES: usize = 16;
 /// Matches `WAVE_PERIOD` in parts/globals.wgsl.
-pub(super) const WAVE_PERIOD: f64 = 6400.0;
+pub(crate) const WAVE_PERIOD: f64 = 6400.0;
 
 /// `Globals::sizes` and `sized` for an eye at `eye`.
 fn sizes_round(
@@ -368,7 +369,7 @@ impl Renderer {
             seen_along: self.hand_lights(|_, look| {
                 look.map_or([0.0; 4], |s| s.dir.as_vec3().extend(s.wide).to_array())
             }),
-            beyond: beyond(camera.pos.y),
+            beyond: beyond(camera.pos.y, self.sea.damp),
             currents: match self.sea.currents {
                 Some((x, z)) => [
                     (x - camera.pos.x) as f32,

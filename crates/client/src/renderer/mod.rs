@@ -8,6 +8,7 @@ mod device;
 mod drawn;
 mod frame;
 mod globals;
+pub(crate) use globals::WAVE_PERIOD;
 mod hud;
 mod layouts;
 #[cfg(not(target_arch = "wasm32"))]
@@ -119,6 +120,8 @@ struct Sea {
     buried: f32,
     /// How much the picture's like an old tape in the backrooms, 0 to 1.
     tape: f32,
+    /// How wet the floors are about here, indoors (`damp.rs`), 0 to 1.
+    damp: f32,
     /// The swell, as drawn (see `Globals::swell`), and how high it is about
     /// here.
     swell: [[f32; 4]; swell::COUNT],
@@ -350,6 +353,11 @@ impl Renderer {
     /// How much the picture's to be like an old tape in the backrooms, 0 to 1.
     pub fn set_tape(&mut self, much: f32) {
         self.sea.tape = much;
+    }
+
+    /// How wet the floors are about here, indoors, 0 to 1.
+    pub fn set_damp(&mut self, much: f32) {
+        self.sea.damp = much;
     }
 
     /// How much daylight there is in the air about the eye, and how far it's

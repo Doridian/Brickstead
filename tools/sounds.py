@@ -42,6 +42,7 @@ ONCE = {
     "step_grass": (0.5, 6, f"One single soft footstep in grass, gentle rustle, {DRY}"),
     "step_sand": (0.5, 6, f"One single footstep in dry sand, soft crunch, {DRY}"),
     "step_snow": (0.5, 6, f"One single footstep in fresh snow, squeaky soft crunch, {DRY}"),
+    "step_carpet": (0.5, 5, f"One single soft muffled footstep on office carpet, dull low thud, {DRY}"),
     "step_wood": (0.5, 5, f"One single footstep on a wooden plank, hollow, {DRY}"),
     "swim": (1.0, 5, f"One gentle swimming stroke through water, soft slosh, {DRY}"),
     "land": (0.6, 4, f"One heavy landing thud of a person jumping down onto hard floor, {DRY}"),
@@ -88,7 +89,8 @@ ONCE = {
     "glove_pat": (0.5, 4, f"One rubbery glove patting flat on a smooth wall, soft sticky slap, {DRY}"),
     "glove_peel": (0.5, 4, f"One sticky rubber pad peeling off glass, soft short unsticking, {DRY}"),
     "rustle": (0.7, 4, f"Clothes rustling as someone crouches down, soft cloth, {DRY}"),
-    "yap": (0.6, 5, f"One single short hoarse yap of a red fox, {WILD}"),
+    "fox_bark": (0.5, 5, f"One single short low hoarse bark of an adult red fox, raspy and throaty, like a small dog with a sore throat, {WILD}"),
+    "fox_scream": (1.5, 5, f"One red fox vixen's scream at night, a single long hoarse harrowing shriek, raspy, falling at the end, {WILD}"),
     "quack": (1.2, 5, f"One duck quacking two or three times, {WILD}"),
     "duckling": (1.2, 4, f"A small duckling peeping softly, {WILD}"),
     "songbird": (2.2, 10, f"One small songbird singing a short sweet phrase, clear, {WILD}"),
@@ -138,6 +140,16 @@ ONCE = {
     "moth": (1, 3, f"Very soft fluttering of large wings, close, quiet, {DRY}"),
     "whale": (8, 3, "One slow, deep, distant whale song with a long echo, peaceful, no music"),
     "bat": (0.7, 3, f"One bat's small high squeaks and leathery wing flaps, {DRY}"),
+    "steam": (2.5, 4, "One burst of high-pressure steam venting from a boiler's safety valve, sharp hiss that tapers off, in a concrete basement, no music, no voices"),
+    "pipe_knock": (1.5, 4, "Two or three dull metallic knocks travelling along an old heating pipe, water hammer, in a concrete basement, no music, no voices"),
+    "tube_flicker": (1.0, 3, "One failing fluorescent tube flickering, a few faint electric ticks and a short buzz, in an empty room, no music, no voices"),
+    "door_open": (1.2, 3, "One wooden interior door opened by its handle, latch click then a short soft creak of the hinges, close up, dry, no slam, no music, no voices"),
+    "door_shut": (0.9, 3, "One wooden interior door pushed shut, a solid soft thud and the latch clicking home, close up, dry, no music, no voices"),
+    "far_door": (3, 3, "One heavy steel fire door slamming shut very far away down long empty corridors, long dull echo, no music, no voices"),
+    "breaker_blast": (1.5, 3, "One electrical breaker box exploding, a loud sharp bang of an arc flash, then sparks crackling and small metal bits falling, in a concrete room, no music, no voices"),
+    "lights_out": (1.5, 3, "One heavy electrical relay clunk, and rows of fluorescent lights losing power, their hum dying down at once, in a large empty room, no music, no voices"),
+    "lights_back": (1.5, 3, "One heavy electrical breaker thrown, a loud clunk, then fluorescent tubes flickering on with ticks and a rising hum, in a large empty room, no music, no voices"),
+    "step_wet": (0.5, 5, f"One single footstep in a thin puddle on a tiled floor, small wet slap, {DRY}"),
 }
 
 # Goes round and round, in stereo.
@@ -163,7 +175,10 @@ ROUND = {
     "depths": (26, "Vast hellish cavern ambience, deep rumble, distant fire and hot wind, steady seamless, no music"),
     "lava": (20, "Lava lake bubbling and hissing slowly, thick gloops, steady seamless, no music"),
     "heights": (26, "High above the clouds, thin airy wind with a faint ethereal shimmer, peaceful, steady seamless, no melody"),
-    "hum": (20, "Old fluorescent office lights buzzing overhead, electric mid-range buzz and hum of a failing ballast, close-up recording, steady constant drone, no music, no voices"),
+    "hum": (20, "Constant 120 Hz mains hum of old fluorescent ceiling lights in an empty office, deep 60 Hz transformer drone with a harsh buzzing ballast on top, loud and close, perfectly steady, no music, no voices"),
+    "boiler": (22, "Boiler room in a deep basement, low steady roar of a burner, deep rumble, faint hiss and gurgle of old pipes, steady seamless, no music, no voices"),
+    "baths": (22, "Large empty indoor swimming pool hall, water lapping softly against tiles, long hollow reverb, a faint ventilation drone, steady seamless, no music, no voices"),
+    "car_park": (22, "Empty underground car park, low ventilation drone, hollow concrete reverb, steady seamless, no music, no voices, no cars"),
     "underwater": (22, "Underwater ambience, muffled low rumble and a few soft bubbles, steady seamless, no music"),
 }
 
@@ -175,8 +190,8 @@ SYNTHESIZED = {}
 # Asked for one hit there's often more than one: only the loudest is kept, up
 # to the next, and at most this long (seconds). Crunches are many small ones
 # anyway.
-HIT = {"place": 0.25, "step_brick": 0.25, "step_wood": 0.25, "land": 0.5, "yap": 0.4, "tick": 0.1}
-CRUNCH = {"step_grass": 0.32, "step_sand": 0.32, "step_snow": 0.32}
+HIT = {"place": 0.25, "step_brick": 0.25, "step_wood": 0.25, "step_carpet": 0.3, "land": 0.5, "fox_bark": 0.4, "tick": 0.1}
+CRUNCH = {"step_grass": 0.32, "step_sand": 0.32, "step_snow": 0.32, "step_wet": 0.35}
 
 
 def one_hit(mono, most, crunch):

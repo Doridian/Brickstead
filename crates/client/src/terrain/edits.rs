@@ -287,6 +287,7 @@ impl Terrain {
             self.resync(column(section), emit);
             return;
         };
+        self.door_moved(op, &brick);
         self.remeshed(&brick, section);
     }
 

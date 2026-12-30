@@ -41,6 +41,9 @@ impl App {
         self.eye_open = terrain.is_loaded().then_some(open);
         let buried = (1.0 - open) * buried(view.pos, terrain.ground(view.pos.x, view.pos.z));
         renderer.set_dark(open, buried);
+        let damp = crate::damp::about(terrain.seed(), view.pos.y);
+        self.damp += (damp - self.damp) * k;
+        renderer.set_damp(self.damp);
         renderer.set_tape(self.menu.options.tape as f32 / 100.0);
         renderer.light_constructs(|p| air.packed(p));
     }

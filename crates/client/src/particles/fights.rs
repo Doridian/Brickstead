@@ -53,7 +53,7 @@ impl Particles {
 
     /// `many` bits of `colour` from `at`, going `way` and all over by `wide`
     /// (units a second).
-    fn bits(&mut self, many: usize, at: DVec3, (way, wide): (DVec3, f64), colour: u16) {
+    pub(super) fn bits(&mut self, many: usize, at: DVec3, (way, wide): (DVec3, f64), colour: u16) {
         for _ in 0..many {
             let (off, late) = (self.any(), 0.3 * self.next());
             let up = DVec3::Y * (40.0 + 90.0 * self.next());
@@ -62,7 +62,7 @@ impl Particles {
         }
     }
 
-    fn dust(&mut self, many: usize, at: DVec3, (way, wide): (DVec3, f64), colour: u16) {
+    pub(super) fn dust(&mut self, many: usize, at: DVec3, (way, wide): (DVec3, f64), colour: u16) {
         for _ in 0..many {
             let (off, late) = (self.any(), 0.25 * self.next());
             let vel = way * (0.5 + self.next()) + wide * off;
@@ -83,7 +83,14 @@ impl Particles {
     }
 
     /// Something bright going out all round, or only square to `way`.
-    fn flash(&mut self, many: usize, at: DVec3, fast: f64, way: Option<DVec3>, colours: [u16; 2]) {
+    pub(super) fn flash(
+        &mut self,
+        many: usize,
+        at: DVec3,
+        fast: f64,
+        way: Option<DVec3>,
+        colours: [u16; 2],
+    ) {
         for k in 0..many {
             let mut out = self.any();
             if let Some(way) = way {

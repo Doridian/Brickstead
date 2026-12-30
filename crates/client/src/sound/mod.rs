@@ -12,6 +12,7 @@
 //! WebAudio does that, on a thread of its own, however busy the page is.
 //! With no audio device the game carries on silently.
 
+mod ears;
 mod kinds;
 #[cfg_attr(target_arch = "wasm32", path = "web.rs")]
 #[cfg_attr(not(target_arch = "wasm32"), path = "native.rs")]
@@ -23,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use glam::DVec3;
 use web_time::{Duration, Instant};
 
+use ears::Ears;
 use kinds::{AMBIENCES, File};
 pub use kinds::{Ambience, BARK_EVERY, Ground, Mix, Sound};
 use output::Output;
@@ -69,28 +71,19 @@ struct Voice {
     volume: f32,
     /// How much faster than recorded.
     pitch: f32,
-    /// From -1, all to the left, to 1.
-    pan: f32,
+    /// Where it's made, if that's anywhere.
+    from: Option<DVec3>,
     /// Seconds from now.
     delay: f32,
     /// Heard from outdoors (`Audio::muffle`).
     outside: bool,
 }
 
-impl Voice {
-    /// How loud it is left and right: as loud as ever on the side it's
-    /// on, and softer on the other.
-    fn sides(&self) -> [f32; 2] {
-        [-self.pan, self.pan].map(|pan| self.volume * (1.0 + pan).clamp(0.0, 1.0))
-    }
-}
-
 /// The highest pitch (Hz) that comes through from outdoors when one's `much`
 /// (0 to 1) shut in: walls let through the low ones.
 fn cutoff(much: f32) -> f32 {
-    const OPEN: f32 = 18_000.0;
     const SHUT: f32 = 420.0;
-    OPEN * (SHUT / OPEN).powf(much.clamp(0.0, 1.0))
+    ears::OPEN * (SHUT / ears::OPEN).powf(much.clamp(0.0, 1.0))
 }
 
 /// What a clip is known by: where its file's name is, or its sound for the
@@ -112,8 +105,7 @@ pub struct Audio {
     pub weather: f32,
     /// How muffled what's outdoors is, 0 to 1.
     muffled: f32,
-    /// Where the player's ears are, and which way is right.
-    ear: (DVec3, DVec3),
+    ears: Ears,
     /// What's being unpacked, and what's to be played once it is.
     unpacker: Unpacker,
     unpacking: HashSet<Key>,
@@ -141,7 +133,10 @@ impl Audio {
             volume: 1.0,
             weather: 1.0,
             muffled: 0.0,
-            ear: (DVec3::ZERO, DVec3::X),
+            ears: Ears {
+                at: DVec3::ZERO,
+                yaw: 0.0,
+            },
             unpacker: Unpacker::new(),
             unpacking: HashSet::new(),
             waiting: Vec::new(),
@@ -162,9 +157,13 @@ impl Audio {
         audio
     }
 
-    /// Where the player hears from: their eyes, turned by `yaw`.
+    /// Where the player hears from: their eyes, turned by `yaw`. Called each
+    /// frame, and goes for what's playing, too.
     pub fn hear_from(&mut self, at: DVec3, yaw: f64) {
-        self.ear = (at, DVec3::new(yaw.cos(), 0.0, -yaw.sin()));
+        self.ears = Ears { at, yaw };
+        if let Some(out) = &mut self.out {
+            out.hear_from(&self.ears);
+        }
     }
 
     /// Have what's outdoors sound as from indoors, by how `much` (0 to 1)
@@ -236,7 +235,7 @@ impl Audio {
         self.waiting.retain(|&(k, voice, asked)| {
             if out.has(k) {
                 // (Late thunder is still thunder.)
-                out.play(k, voice);
+                out.play(k, voice, &self.ears);
                 return false;
             }
             asked.elapsed() < LATE
@@ -245,33 +244,24 @@ impl Audio {
 
     /// Play `sound` at `volume` (1 is normal).
     pub fn play(&mut self, sound: Sound, volume: f32) {
-        self.play_panned(sound, volume, 0.0);
-    }
-
-    /// Which side `at` is on, from -1 to 1.
-    fn side(&self, at: DVec3) -> f32 {
-        let (ear, right) = self.ear;
-        let off = at - ear;
-        // (Right by the ear it's on neither.)
-        0.8 * (off.dot(right) / off.length().max(60.0)) as f32
+        self.play_from(sound, volume, None);
     }
 
     /// Play `sound` at `volume`, however far off, from the side `at` is on.
     pub fn play_towards(&mut self, sound: Sound, volume: f32, at: DVec3) {
-        self.play_panned(sound, volume, self.side(at));
+        self.play_from(sound, volume, Some(at));
     }
 
     /// Play `sound`, made at `at`.
     pub fn play_at(&mut self, sound: Sound, at: DVec3) {
-        let far = at.distance(self.ear.0);
+        let far = at.distance(self.ears.at);
         let volume = 1.0 / (1.0 + (far / sound.reach()).powi(2));
         if volume > 0.04 {
             self.play_towards(sound, volume as f32, at);
         }
     }
 
-    /// Play `sound` from the left (`pan` -1) to the right (1).
-    pub fn play_panned(&mut self, sound: Sound, volume: f32, pan: f32) {
+    fn play_from(&mut self, sound: Sound, volume: f32, from: Option<DVec3>) {
         if self.muted || volume <= 0.0 {
             return;
         }
@@ -286,7 +276,7 @@ impl Audio {
         let mut voice = Voice {
             volume: volume * level * wild * self.volume * OVERALL,
             pitch: 1.0,
-            pan,
+            from,
             delay: 0.0,
             outside: sound.outside(),
         };
@@ -308,7 +298,7 @@ impl Audio {
             voice.pitch = size * (1.0 + varies * (2.0 * self.rng.next() - 1.0));
             voice.delay = (k as f64 * BARK_EVERY) as f32;
             if let Some(out) = self.out.as_mut().filter(|o| o.has(key(file))) {
-                out.play(key(file), voice);
+                out.play(key(file), voice, &self.ears);
                 continue;
             }
             self.waiting.push((key(file), voice, Instant::now()));

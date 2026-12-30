@@ -24,7 +24,9 @@ const ARMS_STRAY: f64 = STRAY + DETOUR - 100.0;
 const ARMS_NEAR_TOP: u64 = 27;
 /// The same further down, and how far over hell's roof "near the top" begins.
 const ARMS_BELOW: u64 = 4;
-const NEAR_TOP: f64 = 32_000.0;
+const NEAR_TOP: f64 = THICK - 6000.0;
+/// How thick the deep is.
+const THICK: f64 = (FLOOR - HELL_TOP) as f64;
 /// No chimney reaches up here.
 pub const TOP_OF_ALL: f64 = -200.0;
 
@@ -247,9 +249,9 @@ impl Climb {
 fn height(h: u64) -> f64 {
     let share = pick(h, 2, 0.0, 1.0);
     match rnd(h, 1) % 100 {
-        0..50 => 700.0 + 6300.0 * share * share,
-        50..72 => 9000.0 + 17_000.0 * share,
-        _ => NEAR_TOP + 11_200.0 * share.max(pick(h, 3, 0.0, 1.0)),
+        0..50 => 700.0 + 0.14 * THICK * share * share,
+        50..72 => (0.2 + 0.39 * share) * THICK,
+        _ => NEAR_TOP + 5080.0 * share.max(pick(h, 3, 0.0, 1.0)),
     }
 }
 
@@ -271,7 +273,7 @@ fn plan(wg: &WorldGen, gx: i64, gz: i64) -> Chimney {
     c.bend();
     c.up_to(top);
     let mut end = End::Blind;
-    let high = top > (FLOOR - 9000) as f64;
+    let high = top > (FLOOR - 4500) as f64;
     if high && rnd(h, 6) % 100 < 60 && into_cave(wg, &mut c) {
         end = End::Cave;
     } else {

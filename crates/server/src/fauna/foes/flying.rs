@@ -60,7 +60,10 @@ impl Animal {
                 (self.aim, self.stuck) = (None, 0);
             }
         }
-        if let Some(s) = look.at(self.at) {
+        // (Over a ledge or a building its underside isn't what's overhead:
+        // kept under that, they'd be pulled down through it.)
+        let over = |s: &way::Spot| s.roof < f64::MAX && self.at.y >= s.top.max(s.roof);
+        if let Some(s) = look.at(self.at).filter(|s| !over(s)) {
             // (Low where there's no room to be higher.)
             let most = (s.roof - tall - CLEAR).max(s.ground + 2.0);
             let least = (s.footing(true) + CLEAR).min(most);

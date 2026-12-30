@@ -572,7 +572,7 @@ fn the_first_steps_can_be_taken_where_one_starts() {
 #[test]
 fn a_bag_left_in_the_old_void_is_put_on_the_ground_over_it() {
     let (dir, saves) = temp_saves("old-bag");
-    let at = DVec3::new(300.0, -21_000.0, 300.0);
+    let at = DVec3::new(300.0, -10_000.0, 300.0);
     {
         let mut server = Server::new(1, Some(saves()));
         let mut rules = survival();

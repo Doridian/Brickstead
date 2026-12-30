@@ -177,6 +177,7 @@ impl App {
         let reg = self.session.terrain()?.registry();
         self.aimed_brick()
             .filter(|b| brickstead_common::power::toggled(reg, b.kind.shape).is_some())
+            .filter(|b| brickstead_common::circuit::within_grasp(reg, b, self.aim().0))
     }
 
     /// What to write over the pump, valve or tank at the crosshair: what

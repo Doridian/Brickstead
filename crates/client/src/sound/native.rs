@@ -3,11 +3,17 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use glam::DVec3;
 use web_time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
+use super::ears::{Ears, Heard, LATER, OPEN};
 use super::{AMBIENCES, Ambience, Clip, EASE, Key, MAX_VOICES, Mix, Voice};
+
+/// How fast an ear comes to hear a sound as it's to (a share of the way in a
+/// second): so that turning round doesn't crackle.
+const TURNS: f32 = 60.0;
 
 /// A clip on its way through the speakers.
 pub(super) struct Running {
@@ -16,20 +22,67 @@ pub(super) struct Running {
     /// them go by in one of the device's. (Less than 0: not yet.)
     at: f64,
     step: f64,
-    /// Left and right.
-    gains: [f32; 2],
+    volume: f32,
+    from: Option<DVec3>,
+    ears: [Ear; 2],
+    /// The device's moments in a second.
+    rate: f32,
     outside: bool,
 }
 
+/// How the left or the right one hears it.
+struct Ear {
+    gain: f32,
+    /// How many of the clip's moments later.
+    later: f32,
+    /// How much of the way to the sound what's heard goes in a moment, twice
+    /// over, and where it is.
+    through: f32,
+    past: [f32; 2],
+    /// What the first three are on their way to.
+    to: [f32; 3],
+}
+
 impl Running {
-    pub(super) fn new(clip: Arc<Clip>, rate: f32, voice: Voice) -> Self {
+    pub(super) fn new(clip: Arc<Clip>, rate: f32, voice: Voice, ears: &Ears) -> Self {
         let step = (clip.rate / rate) as f64;
+        let ears = ears.hear(voice.from).map(|heard| {
+            let to = Self::aim(&clip, rate, heard);
+            Ear {
+                gain: to[0],
+                later: to[1],
+                through: to[2],
+                past: [0.0; 2],
+                to,
+            }
+        });
         Self {
             at: -(voice.delay * clip.rate) as f64,
             step: step * voice.pitch as f64,
-            gains: voice.sides(),
+            volume: voice.volume,
+            from: voice.from,
+            ears,
+            rate,
             outside: voice.outside,
             clip,
+        }
+    }
+
+    fn aim(clip: &Clip, rate: f32, heard: Heard) -> [f32; 3] {
+        let through = if heard.hz < OPEN {
+            1.0 - (-std::f32::consts::TAU * heard.hz / rate).exp()
+        } else {
+            1.0
+        };
+        [heard.gain, heard.later * clip.rate, through]
+    }
+
+    /// The player's moved or turned.
+    pub(super) fn hear_from(&mut self, ears: &Ears) {
+        if self.from.is_some() {
+            for (ear, heard) in self.ears.iter_mut().zip(ears.hear(self.from)) {
+                ear.to = Self::aim(&self.clip, self.rate, heard);
+            }
         }
     }
 
@@ -38,7 +91,8 @@ impl Running {
     }
 
     pub(super) fn done(&self) -> bool {
-        self.at >= self.moments() as f64
+        // (The later ear's to hear the end, too.)
+        self.at >= self.moments() as f64 + (LATER * self.clip.rate) as f64
     }
 
     /// The next moment, left and right; round and round if it's to.
@@ -46,21 +100,38 @@ impl Running {
         let at = self.at;
         self.at += self.step;
         let n = self.moments();
-        if at < 0.0 || n == 0 || (!round && at >= n as f64) {
+        if at < 0.0 || n == 0 {
             return [0.0; 2];
         }
         if round && self.at >= n as f64 {
             self.at -= n as f64;
         }
-        let (i, k) = (at as usize, at.fract() as f32);
         let channels = self.clip.channels;
         let sample = |i: usize, c: usize| {
             let i = if round { i % n } else { i };
             let s = self.clip.samples.get(i * channels + c.min(channels - 1));
             s.map_or(0.0, |&s| s as f32 / 32768.0)
         };
-        let mix = |c| sample(i, c) * (1.0 - k) + sample(i + 1, c) * k;
-        [mix(0) * self.gains[0], mix(1) * self.gains[1]]
+        let (ease, volume) = ((TURNS / self.rate).min(1.0), self.volume);
+        let mut c = 0;
+        self.ears.each_mut().map(|ear| {
+            let [gain, later, through] = ear.to;
+            ear.gain += (gain - ear.gain) * ease;
+            ear.later += (later - ear.later) * ease;
+            ear.through += (through - ear.through) * ease;
+            let at = at - ear.later as f64;
+            let mut v = 0.0;
+            if at >= 0.0 {
+                let (i, k) = (at as usize, at.fract() as f32);
+                v = sample(i, c) * (1.0 - k) + sample(i + 1, c) * k;
+            }
+            for past in &mut ear.past {
+                *past += (v - *past) * ear.through;
+                v = *past;
+            }
+            c += 1;
+            v * ear.gain * volume
+        })
     }
 }
 
@@ -229,11 +300,18 @@ impl Output {
 
     pub fn load_more(&mut self, _until: Instant) {}
 
-    pub fn play(&mut self, key: Key, voice: Voice) {
+    /// The player's ears are `ears`, for what's playing as well.
+    pub fn hear_from(&mut self, ears: &Ears) {
+        for v in &mut self.voices.lock().unwrap().voices {
+            v.hear_from(ears);
+        }
+    }
+
+    pub fn play(&mut self, key: Key, voice: Voice, ears: &Ears) {
         let Some(clip) = self.clips.get(&key) else {
             return;
         };
-        let running = Running::new(clip.clone(), self.rate, voice);
+        let running = Running::new(clip.clone(), self.rate, voice, ears);
         let voices = &mut self.voices.lock().unwrap().voices;
         if voices.len() < MAX_VOICES {
             voices.push(running);
@@ -248,11 +326,15 @@ impl Output {
         let voice = Voice {
             volume: 1.0,
             pitch: 1.0,
-            pan: 0.0,
+            from: None,
             delay: 0.0,
             outside: Ambience::ALL[i].outside(),
         };
-        let running = Running::new(clip.clone(), self.rate, voice);
+        let nowhere = Ears {
+            at: DVec3::ZERO,
+            yaw: 0.0,
+        };
+        let running = Running::new(clip.clone(), self.rate, voice, &nowhere);
         let mut playing = self.voices.lock().unwrap();
         playing.rounds[i] = Some(running);
         playing.volume[i] = 0.0;

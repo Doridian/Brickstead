@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod beam;
 pub mod cable;
+pub mod circuit;
 pub mod colour;
 pub mod compress;
 pub mod connect;

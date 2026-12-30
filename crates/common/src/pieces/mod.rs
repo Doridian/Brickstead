@@ -8,6 +8,7 @@
 
 use glam::IVec3;
 
+use crate::circuit::BREAKERS;
 use crate::colour as c;
 use crate::lattice::{UNITS_PER_BRICK, UNITS_PER_PLATE, UNITS_PER_STUD, UnitBox};
 use crate::orientation::Dir;
@@ -157,6 +158,7 @@ pub fn all() -> Vec<BrickShape> {
     all.extend([fishing_net(), fishing_rod()]);
     all.extend(fish());
     all.extend([skirt("skirt_1x2", 2), skirt("skirt_1x4", 4)]);
+    all.extend([breaker(BREAKERS[0], true), breaker(BREAKERS[1], false)]);
     // (Newer ones go here.)
     all
 }

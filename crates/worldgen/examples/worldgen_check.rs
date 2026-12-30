@@ -3,12 +3,12 @@
 //! section took. To see that a change to the generator made it quicker, and
 //! changed nothing: `tests::golden` looks at far fewer.
 //!
-//! `cargo run --release -p brickstead-worldgen --example worldgen_check [threads] [each]`
+//! `cargo run --release -p brickstead-worldgen --example worldgen_check [threads] [each] [only=rooms]`
 //!
 //! Hashes don't depend on the number of threads. For timings use one thread
 //! of an idle machine; with more, each place still counts what its own
 //! thread took, so the sum shows how much they're in each other's way.
-//! `each` prints every section's hash first, to find those that differ.
+//! `only` leaves out every kind of land but one. `each` prints every section's hash first, to find those that differ.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -275,6 +275,9 @@ fn main() {
     let mut all = Vec::new();
     for seed in SEEDS {
         all.extend(places(seed, &WorldGen::new(seed, &reg)));
+    }
+    if let Some(only) = args.iter().find_map(|a| a.strip_prefix("only=")) {
+        all.retain(|p| p.kind == only);
     }
     let start = Instant::now();
     let next = AtomicUsize::new(0);

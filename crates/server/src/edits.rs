@@ -90,7 +90,9 @@ impl Server {
                 // Building in water takes out the water in the way: before
                 // the brick goes in, as players are told of it.
                 self.dry(&brick);
-                self.world.place(&self.reg, brick).ok()?
+                let r = self.world.place(&self.reg, brick).ok()?;
+                self.breakers.note(&brick, true);
+                r
             }
             EditOp::Remove(w) => {
                 let key = w.key(&self.reg)?;
@@ -104,6 +106,7 @@ impl Server {
                 self.unplug(&brick);
                 *freed = connect::connected(&self.reg, &self.world, &brick);
                 self.world.remove(&self.reg, r)?;
+                self.breakers.note(&brick, false);
                 self.flow_into(&brick);
                 self.unrest_above(&brick, freed);
                 r
@@ -261,6 +264,7 @@ impl Server {
             return false;
         }
         self.world.remove(&self.reg, r);
+        self.breakers.note(&old, false);
         let moves = self.reg.get(new.kind.shape).is_some_and(|s| s.is_door());
         let (section, from_version) = self.touched(r.section);
         if moves {
@@ -393,6 +397,7 @@ impl Server {
             return;
         };
         self.world.remove(&self.reg, r);
+        self.breakers.note(b, false);
         self.flow_into(b);
         self.one_changed(r.section, b, EditOp::Remove(WireBrick::new(b)), at);
     }
@@ -401,6 +406,7 @@ impl Server {
     /// all that come have come, call `all_changed`.
     pub(crate) fn put_one_in(&mut self, b: Brick, at: &mut Changing) -> Result<(), PlaceError> {
         let r = self.world.place(&self.reg, b)?;
+        self.breakers.note(&b, true);
         self.one_changed(r.section, &b, EditOp::Place(WireBrick::new(&b)), at);
         Ok(())
     }

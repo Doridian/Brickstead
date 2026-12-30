@@ -148,6 +148,14 @@ fn wetness(rel: vec3<f32>, flat_n: vec3<f32>, sky: f32) -> vec2<f32> {
     return vec2(out, pool);
 }
 
+// As `wetness`, of a floor indoors that never quite dries. (`puddle` in
+// damp.rs says the same, for how it sounds.)
+fn dampness(rel: vec3<f32>) -> vec2<f32> {
+    let xz = rel.xz + g.water.yz;
+    let low = 0.62 * tiled_noise(xz, 163.0) + 0.38 * tiled_noise(xz, 487.0);
+    return vec2(0.35 + 0.65 * smoothstep(0.34, 0.5, low), smoothstep(0.5, 0.54, low));
+}
+
 // Land by the sea, lit colour `lit` (before fog) at camera-relative
 // `rel` facing `n`, as the sea washes over it: up to where it reaches now
 // under a film of water drawn as the water itself is (the same waves,

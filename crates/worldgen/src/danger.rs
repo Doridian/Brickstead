@@ -162,8 +162,8 @@ mod tests {
             let at = |y: f64| country(2, p.with_y(y));
             let land = at(200.0);
             assert_eq!(at(54_000.0), (land + 1).min(MOST));
-            assert_eq!(at(-20_000.0), (land + 1).min(MOST));
-            assert!((land + 2).min(MOST) <= at(-51_000.0));
+            assert_eq!(at(-10_000.0), (land + 1).min(MOST));
+            assert!((land + 2).min(MOST) <= at(-22_840.0));
         }
     }
 

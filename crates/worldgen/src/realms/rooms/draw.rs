@@ -1,7 +1,11 @@
 //! A section of the backrooms: solid, with its floors hollowed out of it,
 //! then what's in them, then the stairs.
 
-use super::things::{Spot, spot};
+use super::furnish::put_furniture;
+use super::lobby::Space;
+use super::pipes::put_pipes;
+use super::pools::put_slides;
+use super::things::{Spot, put_cars, spot};
 use super::*;
 
 /// What all of it is cut out of.
@@ -9,7 +13,7 @@ const SOLID: Colour = colour::DARK_GREY;
 
 /// What the walls of a kind are, `up` plates over the floor at stud `k`
 /// along one. `door` where there's one painted on.
-fn wall(kind: Kind, up: i64, k: i64, dark: bool) -> Colour {
+pub(super) fn wall(kind: Kind, up: i64, k: i64, dark: bool) -> Colour {
     let course = up / 3;
     match kind {
         Kind::Lobby if up == 0 => colour::DARK_TAN,
@@ -21,8 +25,21 @@ fn wall(kind: Kind, up: i64, k: i64, dark: bool) -> Colour {
         Kind::Garage if course == 1 => colour::YELLOW,
         Kind::Garage if course == 0 => colour::DARK_GREY,
         Kind::Garage => colour::LIGHT_GREY,
-        Kind::Pipes if course < 3 => colour::SAND_GREEN,
-        Kind::Pipes => colour::LIGHT_GREY,
+        Kind::Pipes => {
+            // Old paint, coming off, and rust that has run down.
+            let old = cell(0x01d, k.div_euclid(2), course) % 100;
+            let run = cell(0x9a1, k, 0) % 100;
+            match course {
+                0 => colour::ASPHALT,
+                4 => colour::YELLOW,
+                _ if run < 7 && course > 2 => colour::RUST,
+                1..4 if old < 88 => colour::SAND_GREEN,
+                1..4 => colour::LIGHT_GREY,
+                _ if old < 14 => colour::RUST_DARK,
+                _ if old < 28 => colour::DARK_GREY,
+                _ => colour::REDDISH_BROWN,
+            }
+        }
         Kind::Hotel if course < 5 && (3..6).contains(&k.rem_euclid(11)) => {
             if course == 2 && k.rem_euclid(11) == 3 {
                 colour::GOLD
@@ -55,6 +72,16 @@ enum Stud {
     /// Open up to so many plates.
     Doorway(i64),
     Room,
+}
+
+/// Whether a post stands at the corner of `m`, if no wall comes to that.
+pub(super) fn may_have_post(kind: Kind, m: &Module) -> bool {
+    let few = match kind {
+        Kind::Garage | Kind::Pools => 100,
+        Kind::Stores => 60,
+        _ => 45,
+    };
+    m.at != (1, 1) && rnd(m.hash, 5) % 100 < few
 }
 
 impl Plan {
@@ -104,12 +131,7 @@ impl Plan {
     /// corner.
     fn has_post(&self, k: usize) -> bool {
         let m = &self.modules[k];
-        let few = match self.floor.kind {
-            Kind::Garage | Kind::Pools => 100,
-            Kind::Stores => 60,
-            _ => 45,
-        };
-        m.at != (1, 1) && rnd(m.hash, 5) % 100 < few && !self.is_joined(k)
+        may_have_post(self.floor.kind, m) && !self.is_joined(k)
     }
 }
 
@@ -122,10 +144,15 @@ pub(in super::super) fn rooms(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec
     for (x, z) in (z0..z0 + N).flat_map(|z| (x0..x0 + N).map(move |x| (x, z))) {
         c.column(x, z, origin.y, origin.y + SIZE, |_| SOLID);
     }
+    let down = depth(origin.y);
+    if down <= 0 {
+        crust(&mut c, wg, origin);
+        return c.build(wg, reg);
+    }
     let mut wells = Vec::new();
     let mut last = None;
     for floor in Floor::all(seed, depth(origin.y)) {
-        floor_at(&mut c, seed, floor, block);
+        floor_at(&mut c, wg, floor, block);
         if corner(seed, block.0, block.1) == floor.stairs() {
             wells.push(Well::of(seed, &floor, block));
         }
@@ -148,15 +175,33 @@ pub(in super::super) fn rooms(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec
     {
         w.draw(&mut c);
     }
+    breakers::put_breakers(&mut c, wg, origin);
     c.build(wg, reg)
 }
 
+/// The rock between hell and the first storey, with the stairs through it.
+fn crust(c: &mut Canvas, wg: &WorldGen, origin: I64Vec3) {
+    let (x0, z0) = (origin.x / STUD, origin.z / STUD);
+    let w = entry(wg.seed, x0.div_euclid(BLOCK), z0.div_euclid(BLOCK));
+    for (x, z) in (z0..z0 + N).flat_map(|z| (x0..x0 + N).map(move |x| (x, z))) {
+        // (Their walls are what they are over it and under it.)
+        let by = w.is_some_and(|w| w.has_near(x, z));
+        let of = if by { SOLID } else { colour::DEEP_ROCK_DARK };
+        c.column(x, z, origin.y, origin.y + SIZE, |_| of);
+    }
+    if let Some(w) = w {
+        w.draw(c);
+    }
+}
+
 /// Hollow a floor out of what's there, and put in all that's on it.
-fn floor_at(c: &mut Canvas, seed: u64, floor: Floor, block: (i64, i64)) {
-    let plan = Plan::of(seed, floor, block);
+fn floor_at(c: &mut Canvas, wg: &WorldGen, floor: Floor, block: (i64, i64)) {
+    let plan = Plan::of(wg.seed, floor, block);
     let (x0, z0) = (block.0 * BLOCK, block.1 * BLOCK);
     let (lo, hi) = (floor.floor, floor.ceiling);
     let kind = floor.kind;
+    let pools = kind == Kind::Pools;
+    let above = floor.above(wg.seed);
     // (The one before's likely the one again.)
     let mut k = plan.at(x0, z0);
     for (x, z) in (z0..z0 + N).flat_map(|z| (x0..x0 + N).map(move |x| (x, z))) {
@@ -167,27 +212,66 @@ fn floor_at(c: &mut Canvas, seed: u64, floor: Floor, block: (i64, i64)) {
         let m = &plan.modules[k];
         let along = if x == m.lo.0 { z } else { x };
         let paint = |y: i64| wall(kind, (y - lo) / PLATE, along, m.dark);
-        let mut s = spot(&floor, m, x, z);
+        let mut s = spot(&plan, k, x, z);
+        if pools {
+            // (The sides of the pools, and what stands in them.)
+            c.column(x, z, lo - (DEEPEST + 1) * PLATE, lo, |_| colour::POOL_TILE);
+        }
         match plan.stud(x, z, k) {
             Stud::Solid => continue,
             Stud::Wall => {
+                let hi = match above {
+                    // (Posts go all the way up.)
+                    Some(a) if m.space == Space::Tall && lobby::in_well(x, z) => a.ceiling,
+                    Some(_) if kind == Kind::Lobby => hi + lobby::UP * PLATE,
+                    _ => hi,
+                };
                 c.column(x, z, lo, hi, paint);
                 continue;
             }
             Stud::Doorway(high) => {
-                c.column(x, z, lo, hi, paint);
+                // (A higher ceiling on one side shows what's over it.)
+                let up = match above {
+                    Some(_) if kind == Kind::Lobby => lobby::UP * PLATE,
+                    _ => 0,
+                };
+                c.column(x, z, lo, hi + up, paint);
                 c.clear(x, z, lo, lo + high * PLATE);
                 s = Spot::bare(&s);
                 put(c, (x, z), &floor, &s, false);
             }
             Stud::Room => {
+                if m.space == Space::Tall && lobby::in_well(x, z) {
+                    let tall = above.expect("it's under another");
+                    lobby::open_up(c, (x, z), &floor, &tall);
+                    if lobby::is_rim(x, z) {
+                        put(c, (x, z), &floor, &s, true);
+                    } else {
+                        let ceiling = tall.ceiling;
+                        put(c, (x, z), &Floor { ceiling, ..floor }, &s, true);
+                    }
+                    continue;
+                }
                 c.clear(x, z, lo, hi);
-                if x == m.lo.0 || z == m.lo.1 {
+                if !pools && (x == m.lo.0 || z == m.lo.1) {
                     s = Spot::bare(&s);
                 }
                 put(c, (x, z), &floor, &s, true);
             }
         }
+    }
+    match kind {
+        Kind::Pools => {
+            let stairs = floor.has_stairs(wg.seed, block) != (false, false);
+            put_slides(c, wg, &floor, block, stairs);
+        }
+        Kind::Garage => {
+            put_cars(c, wg, &plan);
+            put_furniture(c, wg, &plan);
+        }
+        Kind::Pipes => put_pipes(c, wg, &plan, block),
+        Kind::Lobby | Kind::Hotel => put_furniture(c, wg, &plan),
+        Kind::Stores => {}
     }
 }
 
@@ -202,7 +286,7 @@ fn put(c: &mut Canvas, (x, z): (i64, i64), floor: &Floor, s: &Spot, whole: bool)
         c.smooth(x, z, down - PLATE);
     }
     for &(a, b, of) in s.stands.iter().flatten() {
-        c.column(x, z, lo + a * PLATE, lo + b * PLATE, |_| of);
+        c.column(x, z, lo + a * PLATE, (lo + b * PLATE).min(hi), |_| of);
     }
     if s.sunk > 0 {
         c.pour(x, z, down, lo - PLATE, Fluid::Water);
@@ -211,8 +295,29 @@ fn put(c: &mut Canvas, (x, z): (i64, i64), floor: &Floor, s: &Spot, whole: bool)
         let at = I64Vec3::new(x * STUD, lo + up * PLATE, z * STUD);
         c.loose.push((name, at, of));
     }
+    // (A step in the floor is carpeted like the rest.)
+    if let Some((_, b, colour::CARPET)) = s.stands[0] {
+        c.smooth(x, z, lo + (b - 1) * PLATE);
+    }
     if whole {
+        // What shows of the sides where the ceiling next to it is higher.
+        let over = hi + lobby::UP * PLATE;
+        if floor.kind == Kind::Lobby && floor.nth > 0 {
+            c.column(x, z, hi, over, |_| colour::WALLPAPER);
+        }
+        let hi = hi + s.up * PLATE;
+        if s.up > 0 {
+            c.clear(x, z, floor.ceiling, hi);
+        }
         c.column(x, z, hi, hi + PLATE, |_| s.ceiling);
+        if let Some((up, of)) = s.lid {
+            c.column(x, z, lo + up * PLATE, hi, |_| of);
+            if s.glows {
+                c.column(x, z, lo + up * PLATE, lo + (up + 1) * PLATE, |_| {
+                    colour::TUBE
+                });
+            }
+        }
         for &(a, b, of) in s.hangs.iter().flatten() {
             c.column(x, z, hi - b * PLATE, hi - a * PLATE, |_| of);
         }

@@ -12,6 +12,7 @@
 //!   and many in a storm, tumbling along until they land; in a gale bits of
 //!   grass and snow off the ground too, and spray off the great oceans'
 //!   breaking crests;
+//! - steam and drops in the backrooms (`rooms.rs`);
 //! - what foes' blows throw up (`fights.rs`), and wheels (`wheels.rs`).
 //!
 //! Everything is meshed around the camera, so only what's within reach of
@@ -24,6 +25,7 @@ use glam::DVec3;
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
 mod fights;
+mod rooms;
 mod wheels;
 
 /// Units per mesh unit: particles are placed to a unit.
@@ -61,6 +63,8 @@ enum Kind {
     Slash,
     /// A drop of water, till it lands at that height.
     Drop(f64),
+    /// Steam: it spreads, slows and rises.
+    Steam,
 }
 
 /// A volcano's lava pool, as particles see it: its middle, its radius
@@ -150,6 +154,7 @@ impl Particle {
             Kind::Dust => fights::DUST_LIFE,
             Kind::Slash => fights::SLASH_LIFE,
             Kind::Drop(_) => 3.0,
+            Kind::Steam => rooms::STEAM_LIFE,
         }
     }
 
@@ -173,6 +178,10 @@ impl Particle {
             }
             Kind::Slash => 4.5 * (1.0 - self.age / fights::SLASH_LIFE).sqrt(),
             Kind::Drop(_) => 2.0,
+            Kind::Steam => {
+                let k = self.age / rooms::STEAM_LIFE;
+                (2.5 + 11.0 * k.sqrt()) * (1.0 - k * k)
+            }
         }
     }
 
@@ -219,6 +228,7 @@ impl Particle {
                 p.vel += (to - p.vel) * (4.0 * dt).min(1.0);
             }
             Kind::Drop(_) => p.vel.y -= pull * dt,
+            Kind::Steam => p.vel += (DVec3::Y * 45.0 - p.vel) * (3.0 * dt).min(1.0),
             Kind::Spark => {
                 // Up on the hot air, each its own way.
                 let own = p.vel.z * 0.05 + p.age * 3.0;
@@ -274,6 +284,8 @@ pub struct Particles {
     tips: Vec<(DVec3, f64, f64)>,
     /// Seconds till they're looked for again.
     look: f64,
+    /// Steam in the backrooms (`rooms.rs`).
+    rooms: rooms::Rooms,
 }
 
 impl Particles {
@@ -347,17 +359,22 @@ impl Particles {
     pub fn update(&mut self, dt: f64) {
         let surface = SEA_LEVEL as f64 - 2.0;
         let wind = self.wind;
+        let mut landed = Vec::new();
         for all in [&mut self.list, &mut self.fights] {
             all.iter_mut().for_each(|p| p.go_on(wind, dt));
             all.retain(|p| {
                 let there = match p.kind {
                     Kind::Bubble => p.pos.y >= surface,
-                    Kind::Drop(floor) => p.pos.y < floor,
+                    Kind::Drop(floor) if p.pos.y < floor => {
+                        landed.push(p.pos.with_y(floor));
+                        true
+                    }
                     _ => false,
                 };
                 p.age < p.life() && !there
             });
         }
+        landed.into_iter().for_each(|at| self.dropped(at));
         self.thin_out();
     }
 

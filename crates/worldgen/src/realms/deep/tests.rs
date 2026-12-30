@@ -16,8 +16,12 @@ fn chimneys_end_at_all_heights() {
     let all = some(&wg);
     let count =
         |f: &dyn Fn(&Chimney) -> bool| all.iter().filter(|c| f(c)).count() * 100 / all.len();
+    let thick = (FLOOR - HELL_TOP) as f64;
     let up = |c: &Chimney| c.all[c.trunk - 1].b.y - HELL_TOP as f64;
-    let (low, high) = (count(&|c| up(c) < 8000.0), count(&|c| up(c) > 31_000.0));
+    let (low, high) = (
+        count(&|c| up(c) < 0.18 * thick),
+        count(&|c| up(c) > 0.6 * thick),
+    );
     let caves = count(&|c| c.end == End::Cave);
     println!("{low}% low, {high}% high, {caves}% into caves");
     assert!((40..65).contains(&low), "{low}% end low");
@@ -108,7 +112,7 @@ fn what_is_not_shown_is_solid() {
             .find(|p| p.y == y)
             .expect("one that high")
     };
-    let heights = [DEEP_FROM, -39, DEEP_TO - 1];
+    let heights = [DEEP_FROM, (DEEP_FROM + DEEP_TO) / 2, DEEP_TO - 1];
     let places = (heights.iter().map(|&y| IVec3::new(at.x + 1, y, at.z + 1)))
         .chain(heights.iter().map(|&y| through(y)));
     for middle in places {

@@ -731,8 +731,10 @@ impl App {
             };
             let falls = self.currents.falls();
             mix = self.soundscape.update(dt, self.camera.pos, &out, falls, t);
-            for (sound, volume, pan) in self.soundscape.take_calls() {
-                self.audio.play_panned(sound, volume, pan);
+            for (sound, volume, way) in self.soundscape.take_calls() {
+                let (z, x) = (way as f64).sin_cos();
+                let at = eye + 10_000.0 * DVec3::new(x, 0.0, z);
+                self.audio.play_towards(sound, volume, at);
             }
         }
         // (Under water there's no weather.)
@@ -775,6 +777,32 @@ impl App {
             return;
         };
         self.particles.update(dt);
+        if let Some(t) = self.session.terrain_mut() {
+            let news = t.take_news();
+            for at in news.blown {
+                self.particles.blows_up(at);
+            }
+            for (at, open) in news.doors {
+                let sound = if open {
+                    Sound::DoorOpen
+                } else {
+                    Sound::DoorShut
+                };
+                self.audio.play_at(sound, at);
+            }
+            let eye = self.camera.pos;
+            let here = brickstead_worldgen::realms::rooms::circuit(t.seed(), eye.as_i64vec3());
+            // (Not of what was so before one came.)
+            let changed = news.changed.iter().filter(|_| t.is_loaded());
+            if let Some((_, on)) = changed.into_iter().find(|n| Some(n.0) == here) {
+                let sound = if *on {
+                    Sound::LightsBack
+                } else {
+                    Sound::LightsOut
+                };
+                self.audio.play_at(sound, eye + 60.0 * DVec3::Y);
+            }
+        }
         if let Some(seed) = self.session.terrain().map(|t| t.seed()) {
             let vents = crate::particles::vents_near(seed, self.camera.pos, secs);
             self.particles.vents(self.camera.pos, &vents, dt);
@@ -790,6 +818,10 @@ impl App {
                 let wet = self.weather.wet();
                 self.particles.wheels(self.camera.pos, t, wet, dt);
                 self.particles.drips(self.camera.pos, t, dt);
+                self.particles.rooms(self.camera.pos, t, dt);
+                for (sound, at) in self.particles.take_heard() {
+                    self.audio.play_at(sound, at);
+                }
             }
         }
         let mut bits = Vec::new();

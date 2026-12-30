@@ -32,6 +32,7 @@ mod beds;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod behind;
 mod berths;
+mod breakers;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod config;
 pub mod fauna;
@@ -196,6 +197,8 @@ pub struct Server {
     grid: grid::Grid,
     /// The beams that lamps throw.
     beams: beams::Beams,
+    /// The backrooms' circuits.
+    breakers: breakers::Breakers,
     /// Signals changed since they were last saved.
     signals_unsaved: bool,
     /// Gaps water may flow into.
@@ -282,12 +285,14 @@ impl Server {
         let mut grid = grid::Grid::new(&reg, lit_pipes, fills);
         grid.put_tanks((signals.tanks.into_iter()).map(|(p, a)| (I64Vec3::from_array(p), a)));
         let beams = beams::Beams::load(&mut saves);
+        let breakers = breakers::Breakers::load(&mut saves, &reg);
         let physics = Physics::new(TICK_HZ);
         let mut server = Self {
             grid,
             plumber: plumbing::Plumber::new(signals.mouths),
             signals_unsaved: false,
             beams,
+            breakers,
             seen,
             kept,
             seen_unsaved: false,
@@ -389,6 +394,7 @@ impl Server {
         self.take_ahead();
         self.times.done("terrain");
         self.power();
+        self.tend_breakers();
         self.times.done("power");
         if self.forced.is_some_and(|(_, until)| self.ticks >= until) {
             self.forced = None;

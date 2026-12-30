@@ -38,7 +38,8 @@ impl Makes {
             let s = reg.get(id)?;
             let made = matches!(cost(s), Cost::Recipe(_)) && gear::of(&s.name).is_none();
             // (What's the same part by another name is there once.)
-            let twice = matches!(s.name.as_str(), "switch_on") || s.name == TORCH_ON_WALL;
+            let twice =
+                matches!(s.name.as_str(), "switch_on" | "breaker_off") || s.name == TORCH_ON_WALL;
             (made && !twice).then_some((if makes_once(&s.name) { 1 } else { 2 }, id))
         });
         let mut rest: Vec<_> = rest.collect();

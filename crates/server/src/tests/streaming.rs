@@ -14,11 +14,12 @@ fn streams_nearest_columns_and_forgets_far_ones() {
     assert!(matches!(msgs[3], ServerMsg::Weather { forced: None, .. }));
     assert!(matches!(msgs[4], ServerMsg::Lit { reset: true, .. }));
     assert!(matches!(&msgs[5], ServerMsg::Beams(b) if b.is_empty()));
-    assert!(matches!(&msgs[6], ServerMsg::Names(names) if names.len() == 1));
-    assert!(matches!(&msgs[7], ServerMsg::Chat(line) if line == "player 1 joined"));
-    assert!(matches!(msgs[8], ServerMsg::Column { x: 0, z: 0, .. }));
+    assert!(matches!(&msgs[6], ServerMsg::Circuits { dead, .. } if dead.is_empty()));
+    assert!(matches!(&msgs[7], ServerMsg::Names(names) if names.len() == 1));
+    assert!(matches!(&msgs[8], ServerMsg::Chat(line) if line == "player 1 joined"));
+    assert!(matches!(msgs[9], ServerMsg::Column { x: 0, z: 0, .. }));
     assert!(matches!(
-        msgs[9],
+        msgs[10],
         ServerMsg::Section {
             data: SectionData::Pristine { .. },
             ..

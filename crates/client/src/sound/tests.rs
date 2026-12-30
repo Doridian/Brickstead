@@ -16,7 +16,7 @@ fn rms(s: &[i16]) -> f32 {
     (sum / s.len() as f64).sqrt() as f32
 }
 
-const SOUNDS: [Sound; 70] = [
+const SOUNDS: [Sound; 82] = [
     Sound::Place { size: 0.0 },
     Sound::Break { size: 0.0 },
     Sound::Step(Ground::Brick),
@@ -24,6 +24,17 @@ const SOUNDS: [Sound; 70] = [
     Sound::Step(Ground::Sand),
     Sound::Step(Ground::Snow),
     Sound::Step(Ground::Wood),
+    Sound::Step(Ground::Carpet),
+    Sound::Step(Ground::Wet),
+    Sound::Steam,
+    Sound::PipeKnock,
+    Sound::Flicker,
+    Sound::FarDoor,
+    Sound::DoorOpen,
+    Sound::DoorShut,
+    Sound::Blast,
+    Sound::LightsOut,
+    Sound::LightsBack,
     Sound::Swim,
     Sound::Land,
     Sound::Splash,
@@ -36,6 +47,7 @@ const SOUNDS: [Sound; 70] = [
     Sound::Howl,
     Sound::Growl,
     Sound::Bark,
+    Sound::FoxScream,
     Sound::Quack,
     Sound::Duckling,
     Sound::Songbird,
@@ -151,12 +163,13 @@ fn walls_keep_high_sounds_out() {
         let voice = Voice {
             volume: 1.0,
             pitch: 1.0,
-            pan: 0.0,
+            from: None,
             delay: 0.0,
             outside,
         };
         let mut p = output::Playing::default();
-        p.voices.push(output::Running::new(clip, RATE, voice));
+        p.voices
+            .push(output::Running::new(clip, RATE, voice, &AHEAD));
         p.through = 1.0 - (-std::f32::consts::TAU * cutoff(shut) / RATE).exp();
         (0..9600).map(|_| p.next(0.0)[0].abs()).fold(0.0, f32::max)
     };
@@ -189,26 +202,84 @@ fn a_footstep_does_not_wait_for_the_rain() {
     assert!(!asked.lock().unwrap().going);
 }
 
-#[test]
-fn sounds_are_heard_from_their_side_and_run_out() {
+/// Facing -z.
+const AHEAD: Ears = Ears {
+    at: DVec3::ZERO,
+    yaw: 0.0,
+};
+
+/// A hiss of so many moments at 48 kHz, from `from`.
+fn hiss(from: DVec3, moments: usize) -> output::Running {
+    let mut rng = Rng::default();
     let clip = std::sync::Arc::new(Clip {
         channels: 1,
-        rate: 100.0,
-        samples: vec![16384; 100],
+        rate: 48_000.0,
+        samples: (0..moments)
+            .map(|_| (30_000.0 * (rng.next() - 0.5)) as i16)
+            .collect(),
     });
     let voice = Voice {
         volume: 1.0,
-        pitch: 2.0,
-        pan: 0.5,
+        pitch: 1.0,
+        from: Some(from),
         delay: 0.1,
         outside: false,
     };
-    let mut r = output::Running::new(clip, 200.0, voice);
-    let all: Vec<[f32; 2]> = (0..200).map(|_| r.next(false)).collect();
+    output::Running::new(clip, 48_000.0, voice, &AHEAD)
+}
+
+/// How loud the next `n` moments are, left and right, all of it and what of
+/// it is high.
+fn loudness(r: &mut output::Running, n: usize) -> [(f32, f32); 2] {
+    let all: Vec<[f32; 2]> = (0..n).map(|_| r.next(false)).collect();
+    [0, 1].map(|c| {
+        let whole = all.iter().map(|s| s[c] * s[c]).sum::<f32>();
+        let high = all.windows(2).map(|w| (w[1][c] - w[0][c]).powi(2));
+        (whole.sqrt(), high.sum::<f32>().sqrt())
+    })
+}
+
+#[test]
+fn sounds_are_heard_from_their_side_and_run_out() {
+    let mut r = hiss(DVec3::X * 500.0, 9600);
+    // (Not yet.)
+    assert_eq!(loudness(&mut r, 4800), [(0.0, 0.0); 2]);
+    let first = (0..200)
+        .map(|_| r.next(false))
+        .fold([0; 2], |n, s| [0, 1].map(|c| n[c] + (s[c] == 0.0) as usize));
+    assert!((25..40).contains(&(first[0] - first[1])), "{first:?}");
+    let [left, right] = loudness(&mut r, 4800);
+    assert!(right.0 > 4.0 * left.0, "{left:?} {right:?}");
+    // And duller.
+    assert!(right.1 / right.0 > 1.5 * left.1 / left.0);
+    loudness(&mut r, 5000);
     assert!(r.done());
-    let loud = all.iter().filter(|s| s[1] > 0.0).count();
-    // A hundred moments at the device's rate, being twice as fast.
-    assert!((98..=101).contains(&loud), "{loud}");
-    assert_eq!(all[0], [0.0; 2]);
-    assert_eq!(all[60], [0.25, 0.5]);
+}
+
+/// It stays where it is while one turns round.
+#[test]
+fn turning_round_turns_what_is_playing() {
+    let mut r = hiss(DVec3::X * 500.0, 48_000);
+    loudness(&mut r, 4800);
+    let [left, right] = loudness(&mut r, 4800);
+    assert!(right.0 > 4.0 * left.0);
+    r.hear_from(&Ears {
+        yaw: std::f64::consts::PI,
+        ..AHEAD
+    });
+    loudness(&mut r, 9600);
+    let [left, right] = loudness(&mut r, 4800);
+    assert!(left.0 > 4.0 * right.0, "{left:?} {right:?}");
+}
+
+#[test]
+fn what_is_behind_sounds_duller_than_what_is_ahead() {
+    let of = |z: f64| {
+        let mut r = hiss(DVec3::Z * z, 9600);
+        loudness(&mut r, 4800);
+        loudness(&mut r, 4800)[0]
+    };
+    let (ahead, behind) = (of(-500.0), of(500.0));
+    assert!(behind.0 < 0.8 * ahead.0);
+    assert!(behind.1 / behind.0 < 0.6 * ahead.1 / ahead.0);
 }

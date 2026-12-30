@@ -321,7 +321,7 @@ impl App {
             "E" if self.aimed_sea.is_some() || self.holds_on.is_some() => {
                 self.greet_sea();
             }
-            "E" if self.aimed_bed().is_some() => {
+            "E" if self.aimed_bed().is_some() || self.aimed_switch().is_some() => {
                 self.use_aimed();
             }
             "E" => self.ride(),

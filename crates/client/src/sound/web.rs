@@ -2,10 +2,14 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use glam::DVec3;
 use wasm_bindgen::JsValue;
-use web_sys::{AudioBuffer, AudioContext, AudioContextState, BiquadFilterNode};
+use web_sys::{
+    AudioBuffer, AudioContext, AudioContextState, AudioNode, BiquadFilterNode, DelayNode, GainNode,
+};
 use web_time::{Duration, Instant};
 
+use super::ears::{Ears, LATER};
 use super::{AMBIENCES, Ambience, Clip, EASE, Key, Mix, Voice};
 
 /// How much of a clip is copied at a time (moments): well under a
@@ -13,6 +17,9 @@ use super::{AMBIENCES, Ambience, Clip, EASE, Key, Mix, Voice};
 const PIECE: usize = 32 * 1024;
 /// How long the context may take to start or go on, once told to.
 const STARTING: Duration = Duration::from_secs(1);
+/// How sharp the filters are, in decibels: a half, which is what the native
+/// mixer's two simple ones in a row make. (0 would ring.)
+const Q: f32 = -6.02;
 
 /// A clip on its way into a buffer of the browser's.
 struct Loading {
@@ -47,6 +54,62 @@ impl Loading {
     }
 }
 
+/// A sound that's somewhere, as each ear hears it (`Heard`).
+struct Placed {
+    from: DVec3,
+    ears: [(DelayNode, BiquadFilterNode, GainNode); 2],
+    /// When it's over, by the context's clock.
+    ends: f64,
+}
+
+impl Placed {
+    /// One that comes from `source` and goes to `to`.
+    fn new(
+        ctx: &AudioContext,
+        source: &GainNode,
+        to: &AudioNode,
+        from: DVec3,
+        ends: f64,
+    ) -> Result<Self, JsValue> {
+        let both = ctx.create_channel_merger_with_number_of_inputs(2)?;
+        both.connect_with_audio_node(to)?;
+        let ear = |side: u32| -> Result<_, JsValue> {
+            let later = ctx.create_delay_with_max_delay_time(2.0 * LATER as f64)?;
+            let dull = ctx.create_biquad_filter()?;
+            dull.set_type(web_sys::BiquadFilterType::Lowpass);
+            dull.q().set_value(Q);
+            let gain = ctx.create_gain()?;
+            source.connect_with_audio_node(&later)?;
+            later.connect_with_audio_node(&dull)?;
+            dull.connect_with_audio_node(&gain)?;
+            gain.connect_with_audio_node_and_output_and_input(&both, 0, side)?;
+            Ok((later, dull, gain))
+        };
+        Ok(Self {
+            from,
+            ears: [ear(0)?, ear(1)?],
+            ends,
+        })
+    }
+
+    /// Have `ears` hear it: at once, or gliding there from `now`.
+    fn hear(&self, ears: &Ears, now: Option<f64>) {
+        for ((later, dull, gain), heard) in self.ears.iter().zip(ears.hear(Some(self.from))) {
+            let all = [
+                (later.delay_time(), heard.later),
+                (dull.frequency(), heard.hz),
+                (gain.gain(), heard.gain),
+            ];
+            for (what, to) in all {
+                match now {
+                    Some(now) => drop(what.set_target_at_time(to, now, 0.017)),
+                    None => what.set_value(to),
+                }
+            }
+        }
+    }
+}
+
 /// Browsers only let audio start after a click or key press, so the
 /// context is made at the first `wake`.
 #[derive(Default)]
@@ -61,6 +124,8 @@ pub struct Output {
     clips: HashMap<Key, AudioBuffer>,
     /// Long ones, copied some each frame.
     loading: VecDeque<Loading>,
+    /// What's playing that's somewhere.
+    placed: Vec<Placed>,
     /// The ambiences going round, and how loud each is.
     rounds: [Option<(web_sys::AudioBufferSourceNode, web_sys::GainNode)>; AMBIENCES],
 }
@@ -118,9 +183,7 @@ impl Output {
         f.set_type(web_sys::BiquadFilterType::Lowpass);
         f.frequency()
             .set_value(self.through.unwrap_or(super::cutoff(0.0)));
-        // In decibels: a half, which is what the native mixer's two
-        // simple filters in a row make. (0 would ring.)
-        f.q().set_value(-6.02);
+        f.q().set_value(Q);
         f.connect_with_audio_node(&ctx.destination())?;
         Ok(f)
     }
@@ -188,32 +251,50 @@ impl Output {
         }
     }
 
-    pub fn play(&mut self, key: Key, voice: Voice) {
+    /// The player's ears are `ears`, for what's playing as well.
+    pub fn hear_from(&mut self, ears: &Ears) {
+        let Some(ctx) = &self.ctx else {
+            return;
+        };
+        let now = ctx.current_time();
+        self.placed.retain(|p| p.ends > now);
+        for p in &self.placed {
+            p.hear(ears, Some(now));
+        }
+    }
+
+    pub fn play(&mut self, key: Key, voice: Voice, ears: &Ears) {
         let (Some(ctx), Some(buffer)) = (&self.ctx, self.clips.get(&key)) else {
             return;
         };
-        let play = || -> Result<(), JsValue> {
+        let play = || -> Result<Option<Placed>, JsValue> {
             let source = ctx.create_buffer_source()?;
             source.set_buffer(Some(buffer));
             source.playback_rate().set_value(voice.pitch);
-            // The panner makes one side the cosine of an angle and the
-            // other its sine: find the angle and loudness that make
-            // them what they're to be.
-            let [left, right] = voice.sides();
-            let angle = right.atan2(left);
+            let to = self.to(ctx, voice.outside);
             let gain = ctx.create_gain()?;
-            gain.gain().set_value(left.hypot(right));
-            let pan = ctx.create_stereo_panner()?;
-            pan.pan()
-                .set_value((angle / std::f32::consts::FRAC_PI_4 - 1.0).clamp(-1.0, 1.0));
+            gain.gain().set_value(voice.volume);
             source.connect_with_audio_node(&gain)?;
-            gain.connect_with_audio_node(&pan)?;
-            pan.connect_with_audio_node(&self.to(ctx, voice.outside))?;
+            let placed = match voice.from {
+                Some(from) => {
+                    let ends = ctx.current_time()
+                        + voice.delay as f64
+                        + buffer.duration() / voice.pitch.max(0.1) as f64;
+                    let placed = Placed::new(ctx, &gain, &to, from, ends)?;
+                    placed.hear(ears, None);
+                    Some(placed)
+                }
+                None => {
+                    gain.connect_with_audio_node(&to)?;
+                    None
+                }
+            };
             source.start_with_when(ctx.current_time() + voice.delay as f64)?;
-            Ok(())
+            Ok(placed)
         };
-        if let Err(e) = play() {
-            log::warn!("audio: {e:?}");
+        match play() {
+            Ok(placed) => self.placed.extend(placed),
+            Err(e) => log::warn!("audio: {e:?}"),
         }
     }
 

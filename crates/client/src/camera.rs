@@ -820,6 +820,8 @@ impl FlyController {
             drift.grip() * dt
         };
         self.skid += (drift.way.with_y(0.0) * speed * legs - self.skid).clamp_length_max(most);
+        let feet = DVec3::new(camera.pos.x, body.min.y + 1.0, camera.pos.z);
+        self.slide(t, feet, dt);
         self.went = self.skid + kept;
         let mut step = (self.went + waves.with_y(0.0)) * dt;
         if self.posture != Posture::Standing
@@ -1015,10 +1017,14 @@ fn under(terrain: &Terrain, feet: DVec3) -> Option<Colour> {
 /// What's under feet at `feet`, by what it's made of.
 fn ground_at(terrain: &Terrain, feet: DVec3) -> Ground {
     use brickstead_common::colour as c;
+    if crate::damp::puddle(terrain.seed(), feet) {
+        return Ground::Wet;
+    }
     match under(terrain, feet) {
         Some(c::TURF | c::TURF_DARK | c::TURF_PALE | c::TURF_DRY | c::SOIL) => Ground::Grass,
         Some(c::SAND | c::RED_SAND | c::ASH) => Ground::Sand,
         Some(c::SNOW) => Ground::Snow,
+        Some(c::CARPET | c::CARPET_RED) => Ground::Carpet,
         Some(
             c::PLANKS
             | c::PLANKS_DARK
@@ -1034,6 +1040,7 @@ fn ground_at(terrain: &Terrain, feet: DVec3) -> Ground {
 }
 
 mod drift;
+mod slide;
 use drift::Drift;
 #[cfg(test)]
 mod tests;

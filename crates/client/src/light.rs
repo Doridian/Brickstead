@@ -622,12 +622,23 @@ mod tests {
     /// The sky light a face sees at `p` (units), facing along `axis`: as
     /// parts/light.wgsl looks it up, keeping out of walls (`kept_out`) or not.
     fn seen(light: &[u8], p: [f32; 3], axis: usize, way: f32, keeps_out: bool) -> f32 {
+        seen_of(0, light, p, (axis, way), keeps_out)
+    }
+
+    /// The same of any `channel` of it.
+    fn seen_of(
+        channel: usize,
+        light: &[u8],
+        p: [f32; 3],
+        (axis, way): (usize, f32),
+        keeps_out: bool,
+    ) -> f32 {
         let on = p.map(|v| v / CELL as f32 + 1.0);
-        let cell = |c: [f32; 3]| {
+        let cell = |c: [f32; 3], channel: usize| {
             let [x, y, z] = c.map(|v| (v.floor() as i32).clamp(0, DIM as i32 - 1) as usize);
-            light[4 * (x + DIM * (y + DIM * z))]
+            light[4 * (x + DIM * (y + DIM * z)) + channel]
         };
-        let blocked = |c| marked_solid(cell(c));
+        let blocked = |c| marked_solid(cell(c, 0));
         let mut out = on;
         out[axis] += 0.5 * way;
         if keeps_out {
@@ -637,25 +648,38 @@ mod tests {
             if blocked(own) {
                 out[axis] = own[axis] + way + 0.5;
             }
-            let across = [out[b].floor(), out[c].floor()];
-            let at = |i: f32, j: f32| {
+            let mid = [out[b].floor(), out[c].floor()];
+            let mut across = mid;
+            let at = |across: [f32; 2], i: f32, j: f32| {
                 let mut p = out;
                 (p[b], p[c]) = (across[0] + i, across[1] + j);
                 p
             };
-            let to = |v: f32| if v.fract() > 0.5 { 1.0 } else { -1.0 };
-            if !blocked(at(0.0, 0.0)) {
-                let beside = [at(to(out[b]), 0.0), at(0.0, to(out[c]))].map(blocked);
-                for (a, i) in [(b, 0), (c, 1)] {
-                    if beside[i] {
-                        out[a] = across[i] + 0.5;
+            let to = [out[b], out[c]].map(|v| if v.fract() > 0.5 { 1.0 } else { -1.0 });
+            if blocked(at(mid, 0.0, 0.0)) {
+                let mut least = f32::MAX;
+                for i in 0..9 {
+                    let by = [(i % 3) as f32 - 1.0, (i / 3) as f32 - 1.0];
+                    let there = at(mid, by[0], by[1]);
+                    if blocked(there) {
+                        continue;
+                    }
+                    // (Up and down there's no wrong side.)
+                    let wrong = |k: usize| [b, c][k] != 1 && by[k] == -to[k];
+                    let far = 8.0 * (wrong(0) as u8 + wrong(1) as u8) as f32
+                        + 0.25 * (by[0] * by[1]).abs();
+                    let of = |channel| cell(there, channel) as f32 / 255.0;
+                    let much = far + of(0) + 0.9 * of(1).max(of(2)).max(of(3));
+                    if much < least {
+                        least = much;
+                        across = [mid[0] + by[0], mid[1] + by[1]];
                     }
                 }
-            } else {
-                let round = (0..9).map(|i| at((i % 3) as f32 - 1.0, (i / 3) as f32 - 1.0));
-                let open = round.filter(|&c| !blocked(c));
-                if let Some(at) = open.min_by_key(|&c| cell(c)) {
-                    (out[b], out[c]) = (at[b] + 0.5, at[c] + 0.5);
+            }
+            let beside = [at(across, to[0], 0.0), at(across, 0.0, to[1])].map(blocked);
+            for (a, i) in [(b, 0), (c, 1)] {
+                if across[i] != mid[i] || beside[i] {
+                    out[a] = across[i] + 0.5;
                 }
             }
         }
@@ -665,7 +689,7 @@ mod tests {
             let d = [k & 1, k >> 1 & 1, k >> 2].map(|v| v as f32);
             let part = |a: usize| 1.0 - (out[a] - 0.5 - first[a] - d[a]).abs();
             let at = std::array::from_fn(|a| first[a] + d[a]);
-            sum += cell(at) as f32 / 255.0 * part(0) * part(1) * part(2);
+            sum += cell(at, channel) as f32 / 255.0 * part(0) * part(1) * part(2);
         }
         sum
     }
@@ -727,6 +751,46 @@ mod tests {
         assert!(before > 0.4, "it's not about anything: {before}");
         assert!(inside < 0.01, "{inside} inside");
         assert!(outside > 0.95, "{outside} outside");
+    }
+
+    /// Two rooms with a wall between that's thinner than a cell, and a lamp in
+    /// one: the other's dark up to the wall, and the lit one bright.
+    #[test]
+    fn no_lamplight_comes_through_a_thin_wall() {
+        let reg = ShapeRegistry::builtin();
+        for o in [200, 210] {
+            let mut world = World::new();
+            hollow_box(&mut world, &reg, [o, 200, 200], 160);
+            // (They share the wall.)
+            for y in (0..160).step_by(4) {
+                for a in (0..160).step_by(10) {
+                    for b in (10..160).step_by(10) {
+                        let edge = y == 0 || y == 156 || a == 0 || a == 150 || b == 150;
+                        if edge {
+                            let at = [o + 150 + b, 200 + y, 200 + a];
+                            place(&mut world, &reg, "plate_1x1", at, colour::LIGHT_GREY);
+                        }
+                    }
+                }
+            }
+            let lamp = [o + 230, 260, 270];
+            place(&mut world, &reg, "brick_1x1", lamp, colour::LAMP);
+            let l = light(&reg, &world, SectionPos::default(), &[[0; 16]; 9]);
+            let wall = o as f32 + 150.0;
+            for z in (212..348).step_by(3) {
+                for off in [0.5, 3.0, 6.0, 9.5] {
+                    for (y, way) in [(204.0, 1.0), (356.0, -1.0)] {
+                        let at = |x: f32| seen_of(1, &l, [x, y, z as f32], (1, way), true);
+                        assert!(at(wall - off) < 0.01, "{o}: {}", at(wall - off));
+                        assert!(
+                            at(wall + 10.0 + off) > 0.3,
+                            "{o}: {}",
+                            at(wall + 10.0 + off)
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// (Its colour is only a sign then that its state is how it looks.)

@@ -119,7 +119,17 @@ struct Run {
     surface: bool,
     /// Its top's corners, where it's not flat (in `Quad::slope`'s order: u
     /// is z, v is x).
-    slope: Option<[Option<(i64, bool)>; 4]>,
+    slope: Option<[Corner; 4]>,
+}
+
+/// Where the water of up to four columns meets.
+#[derive(Clone, Copy, Default)]
+struct Corner {
+    /// The height (section units) they share; none if they don't go
+    /// together, and each column keeps its own.
+    height: Option<i64>,
+    /// Whether it goes down there by so much that it's white.
+    falls: bool,
 }
 
 /// Aether from the first to the second (steps), and whether it rises free.
@@ -248,11 +258,9 @@ impl WaterFaces<'_> {
         found
     }
 
-    /// The height (section units) of the corner between four columns that
-    /// the water with its top at `y` in one of them shares with what it
-    /// meets in the others; `None` if they don't go together: each column
-    /// keeps its own there. And whether it falls there.
-    fn corner(&mut self, gx: i64, gz: i64, y: i64) -> Option<(i64, bool)> {
+    /// How the water with its top at `y` in one of the four columns at a
+    /// corner meets what's in the others.
+    fn corner(&mut self, gx: i64, gz: i64, y: i64) -> Corner {
         let sea = self.sea;
         let mut all: Vec<(usize, i64, i64)> = Vec::new();
         for (k, (x, z)) in [(gx - 1, gz - 1), (gx, gz - 1), (gx - 1, gz), (gx, gz)]
@@ -278,7 +286,9 @@ impl WaterFaces<'_> {
         }
         // What touches the one at `y`, and what touches that.
         let mut one: Vec<(usize, i64, i64)> = Vec::new();
-        let start = all.iter().position(|r| r.2 == y)?;
+        let Some(start) = all.iter().position(|r| r.2 == y) else {
+            return Corner::default();
+        };
         one.push(all.swap_remove(start));
         let mut i = 0;
         while i < one.len() {
@@ -293,30 +303,48 @@ impl WaterFaces<'_> {
             }
             i += 1;
         }
-        let (lo, hi) = (
-            one.iter().map(|r| r.2).min()?,
-            one.iter().map(|r| r.2).max()?,
-        );
-        let twice = (0..4).any(|k| one.iter().filter(|r| r.0 == k).count() > 1);
-        // (One going on past what's looked at would look different from the
+        let own = one[0];
+        let ends = |one: &[(usize, i64, i64)]| {
+            let tops = || one.iter().map(|r| r.2);
+            (tops().min().unwrap_or(y), tops().max().unwrap_or(y))
+        };
+        let (lo, hi) = ends(&one);
+        let apart = |lo: i64, hi: i64| Corner {
+            height: None,
+            falls: hi - lo > FALLS,
+        };
+        // What's further down in a column, under a ledge, isn't what meets
+        // the others at the surface.
+        let all = one.clone();
+        one.retain(|r| !all.iter().any(|o| o.0 == r.0 && o.2 > r.2));
+        if !one.contains(&own) {
+            return apart(lo, hi);
+        }
+        let (lo, hi) = ends(&one);
+        // (One going up past what's looked at would look different from the
         // columns beside it, and they all have to agree.)
-        let on = |r: &(usize, i64, i64)| r.1 <= y - SLOPE_SEEN || r.2 >= y + SLOPE_SEEN;
-        if hi - lo > SLOPE || twice || one.iter().any(on) {
-            return None;
+        if hi - lo > SLOPE || one.iter().any(|r| r.2 >= y + SLOPE_SEEN) {
+            return apart(lo, hi);
         }
         // The sea stays as it is, and what runs into it comes down to it.
         if one.iter().any(|r| r.2 == sea) {
-            return Some((sea, hi - lo > FALLS));
+            return Corner {
+                height: Some(sea),
+                falls: hi - lo > FALLS,
+            };
         }
         let n = one.len() as i64;
         let at = |k: usize| [(gx - 1, gz - 1), (gx, gz - 1), (gx - 1, gz), (gx, gz)][k];
         if hi > lo && one.iter().any(|r| self.covered(at(r.0).0, at(r.0).1, r.2)) {
-            return None;
+            return apart(lo, hi);
         }
         // (Clear of what it runs over.)
-        let bed = one.iter().map(|r| r.1).max()?;
+        let bed = one.iter().map(|r| r.1).max().unwrap_or(lo);
         let mean = (one.iter().map(|r| r.2).sum::<i64>() + n / 2).div_euclid(n);
-        Some((mean.max((bed + 3).min(hi)), hi - lo > FALLS))
+        Corner {
+            height: Some(mean.max((bed + 3).min(hi))),
+            falls: hi - lo > FALLS,
+        }
     }
 
     fn push(&mut self, face: u8, plane: i32, rect: Rect, fluid: Fluid, bits: u16) {
@@ -355,11 +383,13 @@ impl WaterFaces<'_> {
         // Its top's corners, where it's not flat (in `Quad::slope`'s
         // order: u is z, v is x).
         let mut slope = None;
-        if open_top && fluid == Fluid::Water && uh as i64 != self.sea {
-            let own = uh as i64;
+        let own = uh as i64;
+        if open_top && fluid == Fluid::Water && own != self.sea {
             let c = [(x, z), (x, z + 1), (x + 1, z + 1), (x + 1, z)]
                 .map(|(gx, gz)| self.corner(gx, gz, own));
-            if c.iter().any(|h| h.is_some_and(|h| h.0 != own)) {
+            if c.iter()
+                .any(|c| c.height.is_some_and(|h| h != own || c.falls))
+            {
                 slope = Some(c);
             }
         }
@@ -371,7 +401,7 @@ impl WaterFaces<'_> {
                 && brickstead_worldgen::rivers::at(seed, wx, wz).is_some_and(|r| r.stands_at(at.y));
             self.slopes.push(Quad::slope(
                 [x0, uh, z0],
-                c.map(|h| h.map_or((0, true), |(h, falls)| ((h - uh as i64) as i32, falls))),
+                c.map(|c| ((c.height.unwrap_or(own) - own) as i32, c.falls)),
                 river,
             ));
         } else if open_top {
@@ -442,7 +472,7 @@ impl WaterFaces<'_> {
                         4 => [c[1], c[2]],
                         _ => [c[0], c[3]],
                     };
-                    if let [Some((c0, _)), Some((c1, _))] = ends {
+                    if let [Some(c0), Some(c1)] = ends.map(|c: Corner| c.height) {
                         // One sheet with the water beside it.
                         let (from, to) = (lo - LEAP * Q, hi + LEAP * Q);
                         if a > lo || !self.runs(fluid, x + dx, z + dz, from, to).is_empty() {

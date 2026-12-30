@@ -71,10 +71,15 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
     var s = skin;
     // Wet it's darker, and shines; in a puddle it's level, but for the
     // drops landing.
-    let wet = wetness(rel, flat_n, sky);
+    var wet = wetness(rel, flat_n, sky);
+    let damp = g.beyond.w;
+    if damp > 0.0 && flat_n.y > 0.95 {
+        wet = max(wet, damp * dampness(rel));
+    }
     if wet.x > 0.0 {
-        base *= mix(vec3(1.0), 0.45 + 0.25 * dry, wet.x);
-        let rings = drop_rings(rel.xz + g.water.yz, length(rel) * 0.0016) * g.weather.y;
+        // (White tiles under lamps would hardly show it otherwise.)
+        base *= mix(vec3(1.0), 0.45 + 0.25 * dry, wet.x) * (1.0 - 0.35 * damp * wet.y * dry.g);
+        let rings = drop_rings(rel.xz + g.water.yz, length(rel) * 0.0016) * max(g.weather.y, 0.3 * damp);
         n = normalize(mix(dry_n, flat_n + vec3(-rings.x, 0.0, -rings.y) * 0.5, 0.35 * wet.x + 0.65 * wet.y));
         s.gloss = max(s.gloss, mix(0.45, 1.0, wet.y) * wet.x);
         s.tight = mix(s.tight, mix(70.0, 400.0, wet.y), wet.x);
@@ -131,10 +136,15 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
     let around = sky_along(refl) * (0.35 + 0.65 * smoothstep(-0.2, 0.3, refl.y));
     // Lamplight on it, from nowhere in particular.
     var lamps = (glow + held) * (0.06 * s.gloss + 0.5 * s.mirror * s.metal + 0.12 * wet.x);
+    if damp > 0.0 {
+        // (Indoors a puddle shows the lit walls over there, more the flatter
+        // one looks at it, broken up by what drips in it.)
+        lamps += (glow + held) * wet.y * (0.04 + 0.75 * slant);
+    }
     if sure > 0.01 {
         // And their glint, on metal.
         let to = max(dot(refl, round_lamps / sure), 0.0);
-        lamps += glow * s.metal * s.gloss * sure * pow(to, 0.5 * s.tight);
+        lamps += glow * max(s.metal * s.gloss, 1.5 * wet.y * damp) * sure * pow(to, 0.5 * s.tight);
     }
     if s.glitter > 0.0 {
         lamps += ore_shine(rel, n, glow, held, sky, sun * length(g.sun.xyz)) * s.glitter;

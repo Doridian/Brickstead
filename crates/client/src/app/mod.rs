@@ -178,6 +178,8 @@ struct App {
     holds_on: Option<crate::sealife::Aimed>,
     /// How much daylight there is about the eye, easing.
     eye_open: Option<f32>,
+    /// How wet the floors are drawn (`damp.rs`), eased.
+    damp: f32,
     icons_shown: Option<book::Icons>,
     /// The pages beside the bag, and what can be made there.
     book: crate::ui::book::Book,

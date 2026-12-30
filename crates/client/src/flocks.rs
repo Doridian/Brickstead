@@ -92,10 +92,10 @@ impl Kind {
     /// What's heard of a flock, and how often (seconds).
     fn calls(self) -> (Sound, f64) {
         match self {
-            Kind::Starling => (Sound::Starlings, 5.0),
-            Kind::Gull => (Sound::Gull, 5.0),
-            Kind::Goose => (Sound::Goose, 2.5),
-            Kind::Buzzard => (Sound::Eagle, 25.0),
+            Kind::Starling => (Sound::Starlings, 16.0),
+            Kind::Gull => (Sound::Gull, 9.0),
+            Kind::Goose => (Sound::Goose, 5.0),
+            Kind::Buzzard => (Sound::Eagle, 40.0),
             Kind::Bat => (Sound::Bat, 3.0),
         }
     }

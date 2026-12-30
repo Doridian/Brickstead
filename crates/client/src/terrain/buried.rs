@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn rock_we_arent_sent_isnt_drawn_until_its_dug() {
         let mut t = Terrain::new(SEED);
-        let at = |x: i32| SectionPos(IVec3::new(x, -40, 0));
+        let at = |x: i32| SectionPos(IVec3::new(x, -20, 0));
         let both = |x: &i32| is_solid(&t, at(*x)) && is_solid(&t, at(x + 3));
         let x = (0..400).find(both).expect("some");
         let middle = |p: SectionPos| p.origin().as_dvec3() + SECTION_SIZE as f64 / 2.0;

@@ -285,6 +285,33 @@ fn those_in_the_air_go_round_what_stands_there() {
     }
 }
 
+/// Over a ledge they stay over it: it's no roof they'd have to be under.
+#[test]
+fn those_in_the_air_are_not_pulled_down_through_a_ledge() {
+    let mut map = plain();
+    for (slab, t) in map.tiles.iter_mut() {
+        t.roofed(slab.1, |_, z| {
+            (-60..0).contains(&z).then_some((72, 76, false))
+        });
+    }
+    for species in [Species::Cinder, Species::Witch] {
+        let mut s = Fighting::new(plain(), DVec3::splat(3000.0));
+        let g = s.put(species, DVec3::new(5.0, 0.0, 60.0));
+        let k = s.f.slots[&s.f.groups[&g].members[0]];
+        let a = &mut s.f.animals[k];
+        let tall = species.traits().tall;
+        (a.at, a.pace) = (DVec3::new(5.0, 90.0, 20.0), 60.0);
+        for _ in 0..300 {
+            a.aim = Some(DVec3::new(5.0, 90.0, -200.0));
+            a.hover(&map, 1.0 / 30.0);
+            let ledge = map.at(a.at).unwrap().roof < f64::MAX;
+            let through = a.at.y < 76.0 && a.at.y + tall > 72.0;
+            assert!(!(ledge && through), "{species:?} at {}", a.at);
+        }
+        assert!(a.at.z < -100.0, "{species:?} only got to {}", a.at);
+    }
+}
+
 /// Once the rule's off there are none.
 #[test]
 fn they_go_when_the_rules_say_so() {

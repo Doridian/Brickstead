@@ -15,7 +15,9 @@
 mod again;
 mod beams;
 mod buried;
+mod circuits;
 mod constructs;
+mod doors;
 mod edits;
 mod far;
 mod holds;
@@ -128,6 +130,8 @@ pub struct Terrain {
     sights: Sights,
     /// The beams lamps throw, near and far.
     beams: beams::Beams,
+    news: circuits::News,
+    doors: doors::Doors,
     pub(crate) world: World,
     /// Top section of each column the server has announced.
     pub(crate) columns: Map<Slab, i32>,
@@ -236,7 +240,9 @@ impl Terrain {
             jobs: Jobs::new(ctx.clone()),
             sights: Sights::default(),
             beams: Default::default(),
-            power: Power::new(&ctx.reg),
+            news: Default::default(),
+            doors: Default::default(),
+            power: Power::new(&ctx.reg, ctx.wg.seed()),
             spins: Map::default(),
             ctx,
             remesh: Set::default(),
@@ -349,6 +355,7 @@ impl Terrain {
                 self.incoming.push_back((pos, data));
             }
             ServerMsg::Beams(news) => self.beams.told(news),
+            ServerMsg::Circuits { dead, back, blown } => self.circuits(dead, back, blown),
             ServerMsg::Lit {
                 reset,
                 lamps_on,
@@ -645,6 +652,7 @@ impl Terrain {
     /// Collect finished jobs and queue more, nearest the camera first.
     pub fn update(&mut self, cam: DVec3, mut emit: impl FnMut(TerrainEvent)) {
         self.forget_going(&mut emit);
+        self.doors_rest();
         let start = Instant::now();
         while !self.loaded || start.elapsed() < SHOW_BUDGET {
             let Some(done) = self.jobs.poll() else {

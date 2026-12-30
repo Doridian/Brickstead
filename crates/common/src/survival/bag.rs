@@ -93,7 +93,7 @@ fn recipe(name: &str) -> Vec<(Colour, u32)> {
             &[(COPPER, 2), (GOLD, 1)],
         ),
         (
-            &["relay", "switch_", "key_", "daylight"],
+            &["relay", "switch_", "key_", "daylight", "breaker_"],
             &[(COPPER, 2), (METAL, 1)],
         ),
         (&["motor", "servo"], &[(METAL, 8), (COPPER, 8)]),
@@ -204,6 +204,7 @@ pub fn cost(shape: &BrickShape) -> Cost {
 fn kept_as(name: &str) -> &str {
     match name {
         "switch_on" => "switch_off",
+        "breaker_off" => "breaker_on",
         TORCH_ON_WALL => TORCH,
         "water_pump_back" => "water_pump",
         "water_valve_shut" => "water_valve_open",
@@ -661,6 +662,7 @@ mod tests {
             // (But a lamp hood is one, and plumbing is made of them.)
             .filter(|s| s.name != "lamp_hood" && crate::plumb::fixture(&s.name).is_none())
             .filter(|s| s.name != "hose_spool")
+            .filter(|s| !crate::circuit::BREAKERS.contains(&s.name.as_str()))
             // (Nor what's caught, or caught with.)
             .filter(|s| !s.name.starts_with("fish"))
             .collect();

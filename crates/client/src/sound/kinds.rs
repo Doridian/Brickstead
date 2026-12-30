@@ -10,6 +10,9 @@ pub enum Ground {
     Sand,
     Snow,
     Wood,
+    /// A floor with a film of water on it.
+    Wet,
+    Carpet,
 }
 
 /// The game's sounds. `size` (0 small to 1 big) lowers a brick's pitch.
@@ -85,8 +88,10 @@ pub enum Sound {
     SkunkStamp,
     SkunkSpray,
     RabbitThump,
-    /// A fox's: three hoarse yaps, [`BARK_EVERY`] apart.
+    /// A fox's: three hoarse yaps, [`BARK_EVERY`] apart; and what it does at
+    /// night.
     Bark,
+    FoxScream,
     Quack,
     Duckling,
     Songbird,
@@ -153,6 +158,19 @@ pub enum Sound {
     /// Far off between the islands.
     Whale,
     Bat,
+    // Those of the backrooms: steam let off, a knock in the pipes, a tube
+    // about to go, and a door slammed somewhere.
+    Steam,
+    PipeKnock,
+    Flicker,
+    FarDoor,
+    /// One close by, that somebody uses.
+    DoorOpen,
+    DoorShut,
+    // A breaker blows up, and the lamps go out, or come back.
+    Blast,
+    LightsOut,
+    LightsBack,
 }
 
 /// Seconds from one of a fox's yaps to the next.
@@ -199,7 +217,9 @@ impl Sound {
             Sound::Step(Ground::Grass) => takes!("step_grass": 1 2 3 4 5 6),
             Sound::Step(Ground::Sand) => takes!("step_sand": 1 2 3 4 5 6),
             Sound::Step(Ground::Snow) => takes!("step_snow": 1 2 3 4 5 6),
+            Sound::Step(Ground::Carpet) => takes!("step_carpet": 1 2 3 4 5),
             Sound::Step(Ground::Wood) => takes!("step_wood": 1 2 3 4 5),
+            Sound::Step(Ground::Wet) => takes!("step_wet": 1 2 3 4 5),
             Sound::Swim => takes!("swim": 1 2 3 4 5),
             Sound::Land => takes!("land": 1 2 3 4),
             Sound::Splash => takes!("splash": 1 2 3 4),
@@ -243,7 +263,8 @@ impl Sound {
             Sound::SkunkStamp => takes!("skunk_stamp": 1 2 3),
             Sound::SkunkSpray => takes!("skunk_spray": 1 2 3),
             Sound::RabbitThump => takes!("rabbit_thump": 1 2 3),
-            Sound::Bark => takes!("yap": 1 2 3 4 5),
+            Sound::Bark => takes!("fox_bark": 1 2 3 4 5),
+            Sound::FoxScream => takes!("fox_scream": 1 2 3 4 5),
             Sound::Quack => takes!("quack": 1 2 3 4 5),
             Sound::Duckling => takes!("duckling": 1 2 3 4),
             Sound::Songbird => takes!("songbird": 1 2 3 4 5 6 7 8 9 10),
@@ -296,6 +317,15 @@ impl Sound {
             Sound::Moth => takes!("moth": 1 2 3),
             Sound::Whale => takes!("whale": 1 2 3),
             Sound::Bat => takes!("bat": 1 2 3),
+            Sound::Steam => takes!("steam": 1 2 3 4),
+            Sound::Blast => takes!("breaker_blast": 1 2 3),
+            Sound::LightsOut => takes!("lights_out": 1 2 3),
+            Sound::LightsBack => takes!("lights_back": 1 2 3),
+            Sound::PipeKnock => takes!("pipe_knock": 1 2 3 4),
+            Sound::Flicker => takes!("tube_flicker": 1 2 3),
+            Sound::FarDoor => takes!("far_door": 1 2 3),
+            Sound::DoorOpen => takes!("door_open": 1 2 3),
+            Sound::DoorShut => takes!("door_shut": 1 2 3),
         }
     }
 
@@ -326,7 +356,7 @@ impl Sound {
             Sound::BearRoar | Sound::LionRoar | Sound::TigerRoar | Sound::PawHit => (0.7, 0.06),
             Sound::Hedgehog | Sound::RabbitThump | Sound::Cheetah => (0.25, 0.08),
             Sound::CoyoteYip => (0.4, 0.12),
-            Sound::Bark | Sound::Goose | Sound::Gull => (0.45, 0.06),
+            Sound::Bark | Sound::FoxScream | Sound::Goose | Sound::Gull => (0.45, 0.06),
             Sound::GullLong | Sound::GullAlarm => (0.4, 0.08),
             Sound::GullMutter | Sound::GullFlap => (0.25, 0.1),
             Sound::GullDive => (0.35, 0.1),
@@ -337,6 +367,10 @@ impl Sound {
             Sound::HoundGrowl | Sound::EmberBurst | Sound::StarBurst => (0.45, 0.08),
             Sound::Fairy | Sound::Snort => (0.25, 0.1),
             Sound::Moth | Sound::Bat => (0.12, 0.1),
+            Sound::Steam => (0.4, 0.12),
+            Sound::Flicker => (0.2, 0.1),
+            Sound::Blast => (0.7, 0.06),
+            Sound::LightsOut | Sound::LightsBack => (0.45, 0.04),
             _ => (0.35, 0.05),
         }
     }
@@ -348,17 +382,16 @@ impl Sound {
             Sound::Howl | Sound::LionRoar => 2500.0,
             Sound::Cougar | Sound::TigerRoar => 1500.0,
             Sound::Hedgehog => 150.0,
-            Sound::Coyote => 2000.0,
+            Sound::Coyote | Sound::FoxScream => 2000.0,
             Sound::CoyoteYip => 1500.0,
             Sound::Goose => 1600.0,
             Sound::Crow => 900.0,
-            Sound::Bark | Sound::Gull | Sound::GullLong | Sound::GullAlarm | Sound::Starlings => {
-                1200.0
-            }
+            Sound::Starlings => 700.0,
+            Sound::Bark | Sound::Gull | Sound::GullLong | Sound::GullAlarm => 1200.0,
             Sound::Whale => 4000.0,
-            Sound::Wrecker | Sound::Slam | Sound::Cackle => 900.0,
+            Sound::Wrecker | Sound::Slam | Sound::Cackle | Sound::Blast => 900.0,
             Sound::Bee | Sound::Moth => 120.0,
-            Sound::Bat => 250.0,
+            Sound::Bat | Sound::Steam => 250.0,
             _ => 500.0,
         }
     }
@@ -386,6 +419,8 @@ impl Sound {
                 | Sound::Reel
                 | Sound::Wing
                 | Sound::Fold
+                | Sound::DoorOpen
+                | Sound::DoorShut
                 | Sound::Chat
                 | Sound::Tick
         )
@@ -398,7 +433,17 @@ impl Sound {
         self.wild()
             && !matches!(
                 self,
-                Sound::Drip | Sound::Rockfall | Sound::Groan | Sound::Quake
+                Sound::Drip
+                    | Sound::Rockfall
+                    | Sound::Groan
+                    | Sound::Quake
+                    | Sound::Steam
+                    | Sound::PipeKnock
+                    | Sound::Flicker
+                    | Sound::FarDoor
+                    | Sound::Blast
+                    | Sound::LightsOut
+                    | Sound::LightsBack
             )
     }
 }
@@ -440,6 +485,10 @@ pub enum Ambience {
     Pump,
     /// Fluorescent tubes, in the backrooms.
     Hum,
+    /// Their boiler rooms, their pools and their car park.
+    Boiler,
+    Baths,
+    CarPark,
 }
 
 pub(super) const AMBIENCES: usize = Ambience::ALL.len();
@@ -448,7 +497,7 @@ pub(super) const AMBIENCES: usize = Ambience::ALL.len();
 pub type Mix = [f32; AMBIENCES];
 
 impl Ambience {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 26] = [
         Self::Patter,
         Self::Downpour,
         Self::Roof,
@@ -472,6 +521,9 @@ impl Ambience {
         Self::Jet,
         Self::Pump,
         Self::Hum,
+        Self::Boiler,
+        Self::Baths,
+        Self::CarPark,
     ];
 
     /// Whether it's outdoors: heard dully from in a house.
@@ -487,6 +539,9 @@ impl Ambience {
                 | Self::Underwater
                 | Self::Pump
                 | Self::Hum
+                | Self::Boiler
+                | Self::Baths
+                | Self::CarPark
         )
     }
 
@@ -521,6 +576,9 @@ impl Ambience {
             Self::Jet => round!("jet"),
             Self::Pump => round!("pump"),
             Self::Hum => round!("hum"),
+            Self::Boiler => round!("boiler"),
+            Self::Baths => round!("baths"),
+            Self::CarPark => round!("car_park"),
         }
     }
 }

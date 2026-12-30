@@ -41,7 +41,7 @@ mod water;
 pub use key::key_glyph;
 use key::label_strips;
 use side::{Emitter, Planes, Rect, Scratch, faces, mesh_side};
-pub use turning::{Turner, turning};
+pub use turning::{By, SWINGING, Turner, turning};
 pub use water::RIVER_SEED;
 pub(crate) use water::cell_share;
 use water::{Shares, top_bits, washed, water_faces};
@@ -287,7 +287,7 @@ struct Collected {
 }
 
 impl Collected {
-    fn add(&mut self, brick: &SectionBrick, sh: &BrickShape) {
+    fn add(&mut self, brick: &SectionBrick, sh: &BrickShape, still: usize) {
         let origin = brick.pos.get();
         let paint = sh.paint.as_ref();
         let base = paint.map_or(brick.kind.colour, |p| p.base());
@@ -345,7 +345,7 @@ impl Collected {
                 }
             }
         }
-        for (i, f) in sh.faces.iter().enumerate() {
+        for (i, f) in sh.faces.iter().take(still).enumerate() {
             let corners = f.corners.map(|c| {
                 let p = brick.orient.apply(c) + offset;
                 pack_pos(p.to_array())
@@ -430,7 +430,11 @@ pub fn mesh_section_with(
         if still_only && sh.kinetic.is_some_and(|k| k.spins) {
             continue;
         }
-        faces.add(&brick, sh);
+        let still = match still_only {
+            true => turning::still_faces(reg, &brick, sh),
+            false => sh.faces.len(),
+        };
+        faces.add(&brick, sh, still);
     }
     let Collected {
         mut layers,

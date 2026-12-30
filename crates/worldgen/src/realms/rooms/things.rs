@@ -1,7 +1,15 @@
-//! What's in the rooms, stud by stud: carpet, pools and lamps, cars, pipes,
-//! beds and racks, and what somebody left behind in the dark.
+//! What's in the rooms, stud by stud: carpet, lamps, beds and racks, and
+//! what somebody left behind in the dark; and the cars in the car park. (The
+//! pools are in `pools.rs`, the boiler rooms in `pipes.rs`.)
 
+use super::furnish::Core;
+use super::lobby::lobby;
+use super::pipes::pipes;
+use super::pools::pools;
 use super::*;
+use crate::city::parked_car;
+use crate::features::Build;
+use crate::harbour::Frame;
 
 /// What's at one stud of a room, in plates from its floor or its ceiling.
 #[derive(Clone, Copy, Debug)]
@@ -12,6 +20,12 @@ pub(super) struct Spot {
     /// rest.
     pub sunk: i64,
     pub ceiling: Colour,
+    /// How high it's open, if less than to the ceiling, and what's over
+    /// that; and whether there's a lamp in it there.
+    pub lid: Option<(i64, Colour)>,
+    pub glows: bool,
+    /// How much higher than elsewhere (plates) the ceiling is.
+    pub up: i64,
     /// What stands there, and what hangs from the ceiling: from and to.
     pub stands: [Option<(i64, i64, Colour)>; 3],
     pub hangs: [Option<(i64, i64, Colour)>; 2],
@@ -20,12 +34,15 @@ pub(super) struct Spot {
 }
 
 impl Spot {
-    fn new(floor: Colour, ceiling: Colour) -> Self {
+    pub fn new(floor: Colour, ceiling: Colour) -> Self {
         Self {
             floor,
             smooth: true,
             sunk: 0,
             ceiling,
+            lid: None,
+            glows: false,
+            up: 0,
             stands: [None; 3],
             hangs: [None; 2],
             lies: None,
@@ -37,6 +54,7 @@ impl Spot {
     pub fn bare(s: &Self) -> Self {
         Self {
             smooth: s.smooth,
+            lid: s.lid,
             ..Self::new(s.floor, s.ceiling)
         }
     }
@@ -44,18 +62,18 @@ impl Spot {
 
 /// A stud in a room: from the corner inside its walls, and how wide that is.
 #[derive(Clone, Copy)]
-struct In {
-    x: i64,
-    z: i64,
-    u: i64,
-    v: i64,
-    wide: i64,
-    long: i64,
+pub(super) struct In {
+    pub x: i64,
+    pub z: i64,
+    pub u: i64,
+    pub v: i64,
+    pub wide: i64,
+    pub long: i64,
 }
 
 impl In {
     /// How far it is to the nearest wall.
-    fn edge(&self) -> i64 {
+    pub fn edge(&self) -> i64 {
         let u = self.u.min(self.wide - 1 - self.u);
         u.min(self.v).min(self.long - 1 - self.v)
     }
@@ -63,13 +81,14 @@ impl In {
 
 /// Whether there's a lamp that's lit where the ceiling has one: in the dark
 /// none, near it fewer and fewer.
-fn lit(m: &Module, n: i64) -> bool {
+pub(super) fn lit(m: &Module, n: i64) -> bool {
     let dead = if m.dim { 55 } else { 8 };
     !m.dark && rnd(m.hash, 100_u64.wrapping_add_signed(n)) % 100 >= dead
 }
 
-/// The spot at stud (x, z) of `floor`, in module `m`.
-pub(super) fn spot(floor: &Floor, m: &Module, x: i64, z: i64) -> Spot {
+/// The spot at stud (x, z) of a floor, in module `k`.
+pub(super) fn spot(plan: &Plan, k: usize, x: i64, z: i64) -> Spot {
+    let (floor, m) = (&plan.floor, &plan.modules[k]);
     let (wide, long) = m.size();
     let at = In {
         x,
@@ -81,9 +100,9 @@ pub(super) fn spot(floor: &Floor, m: &Module, x: i64, z: i64) -> Spot {
     };
     let mut s = match floor.kind {
         Kind::Lobby => lobby(floor, m, at),
-        Kind::Pools => pools(floor, m, at),
+        Kind::Pools => pools(plan, k, at),
         Kind::Garage => garage(m, at),
-        Kind::Pipes => pipes(m, at),
+        Kind::Pipes => pipes(floor, m, at),
         Kind::Hotel => hotel(m, at),
         Kind::Stores => stores(m, at),
     };
@@ -100,7 +119,7 @@ pub(super) fn spot(floor: &Floor, m: &Module, x: i64, z: i64) -> Spot {
 }
 
 /// A lamp let into the ceiling every so many studs, so big.
-fn panel(at: In, every: (i64, i64), size: (i64, i64)) -> bool {
+pub(super) fn panel(at: In, every: (i64, i64), size: (i64, i64)) -> bool {
     let of = |v: i64, every: i64, size: i64| {
         let k = v.rem_euclid(every);
         let from = (every - size) / 2;
@@ -109,72 +128,16 @@ fn panel(at: In, every: (i64, i64), size: (i64, i64)) -> bool {
     of(at.x, every.0, size.0) && of(at.z, every.1, size.1)
 }
 
-fn lobby(floor: &Floor, m: &Module, at: In) -> Spot {
-    let damp = gradient2(floor.seed ^ 3, at.x as f64 / 26.0, at.z as f64 / 26.0) > 0.38;
-    let carpet = if damp {
-        colour::DARK_TAN
-    } else {
-        colour::CARPET
-    };
-    let mut s = Spot::new(carpet, colour::CREAM);
-    if panel(at, (8, 8), (4, 2)) && lit(m, at.x.div_euclid(8) * 7 + at.z.div_euclid(8)) {
-        s.ceiling = colour::TUBE;
-    }
-    // A box or two that nobody came back for.
-    if !m.is_way() && !m.by_stairs && rnd(m.hash, 30).is_multiple_of(11) {
-        let (u, v) = (at.wide - 1 - at.u, at.long - 1 - at.v);
-        if u < 3 && v < 3 {
-            s.stands[0] = Some((0, 6, colour::PLANKS));
-        } else if u < 2 && v < 6 && v > 3 {
-            s.stands[0] = Some((0, 3, colour::PLANKS));
-        }
-    }
-    s
-}
-
-fn pools(floor: &Floor, m: &Module, at: In) -> Spot {
-    let mut s = Spot::new(colour::POOL_TILE, colour::WHITE);
-    if m.by_stairs {
-        return s;
-    }
-    let edge = at.edge();
-    let dice = rnd(m.hash, 40) % 100;
-    if m.is_way() {
-        // Some of the ways through are under a little water.
-        if dice < 34 && edge >= 0 {
-            s.sunk = 3;
-        }
-        return s;
-    }
-    let rim = 1 + (rnd(m.hash, 41) % 2) as i64;
-    if dice >= 66 || at.wide < 7 || at.long < 7 || edge < rim {
-        return s;
-    }
-    let deep = 3 * (3 + (rnd(m.hash, 42) % 6) as i64);
-    // Steps down into it along one side.
-    let step = 3 * (at.v - rim + 1);
-    s.sunk = deep.min(step).min(DEEPEST);
-    let lamps = rnd(m.hash, 43).is_multiple_of(3);
-    if lamps && s.sunk == deep && at.u % 5 == 2 && at.v % 5 == 2 {
-        s.floor = colour::TUBE;
-    }
-    // An island of a pillar in some.
-    if rnd(m.hash, 44).is_multiple_of(4) && at.wide > 9 && at.long > 9 {
-        let off = (at.u - at.wide / 2).abs().max((at.v - at.long / 2).abs());
-        if off < 2 {
-            s.sunk = 0;
-            s.stands[0] = Some((0, (floor.ceiling - floor.floor) / PLATE, colour::POOL_TILE));
-        }
-    }
-    s
-}
-
 fn garage(m: &Module, at: In) -> Spot {
     let mut s = Spot::new(colour::ASPHALT, colour::LIGHT_GREY);
     if panel(at, (16, 10), (6, 1)) && lit(m, at.x.div_euclid(16) * 7 + at.z.div_euclid(10)) {
         s.ceiling = colour::TUBE;
     }
     if m.is_way() || m.by_stairs || at.edge() < 0 {
+        return s;
+    }
+    if let Some(core) = Core::of(m) {
+        core.draw(m, at, &mut s);
         return s;
     }
     // Bays along one side, each eight studs with its line.
@@ -186,123 +149,55 @@ fn garage(m: &Module, at: In) -> Spot {
         s.floor = colour::WHITE;
         return s;
     }
-    if rnd(m.hash, 50 + bay as u64) % 100 < 30 {
-        s.stands = car(rnd(m.hash, 60 + bay as u64), u - 1, at.v - 1);
-    }
     s
 }
 
-/// A car, 6 studs wide and 10 long, at (u, v) from its corner.
-fn car(h: u64, u: i64, v: i64) -> [Option<(i64, i64, Colour)>; 3] {
-    const PAINT: [Colour; 6] = [
+/// Put cars in some of the bays, like those in cities.
+pub(super) fn put_cars(c: &mut Canvas, wg: &WorldGen, plan: &Plan) {
+    const PAINT: [Colour; 8] = [
         colour::DARK_RED,
         colour::DARK_BLUE,
         colour::SAND_GREEN,
         colour::TAN,
         colour::WHITE,
         colour::TEAL,
+        colour::BLACK,
+        colour::RUST,
     ];
-    let paint = PAINT[(h % 6) as usize];
-    if !(0..6).contains(&u) || !(0..10).contains(&v) {
-        return [None; 3];
-    }
-    let side = u == 0 || u == 5;
-    let wheel = side && matches!(v, 1 | 2 | 7 | 8);
-    let low = if wheel {
-        Some((0, 3, colour::ASPHALT))
-    } else {
-        Some((2, 3, colour::DARK_GREY))
-    };
-    let body = Some((3, 6, paint));
-    let cabin = (2..8).contains(&v).then(|| {
-        let post = side && matches!(v, 2 | 7);
-        (6, 9, if post { paint } else { colour::BLUE_GLASS })
-    });
-    [low, body, cabin]
-}
-
-fn pipes(m: &Module, at: In) -> Spot {
-    let mut s = Spot::new(colour::DARK_GREY, colour::DARK_GREY);
-    if at.edge() < 0 {
-        return s;
-    }
-    // Pipes along the ways through, up by the ceiling.
-    let across = match m.at {
-        (_, 0) => Some((at.v, at.long)),
-        (0, _) => Some((at.u, at.wide)),
-        _ => None,
-    };
-    if let Some((k, wide)) = across {
-        s.hangs[0] = match wide - 1 - k {
-            0 => Some((1, 4, colour::RUST)),
-            1 => Some((1, 3, colour::SAND_GREEN)),
-            _ if k == 0 => Some((1, 3, colour::DARK_RED)),
-            _ if k == 1 => Some((2, 4, colour::METAL)),
-            _ => None,
-        };
-    }
-    if panel(at, (9, 9), (2, 2)) && lit(m, at.x.div_euclid(9) * 7 + at.z.div_euclid(9)) {
-        s.ceiling = colour::TUBE;
-        s.hangs = [None; 2];
-    }
-    if across.is_none() && !m.by_stairs && at.wide > 6 && at.long > 6 {
-        boiler(m, at, &mut s);
-    }
-    s
-}
-
-/// A boiler in the middle of a room, with its fire.
-fn boiler(m: &Module, at: In, s: &mut Spot) {
-    let (u, v) = (at.u - at.wide / 2, at.v - at.long / 2);
-    if rnd(m.hash, 70).is_multiple_of(3) || u.abs() > 2 || v.abs() > 1 {
-        return;
-    }
-    let of = if u.abs() == 2 {
-        colour::METAL
-    } else {
-        colour::RUST
-    };
-    s.stands[0] = Some((0, 12, of));
-    if u == 0 && v == 1 && !m.dark {
-        s.stands = [
-            Some((0, 3, of)),
-            Some((3, 5, colour::FLAME)),
-            Some((5, 12, of)),
-        ];
-    }
-    if u == 0 && v == 0 {
-        s.hangs[0] = Some((0, 18, of));
+    for m in &plan.modules {
+        let (wide, long) = m.size();
+        if m.is_way() || m.by_stairs || long < 12 || Core::of(m).is_some() {
+            continue;
+        }
+        for bay in 0..wide / 8 {
+            let h = rnd(m.hash, 60 + bay as u64);
+            if rnd(m.hash, 50 + bay as u64) % 100 >= 34 {
+                continue;
+            }
+            let mut b = Build::new(&wg.structures);
+            let paint = PAINT[(h % 8) as usize];
+            parked_car(&mut b, (0, plan.floor.floor, 0), h, paint);
+            // Nose in, or backed in.
+            Frame {
+                x: m.lo.0 + 1 + bay * 8 + 2 + (h >> 20 & 1) as i64,
+                z: m.lo.1 + 2 + (h >> 24 & 1) as i64,
+                w: 4,
+                d: 8,
+                turn: 2 * (h >> 16 & 1) as u8,
+            }
+            .turn(&mut b);
+            for p in b.out {
+                c.set(wg, p);
+            }
+        }
     }
 }
 
 fn hotel(m: &Module, at: In) -> Spot {
-    // Squares of two reds, set out in fours.
-    let odd = (at.x.div_euclid(4) + at.z.div_euclid(4)).rem_euclid(2) == 0;
-    let carpet = if odd {
-        colour::DARK_RED
-    } else {
-        colour::REDDISH_BROWN
-    };
-    let mut s = Spot::new(carpet, colour::CREAM);
+    let mut s = Spot::new(colour::CARPET_RED, colour::CREAM);
     if panel(at, (10, 10), (2, 2)) && lit(m, at.x.div_euclid(10) * 7 + at.z.div_euclid(10)) {
         s.ceiling = colour::TUBE;
     }
-    if m.is_way() || m.by_stairs || at.edge() < 0 || at.wide < 9 || at.long < 9 {
-        return s;
-    }
-    // A bed with its head to a wall without a door, and a table by it.
-    let (u, v) = match (m.north, m.west) {
-        (Way::Wall, _) => (at.u - 2, at.v),
-        (_, Way::Wall) => (at.v - 2, at.u),
-        _ => return s,
-    };
-    s.stands[0] = match (u, v) {
-        (0..4, 0) => Some((0, 7, colour::PLANKS_DARK)),
-        (0..4, 1) => Some((0, 5, colour::WHITE)),
-        (0..4, 2..7) => Some((0, 4, colour::DARK_RED)),
-        (4, 0..2) => Some((0, 4, colour::PLANKS_DARK)),
-        _ => None,
-    };
     s
 }
 

@@ -17,7 +17,7 @@ use brickstead_common::fauna::{Act, Species};
 use brickstead_common::layer::{Layer, Slab};
 use brickstead_common::protocol::{HandLight, PlayerId, Posture};
 use brickstead_common::quick;
-use glam::{DVec3, I64Vec3, IVec2};
+use glam::{DVec3, IVec2};
 
 use crate::ground::Tile;
 
@@ -641,12 +641,11 @@ impl Fauna {
         w.map_or(0, |w| w.feet.y as i64)
     }
 
-    /// Which of the lamps in the backrooms that need power have it is what
-    /// `is_lit` says.
-    pub fn mind_lamps(&mut self, is_lit: impl Fn(&I64Vec3) -> bool) {
+    /// Which of the lamps in the backrooms shine is what `is_lit` says.
+    pub fn mind_lamps(&mut self, is_lit: impl Fn(&crate::ground::Lamp) -> bool) {
         let tiles = self.map.tiles.iter_mut().filter(|t| t.0.0.is_rooms());
         for lamp in tiles.flat_map(|t| &mut t.1.lamps) {
-            lamp.on = !lamp.powered || is_lit(&lamp.at);
+            lamp.on = is_lit(lamp);
         }
     }
 

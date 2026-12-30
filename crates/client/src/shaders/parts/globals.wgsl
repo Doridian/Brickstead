@@ -142,7 +142,8 @@ struct Globals {
     seen_along: array<vec4<f32>, 12>,
     // How far out the camera is, 0 to 1. x: in space, over the islands. y: in
     // the backrooms, under the depths. z: how far under level the world's
-    // edge is, seen from space (as a part of 1 straight down).
+    // edge is, seen from space (as a part of 1 straight down). w: how wet the
+    // floors are where the camera is, indoors (damp.rs).
     beyond: vec4<f32>,
 };
 

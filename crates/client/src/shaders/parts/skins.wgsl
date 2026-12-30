@@ -35,11 +35,12 @@ const ORE = 12u;
 const CACTUS = 13u;
 const PAPER = 14u;
 const TILED = 15u;
+const CARPET = 16u;
 
 // How much the seams between bricks of finish `kind` show, of plastic's:
-// leaves grow over them.
+// leaves grow over them, and a carpet's laid in one.
 fn seams(kind: u32) -> f32 {
-    return select(1.0, 0.16, kind == LEAF);
+    return select(select(1.0, 0.16, kind == LEAF), 0.05, kind == CARPET);
 }
 
 fn finish_of(alpha: f32) -> u32 {
@@ -183,6 +184,22 @@ fn ore_at(at: vec3<f32>, px: f32) -> Skin {
     return s;
 }
 
+// A carpet's tone, and its slope: loops in rows, and where many have walked.
+fn carpet(at: vec3<f32>, px: f32) -> vec4<f32> {
+    let a = shows(1.1, px);
+    let b = shows(9.0, px);
+    let fine = lumps_by(at * vec3(1.9, 1.0, 1.9), a);
+    let row = sin(at.x * 2.6 + 0.5 * fine.x);
+    let slope = (fine.yzw * 0.45 + vec3(0.16 * row, 0.0, 0.0)) * a;
+    let worn = lumps_by(at * vec3(0.17, 0.1, 0.17) + 7.0, b).x;
+    // What's been spilt, or has come up from below.
+    let blot = lumps(at * vec3(0.02, 0.01, 0.02) + 31.0).x;
+    let old = lumps(at * vec3(0.055, 0.02, 0.055) + 3.0).x;
+    let stain = 0.26 * smoothstep(0.18, 0.42, blot) + 0.1 * smoothstep(0.3, 0.55, old);
+    let tone = 1.0 + (0.2 * fine.x + 0.05 * row) * a + 0.1 * worn * b;
+    return vec4(tone - stain * shows(40.0, px), slope);
+}
+
 // The finish `kind` at `at` (section-local) on a face whose normal in the
 // same frame is `n`; `grain` is the axis its grain runs along (0 y, 1 x,
 // 2 z) and `px` a pixel's size there.
@@ -296,6 +313,13 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
                 slope = fine.yzw * 0.4 * a + wide.yzw * 0.16 * b;
                 s.tone = 1.0 + 0.2 * fine.x * a + 0.09 * wide.x * b;
             }
+        }
+        case CARPET: {
+            let c = carpet(at, px);
+            slope = c.yzw;
+            s.tone = c.x;
+            s.gloss = 0.0;
+            s.tight = 8.0;
         }
         case LEAF: {
             let b = shows(3.0, px);

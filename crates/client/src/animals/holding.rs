@@ -618,9 +618,12 @@ impl Beast<'_> {
                 ..sit(0.3)
             },
             Act::Bark => {
-                // Its head thrown up at each of three yaps (`Sound::Bark`).
+                // Its head thrown up at each of three yaps (`Sound::Bark`), or
+                // held up for one scream.
                 let k = (a.acting / BARK_EVERY).fract();
-                let yap = if a.acting < 3.0 * BARK_EVERY {
+                let yap = if a.screams {
+                    (3.0 * (1.0 - a.acting / SCREAM)).clamp(0.0, 1.0)
+                } else if a.acting < 3.0 * BARK_EVERY {
                     (1.0 - k / 0.7).max(0.0)
                 } else {
                     0.0

@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use glam::I64Vec3;
 
 use crate::cable::{Cable, CableKind};
+use crate::circuit::BREAKERS;
 use crate::colour;
 use crate::lattice::{UNITS_PER_PLATE, UNITS_PER_STUD};
 use crate::orientation::{Dir, Orientation};
@@ -226,7 +227,7 @@ pub fn toggled(reg: &ShapeRegistry, shape: ShapeId) -> Option<ShapeId> {
         "switch_off" => reg.by_name("switch_on"),
         "switch_on" => reg.by_name("switch_off"),
         name => {
-            for two in [plumb::PUMPS, plumb::VALVES] {
+            for two in [plumb::PUMPS, plumb::VALVES, BREAKERS] {
                 if let Some(k) = two.iter().position(|n| *n == name) {
                     return reg.by_name(two[1 - k]);
                 }

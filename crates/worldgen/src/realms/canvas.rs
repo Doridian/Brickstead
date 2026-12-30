@@ -2,6 +2,7 @@
 //! painted as bricks.
 
 use super::*;
+use crate::features::Piece;
 
 /// Cells of a section, a stud across and a plate high.
 pub(super) const N: i64 = SIZE / STUD;
@@ -30,6 +31,8 @@ pub(super) struct Canvas {
     /// Special pieces to stand in it where there's room: which, its corner
     /// (units), and its colour.
     pub(super) loose: Vec<(&'static str, I64Vec3, Colour)>,
+    /// Pieces set in it where they are, whatever's round them.
+    set: Vec<SectionBrick>,
     /// The height of the foot of what's being drawn, and its columns (in
     /// studs) and their colours there.
     pub(super) foot: Option<f64>,
@@ -46,6 +49,7 @@ impl Canvas {
             any_built: false,
             smooth: Default::default(),
             loose: Vec::new(),
+            set: Vec::new(),
             foot: None,
             feet: Vec::new(),
         }
@@ -86,6 +90,16 @@ impl Canvas {
         !self.blocked.is_empty() && self.blocked[at]
     }
 
+    /// Whether all from `lo` to `hi` is there, and no piece's.
+    pub(super) fn is_whole(&self, lo: I64Vec3, hi: I64Vec3) -> bool {
+        let unit = I64Vec3::new(STUD, PLATE, STUD);
+        let (a, b) = ((lo - self.origin) / unit, (hi - self.origin) / unit);
+        let mut all = (a.y..b.y)
+            .flat_map(|y| (a.z..b.z).map(move |z| (y, z)))
+            .flat_map(|(y, z)| (a.x..b.x).map(move |x| Self::at(x, y, z)));
+        all.all(|at| self.cells[at] != 0 && !self.is_blocked(at))
+    }
+
     /// Keep the cells a piece from `lo` to `hi` is in clear.
     pub(super) fn block(&mut self, lo: I64Vec3, hi: I64Vec3) {
         if self.blocked.is_empty() {
@@ -99,6 +113,36 @@ impl Canvas {
             for x in a.x..b.x {
                 self.blocked[Self::at(x, y, z)] = true;
             }
+        }
+    }
+
+    /// Set a piece in it with the corner of its (turned) box at `p.0`, in
+    /// place of what's drawn there. One that reaches out of a section is that
+    /// one's which its corner is in, and has to be set in the others as well,
+    /// for them to leave its room.
+    pub(super) fn set(&mut self, wg: &WorldGen, p: Piece) {
+        let (at, shape, orient, colour) = p;
+        let end = at + wg.structures.size(shape, orient).as_i64vec3();
+        let lo = at - self.origin;
+        if (end - self.origin).min_element() <= 0 || lo.max_element() >= SIZE {
+            return;
+        }
+        self.block(at, end);
+        let unit = I64Vec3::new(STUD, PLATE, STUD);
+        let a = lo.div_euclid(unit).max(I64Vec3::ZERO);
+        let b = (end - self.origin + unit - 1).div_euclid(unit);
+        let b = b.min(I64Vec3::new(N, H, N));
+        for (y, z) in (a.y..b.y).flat_map(|y| (a.z..b.z).map(move |z| (y, z))) {
+            self.cells[Self::at(a.x, y, z)..=Self::at(b.x - 1, y, z)].fill(0);
+        }
+        if lo.min_element() >= 0 {
+            self.set.push(SectionBrick {
+                kind: BrickKind { shape, colour },
+                pos: LocalPos::new(lo.as_ivec3()),
+                orient,
+                flags: BrickFlags::NATURAL,
+                state: 0,
+            });
         }
     }
 
@@ -335,7 +379,11 @@ impl Canvas {
                 filled(a.y - 1) == studs
             };
             let clash = |&(p, q): &(I64Vec3, I64Vec3)| lo.cmplt(q).all() && hi.cmpgt(p).all();
-            if !on || (a.y..b.y).any(|y| filled(y) > 0) || taken.iter().any(clash) {
+            let in_way = |y: i64| {
+                filled(y) > 0
+                    || (a.z..b.z).any(|z| (a.x..b.x).any(|x| self.is_blocked(Self::at(x, y, z))))
+            };
+            if !on || (a.y..b.y).any(in_way) || taken.iter().any(clash) {
                 continue;
             }
             taken.push((lo, hi));
@@ -355,6 +403,9 @@ impl Canvas {
         self.drain();
         let mut out = Section::new();
         for piece in self.standing(wg) {
+            out.insert(reg, piece);
+        }
+        for piece in std::mem::take(&mut self.set) {
             out.insert(reg, piece);
         }
         self.lay_tiles(wg, reg, &mut out);

@@ -26,6 +26,7 @@ mod apart;
 mod away;
 mod beams;
 mod boating;
+mod breakers;
 mod constructs;
 mod contraptions;
 mod crafts;

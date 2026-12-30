@@ -121,7 +121,7 @@ fn turned_back(v: vec3<f32>, a: u32) -> vec3<f32> {
 // `n`: half a cell out from it, but not between a cell that's walled off and
 // one that isn't. A wall's own cells have the light of its brighter side, so
 // looked up right between the middles of cells a dark room would have
-// daylight along its outer walls.
+// daylight along its outer walls, and next to a lit room lamplight.
 fn kept_out(on: vec3<f32>, n: vec3<f32>, size: vec3<f32>) -> vec3<f32> {
     let much = abs(n);
     let a = select(select(2u, 1u, much.y >= much.z), 0u, much.x >= max(much.y, much.z));
@@ -130,32 +130,43 @@ fn kept_out(on: vec3<f32>, n: vec3<f32>, size: vec3<f32>) -> vec3<f32> {
     let way = select(-1.0, 1.0, turned_to(n, a).x > 0.0);
     // Its own brick's cell, and the one before it.
     let own = floor(p.x - 0.05 * way);
-    let across = floor(out.yz);
+    var across = floor(out.yz);
     if walled(sky_in(turned_back(vec3(own, across), a), size)) {
         out.x = own + way + 0.5;
     }
     let k = floor(out.x);
-    if !walled(sky_in(turned_back(vec3(k, across), a), size)) {
-        // Not towards the cells beside that are.
-        let to = select(vec2(-1.0), vec2(1.0), fract(out.yz) > vec2(0.5));
-        if walled(sky_in(turned_back(vec3(k, across + vec2(to.x, 0.0)), a), size)) {
-            out.y = across.x + 0.5;
+    let to = select(vec2(-1.0), vec2(1.0), fract(out.yz) > vec2(0.5));
+    if walled(sky_in(turned_back(vec3(k, across), a), size)) {
+        // Along the edge of a floor, a ceiling or another wall, which has a
+        // part of the cell. Sideways that's the half we aren't in, so the
+        // open is on our side. Up and down there's no telling, as plates are
+        // thinner: the darker.
+        let level = vec2(a != 0u, a != 2u);
+        var least = 1e9;
+        let mid = across;
+        for (var i = 0; i < 9; i++) {
+            let by = vec2(f32(i % 3), f32(i / 3)) - 1.0;
+            let c = clamp(turned_back(vec3(k, mid + by), a), vec3(0.0), size - 1.0);
+            let there = textureLoad(light_tex, vec3<i32>(c), 0);
+            if walled(u32(there.x * 255.0 + 0.5)) {
+                continue;
+            }
+            let wrong = vec2<f32>(level & (by == -to));
+            let far = 8.0 * (wrong.x + wrong.y) + 0.25 * abs(by.x * by.y);
+            let much = far + there.x + 0.9 * max(there.y, max(there.z, there.w));
+            if much < least {
+                least = much;
+                across = mid + by;
+            }
         }
-        if walled(sky_in(turned_back(vec3(k, across + vec2(0.0, to.y)), a), size)) {
-            out.z = across.y + 0.5;
-        }
-        return turned_back(out, a);
+        out = vec3(out.x, select(out.yz, across + 0.5, across != mid));
     }
-    // Along the edge of a floor, a ceiling or another wall. No telling which
-    // side of that it's on, but by there being one: the darker.
-    var least = 256u;
-    for (var i = 0; i < 9; i++) {
-        let c = across + vec2(f32(i % 3), f32(i / 3)) - 1.0;
-        let sky = sky_in(turned_back(vec3(k, c), a), size);
-        if !walled(sky) && sky < least {
-            least = sky;
-            out = vec3(out.x, c + 0.5);
-        }
+    // Not towards the cells beside that are.
+    if walled(sky_in(turned_back(vec3(k, across + vec2(to.x, 0.0)), a), size)) {
+        out.y = across.x + 0.5;
+    }
+    if walled(sky_in(turned_back(vec3(k, across + vec2(0.0, to.y)), a), size)) {
+        out.z = across.y + 0.5;
     }
     return turned_back(out, a);
 }

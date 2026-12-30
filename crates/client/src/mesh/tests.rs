@@ -254,6 +254,45 @@ fn water_running_down_is_smooth() {
     assert!(steps(200, 220).iter().all(|q| q.size >> 27 & 1 == 0));
 }
 
+/// Still water whose level isn't quite the same all over isn't a waterfall
+/// anywhere: not where it's deep, over a ledge in it, or by a rock that
+/// overhangs it. Running down it is.
+#[test]
+fn nearly_level_water_has_no_white_in_it() {
+    let reg = ShapeRegistry::builtin();
+    let pool = |by: i64| {
+        let mut world = World::new();
+        place(&mut world, &reg, "brick_2x2", [120, 1500, 120], 0);
+        place(&mut world, &reg, "brick_2x2", [160, 1440, 160], 0);
+        for (x, z) in (0..100).map(|k| (k % 10, k / 10)) {
+            let top = 1500 - (x + z) % 2 * by;
+            let deep = if x < 5 { 600 } else { 40 };
+            let under = (6..8).contains(&x) && (6..8).contains(&z);
+            let spans = match under {
+                true => vec![(1452, top), (1400, 1440)],
+                false => vec![(top - deep, top)],
+            };
+            for (lo, hi) in spans {
+                world.flood(brickstead_common::lattice::WorldBox {
+                    min: I64Vec3::new(100 + 10 * x, lo, 100 + 10 * z),
+                    max: I64Vec3::new(110 + 10 * x, hi, 110 + 10 * z),
+                });
+            }
+        }
+        let pos = SectionPos::containing(I64Vec3::new(100, 1400, 100));
+        let quads = mesh_section(&reg, &world, pos).quads;
+        let sheet = quads.iter().filter(|q| q.size >> 27 & 1 == 1);
+        (
+            sheet.clone().count(),
+            sheet.filter(|q| q.size >> 28 != 0).count(),
+        )
+    };
+    let (sloped, white) = pool(1);
+    assert!(sloped >= 40, "{sloped} studs run into each other");
+    assert_eq!(white, 0);
+    assert!(pool(30).1 > 80);
+}
+
 /// Water's top is cut along the swell's grid, and each quad's corners
 /// carry how much of the swell the water there has: all of it where
 /// it's deep all round, none at its edge.

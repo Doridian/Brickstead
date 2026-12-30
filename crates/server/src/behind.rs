@@ -21,8 +21,8 @@ use glam::IVec3;
 
 use crate::away::FILES;
 use crate::saving::{
-    BEAMS_FILE, CLOCK_FILE, CONSTRUCTS_FILE, LIVES_FILE, PETS_FILE, PLAYERS_FILE, RULES_FILE,
-    SIGNALS_FILE, Saves, away_file,
+    BEAMS_FILE, BREAKERS_FILE, CLOCK_FILE, CONSTRUCTS_FILE, LIVES_FILE, PETS_FILE, PLAYERS_FILE,
+    RULES_FILE, SIGNALS_FILE, Saves, away_file,
 };
 
 /// How long until what couldn't be written is tried again, unless there's
@@ -100,8 +100,9 @@ fn make_up<B: Backend>(store: &mut RegionStore<B>, backend: &mut B) -> std::io::
 }
 
 /// All the files there are beside the regions and those of [`away_file`].
-const SAVED: [&str; 8] = [
+const SAVED: [&str; 9] = [
     BEAMS_FILE,
+    BREAKERS_FILE,
     CLOCK_FILE,
     CONSTRUCTS_FILE,
     LIVES_FILE,
@@ -420,6 +421,14 @@ where
 
     fn save_beams(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.save_file(BEAMS_FILE, data)
+    }
+
+    fn load_breakers(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.load_file(BREAKERS_FILE)
+    }
+
+    fn save_breakers(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.save_file(BREAKERS_FILE, data)
     }
 
     fn load_clock(&mut self) -> std::io::Result<Option<Vec<u8>>> {

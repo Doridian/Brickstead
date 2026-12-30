@@ -496,7 +496,7 @@ fn frame(w: i32, h: i32) -> [UnitBox; 4] {
 }
 
 /// A piece drawn as these boxes, each in its own colour or the piece's.
-fn made_of(
+pub(super) fn made_of(
     name: &str,
     parts: &[(UnitBox, Option<Colour>)],
     fills: Vec<UnitBox>,

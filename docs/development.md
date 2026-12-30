@@ -152,7 +152,7 @@ BRICKSTEAD_SAVES=DIR cargo test --release -p brickstead-server -- --ignored --no
 | `Z`, `Y` | Undo, redo |
 | `COPY`, `CUT`, `PASTE` | As the keys do |
 | `G` | Settle what's aimed at |
-| `E` | Board or leave a seat, use a bed or greet an animal |
+| `E` | Board or leave a seat, use a bed, a switch or a door, or greet an animal |
 | `F` | Walk or fly |
 | `LIE` | Lie down or get up |
 | `L` | Flashlight on or off |

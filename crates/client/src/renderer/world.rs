@@ -15,7 +15,7 @@ use super::meshes::GpuSection;
 use crate::avatar::joint_of;
 use crate::lit::Lights;
 use crate::lod::{LodKey, LodMesh};
-use crate::mesh::SectionMesh;
+use crate::mesh::{By, SectionMesh};
 use crate::sight;
 
 /// Part of a figure as it's drawn: which mesh (`set_figure_parts`), where
@@ -23,6 +23,8 @@ use crate::sight;
 /// and how it's turned.
 pub type Placed = (usize, DVec3, f32, DQuat);
 
+/// Seconds a door takes to open or shut.
+const DOOR_SWING: f64 = 0.4;
 /// Seconds the ghost takes to turn when R or V turns it.
 pub(super) const GHOST_TURN: f64 = 0.12;
 
@@ -37,9 +39,9 @@ pub(super) struct Far {
 }
 
 /// A turning part (§5.5) standing in the world: its brick's position, the
-/// pivot and axis it turns about, whether it's a lamp's hood, and its mesh
+/// pivot and axis it turns about, what it turns by, and its mesh
 /// (relative to its section's origin).
-pub(super) type Turner = (I64Vec3, DVec3, DVec3, bool, GpuSection);
+pub(super) type Turner = (I64Vec3, DVec3, DVec3, By, GpuSection);
 
 #[derive(Default)]
 pub(super) struct World {
@@ -62,6 +64,9 @@ pub(super) struct World {
     /// position.
     pub(super) turners: Map<SectionPos, Vec<Turner>>,
     pub(super) turned: Map<I64Vec3, f64>,
+    /// The doors that swing, by their hinge, and how far open each is (0
+    /// to 1).
+    pub(super) doors: Map<I64Vec3, f64>,
     /// The beams in the air, this frame (`beams.rs`).
     pub(super) beams: Vec<crate::terrain::Thrown>,
     /// Players' and animals' figures: the meshes of their parts, and which
@@ -115,6 +120,7 @@ impl World {
         self.lods.clear();
         self.turners.clear();
         self.turned.clear();
+        self.doors.clear();
         self.beams.clear();
         self.constructs.clear();
         self.moorings.clear();
@@ -195,15 +201,30 @@ impl Renderer {
                     t.at,
                     t.pivot,
                     t.axis,
-                    t.hood,
+                    t.by,
                     self.meshes.take_moving(&t.mesh),
                 )
             })
             .collect();
-        if gpu.is_empty() {
-            self.world.turners.remove(&pos);
+        let world = &mut self.world;
+        let doors = &mut world.doors;
+        for t in &gpu {
+            if let By::Hand { open } = t.3 {
+                // (From how it was before.)
+                doors.entry(t.0).or_insert(if open { 0.0 } else { 1.0 });
+            }
+        }
+        let old = if gpu.is_empty() {
+            world.turners.remove(&pos)
         } else {
-            self.world.turners.insert(pos, gpu);
+            world.turners.insert(pos, gpu)
+        };
+        let now = world.turners.get(&pos);
+        for (at, ..) in old.iter().flatten() {
+            if !now.is_some_and(|all| all.iter().any(|t| t.0 == *at)) {
+                doors.remove(at);
+                world.turned.remove(at);
+            }
         }
     }
 
@@ -215,13 +236,24 @@ impl Renderer {
             let a = self.world.turned.entry(p).or_default();
             *a = (*a + w as f64 * dt).rem_euclid(std::f64::consts::TAU);
         }
-        for &(at, pivot, axis, hood, _) in self.world.turners.values().flatten() {
-            if hood {
-                let speed = spins.get(&at).copied().unwrap_or(0.0);
-                let about = axis.abs().max_position() as u8;
-                let angle = brickstead_common::beam::turned(pivot, about, speed, secs);
-                self.world.turned.insert(at, angle);
-            }
+        for &(at, pivot, axis, by, _) in self.world.turners.values().flatten() {
+            let angle = match by {
+                By::Power => continue,
+                By::Clock => {
+                    let speed = spins.get(&at).copied().unwrap_or(0.0);
+                    let about = axis.abs().max_position() as u8;
+                    brickstead_common::beam::turned(pivot, about, speed, secs)
+                }
+                By::Hand { open } => {
+                    let to = if open { 1.0 } else { 0.0 };
+                    let now = self.world.doors.entry(at).or_insert(to);
+                    let step = dt / DOOR_SWING;
+                    *now += (to - *now).clamp(-step, step);
+                    let eased = *now * *now * (3.0 - 2.0 * *now);
+                    (to - eased) * std::f64::consts::FRAC_PI_2
+                }
+            };
+            self.world.turned.insert(at, angle);
         }
         // Those stopped stay where they stopped, while they're near.
         if self.world.turned.len() > spins.len() + 4096 {

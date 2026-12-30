@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use brickstead_common::cable::{CableKind, LocalCable};
+use brickstead_common::circuit::Circuit;
 use brickstead_common::colour;
 use brickstead_common::lattice::{SectionPos, WorldBox};
 use brickstead_common::plumb::Says;
@@ -16,6 +17,7 @@ use brickstead_common::power::{Role, Roles};
 use brickstead_common::quick::{Map, Set};
 use brickstead_common::section::{Section, SectionBrick};
 use brickstead_common::shape::{Colour, PartLook, ShapeId, ShapeRegistry};
+use brickstead_worldgen::realms::rooms;
 use glam::I64Vec3;
 
 /// What a section was when it was last looked at: its address, version
@@ -54,10 +56,15 @@ pub struct Power {
     /// Each section as last drawn: what it was then, and how it looked. It's
     /// asked for again for each of its neighbours.
     drawn: Map<SectionPos, (Seen, Drawn)>,
+    /// The backrooms' circuits that are dead, which go by the seed.
+    dead: Set<Circuit>,
+    /// Doors that are being opened or shut.
+    swinging: Set<I64Vec3>,
+    seed: u64,
 }
 
 impl Power {
-    pub fn new(reg: &ShapeRegistry) -> Self {
+    pub fn new(reg: &ShapeRegistry, seed: u64) -> Self {
         let roles = Roles::new(reg);
         let told = (0..reg.len() as u16)
             .map(ShapeId)
@@ -75,7 +82,45 @@ impl Power {
             looks: Map::default(),
             pumping: Set::default(),
             drawn: Map::default(),
+            dead: Set::default(),
+            swinging: Set::default(),
+            seed,
         }
+    }
+
+    /// Circuit `c` is back `on`, or dead. Returns whether it wasn't.
+    pub fn switch(&mut self, c: Circuit, on: bool) -> bool {
+        let changed = if on {
+            self.dead.remove(&c)
+        } else {
+            self.dead.insert(c)
+        };
+        if changed {
+            for pos in c.sections() {
+                self.drawn.remove(&pos);
+            }
+        }
+        changed
+    }
+
+    /// The door at `p` starts to swing, or has.
+    pub fn swing(&mut self, p: I64Vec3, starts: bool) {
+        if starts {
+            self.swinging.insert(p);
+        } else {
+            self.swinging.remove(&p);
+        }
+        self.drawn.remove(&SectionPos::containing(p));
+    }
+
+    /// Whether what's at `p` is on a circuit that's dead.
+    pub fn is_cut_off(&self, p: I64Vec3) -> bool {
+        self.may_be_cut_off(SectionPos::containing(p))
+            && rooms::circuit(self.seed, p).is_some_and(|c| self.dead.contains(&c))
+    }
+
+    fn may_be_cut_off(&self, pos: SectionPos) -> bool {
+        self.dead.iter().any(|c| c.may_reach(pos))
     }
 
     /// Take the server's word on what's lit. Returns what changed.
@@ -247,10 +292,16 @@ impl Power {
             Some((_, Drawn::As(drawn))) => return drawn.clone(),
             Some((_, Drawn::Outdated)) => {}
             None => {
-                let has = section.kinds().any(|kind| {
-                    let told = self.told.get(kind.shape.0 as usize);
-                    kind.colour == colour::LAMP || told.is_some_and(|&t| t)
-                }) || section.cables().iter().any(|c| c.kind == CableKind::Fiber);
+                let cut_off = self.may_be_cut_off(pos);
+                let swings = (self.swinging.iter()).any(|&p| SectionPos::containing(p) == pos);
+                let has = swings
+                    || section.kinds().any(|kind| {
+                        let told = self.told.get(kind.shape.0 as usize);
+                        kind.colour == colour::LAMP
+                            || (cut_off && kind.colour == colour::TUBE)
+                            || told.is_some_and(|&t| t)
+                    })
+                    || section.cables().iter().any(|c| c.kind == CableKind::Fiber);
                 if !has {
                     self.drawn.insert(pos, (seen, Drawn::Plain));
                     return section.clone();
@@ -261,6 +312,8 @@ impl Power {
         let said = Said {
             roles: &self.roles,
             lamp: &|p| lamps.contains(&p),
+            tube: &|p| !self.is_cut_off(p),
+            swings: &|p| self.swinging.contains(&p),
             pipes: &self.pipes,
             level: &|p| levels.get(&p).copied(),
             look: &|p| looks.get(&p).copied(),
@@ -283,6 +336,10 @@ pub struct Said<'a> {
     pub roles: &'a Roles,
     /// Whether the lamp at a brick position is lit.
     pub lamp: &'a dyn Fn(I64Vec3) -> bool,
+    /// Whether a tube is: all are, but those of dead circuits.
+    pub tube: &'a dyn Fn(I64Vec3) -> bool,
+    /// Whether a door is being opened or shut.
+    pub swings: &'a dyn Fn(I64Vec3) -> bool,
     /// The levels of lit pipes and fibres (a fibre by its first end).
     pub pipes: &'a Map<I64Vec3, i8>,
     /// How full a battery is.
@@ -304,9 +361,16 @@ impl Said<'_> {
             .iter()
             .filter_map(|(slot, b)| {
                 let at = origin + b.pos.get().as_i64vec3();
+                if (self.swings)(at) {
+                    return Some((slot, b, b.kind.colour, crate::mesh::SWINGING));
+                }
                 if looks(reg, &b) {
                     let l = (self.look)(at)?;
                     return Some((slot, b, colour::LOOKED, l));
+                }
+                if b.kind.colour == colour::TUBE {
+                    let off = !(self.tube)(at);
+                    return off.then_some((slot, b, colour::LAMP_OFF, b.state));
                 }
                 let c = match self.roles.of(&b) {
                     Some(Role::Fiber) => colour::fiber(self.pipes.get(&at).copied().unwrap_or(0)),
@@ -393,7 +457,7 @@ mod tests {
         );
         place(&mut world, &reg, "pipe_1x4", [200, 12, 100], colour::WHITE);
         let pos = SectionPos::containing(I64Vec3::ZERO);
-        let mut power = Power::new(&reg);
+        let mut power = Power::new(&reg, 0);
         let colours = |power: &mut Power| -> Vec<Colour> {
             let mut c: Vec<_> = power
                 .as_drawn(pos, world.section_arc(pos).unwrap(), &reg)
@@ -432,6 +496,36 @@ mod tests {
         assert_eq!(colours(&mut power), vec![colour::LAMP, colour::FIBER_OFF]);
     }
 
+    /// Tubes need no power, but are dark while their circuit's dead: only
+    /// those on it.
+    #[test]
+    fn tubes_are_drawn_dark_while_their_circuit_is_dead() {
+        let reg = ShapeRegistry::builtin();
+        let wg = brickstead_worldgen::WorldGen::new(7, &reg);
+        let pos = SectionPos::containing(I64Vec3::Y * (rooms::TOP - 1));
+        let section = Arc::new(wg.generate(&reg, pos));
+        let mut power = Power::new(&reg, 7);
+        let count = |power: &mut Power, c: Colour| {
+            let drawn = power.as_drawn(pos, &section, &reg);
+            drawn.iter().filter(|(_, b)| b.kind.colour == c).count()
+        };
+        let all = count(&mut power, colour::TUBE);
+        let tubes = section
+            .iter()
+            .filter(|(_, b)| b.kind.colour == colour::TUBE);
+        let circuits: Vec<Circuit> = tubes
+            .map(|(_, b)| rooms::circuit(7, pos.origin() + b.pos.get().as_i64vec3()).unwrap())
+            .collect();
+        let one = circuits[0];
+        let on_it = circuits.iter().filter(|c| **c == one).count();
+        assert!(on_it < all, "{on_it} of {all}");
+        assert!(power.switch(one, false) && !power.switch(one, false));
+        assert_eq!(count(&mut power, colour::LAMP_OFF), on_it);
+        assert_eq!(count(&mut power, colour::TUBE), all - on_it);
+        assert!(power.switch(one, true));
+        assert_eq!(count(&mut power, colour::TUBE), all);
+    }
+
     /// A battery is drawn as full as the server says, its section meshed
     /// with the gauge lit that far.
     #[test]
@@ -446,7 +540,7 @@ mod tests {
             colour::BLACK,
         );
         let pos = SectionPos::containing(I64Vec3::ZERO);
-        let mut power = Power::new(&reg);
+        let mut power = Power::new(&reg, 0);
         let drawn = |power: &mut Power| {
             let s = power.as_drawn(pos, world.section_arc(pos).unwrap(), &reg);
             s.iter().next().unwrap().1.kind.colour

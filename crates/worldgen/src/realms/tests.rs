@@ -75,7 +75,7 @@ fn layers_stack_up() {
     );
     assert_eq!(depth(0.0), (0.0, 0.0));
     assert_eq!(depth(52_000.0), (1.0, 0.0));
-    assert_eq!(depth(-50_000.0), (0.0, 1.0));
+    assert_eq!(depth(-21_840.0), (0.0, 1.0));
 }
 
 #[test]

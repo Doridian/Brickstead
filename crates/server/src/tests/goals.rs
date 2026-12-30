@@ -71,7 +71,7 @@ fn where_somebody_is_counts_by_itself() {
     let land = server.wg.surface_height(0, 0) as f64;
     for (at, name) in [
         (DVec3::new(0.0, land - 2500.0, 0.0), "cave"),
-        (DVec3::Y * -20_000.0, "deep"),
+        (DVec3::Y * -10_000.0, "deep"),
         (DVec3::Y * (realms::LAVA_LEVEL as f64 + 500.0), "hell"),
         (sky, "sky"),
     ] {
