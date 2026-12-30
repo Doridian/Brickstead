@@ -191,7 +191,8 @@ impl Gear {
 
         let mut v = (h.swing).unwrap_or(went.with_y(0.0) + DVec3::Y * body.fall);
         let wet = physics::fluid(t, body.at).is_some();
-        v.y -= GRAVITY * if wet { 0.2 } else { 1.0 } * dt;
+        let weight = crate::camera::weight(body.at.min.y);
+        v.y -= GRAVITY * weight * if wet { 0.2 } else { 1.0 } * dt;
         v += wants.way() * KICK * dt;
         v *= (-dt * if wet { WATER } else { DRAG }).exp();
         v = v.clamp_length_max(MOST);

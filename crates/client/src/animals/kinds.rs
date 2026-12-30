@@ -234,6 +234,7 @@ impl Kind for Species {
                 ..BEAST
             },
             Self::Bramble | Self::Scarecrow | Self::Snowman | Self::Colossus => roamer(self),
+            Self::Grin | Self::Wireman => roamer(self),
             Self::Unicorn | Self::Fairy | Self::Moth => skyborn(self),
             Self::Hive | Self::Butterfly => BEAST,
         }
@@ -256,6 +257,19 @@ fn roamer(species: Species) -> Ways {
             (Act::Strike, Sound::Throw),
             (Act::Flinch, Sound::Rustle),
             (Act::Crumble, Sound::Break { size: 0.4 }),
+        ],
+        Species::Grin => &[
+            (Act::Alert, Sound::Scrape),
+            (Act::Warn, Sound::Creak),
+            (Act::Pounce, Sound::Throw),
+            (Act::Flinch, Sound::Rustle),
+            (Act::Crumble, Sound::Break { size: 0.3 }),
+        ],
+        Species::Wireman => &[
+            (Act::Alert, Sound::Groan),
+            (Act::Warn, Sound::Creak),
+            (Act::Strike, Sound::Throw),
+            (Act::Crumble, Sound::Break { size: 0.6 }),
         ],
         Species::Snowman => &[
             (Act::Alert, Sound::Step(Ground::Snow)),
@@ -281,6 +295,8 @@ fn roamer(species: Species) -> Ways {
         murmur: match species {
             Species::Scarecrow => Some((16.0, Sound::Creak)),
             Species::Colossus => Some((14.0, Sound::Groan)),
+            Species::Grin => Some((9.0, Sound::Scrape)),
+            Species::Wireman => Some((7.0, Sound::Creak)),
             _ => None,
         },
         ..BEAST

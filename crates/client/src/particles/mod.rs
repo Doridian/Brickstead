@@ -199,9 +199,10 @@ impl Particle {
             return;
         }
         let p = self;
+        let pull = GRAVITY * crate::camera::weight(p.pos.y);
         match p.kind {
-            Kind::Bit => p.vel.y -= GRAVITY * dt,
-            Kind::Spray | Kind::Surf => p.vel.y -= 0.5 * GRAVITY * dt,
+            Kind::Bit => p.vel.y -= pull * dt,
+            Kind::Spray | Kind::Surf => p.vel.y -= 0.5 * pull * dt,
             Kind::Bubble => {
                 // Rising faster as they go, wobbling side to side.
                 p.vel.y = (p.vel.y + 40.0 * dt).min(160.0);
@@ -211,13 +212,13 @@ impl Particle {
             Kind::Smoke => {
                 p.vel.y *= 1.0 - 0.1 * dt;
             }
-            Kind::Blob => p.vel.y -= 0.5 * GRAVITY * dt,
+            Kind::Blob => p.vel.y -= 0.5 * pull * dt,
             Kind::Flame | Kind::Slash => {}
             Kind::Dust => {
                 let to = 0.15 * wind + DVec3::Y * 8.0;
                 p.vel += (to - p.vel) * (4.0 * dt).min(1.0);
             }
-            Kind::Drop(_) => p.vel.y -= GRAVITY * dt,
+            Kind::Drop(_) => p.vel.y -= pull * dt,
             Kind::Spark => {
                 // Up on the hot air, each its own way.
                 let own = p.vel.z * 0.05 + p.age * 3.0;

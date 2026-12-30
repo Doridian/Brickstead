@@ -412,7 +412,7 @@ impl Terrain {
             .filter(|p| (p.0.x, p.0.z) == (pos.0.x, pos.0.z))
             .filter(|p| {
                 let l = Layer::of(p.0.y);
-                l == layer || l.above() == Some(layer)
+                l == layer || l.above() == layer
             })
             .map(|p| p.0.y)
             .min();

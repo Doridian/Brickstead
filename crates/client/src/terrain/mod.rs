@@ -217,8 +217,8 @@ pub struct Terrain {
 /// done at once.
 const SHOW_BUDGET: Duration = Duration::from_millis(2);
 
-/// Something about each layer.
-pub type Detail = [bool; Layer::COUNT];
+/// Some of the layers, from the bottom up.
+pub type Detail = Vec<Layer>;
 
 impl Terrain {
     pub fn new(seed: u64) -> Self {
@@ -293,6 +293,12 @@ impl Terrain {
     }
 
     /// Have water be there, from corner to corner (units, whole studs).
+    /// For tests: section `pos` is here, with nothing in it.
+    #[cfg(test)]
+    pub fn seem_loaded(&mut self, pos: SectionPos) {
+        self.known.insert(pos);
+    }
+
     #[cfg(test)]
     pub fn have_water(&mut self, b: WorldBox) {
         use brickstead_common::water::{Fluid, Q};
@@ -608,7 +614,7 @@ impl Terrain {
         }
         // What's under it was lit as open to the sky, or in the deep as
         // covered.
-        let as_was = if layer.is_deep() || pos.0.y == GROUND_FROM {
+        let as_was = if layer.is_under() || pos.0.y == GROUND_FROM {
             [u64::MAX; 16]
         } else {
             [0; 16]
@@ -617,10 +623,10 @@ impl Terrain {
             return;
         }
         // (Most often there's no layer just under it here.)
-        let below = layer.index().checked_sub(1).map(|i| Layer::ALL[i]);
+        let below = layer.below();
         let at = IVec2::new(pos.0.x, pos.0.z);
         let mut around = (-1..=1).flat_map(|z| (-1..=1).map(move |x| at + IVec2::new(x, z)));
-        if !below.is_some_and(|l| around.any(|c| self.columns.contains_key(&(l, c)))) {
+        if !around.any(|c| self.columns.contains_key(&(below, c))) {
             return;
         }
         let shaded: Vec<SectionPos> = self
@@ -628,7 +634,7 @@ impl Terrain {
             .iter()
             .chain(&self.meshing)
             .copied()
-            .filter(|n| Layer::of(n.0.y).above() == Some(layer))
+            .filter(|n| Layer::of(n.0.y) == below)
             .filter(|n| (n.0.x - pos.0.x).abs() <= 1 && (n.0.z - pos.0.z).abs() <= 1)
             .collect();
         for n in shaded {

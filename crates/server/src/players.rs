@@ -65,8 +65,9 @@ pub(crate) struct Client {
     /// The first and last sections they could get at from where they are,
     /// and one further to show those with.
     pub round: Option<(IVec3, IVec3)>,
-    /// The layers it's near enough, up and down, to be sent.
-    pub near: [bool; Layer::ALL.len()],
+    /// The layers it's near enough, up and down, to be sent, from the
+    /// bottom up.
+    pub near: Vec<Layer>,
     /// How far off columns are sent, and forgotten one further.
     pub radius: i32,
     /// Columns sent (completely or in part), and how much of each.
@@ -268,7 +269,7 @@ impl Server {
             centre: None,
             at: None,
             round: None,
-            near: [false; Layer::ALL.len()],
+            near: Vec::new(),
             radius: STREAM_RADIUS,
             sent: HashMap::new(),
             pending: Vec::new(),
@@ -680,10 +681,13 @@ impl Server {
         let c = &mut self.clients[i];
         // Kept a little further off than they're sent from, so
         // hovering at the edge doesn't send them over and over.
-        let near = std::array::from_fn(|k| {
-            let slack = if c.near[k] { SECTION_SIZE as f64 } else { 0.0 };
-            Layer::ALL[k].distance(p.y) < STREAM_HEIGHT + slack
-        });
+        const SLACK: f64 = SECTION_SIZE as f64;
+        let near: Vec<Layer> = Layer::near(p.y, STREAM_HEIGHT + SLACK)
+            .filter(|l| {
+                let slack = if c.near.contains(l) { SLACK } else { 0.0 };
+                l.distance(p.y) < l.within(p.y, STREAM_HEIGHT) + slack
+            })
+            .collect();
         if c.centre != Some(centre) || c.near != near {
             c.centre = Some(centre);
             c.near = near;

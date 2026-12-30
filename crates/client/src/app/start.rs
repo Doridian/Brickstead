@@ -173,6 +173,7 @@ impl App {
             posts_in: 0.0,
             tool_parts: 0,
             tools_known: Vec::new(),
+            drift_told: false,
             aimed_animal: None,
             aimed_sea: None,
             holds_on: None,

@@ -718,6 +718,8 @@ fn how(harm: Harm) -> &'static str {
         Harm::Foe(Species::Scarecrow) => "You looked away",
         Harm::Foe(Species::Snowman) => "You lost a snowball fight",
         Harm::Foe(Species::Colossus) => "A hill got up and stepped on you",
+        Harm::Foe(Species::Grin) => "It was smiling at you",
+        Harm::Foe(Species::Wireman) => "It heard you",
         Harm::Foe(_) => "Something got you",
     }
 }

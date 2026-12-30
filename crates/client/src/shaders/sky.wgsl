@@ -65,16 +65,45 @@ fn fbm3(p: vec3<f32>) -> f32 {
     return noise3(p) * 0.5 + noise3(p * 2.1 + 3.7) * 0.28 + noise3(p * 4.3 + 9.1) * 0.14 + noise3(p * 8.9 + 1.3) * 0.08;
 }
 
+// The world, seen from space at `col` along `dir`: a ball under one, with
+// its clouds, and the air round it blue in the sun.
+fn with_world(col: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let under = -g.beyond.z - dir.y;
+    let sun = normalize(g.sun_dir.xyz);
+    // Its day and night: here, and the side one looks at a little further on.
+    let level = dir.xz / max(length(dir.xz), 1e-3);
+    let edge = exp(-max(under, 0.0) * 5.0);
+    let day = smoothstep(-0.28, 0.4, sun.y + 0.45 * edge * dot(level, sun.xz));
+    let blue = vec3(0.16, 0.38, 1.0);
+    let air = 0.75 * exp(min(under, 0.0) * 55.0) + 0.22 * exp(min(under, 0.0) * 13.0);
+    let round = col + blue * air * (0.05 + 0.95 * day);
+    if under < 0.0 {
+        return round;
+    }
+    // On the ball: closer together towards its edge.
+    let q = dir.xz / (under + 0.08) * 0.4 + g.water.x * 0.0006;
+    let bend = fbm3(vec3(q * 1.3, 7.0));
+    let cloud = smoothstep(0.46, 0.72, fbm3(vec3(q * 2.2 + 1.6 * bend, 2.0)));
+    let land = smoothstep(0.5, 0.56, fbm3(vec3(q * 0.8 + 11.0, 5.0)));
+    var skin = mix(vec3(0.012, 0.05, 0.17), vec3(0.05, 0.11, 0.045), land);
+    skin = mix(skin, vec3(0.62, 0.66, 0.78), cloud * 0.9);
+    skin = mix(skin, blue * 0.75, 0.2 + 0.75 * exp(-under * 16.0));
+    let shown = skin * (0.02 + 0.98 * day);
+    return mix(round, shown, smoothstep(0.0, 0.006, under));
+}
+
 // The sky over the sky islands: space, with stars and a ringed planet, and
 // a violet glow at the horizon. The galaxy's dust and the aurora are drawn
 // with the clouds, at half the size (`space_glow` in clouds.wgsl).
 fn space_sky(dir: vec3<f32>) -> vec3<f32> {
     let up = clamp(dir.y, -1.0, 1.0);
+    let out = g.beyond.x;
     var col = mix(vec3(0.035, 0.02, 0.10), vec3(0.008, 0.008, 0.035), smoothstep(-0.1, 0.8, up));
+    col = mix(col, vec3(0.0015, 0.0015, 0.005), out);
     // Stars: many, of a few colours, and more in the galaxy's band.
     let band = galaxy_band(dir);
     let near = stars(dir) * 1.5;
-    let more = stars(dir.zxy) * (0.3 + band);
+    let more = stars(dir.zxy) * (0.3 + band + 0.5 * out);
     col += vec3(0.8, 0.87, 1.0) * near + vec3(1.0, 0.85, 0.7) * more;
     // The planet, lit by the sun from its side, and its ring.
     let to = normalize(PLANET);
@@ -106,7 +135,11 @@ fn space_sky(dir: vec3<f32>) -> vec3<f32> {
         col = mix(col, vec3(0.85, 0.72, 0.62), ring * select(1.0, 1.0 - globe, behind));
     }
     // Down to the haze the far islands fade into.
-    return mix(col, g.sky.rgb, exp(-abs(up) * 7.0) * 0.85);
+    col = mix(col, g.sky.rgb, exp(-abs(up) * 7.0) * 0.85 * (1.0 - out));
+    if out > 0.0 {
+        col = mix(col, with_world(col, dir), out);
+    }
+    return col;
 }
 
 // The sky over the depths: smoke, lit from under by what burns there.
@@ -201,14 +234,16 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     col = dusky(col, dir);
 
     // Nothing shows through the ground: fade the lights below the horizon.
-    let above = smoothstep(-0.03, 0.02, dir.y);
+    // (From space that's further down.)
+    let ground = -g.beyond.z * g.beyond.x;
+    let above = smoothstep(ground - 0.03, ground + 0.02, dir.y);
     // Stars come out once the last of the day's light has gone, the low ones
     // last.
     let night = smoothstep(-0.08 - 0.10 * (1.0 - up), -0.30, g.sun_dir.y);
     // (Both worked out where they show: `fwidth` in there is of a
     // uniform branch.)
     if g.realm.x > 0.0 {
-        col = mix(col, space_sky(dir), g.realm.x) + falling_stars(dir) * g.realm.x;
+        col = mix(col, space_sky(dir), g.realm.x) + falling_stars(dir) * g.realm.x * above;
     }
     if g.realm.y > 0.0 {
         // (Hidden in a storm of embers.)
@@ -223,7 +258,7 @@ fn fs_main(in: SkyOut) -> @location(0) vec4<f32> {
     let disc = smoothstep(0.99885, 0.9991, s);
     let glow = pow(max(s, 0.0), 300.0) * 0.5 + pow(max(s, 0.0), 12.0) * mix(0.3 * g.sunset.w, 0.12, low);
     // (Low, it's dim enough to look at; and it sets behind the horizon.)
-    let shown = disc * mix(2.9, 10.8, low) * smoothstep(-0.004, 0.004, dir.y);
+    let shown = disc * mix(2.9, 10.8, low) * smoothstep(-0.004, 0.004, dir.y - ground);
     col += g.sunset.rgb * (shown + 0.9 * glow * above);
     col = with_moon(col, dir, night, above);
     // The mist, looking out through all of it (it's nearest its thickest

@@ -1011,7 +1011,8 @@ fn aurora(dir: vec3<f32>, scene: f32) -> vec3<f32> {
 // All that glows behind the sky islands.
 fn space_glow(dir: vec3<f32>) -> vec3<f32> {
     let before = select(1.0, smoothstep(0.98, 1.02, length(on_planet(dir))), dot(dir, PLANET) > 0.0);
-    let haze = 1.0 - exp(-abs(dir.y) * 7.0) * 0.85;
+    let below = smoothstep(-0.04, 0.1, dir.y + g.beyond.z);
+    let haze = mix(1.0 - exp(-abs(dir.y) * 7.0) * 0.85, below, g.beyond.x);
     return dust(dir) * before * haze * g.realm.x;
 }
 
@@ -1101,13 +1102,16 @@ fn fs_main(in: CloudOut) -> Found {
     if g.cloud_cam.y >= CLOUD_BASE {
         out = over(out, low);
     }
+    // (From space there are none to see: only the world's own, in the sky.)
+    out.col *= 1.0 - g.beyond.x;
+    out.trans = mix(out.trans, 1.0, g.beyond.x);
     if g.realm.x > 0.0 && d <= 0.0 && out.trans > 0.01 {
         out.col += out.trans * space_glow(dir);
     }
     // (Over the islands' clouds; the heaps far under let nothing of it
     // through, but it's nearer than them.)
-    if g.realm.x > 0.0 {
-        out.col += out.trans * aurora(dir, scene) * g.realm.x;
+    if g.realm.x > 0.0 && g.beyond.x < 1.0 {
+        out.col += out.trans * aurora(dir, scene) * g.realm.x * (1.0 - g.beyond.x);
     }
     return Found(vec4(out.col, out.trans), scene / FAR_UNIT);
 }

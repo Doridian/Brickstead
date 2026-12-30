@@ -107,7 +107,7 @@ pub(super) fn code(c: Colour) -> u32 {
     let alike = || {
         let def = colour::get(c)?;
         match c {
-            LAMP | FLAME => Some(46),
+            LAMP | FLAME | TUBE => Some(46),
             ICE => Some(43),
             _ => of(nearest(def.rgb, false)),
         }

@@ -12,7 +12,12 @@ struct Post {
     white: f32,
     // How much of the bloom is added.
     bloom: f32,
+    // How much the picture's to look like an old video tape, 0 to 1, and the
+    // time (seconds) for what moves in that.
+    tape: f32,
+    secs: f32,
     unused: f32,
+    unused2: vec2<f32>,
 };
 
 @group(0) @binding(0) var from_tex: texture_2d<f32>;
@@ -113,12 +118,70 @@ fn toned(c: vec3<f32>) -> vec3<f32> {
     return mix(c * (r.w / max(m, 1e-4)), r.rgb, 0.5);
 }
 
+// The scene with what glows round it, for the display.
+fn finished(uv: vec2<f32>) -> vec3<f32> {
+    // (Smoothly, as it may be drawn smaller than it's shown.)
+    let bloom = textureSampleLevel(bloom_tex, smooth_sampler, uv, 0.0).rgb;
+    return toned(max(look(uv), vec3(0.0)) + bloom * post.bloom);
+}
+
+// Any number for a place, 0 to 1.
+fn any(p: vec2<f32>) -> f32 {
+    let q = fract(vec3(p.xyx) * 0.1031);
+    let r = q + dot(q, q.yzx + 33.33);
+    return fract((r.x + r.y) * r.z);
+}
+
+// How many lines a tape's picture has.
+const TAPE_LINES = 480.0;
+
+// The picture at `uv` as off an old video tape: the lines a little out of
+// place, a band where it lost track wandering up now and then, the colours
+// smeared to the right of where they belong, noise, and fewer of all shades.
+// Nothing in it ever flashes all of the picture.
+fn taped(uv: vec2<f32>) -> vec3<f32> {
+    let much = post.tape;
+    let line = floor(uv.y * TAPE_LINES);
+    // (As many pictures a second as a film has.)
+    let shot = floor(post.secs * 24.0) % 1024.0;
+    let t = post.secs;
+    // The band: `band` is 1 in the middle of it.
+    let from_band = uv.y - (1.25 - fract(t * 0.07) * 1.9);
+    let band = exp(-from_band * from_band * 1100.0);
+    // And the lines at the very bottom, where the heads change over.
+    let end = smoothstep(0.975, 1.0, uv.y);
+    var aside = (any(vec2(line, shot)) - 0.5) * 0.0012;
+    aside += 0.0011 * sin(uv.y * 7.0 + t * 1.7) * sin(t * 0.9);
+    aside += band * (0.004 + 0.012 * any(vec2(floor(line / 3.0), shot + 7.0)));
+    aside += end * (0.02 + 0.02 * any(vec2(line, shot + 3.0)));
+    let at = vec2(uv.x + aside * much, uv.y);
+    let sharp = finished(at);
+    // The colour comes late, and blurred along the line.
+    let step = 0.0034 * much;
+    let late = (sharp + finished(at - vec2(step, 0.0)) + finished(at - vec2(2.0 * step, 0.0))
+        + finished(at - vec2(3.2 * step, 0.0))) * 0.25;
+    const GREY = vec3(0.299, 0.587, 0.114);
+    let bright = dot(sharp, GREY);
+    var c = max(vec3(bright) + (late - dot(late, GREY)) * 1.08, vec3(0.0));
+    // Noise: grain (seen in the dark too), and white dashes in the band.
+    let px = floor(vec2(uv.x * 640.0, line));
+    let grain = any(px + vec2(shot * 3.1, shot * 7.7)) - 0.5;
+    c += grain * (0.016 + 0.1 * sqrt(max(bright, 0.0)));
+    let dash = any(vec2(floor(uv.x * 22.0 + any(vec2(line, shot)) * 9.0), line + shot * 13.0));
+    c += smoothstep(0.93, 1.0, dash) * (0.4 * band + 0.25 * end);
+    // The lines themselves, never quite black, and dimmer to the corners.
+    c *= 0.95 + 0.09 * cos(uv.y * TAPE_LINES * 6.2831853);
+    let off = uv - 0.5;
+    c = c * (1.0 - 0.75 * dot(off, off)) + vec3(0.0035, 0.004, 0.006);
+    return mix(sharp, max(c, vec3(0.0)), much);
+}
+
 @fragment
 fn fs_tone(in: Screen) -> @location(0) vec4<f32> {
-    // (Smoothly, as it may be drawn smaller than it's shown.)
-    let c = look(in.uv);
-    let bloom = textureSampleLevel(bloom_tex, smooth_sampler, in.uv, 0.0).rgb;
-    return vec4(toned(max(c, vec3(0.0)) + bloom * post.bloom), 1.0);
+    if post.tape > 0.0 {
+        return vec4(taped(in.uv), 1.0);
+    }
+    return vec4(finished(in.uv), 1.0);
 }
 
 // To an sRGB surface, which does the encoding itself.

@@ -60,6 +60,8 @@ fn bits_of(species: Species) -> u16 {
         Species::Scarecrow => brickstead_common::colour::YELLOW.0,
         Species::Snowman => brickstead_common::colour::SNOW.0,
         Species::Colossus => brickstead_common::colour::ROCK.0,
+        Species::Grin => brickstead_common::colour::BLACK.0,
+        Species::Wireman => brickstead_common::colour::COPPER.0,
         _ => brickstead_common::colour::ASH.0,
     }
 }

@@ -124,7 +124,7 @@ fn kind(c: Colour) -> u32 {
         GLASS
     } else if colour::is_water(c) {
         WATER
-    } else if c == colour::LAMP || c == colour::FLAME || c == colour::MAGMA {
+    } else if c == colour::LAMP || colour::is_fire(c) || c == colour::MAGMA {
         // Unlit lamps come recoloured (power.rs).
         LAMP
     } else if colour::is_crystal(c) {
@@ -471,6 +471,7 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
         paint: &paint,
         sky: &sky,
         glow: glow.each_ref().map(|v| &v[..]),
+        lamp: gi::lamp_light(pos),
     };
     gi::look_round(&lit, &mut out);
     out

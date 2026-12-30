@@ -258,6 +258,12 @@ impl Animal {
             Gait::Hover => self.wand(),
             // The slabs over its heart.
             _ if self.info.species == Species::Colossus => y(-1.9 * side * h.open.clamp(0.0, 1.0)),
+            // They hang, reach for one, and come down from over its head.
+            _ if self.info.species == Species::Wireman => {
+                let sway = 0.06 * (t * 1.7 + side).sin();
+                let up = if h.open > 0.0 { 2.1 } else { -0.4 };
+                x(up * h.open + sway) * z(0.06 * side)
+            }
             // Its arms are out for good: its rake goes back, and down.
             Gait::Beast => {
                 let sway = 0.05 * (t * 1.3 + side).sin();

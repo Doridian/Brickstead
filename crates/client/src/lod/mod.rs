@@ -11,6 +11,7 @@ mod city;
 mod ground;
 mod hell;
 mod sky;
+mod space;
 
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -21,7 +22,7 @@ use brickstead_worldgen::SEA_LEVEL;
 use brickstead_worldgen::WorldGen;
 use brickstead_worldgen::realms;
 use brickstead_worldgen::swell;
-use glam::{DVec2, DVec3, IVec2, IVec3};
+use glam::{DVec2, DVec3, I64Vec3, IVec2, IVec3};
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
@@ -159,6 +160,14 @@ impl LodMesh {
     }
 }
 
+/// The layers whose far terrain might be drawn for an eye at height `y`,
+/// from the bottom up.
+pub fn layers(y: f64) -> impl Iterator<Item = Layer> {
+    /// (From space the islands are seen a long way down.)
+    const HIGH: f64 = 90_000.0;
+    Layer::near(y, HIGH)
+}
+
 /// The nodes of `layer` to draw around `cam`: finer near it, coarser further
 /// out. Also where there's full detail, to stand in for it until it's here;
 /// nodes there are a column each.
@@ -191,8 +200,17 @@ pub fn select(layer: Layer, cam: DVec3) -> Vec<LodKey> {
         }
     }
     while let Some(key) = stack.pop() {
-        let d = key.distance_to(p);
-        if layer == Layer::Hell && d * SECTION_SIZE as f64 > HELL_VIEW {
+        let mut d = key.distance_to(p);
+        if layer.is_space() {
+            // (Storeys are far apart, too.)
+            d = d.hypot(layer.distance(cam.y) / SECTION_SIZE as f64);
+        }
+        let view = match layer {
+            Layer::Hell => HELL_VIEW,
+            Layer::Space(_) => SPACE_VIEW,
+            _ => f64::MAX,
+        };
+        if d * SECTION_SIZE as f64 > view {
             continue;
         }
         if key.level == 1 {
@@ -209,12 +227,15 @@ pub fn select(layer: Layer, cam: DVec3) -> Vec<LodKey> {
 /// How far off (units) the depths are drawn: past that there's nothing but
 /// haze, and under their roof no sky to see anything against.
 const HELL_VIEW: f64 = 52_000.0;
+/// And space's rocks: further off they're too small to see.
+const SPACE_VIEW: f64 = 24_000.0;
 
 /// Build a node: what's seen of `key` from afar.
 pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     match key.layer {
         Layer::Sky => sky::mesh(wg, key),
         Layer::Hell => hell::mesh(wg, key),
+        Layer::Space(_) => space::mesh(wg, key),
         _ => ground::mesh(wg, key),
     }
 }

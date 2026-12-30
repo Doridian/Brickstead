@@ -154,9 +154,12 @@ impl Gear {
         dt: f64,
     ) -> bool {
         let pressed = self.pressed[0];
+        // (Where things weigh less there's less air, too: with none, it only
+        // goes on as it went.)
+        let air = crate::camera::weight(body.at.min.y);
         let wet = physics::fluid(t, body.at).is_some();
         let Some(g) = &mut self.glide else {
-            if pressed && !body.on_ground && !wet {
+            if pressed && !body.on_ground && !wet && air > 0.05 {
                 let v = went.with_y(0.0) + DVec3::Y * body.fall;
                 self.glide = Some(Glide::new(v, wants.look));
                 self.momentum = DVec3::ZERO;
@@ -183,23 +186,24 @@ impl Gear {
         let off = wrapped((-level.x).atan2(-level.z) - g.yaw);
         ease(&mut g.bank, (off * BANKS).clamp(-BANK, BANK), ROLLS, dt);
         let most = (PULL / speed.max(1.0)).min(ROUND) * (speed / STALL).min(1.0);
-        let round = most * g.bank.sin() / BANK.sin();
+        let round = air * most * g.bank.sin() / BANK.sin();
         g.yaw = wrapped(g.yaw + round * dt);
         // Up and down likewise: never straight up or down.
         let to = wants.look.y.clamp(-0.9, 0.7).asin();
         let nod = ((to - g.pitch) * NODS).clamp(-NOD, NOD) * (speed / STALL).clamp(0.3, 1.0);
+        let nod = nod * air;
         g.pitch += nod * dt;
         let pitch = g.pitch.sin();
         let nose = DVec3::new(-g.yaw.sin(), 0.0, -g.yaw.cos()) * g.pitch.cos() + DVec3::Y * pitch;
         // Falling on the wing gives it speed, whichever way it fell; being
         // pulled round takes some.
-        speed += (-pitch * DIVE + (LEVEL - speed) * DRAG) * dt;
+        speed += (-pitch * DIVE + (LEVEL - speed) * DRAG) * air * dt;
         speed *= (-(round.abs() + nod.max(0.0)) * BLEED * dt).exp();
         speed = speed.clamp(0.0, MOST);
         let slow = ((STALL - speed) / STALL).max(0.0);
         let sink = SINK + (MUSH - SINK) * slow + SLIPS * (1.0 - g.bank.cos());
         let want = nose * speed - DVec3::Y * sink;
-        ease(&mut v, want, FOLLOW, dt);
+        ease(&mut v, want, FOLLOW * air, dt);
         let air = self.air * DVec3::new(TAKES, LIFTS, TAKES);
         ease(&mut g.air, air.clamp_length_max(THROWN), FEELS, dt);
         // Rough air throws it over to one side and the other.

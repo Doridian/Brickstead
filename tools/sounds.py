@@ -4,6 +4,7 @@
     python3 tools/sounds.py [name...]          # what's missing (of those)
     python3 tools/sounds.py --again name_2     # another take of one
     python3 tools/sounds.py --encode           # only trim and encode anew
+    python3 tools/sounds.py --made             # only those worked out here
 
 The key is read from $ELEVENLABS_KEY_FILE, or saves/.11labskey; it needs
 only the right to make sound effects. Takes are kept as they come in
@@ -17,6 +18,7 @@ import json
 import math
 import os
 import pathlib
+import random
 import subprocess
 import sys
 import urllib.error
@@ -166,6 +168,41 @@ ROUND = {
 }
 
 
+def hum():
+    """The hum of fluorescent tubes, 16 s of it: only whole waves of that, so
+    that it goes round without a seam."""
+    secs = 16
+    n = secs * RATE
+    pick = random.Random(120)
+    waves = [(120 * k, 0.5 / k**1.15, 0.0) for k in range(1, 9)]
+    # The buzz on top, a little out of tune from one tube to the next, and
+    # the air of the room.
+    waves += [(120 * k + d / secs, 0.05, 0.3) for k in (17, 19, 23, 29, 31) for d in (-6, 0, 4)]
+    waves += [(pick.randrange(60 * secs, 900 * secs) / secs, 0.012, 1.0) for _ in range(60)]
+    out = array.array("h", bytes(4 * n))
+    sides = []
+    for _ in range(2):
+        side = [0.0] * n
+        for hz, loud, apart in waves:
+            at = pick.random() * apart * math.tau
+            # (Each swells and fades once or a few times a round.)
+            beat, by = pick.randrange(2, 9), pick.random() * math.tau
+            for i in range(n):
+                t = i / RATE
+                side[i] += loud * math.sin(math.tau * hz * t + at) * (
+                    0.8 + 0.2 * math.sin(math.tau * beat * t / secs + by)
+                )
+        sides.append(side)
+    top = max(abs(v) for s in sides for v in s)
+    for k, side in enumerate(sides):
+        out[k::2] = array.array("h", (int(30000 * v / top) for v in side))
+    # (`encode` lays the end over the start.)
+    return (out + out[: 2 * (RATE // 2)]).tobytes()
+
+
+# name: what works it out, as raw sound. They go round and round.
+MADE = {"hum": hum}
+
 # Asked for one hit there's often more than one: only the loudest is kept, up
 # to the next, and at most this long (seconds). Crunches are many small ones
 # anyway.
@@ -270,6 +307,13 @@ def main():
     args = sys.argv[1:]
     again, only = "--again" in args, "--encode" in args
     names = [a for a in args if not a.startswith("--")]
+    for name, make in MADE.items():
+        if not names or name in names:
+            RAW.mkdir(parents=True, exist_ok=True)
+            (RAW / f"{name}.pcm").write_bytes(make())
+            encode(name, True)
+    if "--made" in args:
+        return
     todo = [(f"{n}_{k + 1}", s, t, False) for n, (s, c, t) in ONCE.items() for k in range(c)]
     todo += [(n, s, t, True) for n, (s, t) in ROUND.items()]
     todo = [t for t in todo if not names or t[0] in names or t[0].rpartition("_")[0] in names]

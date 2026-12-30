@@ -81,6 +81,12 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             }
         });
     }
+    // The ways down out of here, lit so that one finds them.
+    for w in realms::rooms::entries(wg.seed(), xs, zs) {
+        for (a, b, c) in w.boxes() {
+            cuboid(a, b, c);
+        }
+    }
     // What stands of the ruined cities, and the biggest of what grows there.
     city::ruin_masses(wg.seed(), xs, zs, cell.max(80), |m| {
         let (a, b) = (m.min.as_dvec3(), m.max.as_dvec3());

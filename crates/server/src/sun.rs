@@ -100,7 +100,7 @@ impl Server {
             .map(|p| IVec2::new(p.0.x, p.0.z))
             .collect();
         let mut top = i32::MIN;
-        for l in [Some(layer), layer.above()].into_iter().flatten() {
+        for l in [layer, layer.above()] {
             for &at in &columns {
                 top = top.max(self.built((l, at)).map_or(i32::MIN, |b| b.1));
             }

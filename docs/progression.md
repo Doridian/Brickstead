@@ -17,7 +17,7 @@ A place's **danger** (0 to 5) follows from the seed and the place alone (`worldg
 A day is 20 minutes: 1 is there and back before dark, 2 a day's outing, 3 a night out, and 5 is where one goes with a machine, or having made up one's mind to. (Wheels are those of a small car straight off its motors; geared up they do better.)
 
 - Borders wander in and out by a fifth, so none is a circle. Dense woods are as dangerous as land a quarter further out.
-- The deep and the sky are a step above the land there; hell two, its ruined cities three.
+- The deep and the sky are a step above the land there; hell two, its ruined cities three. The backrooms are as hell, and one more every eight storeys down. Space is calm: nothing lives there.
 - Towns, cities with their lights on and heavenly cities are calm, wherever they are: no foe comes there, nor after anybody who's there. So there are places to stay on any way out.
 
 - With danger come foes on the land too, at night and in lonely places, none by day near the middle; more at once; and stronger ones of every kind, that one can tell by looking at them. What they leave is worth more. Who they are and how one gets the better of them is in [survival.md](survival.md) §8.
@@ -54,6 +54,6 @@ Eight trees of things to do in survival (`common/src/goals.rs`, a table): First 
 
 - **Noticing.** Whatever sees somebody do something calls `Server::did(i, Feat::…)` (`server/src/goals.rs`), one line, which does nothing in creative or for spectators. Where they are is looked at every two seconds, each player in a tick of their own, with what follows from the seed; places they've been to already aren't looked for. What somebody built doesn't count when mined again.
 - **Kept** by goals' names with the bag and hearts in `survival.bin`, so goals can be added and moved. Files from before them are read (`SBL1`). A goal's name is for good.
-- **Given** for most: material or parts that help with what comes next. Goals other than Foes give 11 heartstones, and the best gear takes 9: all of it can be had where there are no foes.
+- **Given** for most: material or parts that help with what comes next. Goals other than Foes give 14 heartstones, and the best gear takes 9: all of it can be had where there are no foes.
 - **Told.** A note and a sound for whoever reached it. Of the big ones (hell, a sky island, the last grades of gear…) others hear in the chat, unless the rule `cheers` is off.
 - **Seen** on a page beside the bag (J, `client/src/ui/goals.rs`). The next, or one chosen there, stays in view in a corner. A setting has them only told of, or off.

@@ -98,7 +98,7 @@ impl Fauna {
         match tile_of(p).0 {
             Layer::Sky => return self.suited_up_there(now, p, s),
             // (No animals: see `foes/`.)
-            Layer::Hell => return None,
+            Layer::Hell | Layer::Rooms(_) => return None,
             _ => {}
         }
         if let Some(level) = s.water {
@@ -410,7 +410,8 @@ impl Fauna {
             Sea | Flock => return None,
             RustHound => (vec![variant; two(rng, 3, 4)], 0),
             Cinder => (vec![variant; two(rng, 1, 3)], 0),
-            Wrecker | Witch | Colossus => (vec![variant], 0),
+            Wrecker | Witch | Colossus | Wireman => (vec![variant], 0),
+            Grin => (vec![variant; two(rng, 2, 3)], 0),
             Bramble | Snowman => (vec![variant; two(rng, 2, 3)], 0),
             Scarecrow => (vec![variant; two(rng, 1, 3)], 0),
             Moth => (vec![variant; two(rng, 3, 6)], 0),

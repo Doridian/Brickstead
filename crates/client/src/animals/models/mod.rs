@@ -16,6 +16,7 @@ mod birds;
 mod cats;
 mod foes;
 mod grades;
+mod lurkers;
 mod others;
 mod roamers;
 mod skyborn;
@@ -379,6 +380,8 @@ pub fn shape(species: Species, look: u8, lit: bool) -> Shape {
         Species::Scarecrow => roamers::scarecrow(),
         Species::Snowman => roamers::snowman(),
         Species::Colossus => roamers::colossus(look),
+        Species::Grin => lurkers::grin(),
+        Species::Wireman => lurkers::wireman(),
         Species::Unicorn => skyborn::unicorn(look, lit),
         Species::Fairy => skyborn::fairy(look, lit),
         Species::Moth => skyborn::moth(look, lit),

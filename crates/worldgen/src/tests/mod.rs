@@ -83,7 +83,21 @@ fn golden() {
     // pours off its edge, two bridges between islands: hung, and an
     // arch, a city, the village by spawn, and a tunnel's front. And the deep:
     // chimneys low and high, its rock, where the ground ends, and a way in.
-    // And a castle, its keep and its moat.
+    // And a castle, its keep and its moat. One of each kind of storey of the
+    // backrooms and one from far down, the way in from hell, and rocks in
+    // space, in their middle and at their edge.
+    let well = realms::rooms::entry_near(SEED, 0.0, 0.0).expect("a way in");
+    let (lo, hi) = (I64Vec3::ZERO, I64Vec3::new(20_000, 95_000, 20_000));
+    let rocks = realms::space::Rock::near(SEED, lo, hi);
+    assert!(rocks.len() > 3);
+    let rocks = rocks[..4].iter().flat_map(|r| {
+        let (from, to) = r.bounds();
+        [0.5, 0.2].map(|k| from.lerp(to, k).floor().as_i64vec3())
+    });
+    let rooms = (1..=6)
+        .chain([100_000])
+        .map(|d| I64Vec3::new(d * 1234, realms::rooms::TOP - d * 640 + 20, -d * 2345))
+        .chain([I64Vec3::new(well.x * 10, well.top, well.z * 10)]);
     for (k, p) in [
         I64Vec3::new(-5948, 600, -26863),
         I64Vec3::new(-13211, -2600, -19559),
@@ -109,6 +123,8 @@ fn golden() {
         I64Vec3::new(9200, 0, 5400),
     ]
     .into_iter()
+    .chain(rooms)
+    .chain(rocks)
     .enumerate()
     {
         let pos = SectionPos::containing(p);
@@ -116,7 +132,7 @@ fn golden() {
     }
     assert_eq!(GEN_VERSION, 4);
     assert_eq!(
-        hash, 0x8172_295d_0b8b_a353,
+        hash, 0x8310_259f_fc81_bec8,
         "worldgen output changed: {hash:#x}"
     );
 }

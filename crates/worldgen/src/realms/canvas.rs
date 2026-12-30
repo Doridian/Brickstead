@@ -9,6 +9,10 @@ const H: i64 = SIZE / PLATE;
 
 /// On a cell's colour: it's built, not part of the ground.
 const BUILT: u16 = 1 << 15;
+/// And: it's laid in tiles, without studs.
+const SMOOTH: u16 = 1 << 14;
+/// The sizes of tiles, the largest first.
+const TILES: [(i64, i64); 7] = [(4, 4), (2, 4), (4, 2), (2, 2), (1, 2), (2, 1), (1, 1)];
 
 /// What's drawn of a section.
 pub(super) struct Canvas {
@@ -21,6 +25,8 @@ pub(super) struct Canvas {
     water: Water,
     /// Whether some of it's built (`BUILT`).
     any_built: bool,
+    /// The layers with something `SMOOTH` in them, a bit each.
+    smooth: [u64; (H as usize).div_ceil(64)],
     /// Special pieces to stand in it where there's room: which, its corner
     /// (units), and its colour.
     pub(super) loose: Vec<(&'static str, I64Vec3, Colour)>,
@@ -38,6 +44,7 @@ impl Canvas {
             blocked: Vec::new(),
             water: Water::default(),
             any_built: false,
+            smooth: Default::default(),
             loose: Vec::new(),
             foot: None,
             feet: Vec::new(),
@@ -116,6 +123,52 @@ impl Canvas {
         }
     }
 
+    /// Lay the plate at height `y` of column (x, z) as a tile, if there's
+    /// anything there.
+    pub(super) fn smooth(&mut self, x: i64, z: i64, y: i64) {
+        let at = I64Vec3::new(x * STUD, y, z * STUD) - self.origin;
+        if at.min_element() < 0 || at.max_element() >= SIZE {
+            return;
+        }
+        let k = at.y / PLATE;
+        let cell = &mut self.cells[Self::at(at.x / STUD, k, at.z / STUD)];
+        if *cell != 0 {
+            *cell |= SMOOTH;
+            self.smooth[k as usize / 64] |= 1 << (k % 64);
+        }
+    }
+
+    /// Lay the tiles, and leave the rest.
+    fn lay_tiles(&mut self, wg: &WorldGen, reg: &ShapeRegistry, out: &mut Section) {
+        for y in 0..H {
+            if self.smooth[y as usize / 64] >> (y % 64) & 1 == 0 {
+                continue;
+            }
+            let row = &mut self.cells[(y * N * N) as usize..][..(N * N) as usize];
+            let tiles: Vec<u16> = (row.iter())
+                .map(|&c| if c & SMOOTH != 0 { c } else { 0 })
+                .collect();
+            tile(&tiles, y % 2 == 1, &TILES, |x, z, sx, sz, c| {
+                let name = format!("tile_{}x{}", sx.min(sz), sx.max(sz));
+                let at = I64Vec3::new(x * STUD, y * PLATE, z * STUD);
+                let piece = SectionBrick {
+                    kind: BrickKind {
+                        shape: wg.structures.get(&name),
+                        colour: Colour((c & !SMOOTH) - 1),
+                    },
+                    pos: LocalPos::new(at.as_ivec3()),
+                    orient: Orientation::yaw((sx > sz) as u8),
+                    flags: BrickFlags::NATURAL,
+                    state: 0,
+                };
+                out.insert(reg, piece);
+            });
+            for c in row.iter_mut().filter(|c| **c & SMOOTH != 0) {
+                *c = 0;
+            }
+        }
+    }
+
     /// Whether there's nothing in a cell of the section.
     pub(super) fn free(&self, x: i64, y: i64, z: i64) -> bool {
         let at = Self::at(x, y, z);
@@ -135,6 +188,14 @@ impl Canvas {
         };
         for k in plate(lo)..plate(hi) {
             self.cells[Self::at(i, k, j)] = 0;
+        }
+    }
+
+    /// Take whatever's poured out of the column at world stud (x, z).
+    pub(super) fn dry(&mut self, x: i64, z: i64) {
+        let (i, j) = (x - self.origin.x / STUD, z - self.origin.z / STUD);
+        if (0..N).contains(&i) && (0..N).contains(&j) {
+            self.water.set(i as usize, j as usize, Vec::new());
         }
     }
 
@@ -296,6 +357,7 @@ impl Canvas {
         for piece in self.standing(wg) {
             out.insert(reg, piece);
         }
+        self.lay_tiles(wg, reg, &mut out);
         let any_built = self.any_built;
         let mut laid = Vec::new();
         let mut lay = |x: i64, y: i64, z: i64, sx: i64, sz: i64, brick: bool, c: u16| {
@@ -348,13 +410,13 @@ impl Canvas {
                     *c &= !same;
                 }
                 let turned = (y / 3) % 2 == 1;
-                tile(&whole, turned, true, |x, z, sx, sz, c| {
+                tile(&whole, turned, &BRICKS, |x, z, sx, sz, c| {
                     lay(x, y, z, sx, sz, true, c)
                 });
             }
             for l in y..(y + 3).min(H) {
                 let row = &self.cells[(l * N * N) as usize..][..layer];
-                tile(row, l % 2 == 1, false, |x, z, sx, sz, c| {
+                tile(row, l % 2 == 1, PIECES, |x, z, sx, sz, c| {
                     lay(x, l, z, sx, sz, false, c)
                 });
             }
@@ -432,10 +494,26 @@ fn hold(laid: &mut [(SectionBrick, [i64; 6])]) {
     }
 }
 
+/// The sizes of bricks, the largest first.
+const BRICKS: [(i64, i64); PIECES.len() + 1] = {
+    let mut all = [(4, 8); PIECES.len() + 1];
+    let mut k = 0;
+    while k < PIECES.len() {
+        all[k + 1] = PIECES[k];
+        k += 1;
+    }
+    all
+};
+
 /// Cover the coloured cells of a layer with pieces of one colour each.
 /// (By rows of bits, a cell each: looking at every cell for every size of
 /// piece would be most of the work of making a section.)
-fn tile(cells: &[u16], turned: bool, big: bool, mut f: impl FnMut(i64, i64, i64, i64, u16)) {
+fn tile(
+    cells: &[u16],
+    turned: bool,
+    sizes: &[(i64, i64)],
+    mut f: impl FnMut(i64, i64, i64, i64, u16),
+) {
     const _: () = assert!(N == 64, "a row is as many bits");
     const ROWS: usize = N as usize;
     if cells.iter().fold(0, |a, &c| a | c) == 0 {
@@ -460,11 +538,7 @@ fn tile(cells: &[u16], turned: bool, big: bool, mut f: impl FnMut(i64, i64, i64,
     let mut left: u32 = full.iter().map(|m| m.count_ones()).sum();
     // The bits that `n` set ones start at.
     let runs = |m: u64, n: i64| (1..n).fold(m, |r, k| r & m >> k);
-    let sizes = big
-        .then_some((4, 8))
-        .into_iter()
-        .chain(PIECES.iter().copied());
-    for (a, b) in sizes {
+    for &(a, b) in sizes {
         if left == 0 {
             return;
         }

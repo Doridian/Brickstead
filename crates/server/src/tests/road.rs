@@ -127,3 +127,18 @@ fn water_slows_wheels_the_deeper_it_is() {
         "{dry} {shallow} {deep}"
     );
 }
+
+/// Whatever the weather over it, nothing's wet or snowed on under wheels in
+/// space or the backrooms.
+#[test]
+fn it_never_rains_on_wheels_in_space_or_the_backrooms() {
+    use brickstead_worldgen::realms::{rooms, space};
+    let mut server = Server::new(1, None);
+    for weather in [Weather::Rain, Weather::Snowstorm] {
+        server.forced = Some((weather.into(), u64::MAX));
+        for y in [space::FLOATS_FROM, 1e6, rooms::TOP as f64 - 100.0, -1e6] {
+            let here = server.weathered(DVec3::new(50.0, y, 50.0), None);
+            assert_eq!((here.wet, here.snow), (0.0, 0.0), "{weather:?} at {y}");
+        }
+    }
+}

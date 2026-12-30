@@ -109,6 +109,8 @@ Animals never mean harm; foes do, and there are some only where `hostiles` is on
 | Bramble; tumbleweed where it's dry | The land, in twos and threes | 4½ | Goes round like the bush it looks like, then rolls over where one stood: 1½ hearts | Rattles for 0.7 s; then lies there dizzy for 2 s | Bark (or sand), copper |
 | Scarecrow | Fields and meadows, one to three | 6 | Comes only while nobody looks at it, and has its rake down on one's back: 2 hearts | It's nearer every time one looks. Turning round stops it, with its rake up too | Planks, tan, a coin |
 | Snowman | Where it's cold, in twos and threes | 5 | Keeps 3 to 5 m off and throws snowballs: 1 heart | Arm back for 0.7 s; after three it needs 4 s to roll new ones | Snow, glass |
+| Grin | The dark of the backrooms, in twos and threes | 3½ | Creeps up from behind, then leaps: see below | Teeth and eyes shine in the dark; crouches for 0.7 s | Lamp, glass, 2 coins |
+| Wireman | The same, by itself | 10 | Can't see. Goes for whoever it hears: 3 hearts | Arms up for 0.9 s | Much copper, gold, a gold bar, sometimes a heartstone |
 | Colossus: mossy, of sandstone, frozen | The land from danger 4, one at a time, rare | 24 | Throws boulders from afar (2½ hearts), stamps near by (3 hearts to all within 1.9 m who are on the ground) | A hill that walks. Boulder up for 1.5 s, foot up for 1.5 s: walk away, or be in the air as it comes down | Much rock, metal and gold, 2 gold bars, coins, a heartstone |
 
 **Grades.** With `danger` on every kind comes stronger, too, the more so the more dangerous it is there:
@@ -133,6 +135,11 @@ A wrecker leaves a heartstone one time in four in any case. A colossus's hide ta
 | 5 | 7.8 | 8 | 8 | 3 hardened, 7 dread | 611 / 699 |
 
 That's how many come to one player in ten minutes in one place, on average of six places in a world (`whom_one_meets` in `server/src/fauna/tests/measures.rs`; it's by chance, so the last column can be half or twice as much another time). They stood still and never hit back, and got their hearts back every second: whoever moves on or hits back loses far less. In 24 such stays at 4 and 5 there were 7 colossi.
+
+**In the backrooms** it's light that counts. Neither grins nor wiremen go where a lamp shines (1.6 m round it, and under it), whether it was there or somebody put it up, and a lamp that's switched off or broken shines for nobody. In the dark some come every 10 to 24 seconds, to somebody in the light every 40 to 80, to wait at its edge; whoever's just come down has 12 seconds.
+
+- A grin stops where a flashlight's beam meets it, and is slower near a torch. While it's looked at it only creeps.
+- A wireman hears somebody who runs 15 m off, who walks less far, who crouches less still, and who stands still not at all.
 
 - **Hitting back**: the left button, with a tool in hand or none, 1½ hearts a blow, or more with a sword ([progression.md](progression.md) §2), twice a second. It stops all but the wrecker in what they're about. Those in the air come down to get their breath after three throws, for 4 seconds: that's the time to go for them.
 - **Getting away**: a blow comes down where it was aimed, so a step aside does. What's thrown is aimed as it leaves. All are slower than somebody running. Those on the ground can't get at anyone four bricks up. Unseen for 8 seconds, or kept from their prey for 20, they give up and leave it for a while.

@@ -1,6 +1,7 @@
 //! Into worlds and out of them: what the menu asks for, spawning, what a
 //! server keeps for us, and the world behind the menus.
 
+use crate::input::bindings::Act;
 use std::time::Duration;
 
 use brickstead_common::protocol::Kept;
@@ -267,6 +268,24 @@ impl App {
             self.camera.yaw = (0.3 + secs * BACKDROP_TURN) as f32;
             self.camera.pitch = -0.12;
         }
+    }
+
+    /// They've come where nothing falls: tell them how to get about there.
+    pub(super) fn tell_of_drifting(&mut self) {
+        let line = match self.touch.on {
+            true => "nothing weighs anything here: the stick goes where you look, and Jump \
+                     kicks you off from what you touch"
+                .into(),
+            false => {
+                let keys = self.keys();
+                let (on, kick) = (keys.name(Act::Forward), keys.name(Act::Up));
+                format!(
+                    "nothing weighs anything here: {on} pushes you where you look, and {kick} \
+                     kicks you off from what you touch"
+                )
+            }
+        };
+        self.chat.push(line);
     }
 
     /// Send a chat line, or carry out a command that's ours to do: `/tp x y

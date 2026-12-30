@@ -125,9 +125,8 @@ fn what_is_behind_is_there_before_one_digs_to_it() {
 }
 
 /// A world as it was saved when the space there was empty: a brick beam
-/// along `x` at height `y`, 2 studs wide, of `n` bricks 4 studs long from
-/// x 0 on.
-fn old_beam(saves: &mut dyn Saves, reg: &ShapeRegistry, y: i64, n: i64) -> Vec<Brick> {
+/// along `x`, 2 studs wide, of `n` bricks 4 studs long from `at` on.
+fn old_beam(saves: &mut dyn Saves, reg: &ShapeRegistry, at: I64Vec3, n: i64) -> Vec<Brick> {
     let shape = reg.by_name("brick_2x4").unwrap();
     let mut world = World::new();
     let bricks: Vec<Brick> = (0..n)
@@ -136,7 +135,7 @@ fn old_beam(saves: &mut dyn Saves, reg: &ShapeRegistry, y: i64, n: i64) -> Vec<B
                 shape,
                 colour: colour::RED,
             },
-            pos: I64Vec3::new(40 * k, y, 0),
+            pos: at + I64Vec3::X * 40 * k,
             orient: Orientation::yaw(1),
             flags: Default::default(),
             state: 0,
@@ -178,7 +177,7 @@ fn what_was_built_in_the_void_keeps_its_room() {
     let (dir, saves) = temp_saves("old-void");
     let y = -30 * SIZE + 300;
     let reg = ShapeRegistry::builtin();
-    let bricks = old_beam(&mut *saves(), &reg, y, 50);
+    let bricks = old_beam(&mut *saves(), &reg, I64Vec3::Y * y, 50);
     for again in 0..3 {
         let mut server = Server::new(1, Some(saves()));
         let end = join(&mut server, DVec3::new(300.0, y as f64 + 40.0, 10.0));
@@ -214,6 +213,68 @@ fn what_was_built_in_the_void_keeps_its_room() {
         server.save();
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// So does what was built where the backrooms and space are, by the
+/// generators that made neither.
+#[test]
+fn what_was_built_where_the_new_realms_are_keeps_its_room() {
+    use brickstead_worldgen::realms::{rooms, space::Rock};
+    let reg = ShapeRegistry::builtin();
+    // (Through a rock, and through the walls of a storey.)
+    let rocks = Rock::near(1, I64Vec3::ZERO, I64Vec3::new(20_000, 95_000, 20_000));
+    let rock = rocks.iter().find(|r| r.r > 250.0).expect("one").at;
+    let rock = (rock.as_i64vec3() - I64Vec3::X * 600) / 40 * 40;
+    let rooms = I64Vec3::Y * (rooms::TOP - 3 * SIZE + 100);
+    for (name, from) in [("old-rooms", rooms), ("old-space", rock)] {
+        let (dir, saves) = temp_saves(name);
+        let bricks = old_beam(&mut *saves(), &reg, from, 30);
+        for again in 0..2 {
+            let mut server = Server::new(1, Some(saves()));
+            join(&mut server, (from + I64Vec3::new(300, 70, 10)).as_dvec3());
+            for _ in 0..5 {
+                server.tick();
+            }
+            for b in &bricks {
+                server.load(SectionPos::containing(b.pos));
+                assert!(server.world.find(&server.reg, b.key()).is_some(), "{b:?}");
+                let bounds = server.reach(b);
+                let walk = WorldBox {
+                    min: bounds.min,
+                    max: bounds.max + I64Vec3::Y * 40,
+                };
+                assert_eq!(rock_in(&mut server, walk), 0, "{name}: {b:?}");
+            }
+            assert_eq!(server.unsaved.is_empty(), again > 0, "{name}, time {again}");
+            server.save();
+        }
+        // And what's new is there, further off.
+        let mut server = Server::new(1, None);
+        let off = WorldBox {
+            min: from - I64Vec3::new(0, 200, 300),
+            max: from + I64Vec3::new(1200, 200, 300),
+        };
+        assert!(rock_in(&mut server, off) > 0, "{name}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Far, far down there's still a floor to stand on, sent to whoever's there.
+#[test]
+fn the_backrooms_go_on_as_far_down_as_there_is_anything() {
+    use brickstead_worldgen::realms::rooms::Floor;
+    for deep in [1_000_000_000i64, 60_000_000_000] {
+        let mut server = Server::new(1, None);
+        let floor = Floor::at(1, -deep).unwrap().floor;
+        let end = join(&mut server, DVec3::new(25.0, floor as f64 + 50.0, 25.0));
+        for _ in 0..40 {
+            server.tick();
+        }
+        let sent = sections_sent(&drain(&end));
+        let here = SectionPos::containing(I64Vec3::new(25, floor + 50, 25));
+        assert!(sent.contains_key(&here), "{deep}: {} sent", sent.len());
+        assert!(server.world.section(here).is_none_or(|s| !s.is_empty()));
+    }
 }
 
 /// The old bedrock under a dug-out bit of ground is rock, and there's rock
@@ -270,7 +331,7 @@ fn nobody_comes_back_inside_rock() {
     let (dir, saves) = temp_saves("old-player");
     let y = -30 * SIZE + 300;
     let reg = ShapeRegistry::builtin();
-    old_beam(&mut *saves(), &reg, y, 30);
+    old_beam(&mut *saves(), &reg, I64Vec3::Y * y, 30);
     let mut server = Server::new(1, Some(saves()));
     let on = DVec3::new(300.0, y as f64 + 12.0 + Posture::Standing.eye(), 10.0);
     let off = in_solid_rock(&server.wg.clone(), -50);

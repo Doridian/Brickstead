@@ -258,7 +258,8 @@ impl Yard {
                 let point = origin.to(DVec3::new(mid.x, (wet_lo + wet_hi) / 2.0, mid.z));
                 // Dragged towards the water's own speed.
                 let v = b.velocity_at_point(point) - cell.flow;
-                let lift = rapier3d::math::Vector::new(0.0, pushed * GRAVITY, 0.0);
+                let weight = GRAVITY * super::adrift::weight(mid.y);
+                let lift = rapier3d::math::Vector::new(0.0, pushed * weight, 0.0);
                 let mut drag = v * WATER_DRAG;
                 if let Some((way, eased)) = keel {
                     drag -= way * (v.dot(way) * eased);

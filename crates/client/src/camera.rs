@@ -103,6 +103,7 @@ pub const EYE: f64 = 50.0;
 const WALK_SPEED: f64 = 140.0;
 const WALK_SPRINT: f64 = 1.6;
 pub const GRAVITY: f64 = 1100.0;
+pub use drift::weight;
 const JUMP_SPEED: f64 = 290.0;
 /// Crouched and crawling, of that; and how loud a step is, and how long.
 const CROUCHED: (f64, f32, f64) = (0.45, 0.35, 0.7);
@@ -225,6 +226,8 @@ pub struct FlyController {
     bend: f64,
     /// How long the gamepad's B has been held (seconds).
     pad_b: f32,
+    /// How much of their weight is gone where they are, 0 to 1.
+    light: f64,
 }
 
 /// Walking into a construct that stops us (see `ClientMsg::Push`).
@@ -277,6 +280,7 @@ impl Default for FlyController {
             risen: false,
             bend: 0.0,
             pad_b: 0.0,
+            light: 0.0,
         }
     }
 }
@@ -348,6 +352,7 @@ impl FlyController {
             posture: self.posture,
             low: self.low,
             bend: self.bend,
+            light: self.light,
             ..Self::default()
         };
     }
@@ -422,8 +427,10 @@ impl FlyController {
             self.low = Posture::Standing;
         }
         let crouches = self.down || self.holds(&[Key::SHIFT]);
+        // (Hardly weighing anything, one goes down by the same key.)
+        let floats = self.light > 0.5 && !self.on_ground;
         let want = match self.low {
-            Posture::Standing if crouches && !self.gear.busy() => Posture::Crouched,
+            Posture::Standing if crouches && !self.gear.busy() && !floats => Posture::Crouched,
             low => low,
         };
         let body = crouching(camera.pos, self.posture);
@@ -577,7 +584,7 @@ impl FlyController {
             self.gear.sway_from(t, camera.pos);
             return;
         }
-        self.lag = 0.0;
+        (self.lag, self.light) = (0.0, 0.0);
         (self.on_ground, self.wet) = (false, false);
         let dir = flat + Vec3::Y * axis(up, down);
         let Some(dir) = dir.try_normalize() else {
@@ -660,7 +667,7 @@ impl FlyController {
     /// with our feet on the ground, or in the water.
     fn thrown(&mut self, dt: f64, wet: bool) -> DVec3 {
         let far = self.thrown * dt;
-        let drag = if self.on_ground || wet { 7.0 } else { 1.2 };
+        let drag = if self.on_ground || wet { 7.0 } else { 1.2 } * (1.0 - self.light);
         self.thrown *= (-drag * dt).exp();
         if self.thrown.length() < 5.0 {
             self.thrown = DVec3::ZERO;
@@ -775,6 +782,8 @@ impl FlyController {
         let body = self.body(camera).expect("walking");
         let fluid = physics::fluid(t, body);
         let wet = fluid.is_some();
+        let drift = Drift::new(held, body, t);
+        self.lighten(&drift, dt);
         let thick = if fluid == Some(Fluid::Lava) {
             LAVA_SLOWDOWN
         } else {
@@ -787,6 +796,7 @@ impl FlyController {
             Posture::Prone => CRAWLING,
         };
         let speed = WALK_SPEED * slower * if wet { SWIM_SLOWDOWN * thick } else { 1.0 };
+        let speed = drift.speed(speed, held.sprint);
         // Afloat, the sea's waves carry us along; standing, we hold.
         let waves = if fluid == Some(Fluid::Water) && !self.on_ground {
             physics::carried(t, camera.pos)
@@ -800,15 +810,16 @@ impl FlyController {
             let feet = DVec3::new(camera.pos.x, body.min.y + 1.0, camera.pos.z);
             self.on_ice = !wet && self.aboard.is_none() && under(t, feet).is_some_and(ice);
         }
-        self.gear.fade((self.on_ground && !self.on_ice) || wet, dt);
+        let holds = (self.on_ground && !self.on_ice) || wet;
+        self.gear.fade(holds, 1.0 - drift.light, dt);
         let kept = self.gear.momentum;
         let legs = 1.0 - 0.7 * (kept.length() / WALK_SPEED).min(1.0);
         let most = if self.on_ice {
             ICE_HOLD * dt
         } else {
-            f64::INFINITY
+            drift.grip() * dt
         };
-        self.skid += (dir * speed * legs - self.skid).clamp_length_max(most);
+        self.skid += (drift.way.with_y(0.0) * speed * legs - self.skid).clamp_length_max(most);
         self.went = self.skid + kept;
         let mut step = (self.went + waves.with_y(0.0)) * dt;
         if self.posture != Posture::Standing
@@ -878,10 +889,11 @@ impl FlyController {
             };
         } else {
             if self.on_ground && held.up {
-                self.fall = JUMP_SPEED;
+                self.fall = JUMP_SPEED * (1.0 - drift.light);
                 self.aloft = STEPPING;
             }
-            self.fall -= GRAVITY * dt;
+            self.fall -= GRAVITY * (1.0 - drift.light) * dt;
+            self.float(&drift, held, speed, dt);
         }
         let (dy, hit, onto) = physics::drop_onto(t, body, (self.fall + waves.y) * dt);
         let was_on_ground = self.on_ground;
@@ -919,6 +931,7 @@ impl FlyController {
         if let Some(id) = onto.filter(|_| self.on_ground) {
             self.stand_on(id, camera, t);
         }
+        self.hold_on(&drift, camera, t);
         // Down a step or a few as well as up: a short drop off one is still
         // walking, a jump or a fall isn't.
         self.aloft = if self.on_ground { 0.0 } else { self.aloft + dt };
@@ -1020,5 +1033,7 @@ fn ground_at(terrain: &Terrain, feet: DVec3) -> Ground {
     }
 }
 
+mod drift;
+use drift::Drift;
 #[cfg(test)]
 mod tests;

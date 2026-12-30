@@ -108,7 +108,9 @@ fn mist(rel: vec3<f32>) -> f32 {
 // (It's the light in them that hides it: there's none in the dark. Water
 // is murky all the same, and `haze_colour` dark.)
 fn haze(rel: vec3<f32>) -> f32 {
-    let lost = 1.0 - exp(-length(rel) * g.sky.w - mist(rel) - snowed_under(length(rel)));
+    // (From space, only what's down in the air again.)
+    let down = g.beyond.x * max(-rel.y - 12000.0, 0.0) / 16000.0;
+    let lost = 1.0 - exp(-length(rel) * g.sky.w - mist(rel) - snowed_under(length(rel)) - down);
     return lost * select(lit_air(rel, lost), 1.0, g.water.w > 0.5);
 }
 

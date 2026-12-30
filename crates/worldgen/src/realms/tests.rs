@@ -53,9 +53,14 @@ pub(super) fn held_in(reg: &ShapeRegistry, wg: &WorldGen, pos: SectionPos, fluid
 
 #[test]
 fn layers_stack_up() {
-    for w in Layer::ALL.windows(2) {
+    let all: Vec<Layer> = (0..14)
+        .scan(Layer::Rooms(-3), |l, _| {
+            Some(std::mem::replace(l, l.above()))
+        })
+        .collect();
+    for w in all.windows(2) {
         assert_eq!(w[0].span().1 + 1, w[1].span().0, "{w:?}");
-        assert_eq!(w[0].above(), Some(w[1]));
+        assert_eq!(w[1].below(), w[0]);
         assert_eq!(Layer::of(w[0].span().1), w[0]);
         assert_eq!(Layer::of(w[1].span().0), w[1]);
     }
@@ -511,4 +516,25 @@ fn features_reach_their_ground() {
     println!("{hang} of {feet} columns under feet are open");
     assert!(feet > 100, "{feet} columns");
     assert_eq!(hang, 0, "of {feet}");
+}
+
+/// All one's weight as high as there's any island or city, none of it in
+/// space, and between them ever less, a little at a time.
+#[test]
+fn things_weigh_less_and_less_over_the_islands() {
+    use space::{FLOATS_FROM, WEIGHS_TO, weight};
+    let islands = (SKY_TO as i64 + 1) * SIZE;
+    assert!(WEIGHS_TO >= (islands + 3000) as f64);
+    for y in [-1e10, -60_000.0, 0.0, 52_000.0, islands as f64, WEIGHS_TO] {
+        assert_eq!(weight(y), 1.0, "{y}");
+    }
+    for y in [FLOATS_FROM, space::FROM as f64, 1e6, 6e10] {
+        assert_eq!(weight(y), 0.0, "{y}");
+    }
+    let mut was = 1.0;
+    for y in (WEIGHS_TO as i64 - 100..=FLOATS_FROM as i64 + 100).step_by(10) {
+        let w = weight(y as f64);
+        assert!(w <= was && was - w < 0.002, "{y}: {was}, then {w}");
+        was = w;
+    }
 }

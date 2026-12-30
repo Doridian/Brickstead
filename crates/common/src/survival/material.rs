@@ -51,10 +51,11 @@ impl Material {
             | LEAF_YELLOW | LEAF_CORAL | LEAF_PALE | CACTUS => Self::Plant,
             BARK | BARK_DARK | BIRCH | PALM_BARK | PLANKS | PLANKS_DARK => Self::Wood,
             ROCK | ROCK_LIGHT | SANDSTONE | LIGHT_GREY | DARK_GREY | ASPHALT | CINDER
-            | GOLD_ORE | IRON_ORE => Self::Stone,
+            | GOLD_ORE | IRON_ORE | POOL_TILE => Self::Stone,
             BASALT | OBSIDIAN | MAGMA | LAVA_CRUST => Self::DeepStone,
             DEEP_ROCK | DEEP_ROCK_DARK | DEEP_ROCK_HOT => Self::HardStone,
             GOLD | COPPER | METAL | RUST | RUST_DARK => Self::Metal,
+            TUBE => Self::Glass,
             _ if colour::is_glass(c) || colour::is_crystal(c) => Self::Glass,
             _ => Self::Plastic,
         }

@@ -6,7 +6,9 @@ use super::super::way::tests::land;
 use super::*;
 use brickstead_common::lattice::SECTION_SIZE;
 use brickstead_common::layer::Layer;
+use brickstead_common::protocol::HandLight;
 
+mod dark;
 mod land;
 
 /// Foes on made land and one player there, who stands where `feet` says.
@@ -17,6 +19,7 @@ struct Fighting {
     prey: bool,
     yaw: f64,
     danger: u8,
+    light: HandLight,
     deeds: Vec<(u64, Deed)>,
 }
 
@@ -38,6 +41,7 @@ impl Fighting {
             prey: true,
             yaw: 0.0,
             danger: 0,
+            light: HandLight::None,
             deeds: Vec::new(),
         };
         s.step();
@@ -47,7 +51,7 @@ impl Fighting {
     fn step(&mut self) {
         self.now.tick += 1;
         let mut w = Fauna::watcher(1, ME, self.feet, self.yaw);
-        (w.prey, w.danger) = (self.prey, self.danger);
+        (w.prey, w.danger, w.light) = (self.prey, self.danger, self.light);
         self.f.see(w, 1.0 / 30.0, self.now.tick);
         self.f.tick(self.now);
         let tick = self.now.tick;
@@ -85,7 +89,7 @@ fn plain() -> Map {
     land(|_, _| (0, None))
 }
 
-const FOES: [Species; 8] = [
+const FOES: [Species; 10] = [
     Species::RustHound,
     Species::Cinder,
     Species::Wrecker,
@@ -94,6 +98,8 @@ const FOES: [Species; 8] = [
     Species::Scarecrow,
     Species::Snowman,
     Species::Colossus,
+    Species::Grin,
+    Species::Wireman,
 ];
 
 /// Whoever stands there is found, warned and then hit: never without at
@@ -165,7 +171,9 @@ fn one_gets_away_by_running_and_they_forget() {
         let mut s = Fighting::new(plain(), DVec3::ZERO);
         let g = s.put(species, DVec3::new(0.0, 0.0, 800.0));
         s.run(4);
-        assert!(s.f.groups[&g].after.is_some(), "{species:?}");
+        // (A wireman doesn't hear anybody who stands there.)
+        let found = s.f.groups[&g].after.is_some();
+        assert!(found || species == Species::Wireman, "{species:?}");
         for _ in 0..25 * 30 {
             s.feet -= DVec3::Z * 224.0 / TICK_HZ as f64;
             s.step();

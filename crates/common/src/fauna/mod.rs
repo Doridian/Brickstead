@@ -80,6 +80,11 @@ pub enum Species {
     /// Those passing over high up, in bands only (`band/air.rs`): the variant
     /// says which kind.
     Flock,
+    // Those that mean harm in the backrooms, where it's dark.
+    /// Eyes and teeth, and hardly anything round them. It can't stand light.
+    Grin,
+    /// Cables, twisted into something tall. It's blind, and hears.
+    Wireman,
 }
 
 /// How many grades there are of each foe: plain, hardened and dread ones.
@@ -160,7 +165,7 @@ impl Body {
 }
 
 impl Species {
-    pub const ALL: [Species; 38] = [
+    pub const ALL: [Species; 40] = [
         Self::Bear,
         Self::Wolf,
         Self::Coyote,
@@ -199,6 +204,8 @@ impl Species {
         Self::Colossus,
         Self::Sea,
         Self::Flock,
+        Self::Grin,
+        Self::Wireman,
     ];
 
     /// What its variants are called, in order.

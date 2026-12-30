@@ -33,6 +33,8 @@ const SNOWY = 10u;
 const PLASTER = 11u;
 const ORE = 12u;
 const CACTUS = 13u;
+const PAPER = 14u;
+const TILED = 15u;
 
 // How much the seams between bricks of finish `kind` show, of plastic's:
 // leaves grow over them.
@@ -122,6 +124,65 @@ fn cactus_at(p: vec3<f32>, px: f32) -> vec4<f32> {
     return vec4(r.yzw * vec3(0.3, 0.06, 0.3) * b, 1.0 + (0.16 * r.x + 0.3 * fleck) * b);
 }
 
+// Old wallpaper at `at` on a face with normal `n`: striped, faded and
+// stained. How dark.
+fn paper_at(at: vec3<f32>, n: vec3<f32>, px: f32) -> f32 {
+    const WIDE = 8.0;
+    let along = select(at.x, at.z, abs(n.x) > 0.5) / WIDE;
+    let k = abs(fract(along) - 0.5);
+    let soft = 0.5 * px / WIDE + 0.01;
+    let broad = smoothstep(0.25 - soft, 0.25 + soft, k);
+    let thin = 1.0 - smoothstep(0.03, 0.03 + 2.0 * soft, abs(k - 0.36));
+    let stripes = (0.15 * broad - 0.1 * thin) * shows(WIDE, px);
+    let blot = lumps(at * vec3(0.022, 0.012, 0.022) + 23.0).x;
+    let run = lumps(at * vec3(0.12, 0.012, 0.12) + 5.0).x;
+    let stain = 0.16 * smoothstep(0.12, 0.6, blot) + 0.1 * smoothstep(0.25, 0.8, run);
+    return 1.0 - stripes - stain * shows(40.0, px);
+}
+
+// Little glazed tiles at `at` on a face with normal `n`: xyz the slope at
+// their edges, w how dark.
+fn tiles_at(at: vec3<f32>, n: vec3<f32>, px: f32) -> vec4<f32> {
+    const WIDE = 5.0;
+    let b = shows(3.4, px);
+    if b <= 0.0 {
+        return vec4(0.0, 0.0, 0.0, 0.95);
+    }
+    let cell = at / WIDE;
+    let k = fract(cell) - 0.5;
+    // (Not across the face itself.)
+    let flat_on = step(abs(n), vec3(0.5));
+    let edge = smoothstep(vec3(0.43), vec3(0.48), abs(k)) * flat_on;
+    let grout = max(edge.x, max(edge.y, edge.z));
+    let each = lump(floor(cell + 0.01) * flat_on + 3.0) - 0.5;
+    return vec4(sign(k) * edge * 0.5 * b, 1.0 + (0.05 * each - 0.26 * grout) * b);
+}
+
+// Ore's skin at `at`, before anything else is known of it.
+fn ore_at(at: vec3<f32>, px: f32) -> Skin {
+    var s = Skin(vec3(0.0), 1.0, 0.0, 20.0, 0.0, 0.0, 0.0, 0.0);
+    // Lumps of metal standing out of dark stone. From afar they're
+    // all there is to see: it's to be found by them.
+    let b = shows(5.0, px);
+    var metal = 0.8;
+    s.tone = 0.9;
+    if b > 0.0 {
+        let wide = lumps(at * 0.24 + 60.0);
+        let fine = lumps(at * 0.8 + 17.0);
+        let high = wide.x + 0.35 * fine.x;
+        let m = smoothstep(-0.14, 0.02, high);
+        metal = mix(metal, m, b);
+        s.tone = mix(0.9, mix(0.13, 1.1 + 0.15 * fine.x, m), b);
+        s.slope = (wide.yzw * 0.4 + fine.yzw * 0.2) * b;
+    }
+    s.gloss = 0.9 * metal;
+    s.tight = 34.0;
+    s.mirror = 0.5 * metal;
+    s.metal = metal;
+    s.glitter = metal;
+    return s;
+}
+
 // The finish `kind` at `at` (section-local) on a face whose normal in the
 // same frame is `n`; `grain` is the axis its grain runs along (0 y, 1 x,
 // 2 z) and `px` a pixel's size there.
@@ -201,6 +262,19 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
             s.gloss = 0.16;
             s.tight = 16.0;
         }
+        case PAPER: {
+            s.tone = paper_at(at, n, px);
+            s.gloss = 0.04;
+            s.tight = 10.0;
+        }
+        case TILED: {
+            let t = tiles_at(at, n, px);
+            slope = t.xyz;
+            s.tone = t.w;
+            s.gloss = 0.75;
+            s.tight = 90.0;
+            s.mirror = 0.12;
+        }
         case WOOD: {
             let b = shows(1.7, px);
             if b > 0.0 {
@@ -261,25 +335,8 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
             s.snow = 1.0;
         }
         case ORE: {
-            // Lumps of metal standing out of dark stone. From afar they're
-            // all there is to see: it's to be found by them.
-            let b = shows(5.0, px);
-            var metal = 0.8;
-            s.tone = 0.9;
-            if b > 0.0 {
-                let wide = lumps(at * 0.24 + 60.0);
-                let fine = lumps(at * 0.8 + 17.0);
-                let high = wide.x + 0.35 * fine.x;
-                let m = smoothstep(-0.14, 0.02, high);
-                metal = mix(metal, m, b);
-                s.tone = mix(0.9, mix(0.13, 1.1 + 0.15 * fine.x, m), b);
-                slope = (wide.yzw * 0.4 + fine.yzw * 0.2) * b;
-            }
-            s.gloss = 0.9 * metal;
-            s.tight = 34.0;
-            s.mirror = 0.5 * metal;
-            s.metal = metal;
-            s.glitter = metal;
+            s = ore_at(at, px);
+            slope = s.slope;
         }
         case PLASTER: {
             let a = shows(1.0, px);

@@ -189,6 +189,18 @@ const fn foe(species: Species) -> Kind {
             body: body(52.0, 40.0, 40.0, 48.0, 48.0, 50.0),
             ..FOE
         },
+        Species::Grin => Kind {
+            variants: &["grin"],
+            traits: traits(50.0, 15.0, 45.0, 200.0, (13, 40, 0), 0.0),
+            body: body(15.0, 14.0, 14.0, 12.0, 12.0, 0.0),
+            ..FOE
+        },
+        Species::Wireman => Kind {
+            variants: &["wireman"],
+            traits: traits(64.0, 13.0, 40.0, 190.0, (13, 40, 0), 0.0),
+            body: body(16.0, 11.0, 11.0, 14.0, 14.0, 24.0),
+            ..FOE
+        },
         _ => Kind {
             variants: &["witch", "wizard"],
             traits: traits(44.0, 24.0, 90.0, 190.0, (0, 0, 0), 0.0),
@@ -407,6 +419,7 @@ const fn kind(species: Species) -> Kind {
         Species::Bramble | Species::Scarecrow | Species::Snowman | Species::Colossus => {
             foe(species)
         }
+        Species::Grin | Species::Wireman => foe(species),
         Species::Unicorn | Species::Fairy | Species::Moth => skyborn(species),
     }
 }

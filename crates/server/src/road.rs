@@ -50,7 +50,7 @@ impl Server {
     }
 
     /// How the ground at `at` is by the weather, if it was as `then`.
-    fn weathered(&self, at: DVec3, then: Option<Weathered>) -> Weathered {
+    pub(crate) fn weathered(&self, at: DVec3, then: Option<Weathered>) -> Weathered {
         let (secs, forced) = (self.weather_secs(), self.forced.map(|f| f.0));
         let rain = weather::at(self.seed, at.x, at.z, secs, forced).rain * realms::weather(at.y);
         let roof = || {

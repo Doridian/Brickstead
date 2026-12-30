@@ -12,8 +12,8 @@ const DETAIL_MARGIN: f64 = 300.0;
 impl Terrain {
     /// The layers drawn in full detail round the camera, rather than all
     /// as far terrain.
-    pub fn detail(&self) -> Detail {
-        self.detail
+    pub fn detail(&self) -> &[Layer] {
+        &self.detail
     }
 
     /// The columns all of whose bricks are here and shown.
@@ -78,7 +78,7 @@ impl Terrain {
         let mut centre = IVec2::new(s.x, s.z);
         // Kept until the camera is a little way past its column, so one
         // going back and forth over the edge doesn't swap sets each time.
-        if let Some((c, ..)) = self.lod_centre {
+        if let Some(&(c, ..)) = self.lod_centre.as_ref() {
             let p = glam::DVec2::new(cam.x, cam.z) / SECTION_SIZE as f64;
             let lo = c.as_dvec2() - LOD_SLACK;
             let hi = c.as_dvec2() + 1.0 + LOD_SLACK;
@@ -90,30 +90,35 @@ impl Terrain {
         // been sent, a little nearer than the server starts at.
         // (Either changes a bit further on the way out than on the way in,
         // so hovering there doesn't swap sets over and over.)
-        let was = self.lod_centre.map(|(_, detail, shown)| (detail, shown));
-        let detail = Layer::ALL.map(|l| {
-            let slack = if was.is_some_and(|w| w.0[l.index()]) {
-                DETAIL_MARGIN / 2.0
-            } else {
-                0.0
-            };
-            l.distance(cam.y) < brickstead_server::STREAM_HEIGHT - DETAIL_MARGIN + slack
-        });
-        let shown = Layer::ALL.map(|l| {
-            l.seen_from(cam.y)
-                || was.is_some_and(|w| w.1[l.index()])
-                    && [-DETAIL_MARGIN, DETAIL_MARGIN]
-                        .iter()
-                        .any(|d| l.seen_from(cam.y + d))
-        });
-        if self.lod_centre != Some((centre, detail, shown)) {
-            self.lod_centre = Some((centre, detail, shown));
-            self.detail = detail;
-            self.lod_wanted = Layer::ALL
-                .into_iter()
-                .filter(|&l| shown[l.index()])
-                .flat_map(|l| lod::select(l, cam))
-                .collect();
+        let (was_detail, was_shown) = match &self.lod_centre {
+            Some((_, detail, shown)) => (&detail[..], &shown[..]),
+            None => Default::default(),
+        };
+        let height = brickstead_server::STREAM_HEIGHT;
+        let detail: Detail = Layer::near(cam.y, height)
+            .filter(|l| {
+                let slack = if was_detail.contains(l) {
+                    DETAIL_MARGIN / 2.0
+                } else {
+                    0.0
+                };
+                l.distance(cam.y) < l.within(cam.y, height) - DETAIL_MARGIN + slack
+            })
+            .collect();
+        let shown: Detail = lod::layers(cam.y)
+            .filter(|l| {
+                l.seen_from(cam.y)
+                    || was_shown.contains(l)
+                        && [-DETAIL_MARGIN, DETAIL_MARGIN]
+                            .iter()
+                            .any(|d| l.seen_from(cam.y + d))
+            })
+            .collect();
+        let now = (centre, detail, shown);
+        if self.lod_centre.as_ref() != Some(&now) {
+            self.detail = now.1.clone();
+            self.lod_wanted = (now.2.iter()).flat_map(|&l| lod::select(l, cam)).collect();
+            self.lod_centre = Some(now);
             let mut queue: Vec<LodKey> = self
                 .lod_wanted
                 .iter()

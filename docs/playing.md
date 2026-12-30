@@ -127,6 +127,11 @@ Tools are on the last page of the hotbar (Shift Q from the first), and under Too
 - **Fishing rod**: right click at water casts the line. When the float goes under, right click again, before it's off.
 - **Compass**: the letter at the red mark is the way you face, and the number is your height over the sea in metres.
 
+## Far up and far down
+
+- **Space** is over the sky islands. Above them everything weighs less and less, until nothing weighs anything: W pushes you where you look, letting go lets you drift, and Space kicks you off from what you touch. On a touch screen the stick and Jump do the same. The rocks there are full of ore, metal and crystal. An aircraft or a staircase gets you up; to come back, push yourself down until you fall, and have a glider with you.
+- **The backrooms** are under hell. Small yellow houses there have stairs down to them, and there's always another way down, and one up. Stay where the lamps are lit: in the dark something comes for you, if the world has foes. Bring a flashlight, and lamps to put up. `/find backrooms` tells you where the nearest way in is.
+
 ## Life in the water
 
 Look at something that lives in water, or at a crab on the beach, and it says what it is and what you can do with it. E feeds it, picks it up if it sits on the bottom (crabs, starfish, seahorses; go near for those that eat), or holds on to a manta or a turtle, which takes you up for air and along until you press E again. With a net or a rod you catch fish.
@@ -216,6 +221,8 @@ A report has your words, a screenshot (which you can leave out in the dialog), t
 ## Settings
 
 If the game is slow, start with the Graphics page. Resolution does the most; menus stay sharp whatever it is.
+
+**Old tape in the backrooms** is how much the picture down there looks like an old video tape. Turn it down, or off, if the flicker and wobble trouble you.
 
 **HDR** makes lava, lamps, the sun and lightning brighter than white on displays that can show it. A good setting is the display's peak brightness divided by its SDR brightness, in nits. Linux doesn't say what those are, so it starts at 1.5 there. Screenshots are always SDR.
 

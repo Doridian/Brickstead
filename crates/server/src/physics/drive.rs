@@ -192,6 +192,7 @@ impl Yard {
     /// it can at most; those standing up share holding up its weight. One lying
     /// down that isn't run does nothing.
     fn propel(&mut self, h: RigidBodyHandle, d: &Driver, (sea, around): (&Sea, &Around)) {
+        let light = self.weighs(h);
         let (pos, rot) = self.origin.pose_of(&self.rapier.bodies[h]);
         let under = |p: DVec3| self.over_water(p, sea, around).is_some_and(|up| up < 0.0);
         let runs = |p: &&PropDrive| p.push > 0.0 && (p.dir != 0.0 || p.axis.y.abs() > 0.7);
@@ -204,7 +205,7 @@ impl Yard {
             .collect();
         let b = &mut self.rapier.bodies[h];
         let mass = b.mass();
-        let weight = mass * GRAVITY;
+        let weight = mass * GRAVITY * light;
         let props: Vec<(rapier3d::math::Vector, rapier3d::math::Vector, f32, f32)> = props
             .iter()
             .map(|(p, push)| {
@@ -250,7 +251,9 @@ impl Yard {
         self.propel(h, &d, (&sea, around));
         self.jet(h, &d);
         let rides = (d.drive.cushion.as_mut()).is_some_and(|c| self.cushion(h, c, (&sea, around)));
-        let flying = d.drive.flies(self.rapier.bodies[h].mass() * GRAVITY);
+        let flying = d
+            .drive
+            .flies(self.weighs(h) * self.rapier.bodies[h].mass() * GRAVITY);
         let winged = (!flying).then(|| self.on_wings(h, &d)).flatten();
         if let Some(carried) = winged {
             d.sticks.clear();
@@ -269,6 +272,7 @@ impl Yard {
                 }
             }
         }
+        self.coast(h, &d);
         self.bodies.get_mut(&id).expect("just seen").driver = Some(d);
     }
 
@@ -289,26 +293,33 @@ impl Yard {
         Some(still - swell - around.wave_height(p.x, p.z))
     }
 
-    /// With nothing under a body but air, it goes and turns on, slowing.
+    /// With nothing under a body but air, it goes and turns on, slowing: the
+    /// less, the less air there is (`coast` has what's left in space).
     fn drift(&mut self, h: RigidBodyHandle) {
+        let air = self.weighs(h);
         let b = &mut self.rapier.bodies[h];
         let dt = self.rapier.integration_parameters.dt;
         let v = b.linvel();
-        let drag = rapier3d::math::Vector::new(v.x, 0.0, v.z) * -AIR_DRAG * b.mass();
+        let drag = rapier3d::math::Vector::new(v.x, 0.0, v.z) * -AIR_DRAG * air * b.mass();
         b.add_force(drag, true);
         let mut spin = b.angvel();
-        spin.y *= 1.0 - (SPIN_DRAG * dt).min(1.0);
+        spin.y *= 1.0 - (SPIN_DRAG * air * dt).min(1.0);
         b.set_angvel(spin, true);
     }
 
     /// Turn a body's up straight towards the sky, as what flies by its
-    /// propellers is kept; its turning about the vertical is its own.
+    /// propellers is kept; its turning about the vertical is its own. As its
+    /// weight goes so does that: in space no way is up.
     fn level(&mut self, h: RigidBodyHandle) {
+        let light = self.weighs(h);
         let b = &mut self.rapier.bodies[h];
         let (_, rot) = self.origin.pose_of(b);
-        let tilt = (rot * DVec3::Y).as_vec3().cross(Vec3::Y) * UPRIGHT;
-        let spin = b.angvel().y;
-        b.set_angvel(rapier3d::math::Vector::new(tilt.x, spin, tilt.z), true);
+        let tilt = (rot * DVec3::Y).as_vec3().cross(Vec3::Y) * UPRIGHT * light;
+        let spin = gv(b.angvel());
+        let to = Vec3::new(tilt.x, spin.y, tilt.z);
+        // (Slower than its weight: a rotor off its middle pulls it over till
+        // there's none of that to hold up.)
+        b.set_angvel(rv(spin.lerp(to, light.sqrt())), true);
     }
 
     /// A body on wheels: each wheel is a spring under its axle, along the
@@ -351,7 +362,7 @@ impl Yard {
         // Each sprung so that at rest, carrying an even share, it's half
         // squeezed, its bottom half its travel off the ground; past the
         // whole of it, the bump stop.
-        let k = 2.0 * mass * GRAVITY / n;
+        let k = 2.0 * mass * GRAVITY * self.weighs(h) / n;
         let stiffness = k / (WHEEL_TRAVEL / UNITS_PER_METRE) as f32;
         let damping = SPRING_DAMPING * 2.0 * (stiffness * mass / n).sqrt();
         let bump = stiffness * BUMP_STOP;

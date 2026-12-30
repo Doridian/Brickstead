@@ -7,8 +7,18 @@ use brickstead_common::power::{Input, Key};
 /// A flat floor high over spawn, and the ready vehicle `n` standing on it with
 /// its batteries `full`, with somebody at its wheel. Its index is 0.
 pub(super) fn aboard(n: usize, full: f32) -> (Server, ClientEnd, u32) {
-    let mut server = Server::new(1, None);
+    let server = Server::new(1, None);
     let y = server.wg.surface_height(5, 5).div_euclid(4) * 4 + 400;
+    aboard_at(server, y, n, full)
+}
+
+/// The same with the floor at height `y`.
+pub(super) fn aboard_at(
+    mut server: Server,
+    y: i64,
+    n: usize,
+    full: f32,
+) -> (Server, ClientEnd, u32) {
     for x in -30..30 {
         for z in -40..6 {
             let at = I64Vec3::new(x * 60, y, z * 60);
@@ -204,4 +214,73 @@ fn what_vehicles_cost() {
             println!("  what's under them: {:.2?} a tick", began.elapsed() / 1000);
         }
     }
+}
+
+/// Up from the islands into space on its rotor, a helicopter climbs as fast
+/// all the way: at no height is it jerked, let go or thrown.
+#[test]
+fn a_helicopter_climbs_into_space_without_a_jump() {
+    use brickstead_worldgen::realms::space::{FLOATS_FROM, WEIGHS_TO};
+    let y = WEIGHS_TO as i64 / 4 * 4 - 800;
+    let (mut server, a, _) = aboard_at(Server::new(1, None), y, 3, 1.0);
+    press(&a, &[Key::SPACE]);
+    let mut was = after(&mut server, 60);
+    let mut now = after(&mut server, 1);
+    let climbs = now.y - was.y;
+    assert!((5.0..12.0).contains(&climbs), "up, a tick: {climbs}");
+    let body = server.constructs[0].body;
+    while now.y < FLOATS_FROM + 500.0 {
+        let next = after(&mut server, 1);
+        let (before, goes) = (now - was, next - now);
+        assert!((goes - before).length() < 0.4, "{now}: {before}, {goes}");
+        assert!((goes.y - climbs).abs() < 0.1 * climbs, "{now}: {goes}");
+        let up = server.physics.pose(body).1 * DVec3::Y;
+        assert!(up.y > 0.998, "{now}: leans {up}");
+        (was, now) = (now, next);
+    }
+    // Let go of, it only drifts.
+    press(&a, &[]);
+    let there = after(&mut server, 60);
+    let still = after(&mut server, 60);
+    assert!(
+        there.distance(still) < 0.5 * 60.0 * climbs,
+        "{there} to {still}"
+    );
+}
+
+/// What rights it on its rotor is weaker the less it weighs, and gone in
+/// space, where it stays as it's turned.
+#[test]
+fn a_helicopter_is_righted_less_the_less_it_weighs() {
+    use brickstead_worldgen::realms::space::FLOATS_FROM;
+    let leans = |y: i64| {
+        let (mut server, a, _) = aboard_at(Server::new(1, None), y, 3, 1.0);
+        press(&a, &[Key::SPACE]);
+        let at = after(&mut server, 90);
+        press(&a, &[]);
+        let body = server.constructs[0].body;
+        let motion = server.physics.motion_of(body);
+        let turned = glam::DQuat::from_rotation_z(0.6);
+        server.physics.go_on(body, at, turned, motion);
+        after(&mut server, 20);
+        let up = server.physics.pose(body).1 * DVec3::Y;
+        up.y.clamp(-1.0, 1.0).acos()
+    };
+    let [ground, high, space] = [3000, 70_000, FLOATS_FROM as i64 / 4 * 4 + 400].map(leans);
+    println!("still leans {ground:.2} by the ground, {high:.2} half way, {space:.2} in it");
+    assert!(
+        ground < 0.15 && ground + 0.05 < high && high < space,
+        "{ground} {high} {space}"
+    );
+    assert!(space > 0.4, "{space}");
+}
+
+/// There's no air in space for a hovercraft to stand on.
+#[test]
+fn a_hovercraft_has_no_cushion_in_space() {
+    let (mut server, a, _) = aboard_at(Server::new(1, None), 90_000, 0, 1.0);
+    press(&a, &[]);
+    let start = after(&mut server, 0);
+    let later = after(&mut server, 60);
+    assert!(later.distance(start) < 3.0, "{start} to {later}");
 }

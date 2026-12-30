@@ -3,6 +3,8 @@
 
 // Light from lamps and from glowing crystals at full strength.
 const LAMP_LIGHT = vec3(1.0, 0.72, 0.4) * 1.5;
+// And what the backrooms' tubes do.
+const TUBE_LIGHT = vec3(1.0, 0.93, 0.74) * 1.25;
 const CRYSTAL_LIGHT = vec3(0.75, 0.55, 1.0) * 1.2;
 // And from lava, which reaches twice as far: a lake of it lights the cave
 // it's in.
@@ -183,7 +185,7 @@ fn day_round() -> vec3<f32> {
 
 // What lamps, crystals and lava give by `light` (`light_at`).
 fn glow_of(light: vec4<f32>) -> vec3<f32> {
-    return LAMP_LIGHT * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z + LAVA_LIGHT * light.w * light.w;
+    return mix(LAMP_LIGHT, TUBE_LIGHT, g.beyond.y) * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z + LAVA_LIGHT * light.w * light.w;
 }
 
 // The sun's shadow map (renderer/shadow.rs), for the passes that light

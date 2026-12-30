@@ -581,3 +581,36 @@ fn only_one_drives_and_the_other_hears_why() {
     assert!(said.iter().any(told), "{said:?}");
     assert!(!said.iter().any(|m| matches!(m, ServerMsg::Riding(_))));
 }
+
+/// Out in space the same jet needs no wings: its engines push it on, the
+/// stick points its nose, and it doesn't come down.
+#[test]
+fn a_jet_flies_in_space_and_nothing_falls_there() {
+    let mut server = Server::new(1, None);
+    let floor = I64Vec3::Y * 90_000;
+    let (a, id, seat) = on_a_floor(&mut server, floor, 4, &[]);
+    let c = server.constructs.iter().find(|c| c.id == id).unwrap();
+    let (body, parked) = (c.body, server.physics.pose(c.body).0);
+    let seat = WireBrick::new(&seat);
+    a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+    let mut fly = |keys: &[Key], ticks: usize| {
+        let bits = keys.iter().fold(0, |k, key| k | key.bit());
+        let input = brickstead_common::power::Input::keys(bits);
+        a.send(ClientMsg::Drive(input)).unwrap();
+        for _ in 0..ticks {
+            server.tick();
+        }
+        let (at, rot) = server.physics.pose(body);
+        (at - parked, rot * DVec3::NEG_Z)
+    };
+    let (still, _) = fly(&[], 60);
+    assert!(still.length() < 30.0, "it stays: {still}");
+    let (_, nose) = fly(&[Key::W, Key::SPACE], 40);
+    assert!(nose.y > 0.4, "nose up: {nose}");
+    let (gone, _) = fly(&[Key::W], 60);
+    let (on, _) = fly(&[Key::W], 60);
+    assert!(gone.y > 200.0 && on.y > gone.y + 400.0, "up: {gone}, {on}");
+    let (coasts, _) = fly(&[], 30);
+    let (later, _) = fly(&[], 60);
+    assert!(later.y > coasts.y + 200.0, "and on: {coasts}, {later}");
+}

@@ -115,15 +115,22 @@ impl Fauna {
         let there = match layer {
             Layer::Hell | Layer::Sky => true,
             Layer::Ground => self.foes.wilds && w.danger > 0,
+            Layer::Rooms(_) => true,
             _ => false,
         };
         if !there
             || !w.prey
             || rests
             || w.speed > PASSING
-            || now.tick < w.since + SETTLES
             || w.built_at.is_some_and(|t| now.tick < t + BUILDS)
         {
+            return;
+        }
+        if layer.is_rooms() {
+            self.come_in_the_dark(w, now);
+            return;
+        }
+        if now.tick < w.since + SETTLES {
             return;
         }
         let dir = self.rng.way();

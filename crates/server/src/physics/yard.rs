@@ -481,6 +481,7 @@ impl Yard {
             (b.felt, b.soaked) = (felt, false);
         }
         self.keep_held();
+        self.weigh();
         let dt = self.rapier.integration_parameters.dt as f64;
         for n in 0..SUBSTEPS {
             self.now = around.sea.map_or(0.0, |s| s.now) + n as f64 * dt;

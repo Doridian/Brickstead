@@ -608,9 +608,10 @@ impl Gear {
         }
     }
 
-    /// The sideways speed kept fades: `ground` underfoot, or in the air.
-    pub fn fade(&mut self, ground: bool, dt: f64) {
-        self.momentum *= (-dt * if ground { GRIP } else { AIR }).exp();
+    /// The sideways speed kept fades: `ground` underfoot, or in the air; the
+    /// less one weighs (`weight`, 0 to 1), the slower.
+    pub fn fade(&mut self, ground: bool, weight: f64, dt: f64) {
+        self.momentum *= (-dt * weight * if ground { GRIP } else { AIR }).exp();
         if self.momentum.length_squared() < 25.0 {
             self.momentum = DVec3::ZERO;
         }

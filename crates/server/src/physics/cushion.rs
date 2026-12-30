@@ -284,6 +284,9 @@ impl Yard {
             c.quarters.iter_mut().for_each(|q| q.push = 0.0);
             return false;
         }
+        // (Where things weigh less there's less air to blow, by as much: it
+        // rises as high on it, and in space there's none.)
+        let air = self.weighs(h);
         let mass = b.mass();
         let n = c.quarters.len() as f32;
         // Coming down on it squeezes the air: no harder than a step of the
@@ -300,7 +303,7 @@ impl Yard {
             let at = b.translation() + to_r(rot * q.mid);
             let sinks = -b.velocity_at_point(at).dot(rv(up.as_vec3()));
             let bears = 0.3 * mass / n / dt * (c.less / n) / q.area.max(1e-3);
-            let push = c.pressure(q, gap as f32, sinks * q.area.min(bears));
+            let push = air * c.pressure(q, gap as f32, sinks * q.area.min(bears));
             pushes.push((at, push * q.area));
             c.quarters[k].push = push;
         }
@@ -308,7 +311,7 @@ impl Yard {
         for &(at, push) in &pushes {
             b.add_force_at_point(rv(up.as_vec3()) * push, at, true);
         }
-        pushes.iter().map(|p| p.1).sum::<f32>() > 0.3 * mass * GRAVITY
+        pushes.iter().map(|p| p.1).sum::<f32>() > 0.3 * mass * GRAVITY * air
     }
 
     /// How far (units) under point `p` of body `h` the ground or water is.

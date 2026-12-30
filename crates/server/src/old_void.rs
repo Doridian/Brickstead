@@ -1,12 +1,15 @@
-//! What was built in the empty space there was between the ground and hell
-//! before that was rock (`DEEP_SINCE`). It all stays, brick for brick, in
+//! What was built in the empty space there was between the ground and hell,
+//! under hell and high in the sky before there was rock there
+//! (`rock_since`). It all stays, brick for brick, in
 //! the room its section leaves: each saved one keeps the air it was saved
 //! with, and the rock that'd be in the way of something built is taken out
 //! of those beside it, once, when they're first come near. The bedrock
 //! there was under the ground turns to the rock it's in.
 
 use brickstead_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
-use brickstead_common::layer::{FLOOR, GROUND_FROM, HELL_TO, HELL_TOP, Layer, Slab};
+use brickstead_common::layer::{
+    FLOOR, GROUND_FROM, HELL_TO, HELL_TOP, Layer, ROOMS_TO, SPACE_FROM, Slab,
+};
 use brickstead_common::quick::Set;
 use brickstead_common::section::{BrickFlags, Section};
 use brickstead_common::shape::BrickKind;
@@ -16,38 +19,67 @@ use glam::{DVec3, I64Vec3};
 use crate::Server;
 use crate::sections::{pack, sections_round};
 
-/// The generator's version that first made rock there.
+/// The generator's version that first made rock between the ground and hell,
+/// and that which first made the backrooms and space.
 const DEEP_SINCE: u16 = 2;
+const REALMS_SINCE: u16 = 4;
+
+/// Under this it's the backrooms, and over this space (units).
+const ROOMS_TOP: i64 = (ROOMS_TO as i64 + 1) * SECTION_SIZE as i64;
+const SPACE_BOTTOM: i64 = SPACE_FROM as i64 * SECTION_SIZE as i64;
 
 /// The room left round what's built: to stand on it or beside it, up and
 /// down, and to the sides.
 const HEADROOM: i64 = 60;
 const BESIDE: i64 = 24;
 
-/// Whether sections `y` high can have to do with it.
-fn is_by_the_deep(y: i32) -> bool {
-    (HELL_TO..=GROUND_FROM).contains(&y)
+/// Which version of the generator first made rock in sections `y` high, or
+/// right beside: for those where it wasn't the first.
+fn rock_since(y: i32) -> Option<u16> {
+    match y {
+        HELL_TO..=GROUND_FROM => Some(DEEP_SINCE),
+        ..=ROOMS_TO | SPACE_FROM.. => Some(REALMS_SINCE),
+        _ => None,
+    }
 }
 
-/// Whether `it` may reach into the deep.
+/// The heights (units) between which section `y`'s rock may be taken out:
+/// not hell's own, and not the ground.
+fn soft(y: i32) -> (i64, i64) {
+    match y {
+        ..=ROOMS_TO => (i64::MIN, ROOMS_TOP),
+        SPACE_FROM.. => (SPACE_BOTTOM, i64::MAX),
+        _ => (HELL_TOP, FLOOR),
+    }
+}
+
+/// Whether there's rock at height `y` that wasn't always there.
+fn is_new(y: f64) -> bool {
+    (HELL_TOP as f64..FLOOR as f64).contains(&y) || y < ROOMS_TOP as f64 || y >= SPACE_BOTTOM as f64
+}
+
+/// Whether `it` may reach into what wasn't always rock.
 pub(crate) fn reaches_in(it: &crate::saving::Stored) -> bool {
     let y = it.at[1];
     y + it.reach > HELL_TOP as f64 && y - it.reach < FLOOR as f64
+        || is_new(y - it.reach)
+        || is_new(y + it.reach)
 }
 
 impl Server {
     /// Have what's saved round section `pos` make room before it's made or
     /// loaded.
     pub(crate) fn settle_round(&mut self, pos: SectionPos) {
-        if self.saves.is_none() || !is_by_the_deep(pos.0.y) {
+        if self.saves.is_none() || rock_since(pos.0.y).is_none() {
             return;
         }
-        let (under, over) = (Layer::of(pos.0.y - 1), Layer::of(pos.0.y + 1));
+        // (A storey of the backrooms is a layer of its own.)
+        let mut layers = [-1, 0, 1].map(|d| Layer::of(pos.0.y + d)).to_vec();
+        layers.dedup();
         for d in (-1..=1).flat_map(|z| (-1..=1).map(move |x| glam::IVec2::new(x, z))) {
             let at = glam::IVec2::new(pos.0.x, pos.0.z) + d;
-            self.built((under, at));
-            if over != under {
-                self.built((over, at));
+            for &layer in &layers {
+                self.built((layer, at));
             }
         }
     }
@@ -55,7 +87,7 @@ impl Server {
     /// Slab `col` has saved sections from `lo` to `hi`: see to those that
     /// were saved with empty space round them.
     pub(crate) fn settle_old(&mut self, col: Slab, (lo, hi): (i32, i32)) {
-        for y in lo.max(HELL_TO)..=hi.min(GROUND_FROM) {
+        for y in (lo..=hi).filter(|&y| rock_since(y).is_some()) {
             let pos = brickstead_common::protocol::section_in(col.1.x, y, col.1.y);
             if !self.loaded.contains(&pos) && self.is_old(pos) {
                 self.sink(pos);
@@ -65,10 +97,13 @@ impl Server {
 
     /// Whether `pos` was saved before there was rock there.
     fn is_old(&mut self, pos: SectionPos) -> bool {
+        let Some(since) = rock_since(pos.0.y) else {
+            return false;
+        };
         let blob = self.saves.as_mut().and_then(|s| s.load(pos).ok().flatten());
         blob.and_then(|b| compress::decompress(&b).ok())
             .and_then(|raw| encode::generated_by(&raw))
-            .is_some_and(|v| v < DEEP_SINCE)
+            .is_some_and(|v| v < since)
     }
 
     /// See to old section `pos`: from now on it's saved as one with rock round it.
@@ -95,7 +130,7 @@ impl Server {
         self.make_room(&built, |p| p != pos);
     }
 
-    /// Take the rock of the deep out of the way of `built`, in the sections
+    /// Take the rock out of the way of `built`, in the sections
     /// that `may`, but for those saved while it was empty: they have room.
     fn make_room(&mut self, built: &[WorldBox], may: impl Fn(SectionPos) -> bool) {
         let rooms: Vec<WorldBox> = (built.iter())
@@ -106,7 +141,7 @@ impl Server {
             .collect();
         let near: Set<SectionPos> = rooms.iter().flat_map(|b| sections_round(*b)).collect();
         let mut near: Vec<SectionPos> = (near.into_iter())
-            .filter(|p| is_by_the_deep(p.0.y) && may(*p))
+            .filter(|p| rock_since(p.0.y).is_some() && may(*p))
             .collect();
         near.retain(|p| !self.is_old(*p));
         for pos in near {
@@ -124,10 +159,10 @@ impl Server {
                 max: origin + SECTION_SIZE as i64,
             };
             let mut gone = Set::default();
+            let (low, high) = soft(pos.0.y);
             for room in &rooms {
-                // (Hell's own rock stays, and so does the ground.)
-                let min = room.min.max(I64Vec3::new(i64::MIN, HELL_TOP, i64::MIN));
-                let max = room.max.min(I64Vec3::new(i64::MAX, FLOOR, i64::MAX));
+                let min = room.min.max(I64Vec3::new(i64::MIN, low, i64::MIN));
+                let max = room.max.min(I64Vec3::new(i64::MAX, high, i64::MAX));
                 if min.cmpge(max).any() || !sections_round(WorldBox { min, max }).any(|p| p == pos)
                 {
                     continue;
@@ -162,10 +197,10 @@ impl Server {
     /// `section`, saved at `pos` by generator `version`, as it's to be with
     /// rock round it; none if there's nothing left of it to keep.
     pub(crate) fn sunk(&self, pos: SectionPos, section: Section, version: u16) -> Option<Section> {
-        if version >= DEEP_SINCE || !is_by_the_deep(pos.0.y) {
+        if rock_since(pos.0.y).is_none_or(|since| version >= since) {
             return Some(section);
         }
-        if Layer::of(pos.0.y).is_deep() {
+        if !matches!(Layer::of(pos.0.y), Layer::Ground | Layer::Hell) {
             // Whatever was built there is gone again.
             let bare = section.is_empty() && section.cables().is_empty();
             let dry = section.water().columns().next().is_none();
@@ -221,7 +256,7 @@ impl Server {
         for k in 0..self.constructs.len() {
             let body = self.constructs[k].body;
             let b = self.physics.bounds(body);
-            if b.min.y >= FLOOR || b.max.y <= HELL_TOP {
+            if !is_new(b.min.y as f64) && !is_new(b.max.y as f64) {
                 continue;
             }
             let (pos, rot) = self.physics.pose(body);
@@ -259,9 +294,9 @@ impl Server {
         inside
     }
 
-    /// Whether `p` is in the deep's rock.
+    /// Whether `p` is in rock that wasn't always there.
     pub(crate) fn is_shut_in(&mut self, p: DVec3) -> bool {
-        (HELL_TOP as f64..FLOOR as f64).contains(&p.y) && self.is_in_rock(p)
+        is_new(p.y) && self.is_in_rock(p)
     }
 
     /// Where client `i` comes back to, if they left at `eye`: not into rock

@@ -22,7 +22,7 @@ use brickstead_worldgen::biome::{Ocean, nearest};
 use brickstead_worldgen::{
     Biome, SEA_LEVEL, WorldGen, city, noise, realms, rivers, towns, trees_in, underground, volcano,
 };
-use glam::IVec3;
+use glam::{I64Vec3, IVec3};
 
 const SIZE: i64 = SECTION_SIZE as i64;
 const SEEDS: [u64; 4] = [1, 7, 55, 0x5eed];
@@ -156,6 +156,20 @@ fn places(seed: u64, wg: &WorldGen) -> Vec<Place> {
         if let Some((x, z)) = realms::nearest_city(seed, from.0 as f64, from.1 as f64) {
             add("heaven", Layer::Sky, (x as i64, z as i64));
         }
+    }
+    // One of each kind of storey, and a few rocks.
+    for d in 1..=6 {
+        let at = (d as i64 * 9000 - 14_000, d as i64 * 7000 - 9000);
+        add("rooms", Layer::Rooms(-d), at);
+    }
+    let (lo, hi) = (
+        I64Vec3::new(0, 70_000, 0),
+        I64Vec3::new(20_000, 95_000, 20_000),
+    );
+    for rock in realms::space::Rock::near(seed, lo, hi).iter().take(4) {
+        let (from, to) = rock.bounds();
+        let mid = ((from + to) / 2.0).as_i64vec3();
+        add("space", Layer::at(mid.y as f64), (mid.x, mid.z));
     }
     // Where the golden test found special things.
     if seed == 0x5eed {

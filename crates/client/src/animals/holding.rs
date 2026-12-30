@@ -345,23 +345,24 @@ impl Beast<'_> {
         let a = self.a;
         let species = a.info.species;
         let hulk = matches!(species, Species::Wrecker | Species::Colossus);
+        let raking = matches!(species, Species::Scarecrow | Species::Wireman);
         Some(match a.act {
             // Up on its toes, its rake behind it; and down with it.
-            Act::Warn if species == Species::Scarecrow => Held {
+            Act::Warn if raking => Held {
                 pitch: 0.16,
                 head: 0.1 + 0.05 * a.slow(0.13),
                 turn: 0.0,
                 open: 1.25,
                 ..stand
             },
-            Act::Strike if species == Species::Scarecrow => Held {
+            Act::Strike if raking => Held {
                 pitch: -0.4,
                 head: 0.2,
                 turn: 0.0,
                 open: -1.5,
                 ..stand
             },
-            Act::Stalk if species == Species::Scarecrow => Held {
+            Act::Stalk if raking => Held {
                 pitch: -0.12,
                 turn: 0.0,
                 open: 0.35,
@@ -389,6 +390,13 @@ impl Beast<'_> {
                 head: -0.45 + 0.05 * a.slow(1.4),
                 turn: 0.0,
                 open: 1.0,
+                ..stand
+            },
+            // Turned from the light, its head down.
+            Act::Huddle if species == Species::Grin => Held {
+                pitch: -0.34 + 0.03 * a.slow(0.23),
+                head: -0.7 + 0.05 * a.slow(0.17),
+                turn: 0.5,
                 ..stand
             },
             // Bent down for more snow.

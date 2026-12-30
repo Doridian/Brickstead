@@ -296,7 +296,7 @@ fn climbing_streams_whats_near() {
             }
         }
         // (A few ticks' climb behind, at worst.)
-        for l in Layer::ALL {
+        for l in Layer::near(y, 2.0 * STREAM_HEIGHT) {
             let n = have.get(&l).copied().unwrap_or(0);
             if l.distance(y) < STREAM_HEIGHT - 700.0 {
                 assert_eq!(n as usize, columns_within(STREAM_RADIUS), "{l:?} at {y}");

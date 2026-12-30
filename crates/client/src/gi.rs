@@ -22,6 +22,8 @@
 use std::sync::OnceLock;
 
 use brickstead_common::colour;
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::layer::Layer;
 use glam::{IVec3, Vec3, Vec4};
 
 use crate::light::{DIM, LAVA_MAX, MAX, N, PAST};
@@ -36,6 +38,7 @@ const RAYS: usize = 64;
 const GLOW_MOST: f32 = 8.0;
 /// As in parts/light.wgsl.
 const LAMP_LIGHT: Vec3 = Vec3::new(1.5, 1.08, 0.6);
+const TUBE_LIGHT: Vec3 = Vec3::new(1.25, 1.1625, 0.925);
 const CRYSTAL_LIGHT: Vec3 = Vec3::new(0.9, 0.66, 1.2);
 const LAVA_LIGHT: Vec3 = Vec3::new(8.0, 1.84, 0.24);
 /// What there's likely to be past the end of a ray that meets nothing on
@@ -86,6 +89,8 @@ pub struct Lit<'a> {
     pub sky: &'a [u8],
     /// Lamp, crystal and lava light.
     pub glow: [&'a [u8]; 3],
+    /// What light lamps give there ([`lamp_light`]).
+    pub lamp: Vec3,
 }
 
 /// A way to look: the cells it goes through, each as the step to it in the
@@ -119,6 +124,14 @@ fn rays() -> Vec<Ray> {
             Ray { dir, steps }
         })
         .collect()
+}
+
+/// The light of lamps in section `pos`: in the backrooms they're tubes.
+pub fn lamp_light(pos: SectionPos) -> Vec3 {
+    match Layer::of(pos.0.y) {
+        Layer::Rooms(_) => TUBE_LIGHT,
+        _ => LAMP_LIGHT,
+    }
 }
 
 /// The palette, in linear light.
@@ -171,7 +184,7 @@ fn squared(level: u8, max: u8) -> f32 {
 
 impl Lit<'_> {
     fn glow_at(&self, i: usize) -> Vec3 {
-        LAMP_LIGHT * squared(self.glow[0][i], MAX)
+        self.lamp * squared(self.glow[0][i], MAX)
             + CRYSTAL_LIGHT * squared(self.glow[1][i], MAX)
             + LAVA_LIGHT * squared(self.glow[2][i], LAVA_MAX)
     }

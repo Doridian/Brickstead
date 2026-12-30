@@ -31,6 +31,7 @@ use brickstead_worldgen::waves::{self, Patch};
 use glam::{DQuat, DVec3, I64Vec3};
 use rapier3d::prelude::*;
 
+mod adrift;
 mod afloat;
 mod blows;
 mod bodies;
@@ -328,9 +329,14 @@ impl Physics {
         b.wake_up(true);
     }
 
-    /// What body `h` weighs, in newtons.
+    /// What body `h` weighs on the ground, in newtons.
     pub fn weight(&self, h: BodyId) -> f32 {
         self.body(h).mass() * GRAVITY
+    }
+
+    /// What it weighs where it is.
+    pub fn weighs(&self, h: BodyId) -> f32 {
+        self.weight(h) * adrift::weight(self.pose(h).0.y)
     }
 
     /// Hold body `h` still, whatever it's doing, till it's let go: for

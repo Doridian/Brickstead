@@ -76,7 +76,8 @@ impl Terrain {
 
     /// The cells of column (x, z) that something from section `from` on up
     /// covers. In the deep and in hell what we don't have does: there's rock
-    /// all the way up to the ground.
+    /// all the way up to the ground. The backrooms are roofed over whatever
+    /// happens.
     pub(super) fn covered(&self, x: i32, z: i32, from: i32, layer: Layer) -> Roof {
         let mut out = [0; 16];
         let mut from = from;
@@ -89,6 +90,9 @@ impl Terrain {
             out == COVERED
         };
         let mut layer = layer;
+        if layer.is_rooms() {
+            return COVERED;
+        }
         if layer.is_deep() || layer == Layer::Hell {
             while from <= DEEP_TO {
                 if !self.known.contains(&SectionPos(IVec3::new(x, from, z))) || add(self, from) {
@@ -102,7 +106,7 @@ impl Terrain {
             }
         }
         // What's in this layer and the one above, if that's here.
-        for l in [Some(layer), layer.above()].into_iter().flatten() {
+        for l in [layer, layer.above()] {
             if let Some(&top) = self.columns.get(&(l, IVec2::new(x, z))) {
                 for y in from.max(l.span().0)..=top {
                     if add(self, y) {

@@ -71,6 +71,11 @@ pub enum Place {
     Whale,
     /// Out in a thunderstorm.
     Storm,
+    /// Where nothing weighs anything, over the islands.
+    Space,
+    /// Under hell, and ten storeys down in there.
+    Backrooms,
+    FarDown,
 }
 
 /// So many pieces make a plan worth a goal.
@@ -278,6 +283,8 @@ pub static GOALS: &[Goal] = {
         goal(Below, Some("deep"), ("hell", "The bottom of everything", "Get down to hell, under the deep."), (At(Place::Hell), 1), ("brick_2x2", MAGMA)).parts(&[(HEARTSTONE, 1)]).big(),
         goal(Below, Some("hell"), ("ruins", "Burnt streets", "Find one of hell's ruined cities."), (At(Place::Ruins), 1), ("rebar_bent", RUST)).parts(&[(HEARTSTONE, 1)]),
         goal(Below, Some("hell"), ("obsidian", "Black glass", "Mine 20 pieces of obsidian: volcanoes have it too."), (Mine(obsidian), 20), ("brick_2x2", OBSIDIAN)).stuff(&[(MAGMA, 96)]),
+        goal(Below, Some("hell"), ("backrooms", "Under the bottom", "There are small yellow houses in hell. Go in, and down the stairs."), (At(Place::Backrooms), 1), ("brick_2x2", WALLPAPER)).parts(&[("flashlight", 1), (HEARTSTONE, 1)]).big(),
+        goal(Below, Some("backrooms"), ("far_down", "No way this goes on", "Get ten storeys down in the backrooms. Keep to the light."), (At(Place::FarDown), 1), ("brick_2x2", POOL_TILE)).stuff(&[(GOLD, 96)]).parts(&[(HEARTSTONE, 1)]),
 
         goal(Above, None, ("glide", "Free fall", "Glide 200 m in all: take a glider in hand and jump off something high."), (Glide, 200), ("glider", ORANGE)).stuff(&[(METAL, 48)]),
         goal(Above, Some("glide"), ("fly", "Off the ground", "Fly 500 m in something you drive."), (Fly, 500), ("propeller", LIGHT_GREY)).parts(&[("motor", 2)]),
@@ -285,6 +292,7 @@ pub static GOALS: &[Goal] = {
         goal(Above, Some("fly"), ("sky", "Over the clouds", "Set foot on a sky island, far above the clouds."), (At(Place::Sky), 1), ("brick_2x2", LAVENDER)).parts(&[(HEARTSTONE, 1)]).big(),
         goal(Above, Some("sky"), ("heaven", "White and gold", "Find a heavenly city."), (At(Place::Heaven), 1), ("cone_1x1", GOLD)).stuff(&[(GOLD, 96)]),
         goal(Above, Some("sky"), ("whale", "Sky whales", "Get near a whale between the islands."), (At(Place::Whale), 1), ("round_brick_2x2", MEDIUM_BLUE)).parts(&[(HEARTSTONE, 1)]),
+        goal(Above, Some("sky"), ("space", "Weightless", "Fly on up from the sky islands, till nothing weighs anything."), (At(Place::Space), 1), ("brick_2x2", METAL)).parts(&[(HEARTSTONE, 1)]).big(),
 
         goal(Building, None, ("bricks_1", "A start", "Build 200 pieces."), (Build, 200), ("brick_2x2", RED)).stuff(&[(BLUE, 240), (GREEN, 240)]),
         goal(Building, Some("bricks_1"), ("bricks_2", "Builder", "Build 2000 pieces."), (Build, 2000), ("brick_2x4", RED)).stuff(&[(GLASS, 480), (GOLD, 96)]),

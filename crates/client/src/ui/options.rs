@@ -21,6 +21,9 @@ pub struct Options {
     pub goals: u16,
     /// How much is in view up and down, in degrees.
     pub fov: u16,
+    /// How much the picture's like an old video tape in the backrooms, in
+    /// percent: its noise and wobble make some people unwell.
+    pub tape: u16,
     #[serde(flatten)]
     pub graphics: Graphics,
     /// "Light graphics" as it was kept up to 0.2.6: all of `Graphics::LIGHT`.
@@ -45,6 +48,7 @@ impl Default for Options {
             invert_y: false,
             goals: 2,
             fov: 70,
+            tape: 100,
             graphics: Graphics::FULL,
             light: false,
             fullscreen: false,
@@ -73,6 +77,7 @@ pub enum Item {
     InvertY,
     Goals,
     Fov,
+    Tape,
     /// All of the graphics as one.
     Preset,
     Lines,
@@ -91,7 +96,7 @@ pub enum Item {
 /// The settings on the first page, in order.
 pub const ITEMS: &[Item] = if cfg!(target_arch = "wasm32") {
     // (A page is always the latest.)
-    ALL_ITEMS.split_at(7).0
+    ALL_ITEMS.split_at(8).0
 } else {
     ALL_ITEMS
 };
@@ -102,6 +107,7 @@ const ALL_ITEMS: &[Item] = &[
     Item::InvertY,
     Item::Fov,
     Item::Goals,
+    Item::Tape,
     Item::Fullscreen,
     Item::Updates,
 ];
@@ -134,6 +140,7 @@ impl Item {
             Item::Mouse => "Mouse speed",
             Item::InvertY => "Invert mouse up/down",
             Item::Fov => "Field of view",
+            Item::Tape => "Old tape in the backrooms",
             Item::Goals => "Goals in survival",
             Item::Preset => "Graphics",
             Item::Lines => "Resolution",
@@ -156,6 +163,7 @@ impl Item {
         match self {
             Item::Volume | Item::Weather => Some((0, 100, 5)),
             Item::Mouse => Some((20, 300, 10)),
+            Item::Tape => Some((0, 100, 10)),
             Item::Fov => Some((50, 110, 5)),
             Item::Distance => Some((DISTANCE.0, DISTANCE.1, 1)),
             Item::Goals => Some((0, GOALS.len() as u16 - 1, 1)),
@@ -238,6 +246,7 @@ impl Options {
             Item::Weather => Some(&mut self.weather),
             Item::Mouse => Some(&mut self.mouse),
             Item::Fov => Some(&mut self.fov),
+            Item::Tape => Some(&mut self.tape),
             Item::Goals => Some(&mut self.goals),
             Item::Lines => Some(&mut self.graphics.lines),
             Item::Distance => Some(&mut self.graphics.distance),
@@ -273,6 +282,7 @@ impl Options {
         let n = self.number(item).map_or(0, |n| *n);
         match item {
             Item::Fov => format!("{n} deg"),
+            Item::Tape if n == 0 => "off".into(),
             Item::Fps if n == 0 => "none".into(),
             Item::Fps => n.to_string(),
             Item::Lines if n == 0 => "full".into(),

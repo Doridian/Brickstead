@@ -95,6 +95,7 @@ impl Yard {
         let (pos, rot) = self.origin.pose_of(b);
         let ahead = (rot * d.forward).as_vec3();
         let speed = gv(b.linvel()).dot(ahead);
+        // (Where it weighs less there's less air too: it comes to the same.)
         let carried = carries(d.drive.wing, b.mass() * GRAVITY, speed);
         if carried < STALL {
             return None;
@@ -120,7 +121,7 @@ impl Yard {
     /// carry less than all of it.
     pub(super) fn glide(&mut self, h: RigidBodyHandle, d: &Driver, carried: f32) {
         let b = &mut self.rapier.bodies[h];
-        let (_, rot) = self.origin.pose_of(b);
+        let (at, rot) = self.origin.pose_of(b);
         let mass = b.mass();
         let v = gv(b.linvel());
         let ahead = (rot * d.forward).as_vec3();
@@ -136,7 +137,10 @@ impl Yard {
         };
         let up = (GRAVITY + (want - v.y) * SOON).clamp(0.0, 2.5 * GRAVITY);
         let drag = -ahead * v.dot(ahead) * DRAG - right * v.dot(right) * SLIP;
-        b.add_force(rv((drag + Vec3::Y * up) * mass), true);
+        b.add_force(
+            rv((drag + Vec3::Y * up) * mass * super::adrift::weight(at.y)),
+            true,
+        );
         // Its engines turn it; it leans into that, nose up as it climbs.
         let dt = self.rapier.integration_parameters.dt;
         let turn = b.angvel().y * (1.0 - (STEADY * dt).min(1.0));

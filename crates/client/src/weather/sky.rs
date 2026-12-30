@@ -71,6 +71,10 @@ const SMOKE: Vec3 = Vec3::new(0.20, 0.03, 0.01);
 const DARK: Vec3 = Vec3::new(0.008, 0.008, 0.011);
 const WARM_HAZE: Vec3 = Vec3::new(0.11, 0.022, 0.006);
 
+/// The world's own blue, that of all that's far down in its air when seen
+/// from space.
+const WORLD_BLUE: Vec3 = Vec3::new(0.12, 0.24, 0.52);
+
 /// How bright it is under the depths' roof.
 const UNDER_ROOF: f32 = 1.9;
 
@@ -96,5 +100,12 @@ pub fn realm_sky(mut sky: Sky, fog: f32, y: f64, warm: f32) -> (Sky, f32) {
     sky.dusk *= (1.0 - above) * (1.0 - buried);
     sky.light = sky.light.lerp(Vec3::ONE, above);
     let fog = ease(ease(fog, 0.6 * fog, above), 4.0, below);
-    (sky, fog + 3.5 * realms::veil(y))
+    let fog = fog + 3.5 * realms::veil(y);
+    // Out in space there's no air: a hard sun, and hardly any light but its.
+    let out = realms::space::out(y);
+    let day = smoothstep(-0.28, 0.3, sky.dir.y as f64) as f32;
+    sky.colour = sky.colour.lerp(WORLD_BLUE * (0.03 + 0.97 * day), out);
+    sky.ambient = ease(sky.ambient, 0.5 - 0.2 * day, out);
+    sky.sun *= 1.0 + 0.3 * out;
+    (sky, fog * (1.0 - out))
 }

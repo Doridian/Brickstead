@@ -299,17 +299,18 @@ impl Server {
         self.physics.wake(c.body);
         let weight = self.physics.weight(c.body);
         // (What hangs on its propellers has their motors turn all the time.)
-        machine.hang(drive.flies(weight) && carried.is_none());
+        let here = self.physics.weighs(c.body);
+        machine.hang(drive.flies(here) && carried.is_none());
         self.physics.drive(c.body, drive, forward);
         let say = if let Some(most) = carried.filter(|c| *c < weight) {
             Some(format!(
                 "its fans carry only {:.0}% of its weight: more or faster ones, a wider floor, or a skirt all round it",
                 100.0 * most / weight
             ))
-        } else if lift > 0.0 && lift < weight {
+        } else if lift > 0.0 && lift < here {
             Some(format!(
                 "its propellers lift only {:.0}% of its weight: more, bigger or faster ones",
-                100.0 * lift / weight
+                100.0 * lift / here
             ))
         } else if !any_driven {
             Some(

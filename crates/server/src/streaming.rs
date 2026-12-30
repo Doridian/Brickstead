@@ -236,12 +236,12 @@ pub(crate) fn retarget(c: &mut Client, centre: IVec2, y: f64) {
     // (In i64: someone may have gone any way at once.)
     let within =
         |p: IVec2, r: i32| (p - centre).as_i64vec2().length_squared() <= i64::from(r).pow(2);
-    let near = c.near;
+    let near = c.near.clone();
     let forget: Vec<_> = c
         .sent
         .keys()
         .copied()
-        .filter(|&(layer, col)| !near[layer.index()] || !within(col, c.radius + 1))
+        .filter(|&(layer, col)| !near.contains(&layer) || !within(col, c.radius + 1))
         .collect();
     for col in forget {
         c.sent.remove(&col);
@@ -252,9 +252,7 @@ pub(crate) fn retarget(c: &mut Client, centre: IVec2, y: f64) {
         });
     }
     let r = c.radius;
-    c.pending = Layer::ALL
-        .into_iter()
-        .filter(|&l| near[l.index()])
+    c.pending = (near.into_iter())
         .flat_map(|l| (-r..=r).flat_map(move |z| (-r..=r).map(move |x| (l, IVec2::new(x, z)))))
         .map(|(l, d)| (l, centre + d))
         .filter(|col| within(col.1, r) && !c.sent.contains_key(col))

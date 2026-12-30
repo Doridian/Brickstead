@@ -58,6 +58,8 @@ fn loot(species: Species, variant: u8) -> Loot {
         Species::Bramble => of(&[(BARK, 24), (COPPER, 6)], &[], 0),
         Species::Scarecrow => of(&[(PLANKS, 24), (TAN, 16)], &[("coin", 1)], 0),
         Species::Snowman => of(&[(SNOW, 32), (GLASS, 8)], &[], 0),
+        Species::Grin => of(&[(LAMP, 12), (GLASS, 8)], &[("coin", 2)], 0),
+        Species::Wireman => of(&[(COPPER, 64), (GOLD, 24)], &[("gold_bar", 1)], 20),
         Species::Colossus => of(
             &[(ROCK, 200), (METAL, 80), (GOLD, 24)],
             &[("gold_bar", 2), ("coin", 6)],

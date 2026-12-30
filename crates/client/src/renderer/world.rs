@@ -236,8 +236,10 @@ impl Renderer {
     }
 
     /// The layers drawn in full detail round the camera.
-    pub fn set_detail(&mut self, detail: crate::terrain::Detail) {
-        self.world.detail = detail;
+    pub fn set_detail(&mut self, detail: &[brickstead_common::layer::Layer]) {
+        if self.world.detail != detail {
+            self.world.detail = detail.to_vec();
+        }
     }
 
     /// The meshes figures are put together from (`avatar::parts`).

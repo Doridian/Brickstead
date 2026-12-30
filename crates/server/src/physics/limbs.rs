@@ -128,7 +128,12 @@ impl Limb {
         let (at, rot) = origin.pose_of(body);
         let middle = origin.from(body.center_of_mass());
         let (speed, spin) = (from_r(body.linvel()), gv(body.angvel()).as_dvec3());
-        let pull = if falls { GRAVITY as f64 } else { 0.0 };
+        let weight = super::adrift::weight(at.y);
+        let pull = if falls {
+            (GRAVITY * weight) as f64
+        } else {
+            0.0
+        };
         let down = DVec3::NEG_Y * pull * UNITS_PER_METRE;
         let there = move |k: usize| {
             let secs = AHEAD * k as f64 / LOOKS as f64;

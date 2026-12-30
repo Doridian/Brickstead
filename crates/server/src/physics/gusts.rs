@@ -30,7 +30,7 @@ const STIRS: f64 = 5.0;
 impl Physics {
     /// Whether its propellers hold it up.
     pub fn flies(&self, h: BodyId) -> bool {
-        let weight = self.weight(h);
+        let weight = self.weighs(h);
         (self.loose(h).driver.as_ref()).is_some_and(|d| d.drive.flies(weight))
     }
 

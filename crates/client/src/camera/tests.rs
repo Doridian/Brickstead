@@ -1,6 +1,7 @@
 //! Tests of `camera.rs`.
 
 use brickstead_common::colour;
+use brickstead_common::lattice::SectionPos;
 use brickstead_common::orientation::Orientation;
 use brickstead_common::protocol::{ServerMsg, WireBrick};
 use brickstead_common::shape::BrickKind;
@@ -290,4 +291,124 @@ fn the_frustum_sees_ahead_not_behind_or_aside() {
     assert!(!cube(Vec3::new(0.0, -500.0, -100.0)));
     // Around the camera, it's seen.
     assert!(f.sees(Vec3::splat(-10.0), Vec3::splat(10.0)));
+}
+
+/// Something to stand on, `high` up, and someone on it who looks along `look`
+/// with keys held.
+fn high_up(high: i64) -> (Terrain, Camera, FlyController) {
+    let mut t = Terrain::new(1);
+    let brick = WireBrick::new(&Brick {
+        kind: BrickKind {
+            shape: t.registry().by_name("plate_8x8").unwrap(),
+            colour: colour::RED,
+        },
+        pos: I64Vec3::new(0, high, 0),
+        orient: Orientation::IDENTITY,
+        flags: Default::default(),
+        state: 0,
+    });
+    t.handle(
+        ServerMsg::ConstructSpawn {
+            id: 5,
+            bricks: vec![brick],
+            centre: [40, high + 2, 40],
+            cables: Vec::new(),
+        },
+        &mut |_| {},
+    );
+    // (Nobody moves where the land isn't here yet.)
+    for d in -2..30 {
+        let pos = SectionPos::containing(I64Vec3::new(40, high + d * 640, 40));
+        t.seem_loaded(pos);
+        t.seem_loaded(SectionPos(pos.0 - glam::IVec3::Z));
+    }
+    let camera = Camera::new(DVec3::new(40.0, high as f64 + 4.0 + EYE, 40.0));
+    let fly = FlyController {
+        walking: true,
+        on_ground: true,
+        ..Default::default()
+    };
+    (t, camera, fly)
+}
+
+fn holding(look: DVec3, ahead: f64, jump: bool) -> Holds {
+    Holds {
+        dir: look.with_y(0.0).normalize_or_zero() * ahead,
+        up: jump,
+        down: false,
+        sprint: false,
+        wants: Wants {
+            ahead,
+            side: 0.0,
+            jump,
+            sprint: false,
+            look,
+        },
+    }
+}
+
+/// Out in space: one stays where one is, kicks off from what's in reach,
+/// drifts on, and stops by pushing back.
+#[test]
+fn one_drifts_where_nothing_weighs_anything() {
+    let (t, mut camera, mut fly) = high_up(90_000);
+    let mut run = |fly: &mut FlyController, held: Holds, n: usize| {
+        for _ in 0..n {
+            fly.walk(&mut camera, &held, 1.0 / 60.0, &t);
+        }
+        camera.pos
+    };
+    let from = run(&mut fly, holding(DVec3::X, 0.0, false), 120);
+    assert!((from.y - 90_004.0 - EYE).abs() < 0.1, "{from}");
+    assert_eq!(fly.aboard.map(|a| a.0), Some(5), "it holds on");
+    let look = DVec3::new(0.0, 1.0, -1.0).normalize();
+    run(&mut fly, holding(look, 0.0, true), 1);
+    let up = run(&mut fly, holding(look, 0.0, false), 60) - from;
+    assert!(up.y > 200.0 && (up.y + up.z).abs() < 10.0, "{up}");
+    let on = run(&mut fly, holding(look, 0.0, false), 60) - from;
+    assert!(on.y > 1.7 * up.y, "{on} after {up}");
+    run(&mut fly, holding(look, -1.0, false), 60 * 4);
+    assert!(fly.fall < 0.0 && fly.skid.z > 0.0, "and back");
+}
+
+/// How one gets about changes little by little from the islands up to space:
+/// a jump, a second of falling and one of walking on in the air, each a bit
+/// different every few metres and never much.
+#[test]
+fn there_is_no_height_where_walking_turns_into_drifting() {
+    let look = DVec3::NEG_Z;
+    let (from, to) = (64_400, 76_000);
+    let mut was: Option<[f64; 3]> = None;
+    let mut first = None;
+    for high in (from..to).step_by(100) {
+        let does = |jump: bool, ahead: f64| {
+            let (t, mut camera, mut fly) = high_up(high);
+            let start = camera.pos;
+            fly.on_ground = jump;
+            if !jump {
+                // In the air, clear of it.
+                camera.pos.x += 300.0;
+            }
+            fly.walk(&mut camera, &holding(look, ahead, jump), 1.0 / 60.0, &t);
+            for _ in 0..30 {
+                fly.walk(&mut camera, &holding(look, ahead, false), 1.0 / 60.0, &t);
+            }
+            camera.pos - start
+        };
+        // How high a jump gets, how far one falls, and how far one goes.
+        let here = [does(true, 0.0).y, does(false, 0.0).y, does(false, 1.0).z];
+        first.get_or_insert(here);
+        if let Some(was) = was {
+            for (k, (a, b)) in was.into_iter().zip(here).enumerate() {
+                assert!((a - b).abs() < 9.0, "{k} at {high}: {a}, then {b}");
+            }
+            assert!(here[1] >= was[1] - 0.01, "one falls no faster further up");
+        }
+        was = Some(here);
+    }
+    let (first, last) = (first.unwrap(), was.unwrap());
+    assert!(
+        first[1] < -130.0 && last[1].abs() < 0.1,
+        "{first:?}, {last:?}"
+    );
 }

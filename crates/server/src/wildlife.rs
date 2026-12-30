@@ -53,12 +53,16 @@ impl Server {
                     // (In survival nobody flies, whatever they say.)
                     let walks = self.kept.get(&player).is_none_or(|k| k.walking);
                     w.afoot = (walks || self.survives(i)) && !self.constructs.iter().any(rides);
-                    w.posture = c.posture;
+                    (w.posture, w.light) = (c.posture, c.light);
                     w.danger = c.at_work.danger;
                     w.prey = self.is_prey(i) && !self.is_haven(i, w.feet);
                     w.built_at = c.at_work.built_at;
                     self.fauna.see(w, dt, self.ticks);
                 }
+            }
+            if self.ticks.is_multiple_of(5 * PLAYERS_INTERVAL) {
+                let lit = self.grid.lit_lamps();
+                self.fauna.mind_lamps(|p| lit.contains(p));
             }
             for slab in self.fauna.wants(self.ticks) {
                 self.look_over(slab);

@@ -15,6 +15,8 @@ fn head(species: Species) -> (Role, Vec3, f32) {
         Species::Bramble => (Role::Body, v(0.0, 14.0, 0.0), 6.0),
         Species::Scarecrow => (Role::Head, v(0.0, 11.4, 0.0), 6.4),
         Species::Snowman => (Role::Head, v(0.0, 14.2, 0.0), 7.4),
+        Species::Grin => (Role::Head, v(0.0, 9.6, 1.0), 6.0),
+        Species::Wireman => (Role::Head, v(0.0, 8.2, 0.0), 3.4),
         _ => (Role::Head, v(0.0, 17.6, -2.0), 11.0),
     }
 }
@@ -28,7 +30,7 @@ fn light(colour: Colour) -> f32 {
 
 /// What burns or glows goes on doing that.
 fn glows(colour: Colour) -> bool {
-    [c::LAMP, c::FLAME, c::MAGMA].contains(&colour) || c::CRYSTALS.contains(&colour)
+    [c::LAMP, c::TUBE, c::FLAME, c::MAGMA].contains(&colour) || c::CRYSTALS.contains(&colour)
 }
 
 /// `colour` as one of grade `grade` has it.

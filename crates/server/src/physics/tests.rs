@@ -450,3 +450,33 @@ fn a_yard_goes_after_what_leaves_it() {
         assert!(p.yard(h).origin.far(at) < ASTRAY + 500.0);
     }
 }
+
+/// What's let go of falls as on the ground up among the islands, slower and
+/// slower over them, and not at all in space.
+#[test]
+fn what_is_let_go_falls_less_the_higher_it_is() {
+    let reg = ShapeRegistry::builtin();
+    let falls = |high: i64| {
+        let mut p = Scene::new(World::new());
+        let centre = I64Vec3::new(0, high + 2, 0);
+        let of = [plate(&reg, [-30, high, -30])];
+        let h = p.add_body(&reg, &of, centre, DVec3::ZERO, DVec3::ZERO);
+        for _ in 0..30 {
+            p.step();
+        }
+        high as f64 + 2.0 - p.pose(h).0.y
+    };
+    let ground = falls(3000);
+    assert!(ground > 400.0, "{ground}");
+    assert!((falls(61_000) - ground).abs() < 1.0);
+    let mut was = ground;
+    for high in (62_000..78_000).step_by(1000) {
+        let here = falls(high);
+        assert!(
+            here <= was + 0.5 && was - here < 0.2 * ground,
+            "{high}: {was}, {here}"
+        );
+        was = here;
+    }
+    assert!(was < 1e-3, "{was}");
+}

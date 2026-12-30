@@ -15,9 +15,9 @@ use std::collections::{HashMap, HashSet};
 
 use brickstead_common::fauna::{Act, Species};
 use brickstead_common::layer::{Layer, Slab};
-use brickstead_common::protocol::{PlayerId, Posture};
+use brickstead_common::protocol::{HandLight, PlayerId, Posture};
 use brickstead_common::quick;
-use glam::{DVec3, IVec2};
+use glam::{DVec3, I64Vec3, IVec2};
 
 use crate::ground::Tile;
 
@@ -106,9 +106,6 @@ const GONE: f64 = 4700.0;
 const HIGH: f64 = 1100.0;
 /// Faster than this (units a second) a player's only passing by.
 const PASSING: f64 = 900.0;
-/// How far up or down (units) somebody goes in the sky before the map's made
-/// for where they are.
-const LEVEL: f64 = 900.0;
 /// A changed tile is made again after this long at the earliest (ticks).
 const STALE_FOR: u64 = 20;
 
@@ -171,6 +168,8 @@ pub struct Watcher {
     pub afoot: bool,
     /// Foes go for them: they're alive, and can be hurt.
     pub prey: bool,
+    /// What lights their way.
+    pub light: HandLight,
     /// How dangerous it is where they are (`worldgen::danger`), if the rules
     /// have it so.
     pub danger: u8,
@@ -478,6 +477,7 @@ impl Fauna {
                 (w.feet, w.yaw) = (seen.feet, seen.yaw);
                 (w.player, w.afoot, w.posture) = (seen.player, seen.afoot, seen.posture);
                 (w.prey, w.danger, w.built_at) = (seen.prey, seen.danger, seen.built_at);
+                w.light = seen.light;
             }
             None => self.watchers.push(Watcher {
                 since: tick,
@@ -499,6 +499,7 @@ impl Fauna {
             wet: false,
             afoot: true,
             prey: false,
+            light: HandLight::None,
             danger: 0,
             built_at: None,
             hit_at: 0,
@@ -562,7 +563,12 @@ impl Fauna {
             .filter(|w| w.speed < PASSING)
             .map(|w| tile_of(w.feet))
             // (Hell too when no foes come: `/animal` calls some up there.)
-            .filter(|s| matches!(s.0, Layer::Ground | Layer::Sky | Layer::Hell))
+            .filter(|s| {
+                matches!(
+                    s.0,
+                    Layer::Ground | Layer::Sky | Layer::Hell | Layer::Rooms(_)
+                )
+            })
             .collect();
         let far = |s: &Slab| {
             let away = |c: &Slab| {
@@ -586,14 +592,15 @@ impl Fauna {
         // (An island over the one they're on, or under it, is another place.)
         let (watchers, tiles) = (&self.watchers, &self.map.tiles);
         let level_off = |s: &Slab| {
-            let made_for = |l: i64| {
+            let made_for = |t: &Tile| {
                 let near = |w: &&Watcher| {
                     (tile_of(w.feet).1 - s.1).length_squared() <= 2 * REACH_COLS * REACH_COLS
                 };
                 let mut near = watchers.iter().filter(near);
-                near.any(|w| (w.feet.y - l as f64).abs() < LEVEL)
+                near.any(|w| (t.suits.0..t.suits.1).contains(&(w.feet.y.floor() as i64)))
             };
-            s.0 == Layer::Sky && tiles.get(s).is_some_and(|t| !made_for(t.level))
+            let stacked = s.0 == Layer::Sky || s.0.is_rooms();
+            stacked && tiles.get(s).is_some_and(|t| !made_for(t))
         };
         // (Each goes by who they're looked for, not by everyone; and with
         // many players some are looked for each time, in turn.)
@@ -632,6 +639,15 @@ impl Fauna {
         };
         let w = self.watchers.iter().min_by_key(off);
         w.map_or(0, |w| w.feet.y as i64)
+    }
+
+    /// Which of the lamps in the backrooms that need power have it is what
+    /// `is_lit` says.
+    pub fn mind_lamps(&mut self, is_lit: impl Fn(&I64Vec3) -> bool) {
+        let tiles = self.map.tiles.iter_mut().filter(|t| t.0.0.is_rooms());
+        for lamp in tiles.flat_map(|t| &mut t.1.lamps) {
+            lamp.on = !lamp.powered || is_lit(&lamp.at);
+        }
     }
 
     pub fn asked(&mut self, slab: Slab) {

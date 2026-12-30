@@ -160,6 +160,8 @@ impl Server {
         const RUINS: &str = "ruins";
         /// The cities up on the islands.
         const HEAVEN: &str = "heaven";
+        /// A way into the backrooms, down in the depths.
+        const BACKROOMS: &str = "backrooms";
         let at = self.clients[i].pos.unwrap_or_default();
         use biome::Ocean;
         let sea = Ocean::ALL.into_iter().find(|o| Some(o.name()) == what);
@@ -169,12 +171,15 @@ impl Server {
             (RUINS, realms::nearest_ruin(self.seed, at.x, at.z))
         } else if what == Some(HEAVEN) {
             (HEAVEN, realms::nearest_city(self.seed, at.x, at.z))
+        } else if what == Some(BACKROOMS) {
+            let way = realms::rooms::entry_near(self.seed, at.x, at.z);
+            (BACKROOMS, way.map(|w| w.door()))
         } else if let Some(want) = what.and_then(Biome::by_name) {
             (want.name(), biome::nearest(self.seed, at.x, at.z, want))
         } else {
             let names: Vec<_> = (Biome::ALL.iter().map(|b| b.name()))
                 .chain(Ocean::ALL.iter().map(|o| o.name()))
-                .chain([RUINS, HEAVEN])
+                .chain([RUINS, HEAVEN, BACKROOMS])
                 .collect();
             let here = Ocean::at(self.seed, at.x, at.z)
                 .map_or_else(|| biome::biome(self.seed, at.x, at.z).name(), |o| o.name());

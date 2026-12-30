@@ -56,6 +56,8 @@ pub fn got(by: Species) -> &'static str {
         Species::Scarecrow => "was raked up by",
         Species::Snowman => "was snowed under by",
         Species::Colossus => "was stepped on by",
+        Species::Grin => "was smiled at by",
+        Species::Wireman => "was heard by",
         _ => "was torn up by",
     }
 }

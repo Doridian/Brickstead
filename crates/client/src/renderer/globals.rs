@@ -130,6 +130,9 @@ pub(super) struct Globals {
     /// and 1 if there's one; and which way.
     pub(super) seen_from: [[f32; 4]; LIGHTS],
     pub(super) seen_along: [[f32; 4]; LIGHTS],
+    /// How far out in space the camera is, and how far in the backrooms;
+    /// and how far under level the world's edge is from there.
+    pub(super) beyond: [f32; 4],
 }
 
 /// How many things can push plants aside at once.
@@ -137,6 +140,12 @@ pub const MAX_WALKERS: usize = 16;
 /// Between these distances (units) plants on the ground thin out to none:
 /// `GRASS_FADE` in free.wgsl.
 pub(super) const GRASS_FADE: [f32; 2] = [1400.0, 2000.0];
+
+/// `Globals::beyond` at height `y`.
+fn beyond(y: f64) -> [f32; 4] {
+    use realms::{rooms, space};
+    [space::out(y), rooms::inside(y), space::dip(y), 0.0]
+}
 
 /// How dense (per unit, at sea level) the mist lying in the low land is,
 /// with the sun `sun` up (its height, -1 to 1), to an eye at `y`: thickest
@@ -359,6 +368,7 @@ impl Renderer {
             seen_along: self.hand_lights(|_, look| {
                 look.map_or([0.0; 4], |s| s.dir.as_vec3().extend(s.wide).to_array())
             }),
+            beyond: beyond(camera.pos.y),
             currents: match self.sea.currents {
                 Some((x, z)) => [
                     (x - camera.pos.x) as f32,

@@ -286,6 +286,9 @@ impl App {
             if let Some(push) = self.fly.pushing() {
                 self.session.push(push);
             }
+            if self.fly.drifts() && !std::mem::replace(&mut self.drift_told, true) {
+                self.tell_of_drifting();
+            }
             self.drawn_along(dt as f64);
         }
     }
@@ -822,7 +825,7 @@ impl App {
         let terrain = self.session.terrain();
         let underwater = terrain.and_then(|terrain| crate::water::under(terrain, view.pos));
         renderer.set_water(t, self.ripples.live(t), underwater);
-        renderer.set_detail(terrain.map(|t| t.detail()).unwrap_or_default());
+        renderer.set_detail(terrain.map_or(&[], |t| t.detail()));
         if let Some(terrain) = terrain {
             renderer.set_whole(terrain.whole());
             self.wakes.update(terrain, view.pos, dt, &pushes);

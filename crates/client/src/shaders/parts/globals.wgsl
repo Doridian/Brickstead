@@ -140,6 +140,10 @@ struct Globals {
     // there's one; and which way.
     seen_from: array<vec4<f32>, 12>,
     seen_along: array<vec4<f32>, 12>,
+    // How far out the camera is, 0 to 1. x: in space, over the islands. y: in
+    // the backrooms, under the depths. z: how far under level the world's
+    // edge is, seen from space (as a part of 1 straight down).
+    beyond: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;

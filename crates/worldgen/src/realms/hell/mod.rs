@@ -238,6 +238,7 @@ pub fn hell_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(
     let reach = FEATURE_REACH;
     let wide = |v: (i64, i64)| (v.0 - reach - GRID, v.1 + reach + GRID);
     let near = Near::new(seed, wide(x), wide(z));
+    let huts = rooms::entries(seed, wide(x), wide(z));
     for gz in (z.0 - reach).div_euclid(GRID)..=(z.1 + reach).div_euclid(GRID) {
         for gx in (x.0 - reach).div_euclid(GRID)..=(x.1 + reach).div_euclid(GRID) {
             let h = hash2(seed ^ DEEP_SALT ^ 1, gx, gz);
@@ -285,7 +286,9 @@ pub fn hell_features(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(
                 });
             }
             let ground = rock.land;
-            if ground < LAVA_LEVEL + 4 * COURSE || rock.edge < 130.0 || rock.paved() {
+            // (Nor on the way into the backrooms.)
+            let hidden = huts.iter().any(|w| w.is_by(px, pz));
+            if ground < LAVA_LEVEL + 4 * COURSE || rock.edge < 130.0 || rock.paved() || hidden {
                 continue;
             }
             let foot = (ground + PLATE / 2).div_euclid(PLATE) * PLATE;
@@ -371,7 +374,11 @@ pub(super) fn hell(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Secti
     }
     let bare = pieces.is_empty() && limbs.is_empty();
     let shelves = shaft::Shelves::near(wg.seed, origin);
-    let bare = bare && shelves.is_empty();
+    let of = |v: i64| (v, v + SIZE);
+    let entries: Vec<_> = (rooms::entries(wg.seed, of(origin.x), of(origin.z)).into_iter())
+        .filter(|w| w.is_within(lo, hi))
+        .collect();
+    let bare = bare && shelves.is_empty() && entries.is_empty();
     if bare && rocks.iter().all(nothing) && !features.iter().any(|f| near(&f)) {
         return Section::new();
     }
@@ -467,6 +474,9 @@ pub(super) fn hell(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec3) -> Secti
             let r = &rocks[k as usize];
             [r.deep, r.land, r.loft]
         });
+    }
+    for w in &entries {
+        rooms::hut(w, &mut c);
     }
     let mut out = c.build(wg, reg);
     for piece in built {

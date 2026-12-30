@@ -255,14 +255,14 @@ impl WorldGen {
         let layer = Layer::of(lowest.div_euclid(SIZE) as i32);
         let top = match layer {
             // No sun gets down there.
-            Layer::Hell | Layer::Deep(_) => {
+            Layer::Rooms(_) | Layer::Hell | Layer::Deep(_) => {
                 points.iter_mut().for_each(|p| p.shaded = true);
                 return;
             }
             Layer::Ground => layer.span().1,
             // (Nothing's generated there.)
-            Layer::Air => return,
-            Layer::Sky => {
+            Layer::Air | Layer::Rim => return,
+            Layer::Sky | Layer::Space(_) => {
                 let at = |p: &Point| (p.at.x.div_euclid(SIZE), p.at.z.div_euclid(SIZE));
                 let mut columns: Vec<_> = points.iter().map(at).collect();
                 columns.sort_unstable();

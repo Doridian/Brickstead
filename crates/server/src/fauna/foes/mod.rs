@@ -1,7 +1,7 @@
 //! Those that mean harm (docs/survival.md §8): rust hounds, cinders and
 //! wreckers in hell, witches over the sky islands; and where the rules have
 //! it harder further out (docs/progression.md §1), brambles, scarecrows,
-//! snowmen and colossi on the land.
+//! snowmen and colossi on the land; and grins and wiremen in the backrooms.
 //!
 //! They're animals as far as getting about, being told of and being gone
 //! when nobody's there go; what's theirs is a [`Fight`]: how much they can
@@ -13,7 +13,7 @@
 //! handed to the server as [`Deed`]s (`crate::foes`).
 //!
 //! A group shares what it sees and whom it's after (`plan_foes`); each then
-//! goes about it its own way (`ways.rs`, `land.rs`). When and where they come is in
+//! goes about it its own way (`ways.rs`, `land.rs`, `dark.rs`). When and where they come is in
 //! `coming.rs`.
 //!
 //! **To add one**: a `Species` with `hostile` set, its `Nature` and its way
@@ -31,6 +31,7 @@ use super::way::{self, Look};
 use super::*;
 
 mod coming;
+mod dark;
 mod flying;
 mod land;
 #[cfg(test)]
@@ -118,6 +119,18 @@ pub fn nature(species: Species) -> Nature {
             ..it
         },
         Species::Snowman => Nature { health: 10, ..it },
+        Species::Grin => Nature {
+            health: 7,
+            sees: 1300.0,
+            ..it
+        },
+        // (How far off it hears somebody who runs.)
+        Species::Wireman => Nature {
+            health: 20,
+            sees: 1500.0,
+            flinches: false,
+            ..it
+        },
         Species::Colossus => Nature {
             health: 48,
             sees: 1700.0,
@@ -466,7 +479,10 @@ impl Fauna {
         for w in self.watchers.iter().filter(near) {
             // (Whoever they're after can't just crouch.)
             let known = g.after.is_some_and(|q| q.client == w.client);
-            let far = if known {
+            let blind = g.species == Species::Wireman;
+            let far = if blind {
+                sees * dark::heard(w)
+            } else if known {
                 1.3 * sees
             } else {
                 sees * w.posture.noticed()
@@ -474,7 +490,8 @@ impl Fauna {
             for p in self.peers(&g.members) {
                 let d = p.at.distance(w.feet);
                 // (One that goes through walls hears them behind one.)
-                let hears = self.foes.breaks && nature(p.species).breaks && known && d < 600.0;
+                let hears =
+                    self.foes.breaks && nature(p.species).breaks && known && d < 600.0 || blind;
                 if d < far
                     && seen.is_none_or(|s| d < s.0)
                     && (hears || self.in_sight(p.species, p.at, w))
@@ -530,7 +547,9 @@ impl Fauna {
         }
         // (On the land they've no place of their own, and drift towards
         // people: or whoever stands still would never meet those who come.)
-        let on_land = way::tile_of(at).0 == brickstead_common::layer::Layer::Ground;
+        // (It's the same in the backrooms.)
+        let rooms = Self::in_the_rooms(at);
+        let on_land = rooms || way::tile_of(at).0 == brickstead_common::layer::Layer::Ground;
         if on_land {
             g.home = at;
         }
@@ -554,7 +573,8 @@ impl Fauna {
         let to = self.somewhere(g.species, from, dir, (150.0, 700.0), |_| true);
         // (On the land they don't go to see what people have built.)
         let ours = |p: &DVec3| !self.foes.wilds || !self.is_built_at(*p);
-        if let Some(p) = to.filter(ours) {
+        let dark = |p: &DVec3| !rooms || !self.in_light(*p);
+        if let Some(p) = to.filter(ours).filter(dark) {
             g.goal = p;
         }
         g.mood = Mood::Travel;
@@ -581,6 +601,9 @@ impl Fauna {
             self.stands_still(i, now);
             return;
         }
+        if dark::is_dark(a.species) && self.shuns_light(i, now) {
+            return;
+        }
         let w = g.after.and_then(|q| {
             let w = self.watchers.iter().find(|w| w.client == q.client);
             w.filter(|w| w.prey).cloned()
@@ -598,6 +621,8 @@ impl Fauna {
             Species::Scarecrow => self.scarecrow(i, g, &w, now),
             Species::Snowman => self.snowman(i, g, &w, now),
             Species::Colossus => self.colossus(i, g, &w, now),
+            Species::Grin => self.grin(i, g, &w, now),
+            Species::Wireman => self.wireman(i, g, &w, now),
             _ => self.witch(i, g, &w, now),
         }
     }
@@ -708,13 +733,19 @@ impl Fauna {
             }
             Blow::Roll { till } => self.rolls(i, s, till, now),
             // (It's only straw, once one looks at it.)
-            Blow::Rake if self.looked_at(&self.animals[i]) => self.stands_still(i, now),
+            Blow::Rake if by.0 == Species::Scarecrow && self.looked_at(&self.animals[i]) => {
+                self.stands_still(i, now)
+            }
             Blow::Rake => {
                 let a = &mut self.animals[i];
                 act(a, Act::Strike, now, 12);
                 halt(a);
                 let rake = at + way::ahead(a.yaw) * 26.0 + DVec3::Y * 30.0;
-                self.hits(by, How::Rake, (rake, 40.0), 4, 240.0);
+                let (halves, hard) = match by.0 {
+                    Species::Wireman => (6, 380.0),
+                    _ => (4, 240.0),
+                };
+                self.hits(by, How::Rake, (rake, 40.0), halves, hard);
             }
             Blow::Stomp => self.stomps(i, now),
         }

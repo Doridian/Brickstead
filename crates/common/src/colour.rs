@@ -585,6 +585,22 @@ pub const COLOURS: &[ColourDef] = &[
         name: "hot_deep_rock",
         rgb: [98, 54, 46],
     },
+    ColourDef {
+        name: "wallpaper",
+        rgb: [206, 190, 112],
+    },
+    ColourDef {
+        name: "carpet",
+        rgb: [150, 134, 92],
+    },
+    ColourDef {
+        name: "pool_tile",
+        rgb: [206, 228, 226],
+    },
+    ColourDef {
+        name: "fluorescent",
+        rgb: [255, 246, 214],
+    },
 ];
 
 /// How the fluids besides water are drawn (`water::Fluid`). Not for
@@ -663,6 +679,13 @@ pub const DEEP_ROCK: Colour = Colour(116);
 pub const DEEP_ROCK_DARK: Colour = Colour(117);
 pub const DEEP_ROCK_HOT: Colour = Colour(118);
 
+/// What the backrooms are papered, carpeted and tiled with.
+pub const WALLPAPER: Colour = Colour(119);
+pub const CARPET: Colour = Colour(120);
+pub const POOL_TILE: Colour = Colour(121);
+/// A fluorescent tube behind its cover: glows as fire does, without power.
+pub const TUBE: Colour = Colour(122);
+
 /// How a colour's bricks are moulded. Most are the plain shiny plastic;
 /// materials have a surface that suits them, like the grained and ribbed
 /// bricks of a real set: still plastic, not a picture of the thing. Drawn
@@ -698,6 +721,10 @@ pub enum Finish {
     Ore,
     /// Waxy, finely furrowed and flecked.
     Cactus,
+    /// Printed with faint stripes, stained here and there: wallpaper.
+    Paper,
+    /// Small glazed tiles with grout between them.
+    Tiled,
 }
 
 /// The finish of bricks of this colour.
@@ -720,6 +747,9 @@ pub fn finish(c: Colour) -> Finish {
         SNOW => Finish::Snow,
         GOLD_ORE | IRON_ORE => Finish::Ore,
         CACTUS => Finish::Cactus,
+        WALLPAPER => Finish::Paper,
+        POOL_TILE => Finish::Tiled,
+        CARPET => Finish::Turf,
         WHITE | LIGHT_GREY | DARK_GREY | TAN | DARK_TAN | CREAM | SAND_GREEN => Finish::Plaster,
         _ => Finish::Gloss,
     }
@@ -755,10 +785,16 @@ pub fn is_slippery(c: Colour) -> bool {
     c == ICE
 }
 
+/// Whether bricks of this colour light what's round them as lamps do, but
+/// without power.
+pub fn is_fire(c: Colour) -> bool {
+    c == FLAME || c == TUBE
+}
+
 /// Whether bricks of this colour glow and light what's around them:
 /// lamps, and the crystals that light caves.
 pub fn is_lamp(c: Colour) -> bool {
-    c == LAMP || c == FLAME || c == MAGMA || is_crystal(c)
+    c == LAMP || is_fire(c) || c == MAGMA || is_crystal(c)
 }
 
 /// Glows, but shows what's behind it where it isn't a plain block.
@@ -817,11 +853,15 @@ mod tests {
             (RUST_DARK, "dark_rust"),
             (DEEP_ROCK, "deep_rock"),
             (DEEP_ROCK_HOT, "hot_deep_rock"),
+            (WALLPAPER, "wallpaper"),
+            (CARPET, "carpet"),
+            (POOL_TILE, "pool_tile"),
+            (TUBE, "fluorescent"),
         ] {
             assert_eq!(get(c).unwrap().name, name);
             assert!(is_buildable(c));
         }
-        assert_eq!(COLOURS.len(), DEEP_ROCK_HOT.0 as usize + 1);
+        assert_eq!(COLOURS.len(), TUBE.0 as usize + 1);
         assert!(!is_buildable(LAVA) && !is_buildable(AETHER));
         assert_eq!(finish(RED), Finish::Gloss);
         assert_eq!(finish(BARK), Finish::Bark);

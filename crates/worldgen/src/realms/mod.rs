@@ -49,7 +49,9 @@ mod feature;
 mod growth;
 mod heaven;
 mod isles;
+pub mod rooms;
 mod sky;
+pub mod space;
 #[cfg(test)]
 mod tests;
 mod whales;
@@ -98,11 +100,10 @@ pub fn depth(y: f64) -> (f32, f32) {
         let t = ((y - from) / (to - from)).clamp(0.0, 1.0);
         (t * t * (3.0 - 2.0 * t)) as f32
     };
-    // (Hell's glow comes a little way up into the deep.)
-    (
-        ease(14_000.0, SKY_NEAR),
-        ease(HELL_NEAR, HELL_TOP as f64 + 100.0),
-    )
+    // (Hell's glow comes a little way up into the deep, and ends in the
+    // rock under it.)
+    let hell = ease(HELL_NEAR, HELL_TOP as f64 + 100.0);
+    (ease(14_000.0, SKY_NEAR), hell * (1.0 - rooms::inside(y)))
 }
 
 /// How much of the world's weather there is at height `y`, 1 to 0: none in
@@ -145,10 +146,12 @@ impl WorldGen {
     /// Section `pos` of the sky or the depths.
     pub(super) fn generate_realm(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {
         match Layer::of(pos.0.y) {
-            Layer::Sky if pos.0.y <= SKY_TO => sky(self, reg, pos.origin()),
-            Layer::Hell if pos.0.y >= HELL_FROM => hell(self, reg, pos.origin()),
+            Layer::Sky => sky(self, reg, pos.origin()),
+            Layer::Hell => hell(self, reg, pos.origin()),
             Layer::Deep(_) => self.generate_deep(reg, pos.origin()),
-            _ => Section::new(),
+            Layer::Rooms(_) => rooms::rooms(self, reg, pos.origin()),
+            Layer::Space(_) => space::space(self, reg, pos.origin()),
+            Layer::Ground | Layer::Air | Layer::Rim => Section::new(),
         }
     }
 
@@ -160,7 +163,9 @@ impl WorldGen {
         match layer {
             Layer::Ground => self.column_bounds(x, z),
             Layer::Deep(_) => layer.span(),
-            Layer::Air => (first, first - 1),
+            Layer::Air | Layer::Rim => (first, first - 1),
+            Layer::Rooms(_) => layer.span(),
+            Layer::Space(_) => space::bounds(self.seed, layer, x, z),
             Layer::Sky => {
                 let (ox, oz) = (x as i64 * SIZE, z as i64 * SIZE);
                 let reach = FEATURE_REACH;

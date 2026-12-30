@@ -7,6 +7,7 @@
 use brickstead_common::colour;
 use brickstead_common::water::Fluid;
 use brickstead_worldgen::biome::{self, Biome};
+use brickstead_worldgen::realms::rooms::Kind;
 use brickstead_worldgen::{SEA_LEVEL, realms};
 use glam::DVec3;
 
@@ -50,6 +51,10 @@ struct Around {
     /// rock.
     warm: f32,
     under: bool,
+    /// How far out in space, where there's no air for any sound.
+    out: f32,
+    /// In the backrooms: what they're like here, and whether it's lit.
+    rooms: Option<(Kind, bool)>,
 }
 
 #[derive(Default)]
@@ -161,6 +166,9 @@ impl Around {
             ..Self::default()
         };
         (a.sky, a.hell) = realms::depth(at.y);
+        a.out = realms::space::out(at.y);
+        a.rooms = realms::rooms::Floor::at(terrain.seed(), at.y as i64)
+            .map(|f| (f.kind, !f.is_dark(at.x, at.z)));
         let lava = |x: f64, z: f64| {
             let at = at + DVec3::new(x, 0.0, z);
             Some((at.with_y(terrain.lava_top(at)?) - at).length() + x.hypot(z))
@@ -175,7 +183,7 @@ impl Around {
         let lava = spots.iter().filter_map(|&(x, z)| lava(x, z));
         a.lava = lava.min_by(f64::total_cmp).map_or(0.0, |d| near(d, 250.0));
         a.warm = wg.chimney_warmth(at) as f32;
-        if a.sky > 0.0 {
+        if a.sky > 0.0 && a.out < 1.0 {
             a.heaven = heaven(terrain.seed(), at);
         }
         if a.sky.max(a.hell) >= 1.0 {
@@ -263,6 +271,20 @@ impl Around {
             set(Ambience::Underwater, 0.8);
             return mix;
         }
+        if let Some((kind, lit)) = self.rooms {
+            // Only the lamps are ever heard, or in the dark that they aren't.
+            // (Steady, and 10 dB(A) over the wind at the same volume: any more
+            // of it would wear one out.)
+            set(Ambience::Hum, if lit { 0.12 } else { 0.015 });
+            set(Ambience::Cave, if lit { 0.1 } else { 0.5 });
+            match kind {
+                Kind::Pools => set(Ambience::Stream, 0.07),
+                Kind::Pipes => set(Ambience::Pump, 0.16),
+                Kind::Garage | Kind::Stores => set(Ambience::Depths, 0.1),
+                Kind::Lobby | Kind::Hotel => {}
+            }
+            return mix;
+        }
         let world = 1.0 - (self.sky + self.hell).min(1.0);
         let indoors = 1.0 - 0.65 * out.roofed;
         // What's heard only in the open, near the ground, and in the dry.
@@ -310,8 +332,9 @@ impl Around {
         set(Ambience::JungleNight, 0.45 * jungle * night * life);
         set(Ambience::Desert, 0.4 * desert * open * (1.0 - self.high));
         set(Ambience::City, 0.4 * city * (0.4 + 0.6 * day) * life);
-        // (Up among the islands it's mostly moving air, too.)
-        let aloft = self.sky * (1.0 - 0.6 * self.heaven) * indoors;
+        // (Up among the islands it's mostly moving air, too; and further up
+        // there's none.)
+        let aloft = self.sky * (1.0 - 0.6 * self.heaven) * indoors * (1.0 - self.out);
         set(
             Ambience::Breeze,
             0.25 * (1.0 - desert - bare).max(0.0) * open + 0.25 * aloft,
@@ -342,6 +365,11 @@ impl Around {
     fn calls(&self, out: &Out) -> Vec<(Sound, f32)> {
         if self.under {
             return Vec::new();
+        }
+        if let Some((kind, lit)) = self.rooms {
+            let wet = if kind == Kind::Pools { 9.0 } else { 0.6 };
+            let dark = if lit { 0.0 } else { 1.0 };
+            return vec![(Sound::Drip, wet), (Sound::Groan, 0.2 + 1.3 * dark)];
         }
         let world = 1.0 - (self.sky + self.hell).min(1.0);
         let life = world * (1.0 - self.deep) * (1.0 - self.high) * (1.0 - 0.8 * out.rain);
@@ -390,7 +418,10 @@ impl Around {
                 4.0 * smooth(0.2, 0.7, self.stream as f64) * night * (1.0 - out.winter),
             ),
             (Sound::Ice, 0.4 * on(&[Arctic]) * life),
-            (Sound::Chime, 1.5 * on(&[Magical]) * life + 0.6 * self.sky),
+            (
+                Sound::Chime,
+                1.5 * on(&[Magical]) * life + 0.6 * self.sky * (1.0 - self.out),
+            ),
             (Sound::Drip, 7.0 * self.deep * world),
             (Sound::Rockfall, 0.7 * self.deep * world),
             (Sound::Groan, 1.5 * self.hell.max(0.8 * self.warm)),

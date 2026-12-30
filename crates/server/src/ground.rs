@@ -10,7 +10,8 @@
 //!
 //! In the sky there may be one island over another, and a tile has only one
 //! ground: there it's made for a height (`Tile::level`), that of whoever it's
-//! wanted for, and has the island nearest to that.
+//! wanted for, and has the island nearest to that. It's the same in the
+//! backrooms, with their floors (`ground/rooms.rs`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,6 +27,9 @@ use brickstead_worldgen::realms::{Isle, Isles, isle_at};
 use brickstead_worldgen::{SEA_LEVEL, WorldGen, realms};
 use glam::{DVec3, I64Vec3, IVec2};
 
+mod rooms;
+pub use rooms::Lamp;
+
 const STUD: i64 = 10;
 const SIDE: i64 = SECTION_SIZE as i64 / STUD;
 /// As far as bricks reach past their section, in studs, and a column with
@@ -37,6 +41,9 @@ const WIDE: i64 = SIDE + OVER;
 const LOW: i64 = 20;
 /// How deep (units) wells of aether are, as animals see them.
 const WELL: i32 = 12;
+/// How far (units) from the height a tile in the sky was made for another
+/// had better be made.
+const LEVEL: i64 = 900;
 /// What sea life likes to be near (`band::sea::Kind::likes`).
 const GROWTHS: [&str; 3] = ["coral_fan", "dome_2x2", "seaweed"];
 /// Most flowers, trunks and perches kept per tile.
@@ -61,8 +68,10 @@ pub struct Cell {
 #[derive(Clone, Debug)]
 pub struct Tile {
     pub base: i64,
-    /// In the sky: the height it was made for.
+    /// The height it was made for, and from where to where it'd be the same
+    /// for whoever's there: that matters in the sky, and in the backrooms.
     pub level: i64,
+    pub suits: (i64, i64),
     /// And the kind of island that's there. (Looking for that is no work for
     /// a tick.)
     pub isle: Option<Isle>,
@@ -78,6 +87,8 @@ pub struct Tile {
     pub lookouts: Vec<I64Vec3>,
     /// Some of what grows in the sea: where its foot is, and its shape's name.
     pub growths: Vec<(I64Vec3, &'static str)>,
+    /// What gives light in the backrooms.
+    pub lamps: Vec<Lamp>,
     /// Somebody's dug or built here.
     pub touched: bool,
 }
@@ -106,6 +117,7 @@ impl Tile {
         Self {
             base: 0,
             level: 0,
+            suits: (i64::MIN, i64::MAX),
             isle: None,
             cells,
             flowers: Vec::new(),
@@ -113,6 +125,7 @@ impl Tile {
             perches: Vec::new(),
             lookouts: Vec::new(),
             growths: Vec::new(),
+            lamps: Vec::new(),
             touched: false,
         }
     }
@@ -202,6 +215,8 @@ impl Cavern {
 /// its far sides.
 struct Stuff {
     stamp: u32,
+    /// All there is to say of a column of the backrooms.
+    storey: rooms::Storey,
     /// The highest natural ground (units) of each stud column; and in the sky
     /// all of it, from and to, lowest first, each lot apart from the next.
     ground: Vec<i32>,
@@ -274,6 +289,9 @@ pub fn tile(
             })
         })
         .collect();
+    if slab.0.is_rooms() {
+        return rooms::put_together(wg.seed(), slab, changed.level, &parts);
+    }
     let mut tile = put_together(slab, changed.level, &parts);
     if slab.0 == Layer::Sky {
         let o = slab.1.as_dvec2() * SECTION_SIZE as f64;
@@ -345,9 +363,11 @@ fn survey(
     stamp: u32,
     given: Vec<(i32, Given)>,
 ) -> Stuff {
+    let rooms = slab.0.is_rooms();
     let mut out = Stuff {
         stamp,
-        ground: vec![i32::MIN; (WIDE * WIDE) as usize],
+        storey: Default::default(),
+        ground: vec![i32::MIN; if rooms { 0 } else { (WIDE * WIDE) as usize }],
         sheets: Vec::new(),
         standing: Vec::new(),
         fluids: Vec::new(),
@@ -402,6 +422,11 @@ fn survey(
             }
             None => made.insert(Arc::new(wg.generate(reg, pos))),
         };
+        if rooms {
+            // (A storey's one section.)
+            out.storey = rooms::look(reg, pos, section);
+            break;
+        }
         look(
             reg,
             pos,
@@ -691,6 +716,7 @@ fn put_together(slab: Slab, level: i64, parts: &[Arc<Stuff>]) -> Tile {
     Tile {
         base,
         level,
+        suits: (level - LEVEL, level + LEVEL),
         isle: None,
         cells: cells.into(),
         flowers: thin(flowers),
@@ -698,6 +724,7 @@ fn put_together(slab: Slab, level: i64, parts: &[Arc<Stuff>]) -> Tile {
         perches: thin(perches),
         lookouts: [thin(posts), thin(edges)].concat(),
         growths: thin(parts[0].growths.clone()),
+        lamps: Vec::new(),
         touched: parts.iter().any(|p| p.touched),
     }
 }

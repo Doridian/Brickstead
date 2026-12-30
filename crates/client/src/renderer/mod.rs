@@ -117,6 +117,8 @@ struct Sea {
     /// ground (`set_dark`).
     open: f32,
     buried: f32,
+    /// How much the picture's like an old tape in the backrooms, 0 to 1.
+    tape: f32,
     /// The swell, as drawn (see `Globals::swell`), and how high it is about
     /// here.
     swell: [[f32; 4]; swell::COUNT],
@@ -345,6 +347,11 @@ impl Renderer {
         (self.sea.secs, self.sea.ripples, self.sea.inside) = (time, ripples, inside);
     }
 
+    /// How much the picture's to be like an old tape in the backrooms, 0 to 1.
+    pub fn set_tape(&mut self, much: f32) {
+        self.sea.tape = much;
+    }
+
     /// How much daylight there is in the air about the eye, and how far it's
     /// under the ground in the dark, 0 to 1 each.
     pub fn set_dark(&mut self, open: f32, buried: f32) {
@@ -504,7 +511,9 @@ impl Renderer {
         if !under && !deep {
             self.draw_beams(f);
         }
-        let hot = || deep || self.crater.is_some() || drawn.seen().any(|(_, g)| g.lava);
+        // (The backrooms are cool.)
+        let hell = deep && realms::rooms::inside(camera.pos.y) < 0.5;
+        let hot = || hell || self.crater.is_some() || drawn.seen().any(|(_, g)| g.lava);
         let soft = !under && self.graphics.far_blur;
         let hot = !under && self.graphics.detail && hot();
         if soft || hot || clear.any_glass() {
@@ -523,10 +532,12 @@ impl Renderer {
         self.draw_ghosts(f, &drawn);
 
         let saving = self.capture.is_some();
+        let much = self.sea.tape * realms::rooms::inside(camera.pos.y);
+        let tape = (much, self.sea.secs.rem_euclid(1000.0) as f32);
         let shown = &targets.shown_view;
         let times = f.times.as_mut();
         self.post
-            .tone(&self.queue, &mut f.encoder, shown, saving, times);
+            .tone(&self.queue, &mut f.encoder, shown, saving, tape, times);
         self.draw_overlay(f);
         let size = self.size();
         self.ui

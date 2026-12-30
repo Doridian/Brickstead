@@ -81,7 +81,9 @@ pub fn country(seed: u64, at: DVec3) -> u8 {
     let y = (at.y / SECTION_SIZE as f64).floor();
     let more = match Layer::of(y.clamp(i32::MIN as f64, i32::MAX as f64) as i32) {
         Layer::Ground | Layer::Air => 0,
-        Layer::Sky | Layer::Deep(_) => 1,
+        Layer::Sky | Layer::Rim | Layer::Space(_) | Layer::Deep(_) => 1,
+        // (As bad as hell's own land, and worse the further down.)
+        Layer::Rooms(k) => (2 + k.unsigned_abs() / 8).min(MOST as u32) as u8,
         Layer::Hell if realms::ruin_at(seed, at.x, at.z) => 3,
         Layer::Hell => 2,
     };
@@ -96,7 +98,9 @@ pub fn danger(seed: u64, at: DVec3) -> u8 {
     let calm = match Layer::of(y.clamp(i32::MIN as f64, i32::MAX as f64) as i32) {
         Layer::Ground | Layer::Air => lived_in(seed, at.x, at.z),
         Layer::Sky => realms::isle_at(seed, at) == Some(Isle::City),
-        Layer::Deep(_) | Layer::Hell => false,
+        // (Nothing lives there.)
+        Layer::Rim | Layer::Space(_) => true,
+        Layer::Deep(_) | Layer::Hell | Layer::Rooms(_) => false,
     };
     if calm { 0 } else { country(seed, at) }
 }

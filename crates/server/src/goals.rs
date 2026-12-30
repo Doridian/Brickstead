@@ -177,6 +177,7 @@ impl Server {
         let y = at.y as i64;
         let (sky, hell) = (y > SKY_FROM as i64 * SECTION_SIZE as i64, y < HELL_TOP);
         let ground = !sky && y > FLOOR;
+        let storey = realms::rooms::depth(y);
         let isle = |kind: Option<Isle>| {
             sky && realms::isle_at(seed, at).is_some_and(|k| kind.is_none_or(|w| k == w))
         };
@@ -196,6 +197,9 @@ impl Server {
             Place::Ruins => hell && realms::ruin_at(seed, at.x, at.z),
             Place::Sky => isle(None),
             Place::Heaven => isle(Some(Isle::City)),
+            Place::Space => at.y >= realms::space::FLOATS_FROM,
+            Place::Backrooms => storey >= 1,
+            Place::FarDown => storey >= 10,
             Place::Whale => {
                 sky && (realms::whales(seed, (at.x, at.z), BY_A_WHALE).iter())
                     .any(|w| w.at(secs).at.distance(at) < BY_A_WHALE)
@@ -206,7 +210,7 @@ impl Server {
                     && weather::at(seed, at.x, at.z, secs, forced).storm > STORMY
             }
         };
-        const ALL: [Place; 10] = [
+        const ALL: [Place; 13] = [
             Place::Sea,
             Place::Volcano,
             Place::Cave,
@@ -217,6 +221,9 @@ impl Server {
             Place::Heaven,
             Place::Whale,
             Place::Storm,
+            Place::Space,
+            Place::Backrooms,
+            Place::FarDown,
         ];
         let new = |p: &Place| goals.wants(*p) && is(*p);
         ALL.into_iter().filter(new).collect()
