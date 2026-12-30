@@ -6,6 +6,7 @@ use super::kinds::Ways;
 
 use super::*;
 use crate::sound::BARK_EVERY;
+use brickstead_common::fauna::SPIN;
 
 /// How long (seconds) one that strikes is about it, and from one of a crow's
 /// caws to the next.
@@ -23,7 +24,7 @@ impl Gaited for Act {
         matches!(
             self,
             Pounce | Warn | Climb | Stalk | Roll | Bow | Shake | Strike | Stamp | Spray | Curl
-        ) || matches!(self, Cast | Smash | Flinch | Crumble)
+        ) || matches!(self, Cast | Smash | Flinch | Crumble | Spar | Spin | Hop)
     }
 }
 
@@ -46,6 +47,10 @@ pub(super) struct Held {
     pub sink: f64,
     /// How far over on its back it is, 0 to 1.
     pub over: f64,
+    /// And on its side: -1 to 1, its left up or its right.
+    pub side: f64,
+    /// How far its tail's wrapped round it, to one side.
+    pub wrap: f64,
 }
 
 impl Held {
@@ -61,13 +66,57 @@ impl Held {
             (&mut self.open, to.open),
             (&mut self.sink, to.sink),
             (&mut self.over, to.over),
+            (&mut self.side, to.side),
+            (&mut self.wrap, to.wrap),
         ] {
             *v += (to - *v) * k;
         }
     }
 }
 
+/// How one lies asleep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Nap {
+    Belly,
+    /// Its nose to its flank and its tail round it.
+    Curled,
+    Side,
+}
+
+/// How long (seconds) a hop takes, and how many there are to a time.
+const HOP: f64 = 0.5;
+const HOPS: f64 = 3.0;
+
 impl Animal {
+    /// How it lies this time, and to which side (1 or -1): each has its own
+    /// ways, and not the same every night.
+    pub(super) fn nap(&self) -> (Nap, f64) {
+        use Species::*;
+        let drawn =
+            (self.info.id as u32 ^ self.naps.wrapping_mul(0x9e37)).wrapping_mul(0x9e37_79b1);
+        let way = if drawn >> 30 & 1 == 0 { 1.0 } else { -1.0 };
+        let species = self.info.species;
+        let nap = match (species, drawn >> 16 & 7) {
+            (Rabbit | Squirrel, _) => Nap::Belly,
+            // (Up again in no time, if need be.)
+            (_, k) if species.hoofed() => [Nap::Belly, Nap::Curled][usize::from(k > 3)],
+            (Bear, 0..=4) | (_, 0..=2) => Nap::Side,
+            (_, 3..=5) if !species.big_cat() => Nap::Curled,
+            _ => Nap::Belly,
+        };
+        (nap, way)
+    }
+
+    /// How far off the ground it is, hopping, 0 to 1.
+    pub(super) fn hops(&self) -> f64 {
+        let k = self.acting / HOP;
+        if k > HOPS {
+            return 0.0;
+        }
+        let p = k.fract();
+        4.0 * p * (1.0 - p)
+    }
+
     /// How it should hold itself, doing what it does.
     pub(super) fn hold(&self, rig: &Rig) -> Held {
         let t = self.time;
@@ -541,15 +590,36 @@ impl Beast<'_> {
         Some(match a.act {
             Act::Curl => ball,
             Act::Sleep if species == Species::Hedgehog => ball,
-            Act::Sleep => Held {
-                hips: if species.hoofed() { 0.32 } else { 0.4 },
-                front: 1.3,
-                back: 1.25,
-                head: 0.55 * reach.max(-1.1) + 0.03 * slow(4.0),
-                turn: 0.75,
-                tail: at_ease * 0.5,
-                ..stand
-            },
+            Act::Sleep => {
+                let low = Held {
+                    hips: if species.hoofed() { 0.32 } else { 0.4 },
+                    front: 1.3,
+                    back: 1.25,
+                    head: 0.55 * reach.max(-1.1) + 0.03 * slow(4.0),
+                    turn: 0.75,
+                    tail: at_ease * 0.5,
+                    ..stand
+                };
+                let (nap, way) = a.nap();
+                match nap {
+                    Nap::Belly => low,
+                    Nap::Curled => Held {
+                        turn: 2.2 * way,
+                        wrap: -2.0 * way,
+                        ..low
+                    },
+                    Nap::Side => Held {
+                        // (A paw goes now and then: it dreams.)
+                        front: 0.5 + 0.08 * slow(0.4) * slow(7.0).max(0.0),
+                        back: -0.4,
+                        head: -0.1 + 0.02 * slow(4.0),
+                        turn: 0.15 * way,
+                        tail: 0.0,
+                        side: way,
+                        ..stand
+                    },
+                }
+            }
             Act::Sit if species == Species::Squirrel => Held {
                 // Upright, with something between its paws.
                 pitch: 0.95,
@@ -744,6 +814,35 @@ impl Beast<'_> {
                 tail: 0.0,
                 ..stand
             },
+            Act::Spar => Held {
+                pitch: 1.05 + 0.06 * slow(0.7),
+                front: 0.95,
+                head: -0.75,
+                turn: 0.12 * slow(0.9),
+                back: 0.12,
+                tail: at_ease + 0.3,
+                ..stand
+            },
+            // Its nose after its tail, and its tail just out of reach.
+            Act::Spin if a.acting < SPIN => Held {
+                turn: 1.4,
+                wrap: -1.3,
+                head: -0.15,
+                tail: 0.1,
+                ..stand
+            },
+            Act::Spin => stand,
+            Act::Hop => {
+                let up = a.hops();
+                Held {
+                    front: 0.7 * up,
+                    back: -0.6 * up,
+                    head: 0.25 * up,
+                    turn: 0.0,
+                    tail: at_ease + 0.9 * up,
+                    ..stand
+                }
+            }
             Act::Shake => Held {
                 head: -0.25,
                 tail: at_ease + 0.4,

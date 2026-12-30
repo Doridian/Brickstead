@@ -397,7 +397,10 @@ impl App {
             let (yaw, turned) = turned_with(self.ride_yaw, ahead);
             match self.ride_yaw {
                 Some(_) => self.camera.yaw += turned as f32,
-                None => self.camera.yaw = yaw as f32,
+                None => {
+                    self.camera.yaw = yaw as f32;
+                    self.tell_of_views();
+                }
             }
             self.ride_yaw = Some(yaw);
         }

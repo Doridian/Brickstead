@@ -7,6 +7,7 @@ use brickstead_common::protocol::PlayerId;
 use glam::DVec3;
 
 use super::bands::{Fished, wet_beside};
+use super::doings::spins;
 use super::mind::{act, face, go, halt};
 use super::way::{self, Map, ahead};
 use super::*;
@@ -385,6 +386,18 @@ impl Fauna {
             [Act::Sit, Act::Sit, Act::Wash, Act::Alert, Act::Sleep][self.rng.below(5)]
         };
         a.course += self.rng.range(-0.6, 0.6);
+        if !now.night() && a.mode == Mode::Foot && self.rng.chance(0.15) {
+            // At play, waiting for one.
+            let (what, long) = [
+                (Act::Roll, 60),
+                (Act::Spin, spins()),
+                (Act::Hop, 45),
+                (Act::Swat, 45),
+                (Act::Bow, 40),
+            ][self.rng.below(5)];
+            let fits = a.species.legs(false).is_some();
+            return act(a, if fits { what } else { Act::Wash }, now, long);
+        }
         act(a, what, now, self.rng.secs(4.0, 12.0));
     }
 

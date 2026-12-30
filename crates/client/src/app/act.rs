@@ -164,6 +164,17 @@ impl App {
         }
     }
 
+    /// Say how to see what one drives from outside, getting into the first.
+    pub(super) fn tell_of_views(&mut self) {
+        // (Who's found it needn't be told.)
+        if !self.told_of_views && self.view == super::aim::View::First {
+            self.told_of_views = true;
+            let key = self.keys().name(Act::View);
+            self.chat
+                .push(format!("{key} shows it from behind, and from in front"));
+        }
+    }
+
     /// Say how a pump works, as the first one's put down.
     fn tell_of_pump(&mut self, op: EditOp) {
         let reg = self.session.terrain().map(|t| t.registry());

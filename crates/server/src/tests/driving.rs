@@ -614,3 +614,102 @@ fn a_jet_flies_in_space_and_nothing_falls_there() {
     let (later, _) = fly(&[], 60);
     assert!(later.y > coasts.y + 200.0, "and on: {coasts}, {later}");
 }
+
+/// How vehicle `k`, driven on at `speed` (metres a second), gets over ground
+/// that goes up and down by up to `rough` plates every four studs, or past a
+/// post at `post` studs from its middle: how many pieces it's in after, how
+/// many bricks the biggest has, and how far it got.
+fn off_the_runway(k: usize, rough: u64, speed: f32, post: Option<i64>) -> (usize, usize, i64) {
+    let mut server = Server::new(1, None);
+    server.set_rules(brickstead_common::rules::Rules {
+        breaking: true,
+        ..Default::default()
+    });
+    let floor = I64Vec3::Y * (server.wg.surface_height(0, 0) + 3000);
+    let (a, id, seat) = on_a_floor(&mut server, floor, k, &[]);
+    let grey = brickstead_common::colour::DARK_GREY;
+    let mut seed = 7u64;
+    for x in -10..10 {
+        for z in -60..-18 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let up = ((seed >> 40) % (rough + 1)) as i64 * 4;
+            let at = floor + I64Vec3::new(x * 40, up, z * 40);
+            put_piece(&mut server, "plate_4x4", grey, Default::default(), at, true);
+        }
+    }
+    let c = server.constructs.iter().find(|c| c.id == id).unwrap();
+    let body = c.body;
+    let n = server.constructs.len();
+    let (at, rot) = server.physics.pose(body);
+    if let Some(x) = post {
+        for c in 0..9 {
+            let at = floor + I64Vec3::new(at.x as i64 + x * 10, 4 + 12 * c, -800);
+            put_piece(
+                &mut server,
+                "round_brick_1x1",
+                grey,
+                Default::default(),
+                at,
+                true,
+            );
+        }
+    }
+    let seat = WireBrick::new(&seat);
+    a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+    let input = brickstead_common::power::Input::keys(Key::W.bit());
+    a.send(ClientMsg::Drive(input)).unwrap();
+    server.tick();
+    let at = at.with_z(-560.0);
+    let motion = crate::physics::Motion {
+        at,
+        speed: glam::Vec3::NEG_Z * speed,
+        spin: glam::Vec3::ZERO,
+    };
+    server.physics.go_on(body, at, rot, motion);
+    let mut far = 0.0f64;
+    for _ in 0..150 {
+        server.tick();
+        if server.constructs.iter().any(|c| c.id == id) {
+            far = far.max(at.z - server.physics.pose(body).0.z);
+        }
+        if far > 1500.0 {
+            break;
+        }
+    }
+    let most = (server.constructs.iter()).map(|c| c.bricks.len()).max();
+    (server.constructs.len() + 1 - n, most.unwrap(), far as i64)
+}
+
+/// Off the runway and over the land beside it nothing comes off a jet, or a
+/// buggy; nor when a wing's tip catches a post, taxiing.
+#[test]
+fn bumps_and_kerbs_break_nothing_off() {
+    let whole = |k, rough, speed, post| {
+        let (parts, _, far) = off_the_runway(k, rough, speed, post);
+        assert_eq!(
+            parts, 1,
+            "vehicle {k} at {speed} m/s, {rough} rough, {post:?}"
+        );
+        far
+    };
+    std::thread::scope(|s| {
+        for (k, rough) in [(1, 1), (1, 3), (4, 0), (4, 1)] {
+            s.spawn(move || {
+                for speed in [2.0, 4.0, 6.0, 8.0, 11.0] {
+                    let far = whole(k, rough, speed, None);
+                    assert!(far > 1000, "vehicle {k} at {speed} got {far} far");
+                }
+            });
+        }
+        s.spawn(move || {
+            for speed in [2.0, 4.0] {
+                whole(4, 0, speed, Some(15));
+                whole(4, 0, speed, Some(19));
+            }
+        });
+        // Into one head on, at speed, is something else.
+        s.spawn(|| assert!(off_the_runway(4, 0, 11.0, Some(0)).0 > 1));
+    });
+}

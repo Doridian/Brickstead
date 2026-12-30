@@ -54,7 +54,15 @@ impl Fauna {
         let a = &self.animals[i];
         let short = matches!(
             a.act,
-            Act::Bow | Act::Shake | Act::Roll | Act::Swat | Act::Pounce | Act::Eat
+            Act::Bow
+                | Act::Shake
+                | Act::Roll
+                | Act::Swat
+                | Act::Pounce
+                | Act::Eat
+                | Act::Spar
+                | Act::Spin
+                | Act::Hop
         );
         if short && now.tick < a.until {
             return;

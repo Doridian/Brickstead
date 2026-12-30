@@ -408,7 +408,7 @@ fn the_jet_in_a_hangar_has_power_to_fly() {
     a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
     let start = server.physics.pose(body).0.y;
     // By studs along the runway and across it.
-    let mut ways = vec![(80.0, 110.0), (16.0, 114.0), (10.0, 160.0), (900.0, 166.0)];
+    let mut ways = vec![(96.0, 110.0), (32.0, 114.0), (22.0, 160.0), (900.0, 166.0)];
     ways.reverse();
     let mut highest = start;
     for _ in 0..TICK_HZ * 60 {

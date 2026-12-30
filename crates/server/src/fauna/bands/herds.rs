@@ -173,6 +173,10 @@ impl Fauna {
             let yaw = self.rng.range(0.0, std::f64::consts::TAU);
             return Next::stay(Act::Alert, 70).facing(yaw);
         }
+        // For no reason at all.
+        if young && self.rng.chance(0.15) {
+            return Next::stay(Act::Hop, 45);
+        }
         if young && self.rng.chance(0.25) {
             return Next::stay(Act::Sit, self.rng.secs(5.0, 10.0));
         }

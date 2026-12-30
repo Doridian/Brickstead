@@ -20,13 +20,13 @@ pub struct JetDrive {
 
 /// How hard a jet pushes standing still (newtons), how much of that
 /// backwards, and how fast it goes when it can't push any faster (m/s).
-pub const JET_PUSH: f32 = 4.0;
+pub const JET_PUSH: f32 = 5.0;
 const JET_BACK: f32 = 0.4;
 pub const JET_SPEED: f32 = 24.0;
 /// What a square metre of wing lifts at a metre a second (newtons); it goes
 /// with the square of the speed. The showroom's jet comes off the ground at
-/// about 7 m/s, half way down an airstrip.
-pub const LIFT: f32 = 0.03;
+/// about 8 m/s, a quarter of the way down an airstrip.
+pub const LIFT: f32 = 0.09;
 /// How fast it climbs or dives at most, and sinks with no lift at all (m/s).
 const CLIMB: f32 = 4.0;
 const SINK: f32 = 6.0;

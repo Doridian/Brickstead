@@ -46,9 +46,18 @@ fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
     match kind {
         Kind::Castle => place(kind).map(|t| wider(seed, (ox, oz), t)),
         // They take a lot of level land: where there isn't, a village.
-        Kind::Airstrip => (0..6)
-            .find_map(|k| on_land(seed, (ox, oz), kind, biome, rnd(h, 800 + k)))
-            .or_else(|| place(Kind::Village)),
+        Kind::Airstrip => {
+            let try_in = |studs| {
+                (0..6).find_map(|k| {
+                    let own = rnd(h, 800 + k);
+                    square(seed, (ox, oz), (kind, studs), biome, own)
+                })
+            };
+            let big = rnd(h, 790) % 10 < if by_city(seed, tx, tz) { 6 } else { 2 };
+            (big.then(|| try_in(airstrip::AIRPORT)).flatten())
+                .or_else(|| try_in(airstrip::STUDS))
+                .or_else(|| place(Kind::Village))
+        }
         _ => place(kind),
     }
 }
@@ -56,16 +65,42 @@ fn try_town(seed: u64, tx: i64, tz: i64, h: u64) -> Option<Town> {
 /// How many cells round an airstrip's have none.
 pub(super) const STRIPS_APART: i64 = 4;
 
+/// How far from a town cell's middle a city still has it nearby.
+const CITY_NEAR: i64 = 3 * TOWN / 2;
+
+/// Whether a city is by cell (tx, tz), or in it.
+fn by_city(seed: u64, tx: i64, tz: i64) -> bool {
+    let (x, z) = (tx * TOWN + TOWN / 2, tz * TOWN + TOWN / 2);
+    crate::city::near(
+        seed,
+        (x - CITY_NEAR, x + CITY_NEAR),
+        (z - CITY_NEAR, z + CITY_NEAR),
+    )
+}
+
 /// Whether the town in cell (tx, tz) may be an airstrip: of all the cells
 /// with towns round it, it has the highest number drawn, so no two are near
-/// each other.
+/// each other. Those by a city draw twice, and one that's in it not at all.
 fn strip_may_be(seed: u64, tx: i64, tz: i64) -> bool {
-    let drawn = |x, z| (hash2(seed ^ SALT ^ 0x57_21b5, x, z), x, z);
+    let drawn = |x, z| {
+        let (x0, z0) = (x * TOWN, z * TOWN);
+        if crate::city::near(seed, (x0, x0 + TOWN), (z0, z0 + TOWN)) {
+            return (0, x, z);
+        }
+        let h = hash2(seed ^ SALT ^ 0x57_21b5, x, z);
+        let again = rnd(h, 1);
+        let best = if again > h && by_city(seed, x, z) {
+            again
+        } else {
+            h
+        };
+        (best, x, z)
+    };
     let own = drawn(tx, tz);
     let r = STRIPS_APART;
     (tz - r..=tz + r)
         .flat_map(|z| (tx - r..=tx + r).map(move |x| (x, z)))
-        .all(|(x, z)| drawn(x, z) <= own || !may_have_town(seed, x, z))
+        .all(|(x, z)| !may_have_town(seed, x, z) || drawn(x, z) <= own)
 }
 
 /// Castle `t` in the cell at (ox, oz) as big as its seed and the land let it
@@ -124,13 +159,23 @@ fn wider(seed: u64, (ox, oz): (i64, i64), t: Town) -> Town {
 /// where it would go.
 fn on_land(seed: u64, (ox, oz): (i64, i64), kind: Kind, biome: Biome, h: u64) -> Option<Town> {
     let studs = match kind {
-        Kind::Airstrip => airstrip::STUDS,
         Kind::Magic => 88,
         Kind::Station => 64,
         Kind::Resort | Kind::Castle => 80,
         Kind::Village => 72,
-        Kind::City | Kind::Harbour => unreachable!("planned elsewhere"),
+        Kind::City | Kind::Harbour | Kind::Airstrip => unreachable!("planned elsewhere"),
     };
+    square(seed, (ox, oz), (kind, studs), biome, h)
+}
+
+/// The same, so many studs wide.
+fn square(
+    seed: u64,
+    (ox, oz): (i64, i64),
+    (kind, studs): (Kind, i64),
+    biome: Biome,
+    h: u64,
+) -> Option<Town> {
     let size = studs * STUD;
     let margin = FALL + 100;
     let snap = |v: i64| v.div_euclid(8 * STUD) * 8 * STUD;

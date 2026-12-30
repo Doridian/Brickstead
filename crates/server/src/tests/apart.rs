@@ -66,17 +66,17 @@ fn dropped(up: f64, toughness: f32) -> Vec<(&'static str, Vec<usize>)> {
 }
 
 #[test]
-fn vehicles_land_whole_from_five_metres_and_lose_parts_from_ten() {
-    for (name, left) in dropped(500.0, 1.0) {
+fn vehicles_land_whole_from_ten_metres_and_lose_parts_from_twenty() {
+    for (name, left) in dropped(1000.0, 1.0) {
         assert_eq!(left.len(), 1, "{name}: {left:?}");
     }
-    let hard = dropped(1000.0, 1.0);
+    let hard = dropped(2000.0, 1.0);
     let all = |v: &str| hard.iter().find(|c| c.0 == v).unwrap().1.clone();
     let buggy = all("buggy");
     assert!(buggy.len() > 1 && buggy[0] > 20, "{buggy:?}");
     assert_eq!(buggy.iter().sum::<usize>(), 52, "none are lost");
     // The better they hold, the less that does.
-    let tough = dropped(1000.0, 4.0);
+    let tough = dropped(2000.0, 4.0);
     assert!(tough.iter().all(|c| c.1.len() == 1), "{tough:?}");
 }
 
@@ -149,7 +149,7 @@ fn small_bits_are_cleared_away_after_a_while() {
     let (mut server, _a, cars) = standing(Rules::new(Mode::Creative));
     let n = server.constructs.len();
     let id = cars.iter().find(|c| c.0 == "buggy").unwrap().1;
-    send_off(&mut server, id, 1000.0, glam::Vec3::ZERO);
+    send_off(&mut server, id, 2000.0, glam::Vec3::ZERO);
     for _ in 0..120 {
         server.tick();
     }
@@ -334,7 +334,7 @@ fn ropes_hold_on_to_the_part_they_are_tied_to() {
         length: 5000.0,
     }];
     server.moor(k, ropes.clone());
-    send_off(&mut server, id, 1000.0, glam::Vec3::ZERO);
+    send_off(&mut server, id, 2000.0, glam::Vec3::ZERO);
     for _ in 0..120 {
         server.tick();
     }

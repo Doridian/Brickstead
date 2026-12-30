@@ -18,6 +18,12 @@ Players and servers have to update together: this version and older ones can't p
 - **Foxes sound like foxes**: a low, hoarse bark, and at night now and then a scream.
 - **Doors swing** open and shut, and you hear them, also when somebody else uses them.
 - **Birds are heard where there are some**: no more hawks, crows and gulls calling from nowhere, and flocks passing over chatter less.
+- **Airports**: some airfields, most of them near cities, have two runways, two hangars with a jet in each, a tower and a terminal. All runways are longer than they were.
+- **A new jet**: it has a pointed nose, a cockpit, wings swept back and a tail, needs less room to take off and land, and holds together better.
+- **Vehicles don't fall apart over a bump**: tyres take what rough ground, kerbs and stones give them, joints hold a little better, and a knock at a wing's tip no longer shakes the whole plane to pieces. A real crash still breaks things.
+- **From behind, all of what you drive is in view**, however big it is (F5 changes the view). The game says so when you first get in.
+- **Animals sleep curled up or on their sides**, not all in the same way, and have more games: they box on their hind legs, chase their own tails and hop for joy. Pets play by themselves, too.
+- **Fixed: bears that stood threatening you** without end, and animals that turned black lying down.
 - **Fixed: hard white patches** on still water that isn't quite level.
 - **Fixed: strips of light in dark rooms** along a wall with a lit room behind it.
 - **Lamps throw beams**: shut a lamp in with bricks on all sides but one, and its light goes out there in a beam that lights what it falls on, at night and in thick weather. Give your car headlamps, or a building a searchlight; a brick in the metal colour behind the lamp throws the beam further. The hovercraft and the buggy have headlamps built so: L turns them on and off.
@@ -48,7 +54,7 @@ Players and servers have to update together: this version and older ones can't p
 - **Castles are worth the trip**: no two are alike, and the biggest are more than twice as wide as before. They have round, square or eight-sided towers, gates with a portcullis, some have a moat and bridges, and big ones a second wall with the keep behind it. Within are a hall, a chapel, barracks, stables, a smithy, houses, market stalls and gardens. You can go into all of it, climb the towers and walk along the walls, and there's treasure in the keep. One in eight is a ruin. In worlds you have, castles are rebuilt too, but for parts where something has been changed.
 - **Water where you want it**: water pumps, pipes, hoses, valves and tanks. Put a mouth in the sea or a lake and another in a box of glass, a pump between them, and the box fills evenly, to swim or keep fish in. Turn the pump round to empty it again. Tanks show how full they are. Pumps need power, and switches and logic work them. Look at one to see what it's up to, or what's missing. They're among the electrical pieces and on the ninth page of the hotbar; in survival they're made of metal, copper and glass.
 - **Foes' blows can be seen and heard**: bricks they're breaking crack and shed chips before they burst, so you see where one's coming through. Bites, claws, clubs and what's thrown each hit in a way of their own, on you, on other players and on what you ride in, and the ground shakes under the big ones.
-- **Airfields are rare, and far from each other**: there's about one in a square kilometre. Each has a jet in its hangar, ready to fly: get in and it's yours. In worlds you have, most airfields become villages, but for parts where something has been changed.
+- **Airfields are rare, and far from each other**: there's about one in a square kilometre, more of them near cities. Each has a jet in its hangar, ready to fly: get in and it's yours. In worlds you have, most airfields become villages, but for parts where something has been changed.
 - **The sky islands sound of wind**, where there was a loud hum. And before a tornado the wind gets up, where something wailed like a ghost.
 - **Clouds and tornadoes can be seen from under water**, and tornadoes don't twitch any more.
 

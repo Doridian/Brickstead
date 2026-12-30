@@ -178,6 +178,7 @@ impl Follower {
         };
         if act != a.act {
             (a.act, a.acting) = (act, 0.0);
+            a.naps += u32::from(act == Act::Sleep);
         }
         let yaw = match going {
             Some((_, way)) if way.with_y(0.0).length() > 0.05 => (-way.x).atan2(-way.z),

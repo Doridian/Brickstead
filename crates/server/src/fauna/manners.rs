@@ -436,6 +436,10 @@ impl Fauna {
         face(a, foe);
         if !c.hits {
             // That was all, but they weren't to know.
+            if c.blows > 0 {
+                g.think_at = now.tick;
+                return;
+            }
             (c.blows, c.wait) = (1, now.tick + 60);
             a.act = Act::Warn;
             return;

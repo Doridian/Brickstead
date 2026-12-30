@@ -622,45 +622,42 @@ fn helicopter(kit: &Kit) -> Vehicle {
     ("helicopter", b, cables, seat)
 }
 
-/// A jet: a copper deck on wheels that roll freely, and over it a wing two
-/// plates thick with an engine under either side. W runs both and S runs
-/// them backwards; A and D run one forwards and the other back, which with W
-/// leaves one off. Space takes it up off its wheels and Shift down.
+/// A jet: a copper deck on wheels that roll freely, with a pointed nose
+/// before it and a tail behind, and over it a wing two plates thick, swept
+/// back, with an engine under either side. W runs both and S runs them
+/// backwards; A and D run one forwards and the other back, which with W leaves
+/// one off. Space takes it up off its wheels and Shift down.
 fn jet(kit: &Kit) -> Vehicle {
     let level = Orientation::IDENTITY;
     let mut b = Vec::new();
     let mut cables = Vec::new();
-    kit.chassis(&mut b);
     let mut put = |name: &str, colour, orient, x, y, z| {
         let p = piece(kit.reg, name, colour, orient, kit.v(x, y, z));
         b.push(p);
         p
     };
+    // The deck, its seam well covered: the wheels jolt it.
+    put("plate_8x8", c::COPPER, level, 0, 16, 0);
+    put("plate_4x8", c::COPPER, facing(Dir::NegX), 0, 16, 80);
+    put("plate_8x8", c::COPPER, level, 0, 12, 30);
     for z in [0, 100] {
         put("bearing", c::LIGHT_GREY, facing(Dir::NegX), 0, 20, z);
         put("bearing", c::LIGHT_GREY, facing(Dir::PosX), 60, 20, z);
     }
     let seat = put("seat_2x2", c::BLACK, level, 30, 20, 20);
-    put("battery_2x2", c::BLACK, level, 30, 20, 80);
-    // The wing on struts over the back wheels, its plates' seams covered.
-    for x in [0, 60] {
-        put("brick_2x2", c::WHITE, level, x, 40, 100);
-        put("plate_2x2", c::WHITE, level, x, 52, 100);
-        put("plate_2x2", c::WHITE, level, x, 56, 100);
+    for x in [20, 40] {
+        put("battery_2x2", c::BLACK, level, x, 20, 80);
     }
-    for k in 0..5 {
-        put("plate_8x8", c::WHITE, level, 80 * k - 160, 60, 60);
-    }
-    for k in 0..4 {
-        put("plate_8x8", c::WHITE, level, 80 * k - 120, 64, 60);
-    }
-    put("brick_1x4", c::RED, level, 40, 68, 100);
-    let left = put("jet_engine", c::LIGHT_GREY, level, -100, 20, 40);
-    let right = put("jet_engine", c::LIGHT_GREY, level, 140, 20, 40);
-    let sides = [(left, Dir::PosX), (right, Dir::NegX)];
-    for ((engine, inner), x) in sides.into_iter().zip([0, 60]) {
+    let engines = [-100, 140].map(|x| put("jet_engine", c::LIGHT_GREY, level, x, 20, 40));
+    // In either side the engine's wire and its key sensors, all on one
+    // input, which adds them up.
+    let sides = [
+        (0, Dir::NegX, ["key_a-", "key_s-", "key_w", "key_d"]),
+        (60, Dir::PosX, ["key_a", "key_s-", "key_w", "key_d-"]),
+    ];
+    for ((x, out, keys), engine) in sides.into_iter().zip(engines) {
+        let inner = Dir::from_vec(-out.vec()).unwrap();
         let from = put("wire_connector", c::DARK_GREY, level, x, 20, 40);
-        let out = Dir::from_vec(-inner.vec()).unwrap();
         let to = (cable::exits_of(kit.reg, &engine, cable::CableKind::Wire)
             .into_iter()
             .flatten())
@@ -672,32 +669,89 @@ fn jet(kit: &Kit) -> Vehicle {
             cable::CableKind::Wire,
             c::BLACK,
         ));
-    }
-    let (l, r) = (&sides[..1], &sides[1..]);
-    for (name, x, z, engines) in [
-        ("key_w", 20, 40, &sides[..]),
-        ("key_s-", 40, 40, &sides[..]),
-        ("key_a-", 0, 60, l),
-        ("key_d", 20, 60, l),
-        ("key_a", 40, 60, r),
-        ("key_d-", 60, 60, r),
-    ] {
-        let k = kit.key(name, x, 20, z);
-        b.push(k);
-        for (engine, inner) in engines {
+        for (name, (y, z)) in (keys.into_iter()).zip([(20, 20), (28, 40), (20, 60), (20, 80)]) {
+            let key = put(name, c::DARK_GREY, level, x, y, z);
             cables.push(fiber(
-                exit_of(kit.reg, &k, Dir::PosY, 0),
-                // (What shares an input is one network: W's and S's both
-                // engines', the others' one engine's.)
-                exit_of(kit.reg, engine, *inner, (engines.len() == 1) as usize),
+                exit_of(kit.reg, &key, out, 0),
+                exit_of(kit.reg, &engine, inner, 0),
             ));
         }
     }
+    fuselage(&mut put);
+    wings(&mut put);
     for z in [0, 100] {
         kit.side(&mut b, 0, z, Dir::NegX);
         kit.side(&mut b, 80, z, Dir::PosX);
     }
     ("jet", b, cables, seat)
+}
+
+/// Puts a piece by name, colour, turn and place.
+type Put<'a> = dyn FnMut(&str, Colour, Orientation, i64, i64, i64) -> Brick + 'a;
+
+/// The jet's nose, cockpit, sides and tail.
+fn fuselage(put: &mut Put) {
+    let (level, across) = (Orientation::IDENTITY, facing(Dir::NegX));
+    // The nose, on a plate under the deck.
+    put("plate_4x8", c::WHITE, level, 20, 12, -60);
+    for x in [20, 40] {
+        put("slope_2x2", c::RED, level, x, 16, -60);
+        put("slope_2x2", c::WHITE, level, x, 28, -40);
+        put("slope_2x2", c::BLUE_GLASS, level, x, 40, 0);
+    }
+    put("brick_4x4", c::WHITE, level, 20, 16, -40);
+    put("plate_2x4", c::WHITE, across, 20, 28, -20);
+    put("brick_2x4", c::BLACK, across, 20, 20, 0);
+    // (It's what hits things: these hold it from above as well.)
+    for y in [32, 36] {
+        put("plate_4x4", c::WHITE, level, 20, y, -20);
+    }
+    for x in [0, 60] {
+        // The sides, over the front wheels and the back ones, so they hold
+        // on to those, and up to the wing.
+        put("brick_2x2", c::WHITE, level, x, 28, 20);
+        put("plate_2x2", c::WHITE, level, x, 36, 40);
+        put("brick_2x4", c::WHITE, level, x, 28, 60);
+        put("brick_2x8", c::RED, level, x, 40, 0);
+        put("brick_2x4", c::RED, level, x, 40, 80);
+        for y in [52, 56] {
+            put("plate_2x8", c::WHITE, level, x, y, 40);
+        }
+    }
+    // Behind the seat, and out over the back.
+    put("brick_2x4", c::WHITE, across, 20, 20, 100);
+    put("brick_4x8", c::WHITE, level, 20, 32, 80);
+    put("brick_2x4", c::WHITE, across, 20, 44, 80);
+    put("brick_4x8", c::WHITE, level, 20, 44, 100);
+    put("plate_4x8", c::WHITE, level, 20, 56, 80);
+    // The tail: a level fin of two plates, and one that stands on it.
+    put("plate_4x8", c::WHITE, across, 0, 56, 160);
+    for x in [-20, 60] {
+        put("plate_4x4", c::RED, level, x, 60, 160);
+    }
+    put("slope_2x2", c::WHITE, level, 30, 60, 120);
+    put("brick_2x6", c::WHITE, level, 30, 60, 140);
+    put("slope_2x2", c::RED, level, 30, 72, 140);
+    put("brick_2x4", c::RED, level, 30, 72, 160);
+    put("slope_2x2", c::RED, level, 30, 84, 160);
+    put("brick_2x2", c::RED, level, 30, 84, 180);
+}
+
+/// The jet's wing: each layer's plates cover the seams of the other's.
+fn wings(put: &mut Put) {
+    let level = Orientation::IDENTITY;
+    let mut plate = |name: &str, colour, x, y, z| {
+        put(name, colour, level, x, y, z);
+    };
+    for (x, z) in [(-160, 60), (-80, 40), (0, 40), (80, 40), (160, 60)] {
+        plate("plate_8x8", c::WHITE, x, 60, z);
+    }
+    for (x, z) in [(-120, 50), (-40, 40), (40, 40), (120, 50)] {
+        plate("plate_8x8", c::WHITE, x, 64, z);
+    }
+    for x in [-160, 200] {
+        plate("plate_4x8", c::RED, x, 64, 70);
+    }
 }
 
 /// A boat: a hull of two courses of bricks, a motor on either side of its

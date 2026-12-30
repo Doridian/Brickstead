@@ -31,12 +31,15 @@ impl View {
     }
 }
 
-/// How far behind (or in front of) the eye an outside view is, on foot and
-/// driving; how far over the right shoulder and up it sits (so the
+/// How far behind (or in front of) the eye an outside view is, on foot, and
+/// driving at least and at most, by how many times what's driven reaches; how
+/// far over the right shoulder and up it sits (so the
 /// player's own head isn't in front of the crosshair); and how far short
 /// of anything in the way it stops.
 pub(super) const VIEW_BACK: f64 = 110.0;
 pub(super) const VIEW_BACK_DRIVING: f64 = 260.0;
+pub(super) const VIEW_BACK_MOST: f64 = 900.0;
+pub(super) const VIEW_REACHES: f64 = 1.6;
 pub(super) const VIEW_SHOULDER: f64 = 18.0;
 pub(super) const VIEW_UP: f64 = 10.0;
 pub(super) const VIEW_CLEAR: f64 = 6.0;
@@ -63,11 +66,11 @@ impl App {
             view.roll = self.fly.gear.roll();
             return view;
         }
-        let back = if self.session.riding().is_some() {
-            VIEW_BACK_DRIVING
-        } else {
-            VIEW_BACK
-        };
+        let back = self.session.riding().map_or(VIEW_BACK, |ride| {
+            // (All of it in view, however big it is.)
+            let reach = self.session.terrain().and_then(|t| t.reach_of(ride.id));
+            (reach.unwrap_or(0.0) * VIEW_REACHES).clamp(VIEW_BACK_DRIVING, VIEW_BACK_MOST)
+        });
         let forward = self.camera.forward().as_dvec3().normalize();
         let (s, c) = (self.camera.yaw as f64).sin_cos();
         let right = DVec3::new(c, 0.0, -s);

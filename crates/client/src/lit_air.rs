@@ -129,7 +129,9 @@ impl<'a> LitAir<'a> {
         if Layer::of(section_of(p).0.y) == Layer::Hell {
             return crate::renderer::DAYLIGHT;
         }
-        packed(self.at(p).unwrap_or_default())
+        // (What lies down has joints a little under the ground.)
+        let over = || self.at(p + DVec3::Y * CELL as f64);
+        packed(self.at(p).or_else(over).unwrap_or_default())
     }
 
     /// How much daylight there is in the air about an eye at `p`, 0 to 1.

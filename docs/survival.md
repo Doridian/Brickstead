@@ -74,14 +74,15 @@ Someone run into by something of more than 30 g that goes over 5 m/s faster than
 
 Only the server works this out (`server/src/apart.rs`), and only when something hits. A blow is a body changing course by more than 3 m/s within a step of the physics (120 a second), with something touching it (`physics/blows.rs`): gravity, motors and water never do that. What weighs what is as in physics, where a 2 × 4 brick is 10 g.
 
-- A joint between two pieces holds by the studs they share (an axle counts as 8), times `toughness`: 0.1 N s for each. Pieces themselves don't break in machines.
-- What was struck stops at once; everything behind it has to be stopped through the joints. From the furthest piece inwards, each hands what it takes on to those nearer the blow, and a joint that has to pass more than it holds gives way. So a long arm on one plate goes first, and a solid hull stays whole.
+- A joint between two pieces holds by the studs they share (an axle counts as 8), times `toughness`: 0.12 N s for each. Pieces themselves don't break in machines.
+- What was struck stops at once; everything behind it has to be stopped through the joints. From the furthest piece inwards, each hands what it takes on to those nearer the blow, and a joint that has to pass more than it holds gives way. So a long arm on one plate goes first, and a solid hull stays whole. Each piece counts with how it changed course itself: a knock at a wing's tip turns the rest a little, and that's all the rest has to hold.
+- Tyres take the first 4 m/s of a blow that only wheels took: a kerb, or the edge of a plate at speed. So nothing comes off by driving over rough land (`bumps_and_kerbs_break_nothing_off`).
 - What's no longer connected becomes constructs of its own: what was struck goes on as it does after the blow, the rest as it went before. Whoever drove stays in their seat, on what's left.
 - Pieces of up to 6 bricks are cleared after two minutes, unless someone pushes, drives or sets them down. A machine falls into 12 parts at most, the smallest beyond that are lost; and in a tick only 3000 bricks' joints are worked out.
 - With `crashes` on, a blow to the world breaks its bricks from where it fell outwards, by how long each takes to mine: a second's worth takes 6 J. What no longer holds falls, as when it's mined. `builds` spares the land itself (trees and towns stand on it, and aren't spared); `everything` doesn't, except bedrock.
 - Players near by are told (`ServerMsg::Crash`), to hear it and see the bits.
 
-The showroom's vehicles, dropped: all whole from 5 m, a wheel or two off from 7 m, more from 10 m. A slab of 2000 bricks falling to pieces takes 11 ms in its worst tick (`how_long_a_big_crash_takes`).
+The showroom's vehicles, dropped: all whole from 10 m, a wheel or two off from 14 m, more from 20 m. A slab of 2000 bricks falling to pieces takes 11 ms in its worst tick (`how_long_a_big_crash_takes`).
 
 ## 7. Storms
 

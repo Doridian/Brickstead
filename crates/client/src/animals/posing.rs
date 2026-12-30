@@ -7,6 +7,7 @@ use brickstead_common::shape::Colour;
 
 use super::*;
 use crate::avatar::Model;
+use brickstead_common::fauna::SPIN;
 
 /// How long (seconds) one that's beaten takes to come apart.
 const CRUMBLES: f64 = 1.2;
@@ -25,7 +26,7 @@ impl Animal {
             return None;
         }
         // (Birds sink where they sit.)
-        let lies = h.hips < 0.6 || (!self.afloat && h.sink > 0.5);
+        let lies = h.hips < 0.6 || h.side.abs() > 0.5 || (!self.afloat && h.sink > 0.5);
         let grown = (self.age / GROW).clamp(0.05, 1.0);
         let size = self.size() * grown;
         let turn = DQuat::from_rotation_y(self.yaw) * DQuat::from_rotation_x(self.lean);
@@ -70,10 +71,18 @@ impl Animal {
         let flies = self.flies();
 
         // The whole of it: which way it faces, and its body about its hips.
-        let mut root = y(self.yaw) * x(self.lean);
+        let spun = if self.act == Act::Spin {
+            // (Whole turns, so it's back where it was.)
+            3.0 * TAU * (self.acting / SPIN).min(1.0)
+        } else {
+            0.0
+        };
+        let mut root = y(self.yaw + spun) * x(self.lean);
         // On a slope its legs stay nearly upright, unless it's lying down.
         // Its feet would be off the ground so: it's that much lower.
         let upright = 0.75 * self.lean * ((h.hips - 0.4) / 0.5).clamp(0.0, 1.0);
+        let upright = upright * (1.0 - h.side.abs());
+        let mut aside = 0.0;
         let mut lift = -h.sink;
         let (mut pitch, mut roll, mut sway) = (h.pitch, 0.0, 0.0);
         let hips = turns_about(rig);
@@ -109,6 +118,17 @@ impl Animal {
                 // as high as it's thick.
                 roll += h.over * (PI + 0.35 * (t * 5.0).sin());
                 lift -= h.over * (1.8 * rig.leg - rig.back);
+                // On its side it's as high as it's wide, its legs out over
+                // the ground, and all of it about where it stood.
+                roll += h.side * FRAC_PI_2;
+                let thick = self.info.species.body(Act::Idle, false);
+                let thick = thick.map_or(0.3 * rig.leg, |b| b.half / rig.size);
+                lift -= h.side.abs() * (rig.leg - thick);
+                aside -= (rig.leg - 0.5 * rig.back) * h.side;
+                if self.act == Act::Hop {
+                    lift += 0.9 * rig.leg * self.hops();
+                    roll += 0.2 * self.hops() * (t * 3.0).sin();
+                }
                 if self.act == Act::Shake {
                     roll += 0.22 * (t * 34.0).sin();
                 }
@@ -159,7 +179,7 @@ impl Animal {
         let body = root * y(sway) * x(pitch) * z(roll);
         let place = |p: DVec3| {
             let turned = body * (p - hips);
-            self.at + (root * (hips + DVec3::Y * lift) + turned) * size
+            self.at + (root * (hips + DVec3::new(aside, lift, 0.0)) + turned) * size
         };
 
         out.extend(rig.parts.iter().enumerate().map(|(i, &(role, joint))| {
@@ -215,7 +235,7 @@ impl Animal {
                         } else {
                             pitch
                         };
-                        body * y(wag) * x(-h.tail - level)
+                        body * y(wag + h.wrap) * x(-h.tail - level)
                     }
                 },
                 Role::Wing(right) => body * self.wing(rig, right),
@@ -320,7 +340,7 @@ impl Animal {
         let t = self.time;
         let species = self.info.species;
         match self.act {
-            Act::Eat | Act::Bow => 0.4 * (t * 9.0).sin(),
+            Act::Eat | Act::Bow | Act::Spar => 0.4 * (t * 9.0).sin(),
             Act::Stalk if species == Species::Cat || species.big_cat() => 0.4 * (t * 4.0).sin(),
             Act::Sleep | Act::Spray => 0.0,
             _ => 0.14 * (t * 1.7).sin() + 0.1 * self.stride * self.stepped(0.0),
@@ -385,6 +405,17 @@ impl Animal {
                 if h.over > 0.5 {
                     // In the air, every one for itself.
                     return *body * x(own + 0.45 * (self.time * 8.0 + 1.9 * k as f64).sin());
+                }
+                if h.side.abs() > 0.5 {
+                    return *body * x(own + 0.12 * (k % 2) as f64);
+                }
+                if self.act == Act::Spar && front {
+                    let jab = (self.time * 11.0 + k as f64 * PI).sin();
+                    return *root * x(own + 0.55 * jab - upright);
+                }
+                if self.act == Act::Spin && self.acting < SPIN {
+                    let trots = (self.time * 16.0 + k as f64 * FRAC_PI_2 * 3.0).sin();
+                    return *root * x(0.4 * trots - upright);
                 }
                 if self.act == Act::Swat && k == 0 {
                     // Out, and back.

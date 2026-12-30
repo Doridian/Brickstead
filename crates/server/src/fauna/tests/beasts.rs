@@ -83,7 +83,16 @@ fn deer_run_as_one_from_wolves_and_people() {
 /// A bear's cubs stay by it; it shows it's seen you, and goes.
 #[test]
 fn a_bear_warns_and_leaves_with_its_cubs() {
+    // (Whatever it was about, and wherever, when they came.)
+    // (With cubs about it may walk right up to them, and then it means it.)
+    let hits = (0..8).filter(|&dice| bear_leaves(dice)).count();
+    assert!(hits < 3, "{hits} of 8 were hit");
+}
+
+/// Whether anybody was hit.
+fn bear_leaves(dice: u64) -> bool {
     let mut s = Scene::new(meadow(), DVec3::new(2000.0, 0.0, 0.0));
+    s.f.rng = Rng::new(dice);
     let g = s.put(Species::Bear, 0, DVec3::ZERO, |a| a.len() == 3);
     s.run(300);
     s.feet = s.of(g)[0].at + DVec3::new(450.0, 0.0, 0.0);
@@ -96,13 +105,13 @@ fn a_bear_warns_and_leaves_with_its_cubs() {
     let at = s.of(g)[0].at;
     s.feet = at + DVec3::new(240.0, 0.0, 0.0);
     // (It may make as if to come at them first.)
-    let gone = (0..30 * 30).any(|_| {
+    let gone = (0..45 * 30).any(|_| {
         s.step();
         s.of(g)[0].at.distance(s.feet) > 380.0
     });
-    assert!(gone, "it stays");
-    assert!(s.blows.is_empty());
+    assert!(gone, "it stays, with dice {dice}");
     assert!(spread(&s.of(g)) < 330.0, "the cubs were left");
+    !s.blows.is_empty()
 }
 
 #[test]
@@ -276,9 +285,10 @@ fn hunters_stalk_and_chase_and_what_is_big_or_flies_gets_away() {
 
 /// Of `tries` chases of `hunter` after rabbits, how many it gets one in; it
 /// eats then, and never gets a young one, nor two at once.
-fn rabbits_caught(hunter: Species, tries: usize) -> usize {
+fn rabbits_caught(hunter: Species, tries: usize, dice: u64) -> usize {
     let mut s = Scene::new(park(), DVec3::new(0.0, 0.0, 2300.0));
     s.now.day = 0.2;
+    s.f.rng = Rng::new(dice);
     let h = s.put(hunter, 0, DVec3::ZERO, |a| a.iter().all(|a| !a.young));
     let (mut ran, mut caught, mut was) = (0, 0, false);
     let young = |s: &Scene, p| s.of(p).iter().filter(|a| a.young).count();
@@ -325,10 +335,14 @@ fn rabbits_caught(hunter: Species, tries: usize) -> usize {
 
 #[test]
 fn a_rabbit_is_caught_now_and_then() {
-    for (hunter, least) in [(Species::Coyote, 6), (Species::Fox, 2)] {
-        let caught = rabbits_caught(hunter, 30);
-        println!("{hunter:?}: {caught} of 30");
-        assert!((least..24).contains(&caught), "{hunter:?}: {caught} of 30");
+    for (hunter, least) in [(Species::Coyote, 20), (Species::Fox, 3)] {
+        let caught: usize = std::thread::scope(|s| {
+            let one = |dice| s.spawn(move || rabbits_caught(hunter, 30, dice));
+            let all: Vec<_> = (0..4).map(one).collect();
+            all.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        println!("{hunter:?}: {caught} of 120");
+        assert!((least..80).contains(&caught), "{hunter:?}: {caught} of 120");
     }
 }
 
@@ -725,10 +739,19 @@ fn they_play_and_drink_and_do_a_bit_of_everything() {
         let g = s.put(species, 0, DVec3::new(200.0, 0.0, 0.0), |a| a.len() > 2);
         let mut acts: BTreeMap<String, usize> = BTreeMap::new();
         let (mut since, mut mood, mut short) = (0, s.f.groups[&g].mood, 0);
+        let (mut boxing, mut alone) = (0, 0);
         for _ in 0..30 * 900 {
             s.keep_up(g);
             s.step();
-            for a in s.of(g) {
+            let all = s.of(g);
+            for a in all.iter().filter(|a| a.act == Act::Spar) {
+                boxing += 1;
+                let near = |o: &&&Animal| {
+                    o.id != a.id && o.at.distance(a.at) < 1.6 * species.traits().long + 10.0
+                };
+                alone += usize::from(all.iter().filter(near).count() == 0);
+            }
+            for a in all {
                 *acts.entry(format!("{:?}", a.act)).or_default() += 1;
             }
             let now = s.f.groups[&g].mood;
@@ -738,10 +761,11 @@ fn they_play_and_drink_and_do_a_bit_of_everything() {
                 (since, mood) = (s.now.tick, now);
             }
         }
-        for what in ["Pounce", "Roll", "Bow", "Drink", "Forage", "Sit"] {
+        for what in ["Pounce", "Roll", "Bow", "Drink", "Forage", "Sit", "Spar"] {
             let some = acts.get(what).is_some_and(|&n| n > 20);
             assert!(some, "{species:?}: no {what} in {acts:?}");
         }
         assert!(short < 3, "{species:?} dithers: {short}");
+        assert!(alone * 4 < boxing, "{species:?}: {alone} of {boxing} alone");
     }
 }

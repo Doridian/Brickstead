@@ -540,7 +540,7 @@ fn bridge_ropes_are_tied_to_studs() {
 fn runways_are_clear_from_end_to_end() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
-    let mut strips = 0;
+    let (mut strips, mut airports) = (0, 0);
     for (tx, tz) in (-40..40).flat_map(|z| (-40..40).map(move |x| (x, z))) {
         let t = towns::town(SEED, tx, tz);
         let Some(t) = t.as_ref().as_ref() else {
@@ -551,34 +551,58 @@ fn runways_are_clear_from_end_to_end() {
         }
         strips += 1;
         let square = ((t.x0, t.x0 + t.size), (t.z0, t.z0 + t.size));
-        let mut dark = (I64Vec3::MAX, I64Vec3::MIN);
+        let mut dark = Vec::new();
         let mut tall = Vec::new();
         towns::boxes_in(&wg, square.0, square.1, |lo, hi, c| {
             if c == colour::DARK_GREY && hi.y <= t.ground + PLATE {
-                dark = (dark.0.min(lo), dark.1.max(hi));
+                dark.push((lo, hi));
             }
             if hi.y > t.ground + PLATE {
                 tall.push((lo, hi));
             }
         });
-        let (lo, hi) = dark;
-        let along_x = hi.x - lo.x > hi.z - lo.z;
-        assert_eq!((hi - lo).max_element(), t.size, "from end to end");
-        let side = if along_x { I64Vec3::Z } else { I64Vec3::X } * 40;
-        let (lo, hi) = (lo - side, hi + side);
-        for (a, b) in tall {
-            let on = a.x < hi.x && b.x > lo.x && a.z < hi.z && b.z > lo.z;
-            assert!(!on, "something at {a} to {b} by the runway {lo} to {hi}");
+        // What's dark, sorted across the way it runs: a gap is between two.
+        let ends = |f: fn(i64, i64) -> i64, v: fn(&(I64Vec3, I64Vec3)) -> i64| {
+            dark.iter().map(v).reduce(f).unwrap()
+        };
+        let long = ends(i64::max, |d| d.1.x) - ends(i64::min, |d| d.0.x);
+        let deep = ends(i64::max, |d| d.1.z) - ends(i64::min, |d| d.0.z);
+        let across = move |v: I64Vec3| if long > deep { v.z } else { v.x };
+        dark.sort_by_key(|d| across(d.0));
+        let mut runways: Vec<(I64Vec3, I64Vec3)> = Vec::new();
+        for (lo, hi) in dark {
+            match runways.last_mut() {
+                Some(r) if across(lo) <= across(r.1) => *r = (r.0.min(lo), r.1.max(hi)),
+                _ => runways.push((lo, hi)),
+            }
         }
-        for (x, z) in [
-            (lo.x, lo.z),
-            (hi.x - 1, lo.z),
-            (lo.x, hi.z - 1),
-            (hi.x - 1, hi.z - 1),
-        ] {
-            assert_eq!(wg.surface_height(x, z), t.ground, "at {x}, {z}");
+        let big = t.size > 2800;
+        airports += usize::from(big);
+        assert_eq!(runways.len(), 1 + usize::from(big), "runways at {tx}, {tz}");
+        for (lo, hi) in runways {
+            assert_eq!((hi - lo).max_element(), t.size, "from end to end");
+            assert_eq!(
+                (hi - lo).with_y(i64::MAX).min_element(),
+                320,
+                "as wide all along"
+            );
+            let side = if long > deep { I64Vec3::Z } else { I64Vec3::X } * 40;
+            let (lo, hi) = (lo - side, hi + side);
+            for (a, b) in &tall {
+                let on = a.x < hi.x && b.x > lo.x && a.z < hi.z && b.z > lo.z;
+                assert!(!on, "something at {a} to {b} by the runway {lo} to {hi}");
+            }
+            for (x, z) in [
+                (lo.x, lo.z),
+                (hi.x - 1, lo.z),
+                (lo.x, hi.z - 1),
+                (hi.x - 1, hi.z - 1),
+            ] {
+                assert_eq!(wg.surface_height(x, z), t.ground, "at {x}, {z}");
+            }
         }
     }
+    assert!(airports > 0, "no airports");
     assert!(strips > 2, "only {strips} strips");
 }
 
@@ -599,33 +623,44 @@ fn airstrips_are_rare_and_have_a_jet() {
         }
     }
     // In the 4.6 km square of a world. (A quarter of that at least is sea.)
-    eprintln!("{} strips", strips.len());
+    let near_city = |t: &towns::Town| {
+        let round = |v: i64| (v - 5000, v + t.size + 5000);
+        crate::city::near(SEED, round(t.x0), round(t.z0))
+    };
+    let big = |s: &&(i64, i64, towns::Town)| s.2.size > 2800;
+    eprintln!(
+        "{} strips, {} airports, {} by cities",
+        strips.len(),
+        strips.iter().filter(big).count(),
+        strips.iter().filter(|s| near_city(&s.2)).count()
+    );
     assert!((10..80).contains(&strips.len()), "{} strips", strips.len());
     for (i, (x, z, t)) in strips.iter().enumerate() {
         let near = |o: &(i64, i64, _)| (o.0 - x).abs().max((o.1 - z).abs()) <= 4;
         assert!(!strips[..i].iter().any(near), "one by that in {x}, {z}");
         let square = ((t.x0, t.x0 + t.size), (t.z0, t.z0 + t.size));
         let berths = wg.berths(&reg, square.0, square.1);
-        let [jet] = &berths[..] else {
-            panic!("{} jets at {x}, {z}", berths.len());
-        };
-        let craft = brickstead_common::craft::Craft::new(&jet.bricks, &jet.cables);
-        assert!(craft.sound(&reg).is_some(), "in one piece");
-        let boxes: Vec<_> = (jet.bricks.iter())
-            .flat_map(|b| {
-                let shape = reg.get(b.kind.shape).unwrap();
-                shape.placed_boxes(b.orient).map(|x| x.to_world(b.pos))
-            })
-            .collect();
-        let low = boxes.iter().map(|b| b.min.y).min();
-        assert_eq!(low, Some(t.ground + PLATE), "on the floor");
-        towns::boxes_in(&wg, square.0, square.1, |lo, hi, _| {
-            let hits = |b: &&brickstead_common::lattice::WorldBox| {
-                b.min.cmplt(hi).all() && b.max.cmpgt(lo).all()
-            };
-            let hit = boxes.iter().find(hits);
-            assert!(hit.is_none(), "{lo} to {hi} is in the jet's {hit:?}");
-        });
+        let jets = 1 + usize::from(t.size > 2800);
+        assert_eq!(berths.len(), jets, "jets at {x}, {z}");
+        for jet in &berths {
+            let craft = brickstead_common::craft::Craft::new(&jet.bricks, &jet.cables);
+            assert!(craft.sound(&reg).is_some(), "in one piece");
+            let boxes: Vec<_> = (jet.bricks.iter())
+                .flat_map(|b| {
+                    let shape = reg.get(b.kind.shape).unwrap();
+                    shape.placed_boxes(b.orient).map(|x| x.to_world(b.pos))
+                })
+                .collect();
+            let low = boxes.iter().map(|b| b.min.y).min();
+            assert_eq!(low, Some(t.ground + PLATE), "on the floor");
+            towns::boxes_in(&wg, square.0, square.1, |lo, hi, _| {
+                let hits = |b: &&brickstead_common::lattice::WorldBox| {
+                    b.min.cmplt(hi).all() && b.max.cmpgt(lo).all()
+                };
+                let hit = boxes.iter().find(hits);
+                assert!(hit.is_none(), "{lo} to {hi} is in the jet's {hit:?}");
+            });
+        }
     }
 }
 

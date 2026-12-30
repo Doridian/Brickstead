@@ -24,8 +24,11 @@ use crate::{Server, TICK_HZ};
 
 /// How big a blow (newton seconds, as weights here go: a 2 × 4 brick weighs
 /// 10 g) one stud holds through, with toughness 1. By it the showroom's
-/// vehicles land whole from 5 m, lose a wheel or two from 7 and more from 10.
-pub(crate) const STUD: f32 = 0.1;
+/// vehicles land whole from 10 m and lose a wheel or two from 14.
+const STUD: f32 = 0.12;
+/// How much of a blow (metres a second) tyres take when it's wheels alone
+/// that hit something: a kerb, a stone or the edge of a plate at speed.
+const TYRES: f32 = 4.0;
 /// Bricks this near (units) to where a blow fell take it.
 const STRUCK: i64 = 3;
 /// All the bricks of machines whose joints are worked out in a tick, and
@@ -72,20 +75,21 @@ type Joint = (usize, usize, f32);
 /// have theirs from it.
 pub(crate) type Studs = Vec<(usize, usize, u32)>;
 
-/// Which of `joints` give way when the pieces `struck` change course by
-/// `force` (metres a second) and those of `mass` behind them have to follow.
+/// Which of `joints` give way when the pieces `struck` are thrown off their
+/// course and those behind them have to follow, which takes `load` for each
+/// (newton seconds).
 ///
 /// The pieces furthest from the blow each hand what it takes to turn them
 /// round to those nearer, and these theirs with it, shared out by how well
 /// each joint holds. So a long arm on one plate goes first.
-fn give_way(mass: &[f32], joints: &[Joint], struck: &[usize], force: f32) -> Vec<bool> {
-    let mut of: Vec<Vec<usize>> = vec![Vec::new(); mass.len()];
+fn give_way(mut load: Vec<f32>, joints: &[Joint], struck: &[usize]) -> Vec<bool> {
+    let mut of: Vec<Vec<usize>> = vec![Vec::new(); load.len()];
     for (k, j) in joints.iter().enumerate() {
         of[j.0].push(k);
         of[j.1].push(k);
     }
-    let mut far = vec![usize::MAX; mass.len()];
-    let mut order = Vec::with_capacity(mass.len());
+    let mut far = vec![usize::MAX; load.len()];
+    let mut order = Vec::with_capacity(load.len());
     for &s in struck {
         if far[s] != 0 {
             far[s] = 0;
@@ -112,7 +116,6 @@ fn give_way(mass: &[f32], joints: &[Joint], struck: &[usize], force: f32) -> Vec
         }
     }
     let mut broken = vec![false; joints.len()];
-    let mut load: Vec<f32> = mass.iter().map(|m| m * force).collect();
     for &i in order.iter().rev().filter(|i| far[**i] > 0) {
         let nearer = |k: &usize| far[other(*k, i)] < far[i];
         let holds: f32 = of[i]
@@ -329,7 +332,25 @@ impl Server {
         let joints: Vec<Joint> = (c.joints.iter().flatten())
             .map(|&(a, b, studs)| (a, b, studs as f32 * hold))
             .collect();
-        let broken = give_way(&mass, &joints, &struck, blow.force);
+        // (Each by how it changed course itself: a knock at a wing's tip turns
+        // the rest a little, and that's all the rest has to hold.)
+        let wheel = |&i: &usize| {
+            let shape = self.reg.get(c.bricks[i].kind.shape);
+            shape.is_some_and(|s| {
+                (s.kinetic.as_ref()).is_some_and(|k| matches!(k.kind, KineticKind::Wheel(_)))
+            })
+        };
+        let passed = if struck.iter().all(wheel) {
+            (1.0 - TYRES / blow.force.max(TYRES)).max(0.0)
+        } else {
+            1.0
+        };
+        let load = (mass.iter().zip(&bounds))
+            .map(|(m, b)| {
+                passed * m * blow.change_at((b.min + b.max).as_dvec3() / 2.0 - c.centre.as_dvec3())
+            })
+            .collect();
+        let broken = give_way(load, &joints, &struck);
         if !broken.contains(&true) {
             return false;
         }
@@ -621,10 +642,9 @@ mod tests {
     /// Ten pieces in a row, held by one joint each, hit at one end.
     #[test]
     fn a_long_arm_breaks_near_where_it_is_hit() {
-        let mass = [0.01; 10];
         let joints: Vec<Joint> = (0..9).map(|i| (i, i + 1, 0.5)).collect();
-        assert!(!give_way(&mass, &joints, &[0], 5.0).contains(&true));
-        let broken = give_way(&mass, &joints, &[0], 10.0);
+        assert!(!give_way(vec![0.05; 10], &joints, &[0]).contains(&true));
+        let broken = give_way(vec![0.1; 10], &joints, &[0]);
         assert!(broken[0] && !broken[8]);
         let parts = parts(10, &joints, &broken);
         assert!(parts.len() > 1 && parts[0].len() >= 5, "{parts:?}");
@@ -657,10 +677,10 @@ mod tests {
 
     #[test]
     fn what_is_held_twice_as_well_takes_twice_the_blow() {
-        let mass = [0.0, 1.0];
+        let hit = |load, joints| give_way(vec![0.0, load], joints, &[0]);
         let twice = [(0, 1, 1.0), (0, 1, 1.0)];
-        assert!(give_way(&mass, &twice[..1], &[0], 1.5)[0]);
-        assert_eq!(give_way(&mass, &twice, &[0], 1.5), [false, false]);
-        assert_eq!(give_way(&mass, &twice, &[0], 2.5), [true, true]);
+        assert!(hit(1.5, &twice[..1])[0]);
+        assert_eq!(hit(1.5, &twice), [false, false]);
+        assert_eq!(hit(2.5, &twice), [true, true]);
     }
 }

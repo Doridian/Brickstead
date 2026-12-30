@@ -7,7 +7,7 @@
 //! they've all but got it. Only rabbits and squirrels are caught at times
 //! (`catches`), without a mark on them: they're gone, and the hunter eats.
 
-use brickstead_common::fauna::{Act, Species};
+use brickstead_common::fauna::{Act, SPIN, Species};
 use glam::DVec3;
 
 use super::beasts::YAPPERS;
@@ -15,6 +15,7 @@ use super::kinds::Kind;
 use super::mind::{act, catches, face, go, halt, hunts};
 use super::way::{ahead, towards};
 use super::{Fauna, Group, Hunt, Mode, Mood, Now, Peek, Spot, medium};
+use crate::TICK_HZ;
 
 /// As near (units) as `hunter` gets to `prey`.
 fn misses(hunter: Species, prey: Species) -> f64 {
@@ -506,7 +507,8 @@ impl Fauna {
         let a = &mut self.animals[i];
         let Some(o) = other else {
             // A leaf, its own tail, nothing at all.
-            let what = self.rng.below(5);
+            let what = self.rng.below(7);
+            let hoofed = a.species.hoofed();
             let on = at + self.rng.way() * 3.0 * reach;
             match what {
                 0 => act(a, Act::Swat, now, 40),
@@ -515,6 +517,9 @@ impl Fauna {
                     face(a, on);
                     act(a, Act::Bow, now, 25);
                 }
+                3 if hoofed => act(a, Act::Hop, now, 45),
+                3 => act(a, Act::Spin, now, spins()),
+                4 => act(a, Act::Hop, now, 45),
                 _ if at.distance(mid) > 120.0 => {
                     a.act = Act::Idle;
                     go(a, mid, 0.5 * t.run);
@@ -528,6 +533,19 @@ impl Fauna {
             }
             return;
         };
+        // Every other time a pair don't run from each other, but box.
+        let boxes = (round / 2) % 2 == 1 && all.len() > me ^ 1;
+        if boxes && (25..105).contains(&beat) {
+            face(a, o.at);
+            if far < 1.5 * reach + 8.0 {
+                halt(a);
+                act(a, Act::Spar, now, 8);
+            } else {
+                a.act = Act::Idle;
+                go(a, o.at, 0.5 * t.run);
+            }
+            return;
+        }
         if after {
             if beat < 25 && far < 200.0 {
                 // Come on, then!
@@ -557,4 +575,9 @@ impl Fauna {
             go(a, mid + ahead(turn) * (4.0 * reach + 30.0), 0.55 * t.run);
         }
     }
+}
+
+/// How many ticks one's after its own tail.
+pub(super) fn spins() -> u64 {
+    (SPIN * TICK_HZ as f64) as u64
 }

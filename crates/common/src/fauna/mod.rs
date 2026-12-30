@@ -292,14 +292,29 @@ impl Species {
         let hoofed = self.hoofed();
         match act {
             // Up on its hind legs there's little of it before them.
-            Act::Rear => {
-                b.nose = 0.36 * nose;
+            Act::Rear | Act::Spar => {
+                // (Boxing, its paws are out.)
+                b.nose = if act == Act::Spar { 0.6 } else { 0.36 } * nose;
                 b.rump = 1.42 * rump;
                 b.brow += if hoofed { 6.0 } else { 0.0 };
             }
+            // Any way round.
+            Act::Spin => {
+                let most = nose.max(rump);
+                (b.half, b.brow) = (most, most);
+            }
             Act::Sit | Act::Howl | Act::Bark | Act::Huddle | Act::Wash | Act::Sleep => {
+                // (It may lie on its side, its legs stretched out.)
+                if act == Act::Sleep && !hoofed {
+                    b.half = b.half.max(0.72 * nose);
+                }
                 b.rump += 3.0;
                 b.brow += if hoofed { 14.0 } else { 3.0 };
+                b.brow += if hoofed && act == Act::Sleep {
+                    6.0
+                } else {
+                    0.0
+                };
             }
             Act::Roll => {
                 b.rump += if hoofed { 14.0 } else { 8.0 };
@@ -420,15 +435,23 @@ pub enum Act {
     Flinch,
     /// Beaten: it falls to bits.
     Crumble,
+    /// Up on its hind legs, boxing with somebody who's boxing back.
+    Spar,
+    /// Round and round after its own tail: [`SPIN`] seconds of it.
+    Spin,
+    /// Up in the air on all fours, for joy.
+    Hop,
 }
 
+/// How long (seconds) one's after its tail before it gives up.
+pub const SPIN: f64 = 2.4;
 /// How long (seconds) a wrecker has its arms up before they come down.
 pub const SMASH: f64 = 1.1;
 /// And a colossus.
 pub const STOMP: f64 = 1.5;
 
 impl Act {
-    pub const ALL: [Act; 33] = [
+    pub const ALL: [Act; 36] = [
         Self::Idle,
         Self::Alert,
         Self::Forage,
@@ -462,6 +485,9 @@ impl Act {
         Self::Smash,
         Self::Flinch,
         Self::Crumble,
+        Self::Spar,
+        Self::Spin,
+        Self::Hop,
     ];
 }
 

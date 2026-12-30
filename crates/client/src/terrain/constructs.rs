@@ -21,6 +21,8 @@ pub(super) struct Loose {
     pub cables: Vec<Cable>,
     /// Where someone in each of its seats sits, as it was built.
     pub seats: Vec<DVec3>,
+    /// How far (units) from its centre it reaches.
+    pub reach: f64,
     /// What it's tied up with.
     pub ropes: Vec<Mooring>,
     pub centre: glam::DVec3,
@@ -72,6 +74,14 @@ impl Terrain {
                 seats: (all.iter())
                     .filter_map(|b| reg.get(b.kind.shape)?.sitting(b))
                     .collect(),
+                reach: (all.iter())
+                    .filter_map(|b| {
+                        let w = reg.get(b.kind.shape)?.placed_bounds(b.orient);
+                        let w = w.to_world(b.pos);
+                        let (lo, hi) = (w.min.as_dvec3(), w.max.as_dvec3());
+                        Some((hi - centre).abs().max((lo - centre).abs()).length())
+                    })
+                    .fold(0.0, f64::max),
                 ropes: Vec::new(),
                 centre,
                 offset: glam::DVec3::ZERO,
@@ -451,6 +461,11 @@ impl Terrain {
         if let Some(c) = self.constructs.get_mut(&id) {
             (c.offset, c.rot) = (offset, rot);
         }
+    }
+
+    /// How far (units) from its centre construct `id` reaches.
+    pub fn reach_of(&self, id: u32) -> Option<f64> {
+        Some(self.constructs.get(&id)?.reach)
     }
 
     /// The seat nearest `at`, within `far` (units), of the constructs `free`

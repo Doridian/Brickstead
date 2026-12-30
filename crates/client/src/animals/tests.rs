@@ -195,7 +195,7 @@ fn they_are_no_larger_than_the_server_thinks() {
     // (Not in the air, nor up a tree.)
     let acts = [
         Idle, Alert, Forage, Sit, Sleep, Rear, Warn, Howl, Wash, Eat, Bark, Stalk, Flee, Roll,
-        Swat, Drink, Huddle, Shake, Charge, Strike, Stamp,
+        Swat, Drink, Huddle, Shake, Charge, Strike, Stamp, Spar, Spin,
     ];
     for species in Species::ALL {
         for act in acts {
@@ -219,9 +219,14 @@ fn they_are_no_larger_than_the_server_thinks() {
             // How far ahead, behind and to either side, and how low.
             let (mut nose, mut rump, mut tail, mut wide) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
             let mut low = f64::MAX;
-            for v in 0..species.variants().len() as u8 {
+            // (And any way it sleeps.)
+            let naps = if act == Sleep { 12 } else { 1 };
+            for (v, nap) in
+                (0..species.variants().len() as u8).flat_map(|v| (0..naps).map(move |n| (v, n)))
+            {
                 all.clear();
                 told(&mut all, &info(species, v, false), DVec3::ZERO, act, true);
+                all.all.get_mut(&1).unwrap().naps = nap;
                 for k in 0..150 {
                     all.step(1.0 / 30.0, 0.0, DVec3::ZERO, None);
                     if k < 45 || k % 3 > 0 {
@@ -249,6 +254,7 @@ fn they_are_no_larger_than_the_server_thinks() {
                 }
             }
             let took = format!("{species:?} {act:?}: {nose:.1} {rump:.1} {tail:.1} {wide:.1}");
+
             assert!(nose < body.nose + 3.5, "{took}, {body:?}");
             assert!(rump < body.rump + 4.5, "{took}, {body:?}");
             assert!(tail < body.tail.max(body.rump) + 4.5, "{took}, {body:?}");
@@ -286,6 +292,10 @@ fn feet_stay_on_the_ground() {
         (Species::Bear, Act::Drink),
         (Species::Lion, Act::Idle),
         (Species::Lion, Act::Sleep),
+        (Species::Bear, Act::Sleep),
+        (Species::Fox, Act::Sleep),
+        (Species::Cat, Act::Sleep),
+        (Species::Wolf, Act::Spar),
         (Species::Cheetah, Act::Sit),
         (Species::SnowLeopard, Act::Stalk),
         (Species::Tiger, Act::Huddle),

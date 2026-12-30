@@ -23,10 +23,12 @@ use brickstead_worldgen::noise::{hash2, mix};
 use brickstead_worldgen::weather::whirl;
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
 
-use crate::apart::STUD;
 use crate::constructs::{Construct, WATCHED};
 use crate::{Server, TICK_HZ};
 
+/// What one stud holds in the wind, with toughness 1, which pulls and doesn't
+/// knock.
+const STUD: f32 = 0.1;
 /// How hard wind of a metre a second pulls at a square metre, by the measure
 /// of [`STUD`]: 18 m/s takes off what's held by half its studs, and no
 /// hurricane there is what's held by all.

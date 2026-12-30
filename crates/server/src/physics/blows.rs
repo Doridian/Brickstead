@@ -1,7 +1,7 @@
 //! Blows: what bodies hit, and how hard, noticed by how suddenly they
 //! change course. Gravity, motors and water never do that within a step.
 
-use glam::{DVec3, Vec3};
+use glam::{DQuat, DVec3, Vec3};
 use rapier3d::prelude::*;
 
 use super::BodyId;
@@ -45,6 +45,8 @@ pub struct Blow {
     pub force: f32,
     pub before: Motion,
     pub after: Motion,
+    /// How it was turned then, and where its centre was.
+    pub pose: (DVec3, DQuat),
     /// Where it was hit, as it was built: from its centre (units).
     pub points: Vec<DVec3>,
     /// Where it hit the world (units, just inside of what it hit).
@@ -53,6 +55,13 @@ pub struct Blow {
 }
 
 impl Blow {
+    /// How much the part of it `p` (units) from its centre, as it was built,
+    /// changed course (metres a second).
+    pub fn change_at(&self, p: DVec3) -> f32 {
+        let at = self.pose.0 + self.pose.1 * p;
+        (self.after.speed_at(at) - self.before.speed_at(at)).length()
+    }
+
     /// How much of it went into breaking things (joules).
     pub fn lost(&self) -> f32 {
         self.force * self.force * self.mass / 2.0
@@ -103,6 +112,7 @@ impl Yard {
             force: 0.0,
             before,
             after,
+            pose: (centre, rot),
             points: Vec::new(),
             ground: Vec::new(),
             mass: body.mass(),

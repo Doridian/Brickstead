@@ -142,6 +142,8 @@ struct Animal {
     act: Act,
     /// How long it's been at that.
     acting: f64,
+    /// How many times it's gone to sleep.
+    naps: u32,
     /// It's a fox, and screams rather than barks.
     screams: bool,
     afloat: bool,
@@ -358,6 +360,7 @@ impl Animals {
                             self.heard.push((Sound::GullDive, a.at));
                         }
                         (a.act, a.acting) = (to.act, 0.0);
+                        a.naps += u32::from(to.act == Act::Sleep);
                         if a.act == Act::Crumble {
                             let mid = 0.5 * a.info.species.traits().tall;
                             self.bits
@@ -634,6 +637,7 @@ impl Animal {
             since: 0.0,
             act: place.act,
             acting: 10.0,
+            naps: 0,
             screams: false,
             afloat: place.afloat,
             at: to.0,
@@ -765,7 +769,7 @@ impl Animal {
         self.at = at + DVec3::Y * self.lift;
         let to = self.hold(rig);
         let quick = match self.act {
-            Act::Pounce | Act::Fly | Act::Roll | Act::Strike | Act::Stamp => 14.0,
+            Act::Pounce | Act::Fly | Act::Roll | Act::Strike | Act::Stamp | Act::Hop => 14.0,
             Act::Flinch => 20.0,
             Act::Smash if self.acting > self.arms_up() => 24.0,
             _ => 6.5,
