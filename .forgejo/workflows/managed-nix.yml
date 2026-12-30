@@ -18,5 +18,7 @@ jobs:
       - run: nix registry add nixpkgs github:NixOS/nixpkgs/nixos-unstable
       - name: Lint nix
         run: nix run --inputs-from . 'nixpkgs#nixfmt-tree' -- --ci --excludes 'gen-*.nix'
-      - name: Build nix
-        run: nix build '${{ vars.NIX_PACKAGE || '.' }}'
+      # Only evaluates the flake's outputs. Building them would mostly repeat what the
+      # language pipelines (managed-rust etc.) do, without their caches
+      - name: Evaluate flake
+        run: nix flake check --no-build
