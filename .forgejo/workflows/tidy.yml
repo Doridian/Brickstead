@@ -12,3 +12,9 @@ jobs:
       - uses: https://data.forgejo.org/actions/checkout@v7
       - name: No file or function has grown too long
         run: python3 tools/sizes.py
+  sounds:
+    runs-on: nix
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+      - name: Every sound has the prompt it was made with
+        run: python3 tools/sounds.py --check

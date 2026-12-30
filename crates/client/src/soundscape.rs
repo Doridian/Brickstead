@@ -273,9 +273,9 @@ impl Around {
         }
         if let Some((kind, lit)) = self.rooms {
             // Only the lamps are ever heard, or in the dark that they aren't.
-            // (Steady, and 10 dB(A) over the wind at the same volume: any more
+            // (Steady, and 4 dB(A) over the wind at the same volume: any more
             // of it would wear one out.)
-            set(Ambience::Hum, if lit { 0.12 } else { 0.015 });
+            set(Ambience::Hum, if lit { 0.24 } else { 0.03 });
             set(Ambience::Cave, if lit { 0.1 } else { 0.5 });
             match kind {
                 Kind::Pools => set(Ambience::Stream, 0.07),

@@ -14,6 +14,7 @@ step() { # name command...
 nix=(nix develop -c)
 step format "${nix[@]}" cargo fmt --all --check
 step sizes python3 tools/sizes.py
+step sounds python3 tools/sounds.py --check
 step lints "${nix[@]}" cargo clippy --workspace --all-targets -- -D warnings
 step tests "${nix[@]}" cargo test --workspace
 if [ "${1:-}" != quick ]; then
