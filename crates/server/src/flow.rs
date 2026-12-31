@@ -30,7 +30,8 @@
 //! only every `LAVA_PACE` ticks. Aether is upside down: it rises, rests
 //! against what's over it, held at its cell's top, and pools under
 //! ceilings; rising with nothing over it, it's gone after `water::RISE`.
-//! One fluid doesn't go into a cell with another in it, so they don't mix.
+//! One fluid doesn't go into a cell with another in it: where they touch,
+//! one hardens (`quench.rs`).
 //!
 //! A cell that moves water wakes the cells round it; one that doesn't
 //! sleeps. Water never climbs (no pressure), so a dry room under the sea
@@ -51,6 +52,7 @@ use glam::{I64Vec3, IVec3};
 
 use crate::Server;
 use crate::physics::{Change, soft, world_boxes};
+use crate::quench::Meets;
 
 const STUD: i64 = UNITS_PER_STUD as i64;
 const PLATE: i64 = UNITS_PER_PLATE as i64;
@@ -81,6 +83,8 @@ pub struct Flow {
     /// Those of them with lava in, till it's lava's turn; and ticks so far.
     slow: Vec<Cell>,
     tick: u32,
+    /// Where two fluids touch (`quench.rs`).
+    pub(crate) meets: Meets,
     /// Kept from tick to tick: looking takes most of the time.
     pub(crate) solid: Solid,
     /// Whether to keep it though nothing's running: a pool's being worked.
@@ -97,7 +101,7 @@ pub struct Flow {
 impl Flow {
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.queue.is_empty() && self.slow.is_empty()
+        self.queue.is_empty() && self.slow.is_empty() && self.meets.is_empty()
     }
 
     /// The bricks of section `pos` changed, or it was loaded or unloaded.
@@ -300,6 +304,22 @@ impl Server {
         (a > 0 && f != fluid) || self.blocked(solid, c)
     }
 
+    /// The same, for `fluid` out of cell `c`, which holds `a` of it (and is
+    /// `natural` or not): if there's another in `n` they've met.
+    fn shut(
+        &mut self,
+        solid: &mut Solid,
+        (c, (a, natural, fluid)): (Cell, (i64, bool, Fluid)),
+        n: Cell,
+    ) -> bool {
+        let other = self.held(n);
+        if other.0 > 0 && other.2 != fluid {
+            self.meet((c, (a, natural, fluid)), (n, other));
+            return true;
+        }
+        self.blocked(solid, n)
+    }
+
     /// Whether the aether in cell `c` has risen as far as it can: the
     /// column of it up to here is `RISE` tall.
     fn risen(&self, c: Cell) -> bool {
@@ -388,6 +408,10 @@ impl Server {
         }
         self.flow.solid = solid;
         self.send_water();
+        if lava {
+            self.quench();
+            self.send_water();
+        }
     }
 
     /// Move what's in cell `c`: down (aether, up), then aside. Returns
@@ -402,7 +426,8 @@ impl Server {
         // Which way it falls: "below" is above for what rises.
         let fall = if fluid.rises() { 1 } else { -1 };
         let below = (x, y + fall, z);
-        let floor = if self.closed(solid, below, fluid) {
+        let mine = (c, (a, natural, fluid));
+        let floor = if self.shut(solid, mine, below) {
             true
         } else if fluid.rises() && self.risen(c) {
             // As high as it goes: it's gone.
@@ -448,7 +473,7 @@ impl Server {
         let mut lower = Vec::new();
         for (dx, dz) in BESIDE {
             let n = (x + dx, y, z + dz);
-            if self.closed(solid, n, fluid) {
+            if self.shut(solid, mine, n) {
                 continue;
             }
             let (h, ..) = self.held(n);

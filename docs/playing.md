@@ -196,6 +196,8 @@ Look at a pump and it says what it's up to, or what's missing.
 - **Switching**: a pump or valve with a light pipe or fibre beside it works only while that's on. How strong the signal is is how hard a pump works, and one below zero turns it round.
 - Pools fill only while somebody is near; tanks do always. Pumps don't work on vehicles, and don't pump lava.
 
+Let water run into **lava** and the lava hardens: to obsidian where it's a lake that was always there, to basalt where it has run. Aether turns to clear crystal in water, or to ice once it has run. Some of the water boils away. It won't harden round you, but it will beside you.
+
 ## Chat commands
 
 `/help` lists them in the game.

@@ -821,6 +821,7 @@ impl App {
             for at in news.blown {
                 self.particles.blows_up(at);
             }
+            self.particles.quenched(news.steam, self.camera.pos, dt);
             for (at, open) in news.doors {
                 let sound = if open {
                     Sound::DoorOpen

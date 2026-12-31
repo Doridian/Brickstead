@@ -34,7 +34,7 @@ pub(super) struct Rooms {
     jets: Vec<Jet>,
     /// Seconds till they're looked for again.
     look: f64,
-    heard: Vec<(Sound, DVec3)>,
+    pub(super) heard: Vec<(Sound, DVec3)>,
 }
 
 impl Particles {

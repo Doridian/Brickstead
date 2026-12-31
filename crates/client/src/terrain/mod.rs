@@ -23,6 +23,7 @@ mod far;
 mod holds;
 mod lamps;
 mod look;
+mod steam;
 mod turns;
 
 use std::collections::VecDeque;

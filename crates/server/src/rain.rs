@@ -13,6 +13,8 @@
 //! A hollow's water rises, and dries up, all at once and by at least `STEP`,
 //! as often as comes to the same: players are sent it, and draw it anew,
 //! only when it shows.
+//!
+//! On lava rain does what other water does: a crust hardens (`quench.rs`).
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -59,6 +61,9 @@ const FAR: usize = 1200;
 const FLAT: usize = 200;
 /// Most columns of a section with ponds in.
 const WET: usize = COLS * COLS / 4;
+
+/// How far (units) over and under players rain falls on lava.
+const LAVA_REACH: i64 = 400;
 
 /// A stud column.
 type Column = (i64, i64);
@@ -256,6 +261,9 @@ impl Server {
     /// `amount` of rain (steps over a column) falls on column `c`, for
     /// someone at height `y`.
     pub(crate) fn rain_on(&mut self, c: Column, y: f64, amount: f64) {
+        if self.rain_on_lava(c, y, amount) {
+            return;
+        }
         let mut unread = None;
         let map = Look::new(&self.fauna.map, y);
         let found = hollow(c, |c| self.lies_at(&map, y, c, &mut unread));
@@ -282,6 +290,34 @@ impl Server {
                 self.flow.wake((s.at.0, y, s.at.1));
             }
         }
+    }
+
+    /// Whether column `c` has lava under the open sky. It hardens (`quench.rs`)
+    /// about as soon as as much rain has fallen on it as hollows rise by.
+    fn rain_on_lava(&mut self, c: Column, y: f64, amount: f64) -> bool {
+        let at = DVec3::new((c.0 * STUD) as f64, y, (c.1 * STUD) as f64);
+        // (Lava in the open is nobody's ground. Where the map has some, any
+        // there is lies in a cave.)
+        if self.fauna.map.at(at).is_some() {
+            return false;
+        }
+        let y = y as i64;
+        let (lo, hi) = (y - LAVA_REACH, y + LAVA_REACH);
+        let spans = self.world.fluid_spans(c.0, c.1, lo * Q, hi * Q);
+        let Some(&(_, top, _, Fluid::Lava)) = spans.last() else {
+            return false;
+        };
+        let over = |y: i64| I64Vec3::new(c.0 * STUD, y, c.1 * STUD);
+        let sky = WorldBox {
+            min: over((top + Q - 1).div_euclid(Q)),
+            max: over(hi + LAVA_REACH) + I64Vec3::new(STUD, 0, STUD),
+        };
+        let mut roofed = false;
+        (self.world).query(&self.reg, sky, |_, _| roofed = true);
+        if !roofed && self.rain.rng.chance(amount / STEP as f64) {
+            self.rain_in((c.0, (top - 1).div_euclid(CELL), c.1));
+        }
+        !roofed
     }
 
     /// Have the water of `s` reach up to `level`.

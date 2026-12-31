@@ -57,6 +57,29 @@ impl Fluid {
         }
     }
 
+    /// What this turns into where `other` touches it (`quench.rs` in the
+    /// server), if it's the one that hardens. What's `natural` leaves
+    /// something rarer: there's only so much of it.
+    pub fn hardens(self, other: Fluid, natural: bool) -> Option<crate::shape::Colour> {
+        use crate::colour as c;
+        Some(match (self, other) {
+            (Fluid::Lava, Fluid::Water) if natural => c::OBSIDIAN,
+            (Fluid::Lava, Fluid::Water) => c::BASALT,
+            (Fluid::Aether, Fluid::Water) if natural => c::CRYSTAL_CLEAR,
+            (Fluid::Aether, Fluid::Water) => c::ICE,
+            (Fluid::Aether, Fluid::Lava) if natural => c::CRYSTAL_AMBER,
+            (Fluid::Aether, Fluid::Lava) => c::GLASS,
+            _ => return None,
+        })
+    }
+
+    /// Whether that may be what's left of it: something of colour `c`.
+    pub fn left(self, c: crate::shape::Colour) -> bool {
+        (Self::ALL.iter())
+            .flat_map(|&other| [true, false].map(|natural| self.hardens(other, natural)))
+            .any(|of| of == Some(c))
+    }
+
     /// Whether it runs up instead of down.
     pub fn rises(self) -> bool {
         self == Fluid::Aether

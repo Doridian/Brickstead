@@ -841,7 +841,7 @@ impl Server {
 
     /// The boxes of those on foot, whom nothing's built into. (In creative
     /// they fly through what's built.)
-    fn people_about(&self) -> Vec<(DVec3, DVec3)> {
+    pub(crate) fn people_about(&self) -> Vec<(DVec3, DVec3)> {
         (0..self.clients.len())
             .filter(|&k| self.alive(k) && !self.spectates(k) && !self.clients[k].gone)
             .filter(|&k| {

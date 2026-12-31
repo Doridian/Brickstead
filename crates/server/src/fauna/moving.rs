@@ -216,6 +216,14 @@ impl Animal {
         }
     }
 
+    /// About where it is, from corner to corner, whichever way it's turned.
+    pub(crate) fn room(&self) -> (DVec3, DVec3) {
+        let far = self.body().map_or(4.0, |b| b.nose.max(b.rump));
+        let (side, up) = (DVec3::new(far, 0.0, far), DVec3::Y * 1.5 * far);
+        // (Some are where their middle is.)
+        (self.at - side - DVec3::Y * 4.0, self.at + side + up)
+    }
+
     /// The room it takes, if that matters.
     pub(super) fn body(&self) -> Option<Body> {
         self.body_as(self.act)

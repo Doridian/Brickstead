@@ -22,6 +22,8 @@ pub struct News {
     pub levers: Vec<DVec3>,
     /// Doors that somebody opened (true) or shut (`doors.rs`).
     pub doors: Vec<(DVec3, bool)>,
+    /// Where fluids met, and something hardened (`steam.rs`): its top.
+    pub steam: Vec<DVec3>,
 }
 
 impl Terrain {

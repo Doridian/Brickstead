@@ -1101,11 +1101,11 @@ fn aether_rises_and_fades_away() {
     assert_eq!(beside, 0, "straight up");
 }
 
-/// Lava runs, slower than water, and the two don't mix.
+/// Lava runs, slower than water.
 #[test]
-fn lava_runs_slowly_and_keeps_apart_from_water() {
+fn lava_runs_slower_than_water() {
     use brickstead_common::water::{Fluid, Q};
-    let run = |fluid: Fluid, other: bool| {
+    let run = |fluid: Fluid| {
         let mut server = Server::new(1, None);
         let spawn = server.spawn().floor().as_i64vec3();
         let _a = join(&mut server, spawn.as_dvec3());
@@ -1116,14 +1116,8 @@ fn lava_runs_slowly_and_keeps_apart_from_water() {
         );
         shaft(&mut server, at, 4, 8);
         let (x, z, b) = (at.x / 10, at.z / 10, at.y * Q);
-        let mut put = |x: i64, f: Fluid| {
-            let s = [(b, b + 16 * Q, false, f)];
-            server.world.set_fluid(x, z, b, b + 16 * Q, &s);
-        };
-        put(x, fluid);
-        if other {
-            put(x + 3, Fluid::Water);
-        }
+        let s = [(b, b + 16 * Q, false, fluid)];
+        server.world.set_fluid(x, z, b, b + 16 * Q, &s);
         server.stir(WorldBox {
             min: at,
             max: at + I64Vec3::new(40, 32, 40),
@@ -1142,12 +1136,10 @@ fn lava_runs_slowly_and_keeps_apart_from_water() {
         }
         (ticks, sums)
     };
-    let (water, _) = run(Fluid::Water, false);
-    let (lava, sums) = run(Fluid::Lava, false);
+    let (water, _) = run(Fluid::Water);
+    let (lava, sums) = run(Fluid::Lava);
     assert_eq!(sums, [0, 16 * Q, 0]);
     assert!(lava > 3 * water, "{lava} ticks to {water}");
-    let (_, sums) = run(Fluid::Lava, true);
-    assert_eq!(sums, [16 * Q, 16 * Q, 0], "none of either lost");
 }
 
 /// Where a heavenly city's water falls off its island, it stays as it is

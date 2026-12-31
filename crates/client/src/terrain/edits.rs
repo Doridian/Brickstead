@@ -288,6 +288,7 @@ impl Terrain {
             return;
         };
         self.door_moved(op, &brick);
+        self.quenched(op, &brick);
         self.remeshed(&brick, section);
     }
 

@@ -13,6 +13,7 @@
 //!   grass and snow off the ground too, and spray off the great oceans'
 //!   breaking crests;
 //! - steam and drops in the backrooms (`rooms.rs`);
+//! - steam where fluids meet (`quench.rs`);
 //! - what foes' blows throw up (`fights.rs`), and wheels (`wheels.rs`).
 //!
 //! Everything is meshed around the camera, so only what's within reach of
@@ -25,6 +26,7 @@ use glam::DVec3;
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
 mod fights;
+mod quench;
 mod rooms;
 mod wheels;
 
@@ -292,6 +294,8 @@ pub struct Particles {
     look: f64,
     /// Steam in the backrooms (`rooms.rs`).
     rooms: rooms::Rooms,
+    /// Seconds till fluids that meet are heard again (`quench.rs`).
+    hissed: f64,
 }
 
 impl Particles {
