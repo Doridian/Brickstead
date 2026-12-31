@@ -2,7 +2,7 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
-## Next
+## 0.5.1 (2026-12-30)
 
 - **I opens the inventory**, and E only uses what you look at. The mirror is on U in place of I. Keys you've chosen yourself stay as they are.
 - **The inventory is easier to look at**: pick a category on the left, and its pieces are shown bigger, by themselves. Everything, at the end of the list, has all of them at once, and the colours are always there.
