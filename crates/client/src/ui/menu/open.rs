@@ -90,18 +90,19 @@ impl Menu {
                 "Asking your router to let others in. This can take some seconds...".into(),
                 PLAIN,
             ),
-            (Some(_), Some(Outside::At { address, .. })) => (
+            (Some(port), Some(Outside::At { address, .. })) => (
                 format!(
                     "Open to the internet, at {address}. Send friends the link, and the \
                      password: they open it to play in the browser, or put it in Add server in \
-                     the game."
+                     the game. If they can't get in, let port {port} (UDP) through this \
+                     computer's firewall."
                 ),
                 GOOD,
             ),
             (Some(port), Some(Outside::Shut(why))) => (
                 format!(
                     "Open to your network, but not from outside by itself: {why}. You can \
-                     forward port {port} (UDP) to this computer in your router's settings."
+                     forward a port (UDP) to port {port} of this computer in your router's settings."
                 ),
                 BAD,
             ),

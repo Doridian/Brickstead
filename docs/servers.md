@@ -2,7 +2,7 @@
 
 To play with others now and then, you don't need any of this: choose "Open to others" in the pause menu, for your network or for the internet. You're the op, and bans and the allowlist are kept with the world.
 
-Open to the internet, a world needs a password. The game asks the router by NAT-PMP or UPnP to pass its port (UDP) on, and has a link to send to friends: it opens the game on the hub's website, and goes in Add server in the downloaded one. If the router won't, or your provider doesn't give you an address of your own, it says so; then forward the port yourself, or run a server somewhere else.
+Open to the internet, a world needs a password. The game asks the router by NAT-PMP or UPnP to pass a port (UDP) on to it, and has a link to send to friends: it opens the game on the hub's website, and goes in Add server in the downloaded one. The port outside is drawn by lot (20000 to 31999) and is in the link, so a server at home can have the usual one. This computer's own firewall has to let the world's port in too, which the menu names. If the router won't, or your provider doesn't give you an address of your own, it says so; then forward a port yourself, or run a server somewhere else.
 
 ## A dedicated server
 

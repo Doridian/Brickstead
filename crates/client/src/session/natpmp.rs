@@ -60,7 +60,8 @@ pub(super) fn outer_address(router: Ipv4Addr) -> Result<IpAddr, String> {
 }
 
 /// Have `router` pass on what comes to its port `outer`, or another if that's
-/// taken, to ours `inner` for so many `secs`: which it is. None at all with 0.
+/// taken, to ours `inner` for so many `secs`: which it is. With 0 for both it
+/// stops doing so.
 pub(super) fn map(router: Ipv4Addr, inner: u16, outer: u16, secs: u32) -> Result<u16, String> {
     let said: [u8; 16] = ask((router, PORT).into(), &request(inner, outer, secs))?;
     Ok(u16::from_be_bytes([said[10], said[11]]))
