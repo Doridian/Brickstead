@@ -1,0 +1,11 @@
+{
+  "url": "https://git.foxden.network/FoxDen/Brickstead/releases/download/v0.5.1",
+  "files": {
+    "Brickstead-macos.zip": "08a8584a47b954366f201389baf4fc8add4e5594354d297fc615272a261ddaaa",
+    "Brickstead-x86_64.AppImage": "04b89893aa9b8c2d8bcdc551e068c9deaaa18e6bcf3f88e09898de3d4699263b",
+    "Brickstead.exe": "dabfff7fb098f8aaa8087c25f2db57d57eddbaccf614c6aae7eaf705c45488a1",
+    "brickstead-hub-0.5.1-x86_64-linux.tar.xz": "0ca96c0827c2707bc53ab9c97e16a3e6ef4dbca52bd6da385ffdea440a2468d2",
+    "brickstead-server-0.5.1-x86_64-linux.tar.xz": "bed59db92cafad2ae52a4aea64c64aea075a72985ca3c7551f5187123823a614",
+    "brickstead-web-0.5.1.tar.xz": "f137faa7612225c4ff9f464bc49aceca3e9aa828a169dccc304de5971daf9467"
+  }
+}
