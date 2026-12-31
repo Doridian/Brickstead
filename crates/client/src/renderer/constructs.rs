@@ -10,6 +10,7 @@ use glam::{DQuat, DVec3, I64Vec3};
 use super::Renderer;
 use super::meshes::GpuSection;
 use super::world::{GHOST_TURN, World};
+use crate::hulls::Hull;
 use crate::mesh::SectionMesh;
 use crate::terrain::SETTLE_GLIDE;
 
@@ -25,6 +26,8 @@ pub(super) struct Loose {
     pub(super) glide: Glide,
     pub(super) sections: Vec<(SectionPos, GpuSection)>,
     pub(super) parts: Vec<Part>,
+    /// The dry room in it, if it has any.
+    pub(super) hull: Option<Hull>,
 }
 
 /// A construct's turning part, drawn on its own so a wheel can roll.
@@ -247,7 +250,9 @@ impl Renderer {
         (centre, bounds): (DVec3, WorldBox),
         meshes: &[(SectionPos, SectionMesh)],
         turners: &[crate::mesh::Turner],
+        hull: Option<Hull>,
     ) {
+        self.world.hulls.changed(id);
         let sections = meshes
             .iter()
             .filter(|(_, m)| !m.is_empty())
@@ -304,6 +309,7 @@ impl Renderer {
                 glide,
                 sections,
                 parts,
+                hull,
             },
         );
     }
@@ -345,6 +351,21 @@ impl Renderer {
     pub fn construct_point(&self, id: u32, local: DVec3) -> Option<(DVec3, DQuat)> {
         let Loose { glide, .. } = self.world.constructs.get(&id)?;
         Some(glide.place(glide.centre + local))
+    }
+
+    /// Tell the water where the boats near `eye` are dry inside, as they're
+    /// drawn now.
+    pub(super) fn show_hulls(&mut self, eye: DVec3) {
+        let World {
+            constructs, hulls, ..
+        } = &mut self.world;
+        let all = constructs
+            .iter()
+            .filter_map(|(&id, c)| Some((id, c.hull.as_ref()?, c.glide.centre, c.glide.now())));
+        if let Some((heads, columns)) = hulls.take(all, eye) {
+            self.shared
+                .set_hulls(&self.queue, &heads, columns.as_deref());
+        }
     }
 
     /// Move falling constructs on toward their latest server offsets.

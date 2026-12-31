@@ -467,6 +467,7 @@ impl Renderer {
     pub fn render(&mut self, camera: &Camera, sky: crate::sky::Sky, steps: &mut Steps) {
         crate::times::ASKED.frame();
         self.hang_ropes(camera.pos);
+        self.show_hulls(camera.pos);
         self.shadow.follow(sky.sun);
         let view_proj = camera.view_proj(self.size().x / self.size().y);
         let globals = self.globals(camera, view_proj, &sky);

@@ -1249,7 +1249,7 @@ fn propellers_turn_as_their_fibres_say() {
     let wire = Cable::new(exit(&plug, Dir::PosX), port, CableKind::Wire, c::BLACK);
     let mut spins = Vec::new();
     let mut on = |e: TerrainEvent| {
-        if let TerrainEvent::Construct(_, _, _, turners) = e {
+        if let TerrainEvent::Construct(_, _, _, turners, _) = e {
             spins.push(turners.iter().find_map(|t| t.spin));
         }
     };

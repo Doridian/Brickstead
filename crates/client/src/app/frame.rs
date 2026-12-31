@@ -1035,8 +1035,8 @@ fn show_terrain(renderer: &mut Renderer, event: TerrainEvent) {
         TerrainEvent::Turners(pos, turners) => renderer.set_turners(pos, turners),
         TerrainEvent::UploadLod(key, lod) => renderer.upload_lod(key, &lod),
         TerrainEvent::RemoveLod(key) => renderer.remove_lod(key),
-        TerrainEvent::Construct(id, place, meshes, turners) => {
-            renderer.add_construct(id, place, &meshes, &turners)
+        TerrainEvent::Construct(id, place, meshes, turners, hull) => {
+            renderer.add_construct(id, place, &meshes, &turners, hull)
         }
         TerrainEvent::ConstructMove(id, offset, rot) => renderer.move_construct(id, offset, rot),
         TerrainEvent::ConstructSettle(id, offset, rot) => {

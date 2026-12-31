@@ -19,6 +19,7 @@ mod flocks;
 mod gi;
 mod gpu_times;
 mod graphics;
+mod hulls;
 mod input;
 mod jobs;
 mod keep;

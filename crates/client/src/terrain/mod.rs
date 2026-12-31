@@ -78,12 +78,13 @@ pub enum TerrainEvent {
     RemoveLod(LodKey),
     /// A loose construct: the point it turns around and what it fills, its
     /// meshes per section in world coordinates, and its turning parts meshed
-    /// alone (so its wheels can roll).
+    /// alone (so its wheels can roll), and the dry room in it.
     Construct(
         u32,
         (DVec3, WorldBox),
         Vec<(SectionPos, SectionMesh)>,
         Vec<crate::mesh::Turner>,
+        Option<crate::hulls::Hull>,
     ),
     /// Construct `id`'s offset and rotation (see `ServerMsg::ConstructMove`).
     ConstructMove(u32, DVec3, glam::DQuat),

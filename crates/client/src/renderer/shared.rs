@@ -15,6 +15,9 @@ const WAVE_TEXELS: usize = brickstead_worldgen::waves::SIDE * brickstead_worldge
 const SIGHTS_AT: u64 =
     16 * (WAVE_TEXELS + 2 * crate::water::CURRENT_SIDE * crate::water::CURRENT_SIDE) as u64;
 
+/// And where the hulls begin (`hulls::Near`): after those.
+const HULLS_AT: u64 = SIGHTS_AT + (sight::MOST * sight::SIDE * sight::SIDE * 4) as u64;
+
 /// Where a draw's mesh is, camera-relative, its scale, and how it's turned
 /// (`Draw` in parts/globals.wgsl).
 #[repr(C)]
@@ -54,7 +57,7 @@ pub(super) struct Shared {
     /// How many it holds.
     room: usize,
     /// Wakes and splashes, then the rivers' currents, then what moving
-    /// lights see.
+    /// lights see, then the dry room in boats.
     wave_cells: wgpu::Buffer,
     pub(super) bind: wgpu::BindGroup,
     pub(super) hud_bind: wgpu::BindGroup,
@@ -78,7 +81,7 @@ impl Shared {
         });
         let wave_cells = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("wave cells"),
-            size: SIGHTS_AT + (sight::MOST * sight::SIDE * sight::SIDE * 4) as u64,
+            size: HULLS_AT + 16 * crate::hulls::TEXELS as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -141,6 +144,21 @@ impl Shared {
         let bytes = bytemuck::cast_slice(&**map);
         let at = SIGHTS_AT + (place * bytes.len()) as u64;
         queue.write_buffer(&self.wave_cells, at, bytes);
+    }
+
+    /// Take the hulls near the eye: how many and where, and their columns if
+    /// those are others (`hulls::Near`).
+    pub(super) fn set_hulls(
+        &self,
+        queue: &wgpu::Queue,
+        heads: &[[f32; 4]],
+        columns: Option<&[[f32; 4]]>,
+    ) {
+        queue.write_buffer(&self.wave_cells, HULLS_AT, bytemuck::cast_slice(heads));
+        if let Some(c) = columns.filter(|c| !c.is_empty()) {
+            let at = HULLS_AT + 16 * (1 + 3 * crate::hulls::MOST) as u64;
+            queue.write_buffer(&self.wave_cells, at, bytemuck::cast_slice(c));
+        }
     }
 
     /// Take the rivers' currents (`water::Currents`).

@@ -52,6 +52,8 @@ pub(super) struct World {
     pub(super) whole: Set<brickstead_common::layer::Slab>,
     /// Falling constructs and vehicles.
     pub(super) constructs: Map<u32, Loose>,
+    /// What the water's been told of the dry room in them.
+    pub(super) hulls: crate::hulls::Near,
     /// The ropes they're tied up with, those near by as they hang this
     /// frame (relative to a point by the camera), and what's wound round
     /// the studs at their ends.

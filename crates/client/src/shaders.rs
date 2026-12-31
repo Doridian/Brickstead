@@ -37,6 +37,7 @@ pub const TERRAIN: &str = surface!(
     "parts/aether",
     "parts/glass",
     "parts/ice",
+    "parts/hulls",
     "terrain",
     "fluids",
 );

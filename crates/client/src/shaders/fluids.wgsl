@@ -134,7 +134,7 @@ fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
         || (in.face_edges_colour.x != 2u && in.rel.y + to_top < 0.0);
     // And from in an aquarium one looks out through its panes.
     let stands = in.face_edges_colour.x != 2u && (in.under & 0x4000u) != 0u;
-    if blended_out(in.side, in.rel, in.clip.xy) || ((past || stands) && !front) {
+    if blended_out(in.side, in.rel, in.clip.xy) || ((past || stands) && !front) || in_hull(in.rel) {
         discard;
     }
     return WaterOut(c, vec4(length(in.rel), water_keep, 0.0, 0.0));

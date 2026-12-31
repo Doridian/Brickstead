@@ -320,6 +320,7 @@ impl Terrain {
                 min: a.min.min(b.min),
                 max: a.max.max(b.max),
             });
+        let hull = crate::hulls::of(reg, &c.world);
         let centre = c.centre.as_i64vec3();
         let centre_at = c.centre;
         if let Some(c) = self.constructs.get_mut(&id) {
@@ -330,7 +331,7 @@ impl Terrain {
             min: centre,
             max: centre,
         });
-        let event = TerrainEvent::Construct(id, (centre_at, bounds), meshes, turners);
+        let event = TerrainEvent::Construct(id, (centre_at, bounds), meshes, turners, hull);
         match self.holds.iter().rposition(|h| h.ids.contains(&id)) {
             Some(i) => self.holds[i].after.push(event),
             None => emit(event),
