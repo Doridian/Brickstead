@@ -545,11 +545,12 @@ impl Renderer {
 
         let saving = self.capture.is_some();
         let much = self.sea.tape * realms::rooms::inside(camera.pos.y);
-        let tape = (much, self.sea.secs.rem_euclid(1000.0) as f32);
+        let night = 1.0 - crate::sky::smoothstep(0.25, 0.6, sky.ambient);
+        let looks = (much, self.sea.secs.rem_euclid(1000.0) as f32, night);
         let shown = &self.targets.shown_view;
         let times = f.times.as_mut();
         self.post
-            .tone(&self.queue, &mut f.encoder, shown, saving, tape, times);
+            .tone(&self.queue, &mut f.encoder, shown, saving, looks, times);
         self.draw_overlay(f);
         let size = self.size();
         self.ui

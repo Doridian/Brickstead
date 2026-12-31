@@ -3,7 +3,7 @@
 // more than one part goes by.
 
 // How much ambient occlusion (ao.wgsl) darkens the fragment last coloured:
-// all it finds, or less where it glows. The opaque scene's alpha.
+// all it finds, or less where it glows or the sun shines on it. The opaque scene's alpha.
 var<private> shaded: f32 = 1.0;
 // What's left of it on a lamp: enough to see its shape by.
 const GLOW_SHADED = 0.25;
@@ -14,6 +14,9 @@ const SWELL_WAVES = 6;
 // a side we know the waves' sizes at (`swell::SIZES`).
 const LONG_WAVES = 4;
 const SWELL_SIZES = 4;
+
+// How many lines of text there are: as in renderer/hud.rs.
+const TEXT_ROWS = 28u;
 
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -42,11 +45,11 @@ struct Globals {
     // bits a row.
     font: array<vec4<u32>, 48>,
     // Text lines: glyph indices, four to a word, 96 a line. The chat's 12,
-    // bottom first, then 8 name tags and 6 debug lines.
-    text: array<vec4<u32>, 156>,
+    // bottom first, then 8 name tags and 8 debug lines.
+    text: array<vec4<u32>, 168>,
     // Per text line: opacity, length, and past the chat's lines where its
     // top left corner is on screen.
-    text_lines: array<vec4<f32>, 26>,
+    text_lines: array<vec4<f32>, TEXT_ROWS>,
     // x: seconds, for waves (wraps). yz: the camera's x and z, wrapped to
     // WAVE_PERIOD. w: 1 when the camera is under water.
     water: vec4<f32>,

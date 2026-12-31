@@ -72,7 +72,7 @@ Crouching is slower and quieter, fits through gaps three bricks high, never goes
 | L | Flashlight |
 | M | Sound on or off |
 | F2 | Report a problem |
-| F3 | Where you are, and how fast the game runs |
+| F3 | Where you are, and how fast the game runs; in a world of yours also how long the server's ticks take, and what takes most of them |
 | F11 | Fullscreen |
 
 **Gamepad**, on foot: the left stick moves and the right one looks. A jumps, B crouches (hold it to lie down), and pressing the left stick sprints. The triggers are the mouse buttons of the tool in your hand, and the shoulder buttons go through the hotbar.

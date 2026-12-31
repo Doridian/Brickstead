@@ -49,6 +49,7 @@ pub mod metrics;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 mod old_void;
+pub mod pace;
 mod parked;
 mod physics;
 #[cfg(not(target_arch = "wasm32"))]
@@ -185,6 +186,8 @@ pub struct Server {
     encoded: usize,
     ticks: u64,
     times: brickstead_common::times::Steps,
+    /// Tells the game it runs in how ticks go.
+    watch: Option<pace::Watch>,
     next_id: u32,
     /// Falling bodies of bricks, until they land.
     constructs: Vec<Construct>,
@@ -327,6 +330,7 @@ impl Server {
                 std::env::var_os("BRICKSTEAD_TICK_TIMES").is_some(),
                 std::time::Duration::from_secs(10),
             ),
+            watch: None,
             day_shift: clock.map_or(0.0, |c| c.day_shift),
             forced: clock
                 .and_then(|c| c.forced)
@@ -397,7 +401,7 @@ impl Server {
 
     pub fn tick(&mut self) {
         self.ticks += 1;
-        self.times.start();
+        self.tick_begins();
         self.take_ahead();
         self.times.done("terrain");
         self.power();
@@ -475,9 +479,7 @@ impl Server {
         }
         self.send_all();
         self.times.done("sending");
-        if let Some(said) = self.times.end() {
-            log::info!("ticks: {said}");
-        }
+        self.tick_ends();
     }
 }
 

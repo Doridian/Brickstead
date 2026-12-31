@@ -266,6 +266,7 @@ impl Session {
 
         let mut s = Self::blank(Some(end));
         s.is_own = true;
+        server.show_pace(s.pace.clone());
         let (thread, guests) = run(server);
         s.server_thread = Some(thread);
         s.guests = Some(guests);

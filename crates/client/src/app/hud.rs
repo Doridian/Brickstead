@@ -333,7 +333,7 @@ impl App {
         let danger = self.wilds.here.map_or_else(String::new, |d| {
             format!(", danger {d} of {}", brickstead_worldgen::danger::MOST)
         });
-        vec![
+        let mut lines = vec![
             format!(
                 "{} - {:.0} fps",
                 brickstead_common::GAME_NAME,
@@ -357,6 +357,21 @@ impl App {
                 studs as f64 / 1e6
             ),
             format!("seed {}{danger}", self.session.seed().unwrap_or_default()),
-        ]
+        ];
+        // (Only a server of our own tells.)
+        if let Some(pace) = self.session.pace() {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            lines.push(format!(
+                "ticks {:.1} ms, longest {:.1}, of {:.0}",
+                ms(pace.mean),
+                ms(pace.longest),
+                1000.0 / brickstead_server::TICK_HZ as f64
+            ));
+            let steps: Vec<String> = (pace.steps.iter().take(4))
+                .map(|(name, took)| format!("{name} {:.2}", ms(*took)))
+                .collect();
+            lines.push(format!("most of it: {}", steps.join(", ")));
+        }
+        lines
     }
 }

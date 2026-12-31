@@ -59,6 +59,18 @@ fn ore_shine(rel: vec3<f32>, n: vec3<f32>, glow: vec3<f32>, held: vec3<f32>, sky
     return c * near;
 }
 
+// How much of the sky a surface facing `n` sees, of what there is of it round
+// here (`round_sky`): 1 is what one on its side has in the open. What's kept
+// is which way the sky is and how narrow, which alone would light what faces
+// away from a window nearly as much as what faces it. For a round patch of
+// sky the next term follows from those; in the open it's 0. (From ZH3, Roughton
+// and others 2024, with the patch's own term in place of their fitted one.)
+fn sky_seen(n: vec3<f32>) -> f32 {
+    let narrow = length(round_sky.xyz);
+    let c = dot(round_sky.xyz, n) / max(narrow, 1e-3);
+    return max(1.0 + 2.0 * narrow * c + 1.25 * narrow * (2.0 * narrow - 1.0) * (1.5 * c * c - 0.5), 0.0);
+}
+
 // How much light off bricks counts for.
 const BOUNCE = 1.8;
 
@@ -97,7 +109,7 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
     // What's seen of the sky from here, the way this faces; at least what
     // the realms have all round.
     let least = (0.4 + 0.2 * n.y) * (round * round - sky * sky);
-    let sky_much = max(0.6 * round_sky.w * max(1.0 + 2.0 * dot(round_sky.xyz, n), 0.0), least);
+    let sky_much = max(0.6 * round_sky.w * sky_seen(n), least);
     // Turned to the lamps or from them. (Lit from all round, there's little
     // of that.)
     var facing = 1.0;
@@ -118,7 +130,16 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
         + round_day.rgb * day_round() * max(1.0 + 2.0 * round_day.w * n.y, 0.0));
     // (Relief faces the lamps, wherever they are, more or less.)
     let relief = 1.0 + 0.5 * (dot(n, flat_n) - 1.0);
-    var diffuse = base * s.tone * (sky_light + 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) * g.sunset.rgb + DARK * opened(sky) + glow * relief + held + bounced);
+    let straight = 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) * g.sunset.rgb;
+    let all_round = sky_light + DARK * opened(sky) + glow * relief + held + bounced;
+    var diffuse = base * s.tone * (straight + all_round);
+    // Corners get less of what comes from all round, but not of what the sun
+    // sends straight at them. Half as dark there all the same: with none of it
+    // studs look flat past the shadow map. (Lamps, in hands too, count as all
+    // round: next to nothing else shades what they light.)
+    const GREY = vec3(0.3, 0.5, 0.2);
+    let share = dot(all_round, GREY);
+    shaded *= 1.0 - 0.5 * dot(straight, GREY) / max(share + dot(straight, GREY), 1e-4);
     if s.snow > 0.0 {
         diffuse += base * s.tone * snow_light(rel, n, flat_n, sky, sun, round) * s.snow;
     }

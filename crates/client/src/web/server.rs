@@ -11,6 +11,7 @@ use brickstead_common::protocol::{self, ClientEnd, ServerEnd};
 use brickstead_common::region::{MemBackend, RegionStore, SharedFiles};
 use brickstead_common::rules::{Mode, Rules};
 use brickstead_common::threads::{self, Mutex};
+use brickstead_server::pace::Shown;
 use brickstead_server::{Server, TICK_HZ};
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
@@ -27,6 +28,7 @@ struct World {
     seed: u64,
     mode: Option<Mode>,
     game: ServerEnd,
+    pace: Shown,
     unsaved: Unsaved,
 }
 
@@ -37,14 +39,16 @@ thread_local! {
     static STARTED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Have `world` run in the worker, and connect to it.
-pub fn start(world: &crate::worlds::WorldInfo) -> ClientEnd {
+/// Have `world` run in the worker, saying in `pace` how it goes, and connect
+/// to it.
+pub fn start(world: &crate::worlds::WorldInfo, pace: Shown) -> ClientEnd {
     let (ours, game) = protocol::in_process();
     NEXT.lock().expect("lock poisoned").push(World {
         id: world.id.clone(),
         seed: world.seed,
         mode: world.mode,
         game,
+        pace,
         unsaved: Unsaved::new(),
     });
     if !STARTED.replace(true)
@@ -80,6 +84,7 @@ async fn serve(world: World) {
         server.made_with(Rules::new(mode));
     }
     server.work_ahead();
+    server.show_pace(world.pace);
     server.join_here(world.game);
     // Copied out alongside, as that takes a while.
     let over = Rc::new(Cell::new(false));

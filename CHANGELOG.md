@@ -8,6 +8,8 @@ What's new for those who play, or run a server. Versions with only small fixes a
 - **Boats are dry inside**: the sea no longer shows through the floor of one that lies low in it. One with a hole in its side is as wet as you would think.
 - **Fixed: water that stopped in mid-air** at the edge of what had been loaded, and stayed there.
 - **Fixed: a lighthouse's beam** began in the air beside it. It comes from the lamp, through the window.
+- **F3 says how the server's ticks go** in a world of yours: how long they take, the longest, and what takes most of them.
+- **Nights are darker, and go by the moon**: by a full one you see your way, without one you want a light. What's dimly lit loses some of its colour, and what's in lamplight keeps it.
 
 ## 0.5.2 (2026-12-31)
 

@@ -16,7 +16,7 @@ use crate::mesh::SectionMesh;
 
 /// Name tags drawn at once (the nearest), and debug overlay lines.
 const LABELS: usize = 8;
-pub const DEBUG_LINES: usize = 6;
+pub const DEBUG_LINES: usize = 8;
 pub(super) const TEXT_ROWS: usize = crate::ui::chat::LINES + LABELS + DEBUG_LINES;
 /// A text cell's size in pixels (as `CELL * FONT_PX` in overlay.wgsl).
 const CELL_PX: Vec2 = Vec2::new(12.0, 20.0);

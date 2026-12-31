@@ -16,8 +16,9 @@ struct Post {
     // time (seconds) for what moves in that.
     tape: f32,
     secs: f32,
-    unused: f32,
-    unused2: vec2<f32>,
+    // How far the eye's used to the dark, 0 to 1.
+    night: f32,
+    unused: vec2<f32>,
 };
 
 @group(0) @binding(0) var from_tex: texture_2d<f32>;
@@ -118,11 +119,20 @@ fn toned(c: vec3<f32>) -> vec3<f32> {
     return mix(c * (r.w / max(m, 1e-4)), r.rgb, 0.5);
 }
 
+// `c` as an eye used to the dark sees it: where there's little light it
+// hardly tells colours apart, and what it sees looks bluish. What's in
+// lamplight keeps its colours. (After Kirk and O'Brien 2011.)
+fn in_the_dark(c: vec3<f32>) -> vec3<f32> {
+    let seen = dot(c, vec3(0.15, 0.6, 0.25));
+    let faded = 0.5 * post.night * (1.0 - smoothstep(0.02, 0.2, seen));
+    return mix(c, seen * vec3(0.55, 0.88, 1.9), faded);
+}
+
 // The scene with what glows round it, for the display.
 fn finished(uv: vec2<f32>) -> vec3<f32> {
     // (Smoothly, as it may be drawn smaller than it's shown.)
     let bloom = textureSampleLevel(bloom_tex, smooth_sampler, uv, 0.0).rgb;
-    return toned(max(look(uv), vec3(0.0)) + bloom * post.bloom);
+    return toned(in_the_dark(max(look(uv), vec3(0.0)) + bloom * post.bloom));
 }
 
 // Any number for a place, 0 to 1.

@@ -71,6 +71,8 @@ pub struct Session {
     end: Option<ClientEnd>,
     /// Singleplayer: nobody else is in it.
     is_own: bool,
+    /// How the ticks of a server of ours go.
+    pace: brickstead_server::pace::Shown,
     /// Only there to be looked at.
     is_backdrop: bool,
     /// The local server's thread, joined on drop so it can save.
@@ -226,6 +228,7 @@ impl Session {
         Self {
             end,
             is_own: false,
+            pace: Default::default(),
             is_backdrop: false,
             #[cfg(not(target_arch = "wasm32"))]
             server_thread: None,
@@ -286,12 +289,19 @@ impl Session {
         }
     }
 
+    /// How the server's ticks are going, if it's ours.
+    pub fn pace(&self) -> Option<brickstead_server::pace::Pace> {
+        self.pace.lock().expect("lock poisoned").clone()
+    }
+
     /// Play `world` here, its server running alongside.
     pub fn singleplayer(world: &crate::worlds::WorldInfo) -> Self {
         // In the browser the server has a worker of its own.
         #[cfg(target_arch = "wasm32")]
         {
-            let mut s = Self::over(crate::web::server::start(world));
+            let pace = brickstead_server::pace::Shown::default();
+            let mut s = Self::over(crate::web::server::start(world, pace.clone()));
+            s.pace = pace;
             s.place = format!("\"{}\"", world.name);
             s.is_own = true;
             s

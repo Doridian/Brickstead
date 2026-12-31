@@ -65,7 +65,8 @@ struct Params {
     /// How much it's like an old tape, and the time for that (seconds).
     tape: f32,
     secs: f32,
-    unused: [f32; 3],
+    night: f32,
+    unused: [f32; 2],
 }
 
 pub struct Post {
@@ -249,14 +250,15 @@ impl Post {
 
     /// Gather the scene's bloom, and tone the scene into `shown`; for a
     /// picture (`saving`), within white. `tape`: how much it's to look like
-    /// an old one, 0 to 1, and the time (seconds).
+    /// an old one, 0 to 1, and the time (seconds). `night`: how far the eye's
+    /// used to the dark, 0 to 1.
     pub fn tone(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         shown: &wgpu::TextureView,
         saving: bool,
-        (tape, secs): (f32, f32),
+        (tape, secs, night): (f32, f32, f32),
         mut times: Option<&mut crate::gpu_times::GpuTimes>,
     ) {
         let params = Params {
@@ -265,7 +267,8 @@ impl Post {
             bloom: BLOOM,
             tape,
             secs,
-            unused: [0.0; 3],
+            night,
+            unused: [0.0; 2],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         let s = &self.sized;

@@ -166,7 +166,7 @@ fn text(p: vec2<f32>) -> vec4<f32> {
         }
     }
     // Name tags and debug lines, placed by the renderer.
-    for (var row = 12u; row < 26u; row++) {
+    for (var row = 12u; row < TEXT_ROWS; row++) {
         if g.text_lines[row].x <= 0.0 {
             continue;
         }

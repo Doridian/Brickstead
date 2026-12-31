@@ -12,8 +12,10 @@ pub const MONTH: f64 = 8.0;
 /// How much of red, green and blue sunlight the air scatters out of its
 /// way, straight down: low, it comes through many times as much.
 const SCATTERED: Vec3 = Vec3::new(0.045, 0.11, 0.26);
-/// Ambient light at night, relative to day.
-const NIGHT_LIGHT: f32 = 0.22;
+/// Ambient light at night, relative to day: with no moon, and what a full one
+/// high up adds.
+const NIGHT_LIGHT: f32 = 0.07;
+const MOONLIGHT: f32 = 0.13;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sky {
@@ -54,6 +56,16 @@ fn sunlight(up: f32) -> Vec3 {
     (c / c.max_element()).lerp(Vec3::ONE, 0.05)
 }
 
+/// How much light the moon at `moon` gives with the sun at `sun` (which way they
+/// are), of what a full one high up does. A half moon gives a ninth of a full
+/// one's (Krisciunas and Schaefer 1991); to an eye used to the dark that's not
+/// so much less, so it's the root of it.
+fn moonlight(moon: Vec3, sun: Vec3) -> f32 {
+    let from_full = (-moon.dot(sun)).clamp(-1.0, 1.0).acos().to_degrees();
+    let dimmer = 0.026 * from_full + 4e-9 * from_full.powi(4);
+    10f32.powf(-0.2 * dimmer) * smoothstep(-0.05, 0.4, moon.y)
+}
+
 /// How far (of the sky's height) the sun goes higher at midsummer, and lower
 /// at midwinter: days are then some two hours longer or shorter.
 const TILT: f32 = 0.24;
@@ -83,12 +95,14 @@ pub fn in_season(day: f64, high: f32) -> Sky {
         (angle - behind).sin(),
         0.35 * behind.cos(),
     );
+    let moon = moon.normalize();
+    let night = NIGHT_LIGHT + MOONLIGHT * moonlight(moon, dir);
     Sky {
         light: sunlight(up),
         dusk: smoothstep(-0.34, -0.06, up) * smoothstep(0.34, 0.04, up),
-        moon: moon.normalize(),
+        moon,
         sun: dir * smoothstep(-0.05, 0.15, up),
-        ambient: NIGHT_LIGHT + (1.0 - NIGHT_LIGHT) * daylight,
+        ambient: night + (1.0 - night) * daylight,
         colour,
         dir,
         angle,
@@ -106,7 +120,7 @@ mod tests {
         assert!((noon.colour - DAY).length() < 0.05);
         let night = at(0.0);
         assert_eq!(night.sun, Vec3::ZERO);
-        assert!((night.ambient - NIGHT_LIGHT).abs() < 1e-6);
+        assert!(night.ambient < 0.25);
         assert!(night.colour.length() < 0.15);
         // Sunset glows: redder than blue.
         let dusk = at(0.75);
@@ -136,6 +150,17 @@ mod tests {
         assert_eq!(at(0.5).dusk, 0.0);
         assert_eq!(at(0.0).dusk, 0.0);
         assert!(at(0.75).dusk > 0.9 && at(0.776).dusk > 0.5);
+    }
+
+    #[test]
+    fn nights_are_as_dark_as_the_moon_is_small() {
+        let [full, half, new] = [0.0, 2.0, 4.0].map(|day| at(day).ambient);
+        assert!((full - NIGHT_LIGHT - MOONLIGHT).abs() < 0.01, "{full}");
+        assert!((new - NIGHT_LIGHT).abs() < 0.01, "{new}");
+        assert!(new < half && half < full, "{half}");
+        // Once a half moon's set, it's as dark as without one.
+        let least = (0..100).map(|k| at(1.8 + k as f64 * 0.004).ambient);
+        assert!((least.fold(1.0, f32::min) - NIGHT_LIGHT).abs() < 0.01);
     }
 
     #[test]
