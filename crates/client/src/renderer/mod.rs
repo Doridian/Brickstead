@@ -11,6 +11,7 @@ mod globals;
 pub(crate) use globals::WAVE_PERIOD;
 mod hud;
 mod layouts;
+mod lens;
 #[cfg(not(target_arch = "wasm32"))]
 mod loading;
 mod making;
@@ -49,6 +50,7 @@ use crate::graphics::Graphics;
 use crate::post::{Post, SCENE};
 use device::present_mode;
 use frame::Frame;
+pub use lens::Lens;
 use see_through::SeeThrough;
 
 pub use globals::MAX_RIPPLES;
@@ -82,6 +84,7 @@ pub struct Renderer {
     far_lights: crate::far_lights::FarLights,
     /// The beams of lighthouses.
     beams: beams::Beams,
+    lenses: lens::Lenses,
     times: Option<crate::gpu_times::GpuTimes>,
 
     world: world::World,
@@ -97,6 +100,8 @@ pub struct Renderer {
     fog_scale: f32,
     /// The nearest crater full of melt.
     crater: Option<(DVec3, f32)>,
+    /// The scope that's looked through.
+    lens: Option<Lens>,
     /// How much to draw (`set_graphics`).
     graphics: Graphics,
     /// Whether there's no window to show frames in (`dev::Hidden`).
@@ -231,6 +236,7 @@ impl Renderer {
             depth,
         );
         let beams = beams::Beams::new(&device, &layouts);
+        let lenses = lens::Lenses::new(&device);
         let times = crate::gpu_times::GpuTimes::new(&device, &queue);
         progress.go_on()?;
         Ok(move |surface: wgpu::Surface<'static>| {
@@ -244,6 +250,7 @@ impl Renderer {
                 sky_gpu,
                 far_lights,
                 beams,
+                lenses,
                 times,
                 surface,
                 device,
@@ -266,6 +273,7 @@ impl Renderer {
                 roofs_origin: DVec3::ZERO,
                 fog_scale: 1.0,
                 crater: None,
+                lens: None,
                 graphics: Graphics::FULL,
                 hidden: false,
                 capture: None,
@@ -424,6 +432,11 @@ impl Renderer {
         self.crater = crater;
     }
 
+    /// The scope that's looked through, if one is.
+    pub fn set_lens(&mut self, lens: Option<Lens>) {
+        self.lens = lens;
+    }
+
     /// The window's next frame, if there's one to draw.
     fn next_frame(&self) -> Option<wgpu::SurfaceTexture> {
         if self.hidden {
@@ -481,68 +494,58 @@ impl Renderer {
         }
         steps.done("waiting");
 
+        // (In the depths there's no sun.)
+        let sunny = sky.sun != Vec3::ZERO;
+        let [r, g, b, _] = globals.sky.map(f64::from);
+        let size = self.targets.size;
+        let wide = Vec2::new(size.width as f32, size.height as f32);
+        let lens = (self.lens).and_then(|l| Some((l, l.round(camera, view_proj, wide)?)));
+        let glass = lens.and_then(|(l, round)| Some((l, round, round.within(wide)?)));
+        if let Some((lens, round, within)) = glass {
+            // First what's seen through it, of the same things from the same
+            // place, handed over by itself: the globals are for one view.
+            let through = lens.camera(camera);
+            let magnified = through.view_proj(self.size().x / self.size().y);
+            let theirs = self.globals(&through, magnified, &sky);
+            self.shared.set_globals(&self.queue, &theirs, &hud_globals);
+            if let Some(w) = &self.weather {
+                let suns = (sky.sun, sky.dir);
+                self.clouds
+                    .upload(&self.queue, w, camera.pos, magnified, suns);
+            }
+            self.lenses
+                .ready(&self.device, &self.queue, size, (round, lens.shows));
+            let mut frame = Frame::new(&self.device, None);
+            frame.within = Some(within);
+            if sunny {
+                self.draw_shadows(&mut frame, &drawn);
+            }
+            self.draw_world(&mut frame, &drawn, camera, [r, g, b]);
+            self.lenses
+                .take(&mut frame.encoder, &self.targets.scene, within);
+            self.queue.submit([frame.encoder.finish()]);
+            self.shared.set_globals(&self.queue, &globals, &hud_globals);
+            if let Some(w) = &self.weather {
+                let suns = (sky.sun, sky.dir);
+                self.clouds
+                    .upload(&self.queue, w, camera.pos, view_proj, suns);
+            }
+        }
+
         let mut frame = Frame::new(&self.device, self.times.take());
         let f = &mut frame;
-        let targets = &self.targets;
-        // In some fluid, and in the depths or the rock over them.
-        let under = self.sea.inside.is_some();
-        let deep = realms::buried(camera.pos.y) > 0.9;
-        // (In the depths there's no sun.)
-        if sky.sun != Vec3::ZERO {
+        if sunny && glass.is_none() {
             self.draw_shadows(f, &drawn);
         }
-        let [r, g, b, _] = globals.sky.map(f64::from);
-        self.draw_scene(f, &drawn, [r, g, b], under);
-        if self.graphics.corners {
-            self.draw_ao(f);
+        self.draw_world(f, &drawn, camera, [r, g, b]);
+        if glass.is_some() {
+            self.lenses.draw(f, &self.targets.scene_view);
         }
-        let clouds = self.weather.is_some() && !under && !deep;
-        let (scene, depth) = (&targets.scene_view, &targets.depth_bind);
-        if clouds {
-            let times = f.times.as_mut();
-            self.clouds
-                .draw(&mut f.encoder, scene, &self.shared.bind, depth, times);
-        }
-        let clear = SeeThrough::of(&drawn, under);
-        if self.clouds_from_under(camera.pos.y) && clear.any_water() {
-            let times = f.times.as_mut();
-            self.clouds
-                .find(&mut f.encoder, &self.shared.bind, depth, times);
-        }
-        self.draw_water(f, &clear);
-        if clouds && clear.any_water() {
-            let times = f.times.as_mut();
-            self.clouds
-                .draw_over_water(&mut f.encoder, scene, &self.shared.bind, depth, times);
-        }
-        // (Fog's lit by them as the clouds are, but nothing in the depths.)
-        if !under && !deep {
-            self.draw_beams(f);
-        }
-        // (The backrooms are cool.)
-        let hell = deep && realms::rooms::inside(camera.pos.y) < 0.5;
-        let hot = || hell || self.crater.is_some() || drawn.seen().any(|(_, g)| g.lava);
-        let soft = !under && self.graphics.far_blur;
-        let hot = !under && self.graphics.detail && hot();
-        if soft || hot || clear.any_glass() {
-            // As it is now, for that and for crystal to bend.
-            targets.copy_scene(&mut f.encoder);
-        }
-        if soft {
-            self.draw_over(f, "dof", &self.pipelines.dof);
-        }
-        if hot {
-            self.draw_over(f, "heat", &self.pipelines.heat);
-        }
-        self.draw_glow_mask(f, &drawn);
-        self.draw_glass_behind(f, &drawn, &clear);
-        self.draw_see_through(f, &drawn, &clear, under);
-        self.draw_ghosts(f, &drawn);
 
         let saving = self.capture.is_some();
         let much = self.sea.tape * realms::rooms::inside(camera.pos.y);
         let tape = (much, self.sea.secs.rem_euclid(1000.0) as f32);
-        let shown = &targets.shown_view;
+        let shown = &self.targets.shown_view;
         let times = f.times.as_mut();
         self.post
             .tone(&self.queue, &mut f.encoder, shown, saving, tape, times);
@@ -556,6 +559,70 @@ impl Renderer {
         }
         steps.done("recording");
         self.finish(frame, window, steps);
+    }
+
+    /// Draw the world as the globals have it, over a sky of `colour` at the
+    /// least: all there is before the light's toned and the interface comes.
+    fn draw_world(&self, f: &mut Frame, drawn: &drawn::Drawn, camera: &Camera, colour: [f64; 3]) {
+        let targets = &self.targets;
+        // In some fluid, and in the depths or the rock over them.
+        let under = self.sea.inside.is_some();
+        let deep = realms::buried(camera.pos.y) > 0.9;
+        self.draw_scene(f, drawn, colour, under);
+        if self.graphics.corners {
+            self.draw_ao(f);
+        }
+        let clouds = self.weather.is_some() && !under && !deep;
+        let (scene, depth) = (&targets.scene_view, &targets.depth_bind);
+        let part = f.within.map(|[x, y, w, h]| {
+            let (wide, high) = (targets.size.width as f32, targets.size.height as f32);
+            [
+                x as f32 / wide,
+                y as f32 / high,
+                w as f32 / wide,
+                h as f32 / high,
+            ]
+        });
+        if clouds {
+            let times = f.times.as_mut();
+            self.clouds
+                .draw(&mut f.encoder, scene, &self.shared.bind, depth, times, part);
+        }
+        let clear = SeeThrough::of(drawn, under);
+        if self.clouds_from_under(camera.pos.y) && clear.any_water() {
+            let times = f.times.as_mut();
+            self.clouds
+                .find(&mut f.encoder, &self.shared.bind, depth, times, part);
+        }
+        self.draw_water(f, &clear);
+        if clouds && clear.any_water() {
+            let times = f.times.as_mut();
+            self.clouds
+                .draw_over_water(&mut f.encoder, scene, &self.shared.bind, depth, times);
+        }
+        // (Fog's lit by them as the clouds are, but nothing in the depths.)
+        if !under && !deep {
+            self.draw_beams(f);
+        }
+        let hell = deep && realms::rooms::inside(camera.pos.y) < 0.5;
+        let hot = || hell || self.crater.is_some() || drawn.seen().any(|(_, g)| g.lava);
+        // (A scope's for seeing far off.)
+        let soft = !under && self.graphics.far_blur && f.within.is_none();
+        let hot = !under && self.graphics.detail && hot();
+        if soft || hot || clear.any_glass() {
+            // As it is now, for that and for crystal to bend.
+            targets.copy_scene(&mut f.encoder);
+        }
+        if soft {
+            self.draw_over(f, "dof", &self.pipelines.dof);
+        }
+        if hot {
+            self.draw_over(f, "heat", &self.pipelines.heat);
+        }
+        self.draw_glow_mask(f, drawn);
+        self.draw_glass_behind(f, drawn, &clear);
+        self.draw_see_through(f, drawn, &clear, under);
+        self.draw_ghosts(f, drawn);
     }
 
     /// Hand the frame to the GPU, and show it.

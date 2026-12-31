@@ -140,6 +140,20 @@ fn edge_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, real: bool) -> f32 {
 const BEVEL = 0.6;
 const GAP = 0.15;
 
+// What dark steel shows of what's along `refl`: a bright band of sky some way
+// up and little of the ground, so its flats and bevels are each a shade of
+// their own. Tinted as dark as itself, as other metal is, it would look like
+// plastic; as blue as the sky, like paint. Handled, it's duller here and there.
+fn steel_sheen(at: vec3<f32>, refl: vec3<f32>, sky: f32, px: f32) -> vec3<f32> {
+    let up = refl.y;
+    let band = smoothstep(0.1, 0.5, up) * (1.0 - 0.7 * smoothstep(0.6, 0.95, up));
+    let shows_much = 0.016 + 0.034 * smoothstep(-0.25, 0.1, up) + 0.13 * band;
+    let worn = 1.0 + 0.35 * lumps(at * 0.045 + 11.0).x + 0.12 * lumps_by(at * vec3(0.5, 0.5, 0.06), shows(2.0, px)).x;
+    let along = sky_along(refl);
+    let grey = vec3(dot(along, vec3(0.25, 0.6, 0.15)));
+    return mix(grey, along, 0.22) * (shows_much * worn * sky * sky * g.sun.w);
+}
+
 fn colour(in: VsOut) -> vec3<f32> {
     let px = max(length(fwidth(in.at)) * 0.7, 1e-3);
     let edges = in.colour_edges >> 16u;
@@ -171,7 +185,11 @@ fn colour(in: VsOut) -> vec3<f32> {
         col = mix(col, colours[SNOW_COLOUR].rgb, lies);
         skin = snowed_skin(skin, lies);
     }
-    return fogged(lit_surface(col, tip, n, in.rel, light, skin), in.rel);
+    var lit = lit_surface(col, tip, n, in.rel, light, skin);
+    if kind == ANODISED {
+        lit += steel_sheen(in.at, reflect(normalize(in.rel), tip), light.x, px);
+    }
+    return fogged(lit, in.rel);
 }
 
 @fragment

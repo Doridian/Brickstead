@@ -122,6 +122,7 @@ impl App {
         self.times.done("water");
         if let Some(renderer) = &mut self.renderer {
             renderer.set_crosshair(self.view != View::Front && !self.fly.gear.rifle.aiming());
+            renderer.set_lens(self.fly.gear.rifle_lens(&view));
             renderer.render(&view, sky, &mut self.times);
         }
         if !std::mem::replace(&mut self.shown, true) {
@@ -331,6 +332,9 @@ impl App {
             if std::mem::take(&mut self.session.empty_rifles[skin as usize]) {
                 self.fly.gear.rifle.empty(skin);
             }
+        }
+        for after in self.fly.gear.rifle.bangs.drain(..) {
+            self.audio.play_in_row(Sound::RifleShot, after);
         }
         if !self.fly.gear.rifle.shots.is_empty() {
             let (at, right) = self.fly.gear.rifle.ejection(&self.view_camera());

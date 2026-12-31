@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 use brickstead_common::lattice::{WorldBox, exists};
 use brickstead_common::protocol::{
-    Holding, Impact, RELOAD, RELOAD_EMPTY, ROUNDS, RifleSkin, SHOT_RANGE as RANGE, ServerMsg,
+    Holding, Impact, ROUNDS, RifleSkin, SHOT_RANGE as RANGE, ServerMsg,
 };
 use brickstead_common::quick::Map;
 use brickstead_common::rules::Crashes;
@@ -25,10 +25,14 @@ const A_SECOND: f32 = 48.0;
 
 /// The server keeps count too. Changing pieces halfway through a reload
 /// leaves the old magazine in place.
+///
+/// How long a reload took isn't checked: a busy server's ticks fall behind
+/// the player's clock, and a magazine refused is a rifle that shows 30 and
+/// fires none.
 pub(crate) struct Fire {
     rate: Rate,
     rounds: [u8; 2],
-    loading: Option<(RifleSkin, u64)>,
+    loading: Option<RifleSkin>,
 }
 
 impl Default for Fire {
@@ -42,7 +46,7 @@ impl Default for Fire {
 }
 
 impl Fire {
-    pub fn hold(&mut self, holding: Holding, now: u64) {
+    pub fn hold(&mut self, holding: Holding) {
         let started = self.loading.take();
         let Holding::Rifle {
             skin, reloading, ..
@@ -50,16 +54,10 @@ impl Fire {
         else {
             return;
         };
-        let since = started.filter(|s| s.0 == skin);
         if reloading {
-            self.loading = since.or(Some((skin, now)));
-        } else if let Some((_, tick)) = since {
-            let left = &mut self.rounds[skin as usize];
-            let seconds = if *left == 0 { RELOAD_EMPTY } else { RELOAD };
-            // Allow for two reports arriving closer together than they left.
-            if (now - tick + 6) as f64 >= seconds * TICK_HZ as f64 {
-                *left = ROUNDS;
-            }
+            self.loading = Some(skin);
+        } else if started == Some(skin) {
+            self.rounds[skin as usize] = ROUNDS;
         }
     }
 }

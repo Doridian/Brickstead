@@ -203,6 +203,21 @@ fn wire_bricks_are_checked() {
         .brick(&reg)
         .is_none()
     );
+    for colour in [
+        crate::colour::ANODISED,
+        crate::colour::POLYMER,
+        crate::colour::SMOKED_LENS,
+        crate::colour::WORN_ANODISED,
+    ] {
+        assert!(
+            WireBrick {
+                colour: colour.0,
+                ..ok
+            }
+            .brick(&reg)
+            .is_none()
+        );
+    }
     let nowhere = WireBrick {
         pos: [0, i64::MIN, 0],
         ..ok

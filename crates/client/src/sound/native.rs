@@ -139,6 +139,9 @@ impl Running {
 #[derive(Default)]
 pub(super) struct Playing {
     pub(super) voices: Vec<Running>,
+    /// When the device last asked for a buffer's worth. What's played starts
+    /// with the next one, up to 21 ms on.
+    asked: Option<Instant>,
     rounds: [Option<Running>; AMBIENCES],
     volume: Mix,
     wanted: Mix,
@@ -181,8 +184,16 @@ impl Playing {
                 }
             }
         }
-        [near[0] + far[0], near[1] + far[1]].map(|v| v.clamp(-1.0, 1.0))
+        [near[0] + far[0], near[1] + far[1]].map(pressed)
     }
+}
+
+/// `v` as it is up to 0.8, and pressed together from there to 1, so that
+/// much at once is only loud and doesn't rattle.
+fn pressed(v: f32) -> f32 {
+    const FREE: f32 = 0.8;
+    let over = (v.abs() - FREE).max(0.0) / (1.0 - FREE);
+    v.clamp(-FREE, FREE) + v.signum() * (1.0 - FREE) * over.tanh()
 }
 
 type Voices = Arc<Mutex<Playing>>;
@@ -228,6 +239,7 @@ impl Output {
             // Calls back with each frame's channel and its sample.
             move |frames: usize, out: &mut dyn FnMut(usize, f32)| {
                 let mut playing = voices.lock().unwrap();
+                playing.asked = Some(Instant::now());
                 for f in 0..frames {
                     let [l, r] = playing.next(ease);
                     for c in 0..channels {
@@ -311,10 +323,16 @@ impl Output {
         let Some(clip) = self.clips.get(&key) else {
             return;
         };
-        let running = Running::new(clip.clone(), self.rate, voice, ears);
-        let voices = &mut self.voices.lock().unwrap().voices;
-        if voices.len() < MAX_VOICES {
-            voices.push(running);
+        let mut playing = self.voices.lock().unwrap();
+        let mut voice = voice;
+        if let Some(asked) = playing.asked.filter(|_| voice.steady) {
+            // As far into the next buffer as this is into the one before.
+            let into = asked.elapsed().as_secs_f32();
+            voice.delay += into.min(BUFFER_FRAMES as f32 / self.rate);
+        }
+        if playing.voices.len() < MAX_VOICES {
+            let running = Running::new(clip.clone(), self.rate, voice, ears);
+            playing.voices.push(running);
         }
     }
 
@@ -328,6 +346,7 @@ impl Output {
             pitch: 1.0,
             from: None,
             delay: 0.0,
+            steady: false,
             outside: Ambience::ALL[i].outside(),
         };
         let nowhere = Ears {

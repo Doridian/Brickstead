@@ -386,6 +386,21 @@ impl App {
                 self.inventory.show_named(with);
             }
             "T" => self.say(with.to_string()),
+            // RELOAD=way;seconds;rounds: stay at that moment of it.
+            "RELOAD" => {
+                let mut it = with.split(';').map(|v| v.trim().parse::<f64>());
+                if let (Some(Ok(way)), Some(Ok(secs)), Some(Ok(left))) =
+                    (it.next(), it.next(), it.next())
+                {
+                    let gear = &mut self.fly.gear;
+                    gear.rifle_still(way as usize, secs, left as u8);
+                }
+            }
+            // W=ms: wait that long.
+            "W" => {
+                let ms = with.parse().unwrap_or(500);
+                self.dev.wait_until = Some(now + Duration::from_millis(ms));
+            }
             // CLICK=x;y: in a menu, at that pixel.
             "CLICK" => {
                 let mut it = with.split(';').map(|v| v.trim().parse::<f32>());

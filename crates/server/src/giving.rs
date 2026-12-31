@@ -1,6 +1,6 @@
 //! `/give`: ops put material or parts in a bag, in survival.
 
-use brickstead_common::colour::COLOURS;
+use brickstead_common::colour;
 use brickstead_common::survival::bag::{Bag, ROOM};
 
 use crate::Server;
@@ -32,8 +32,8 @@ impl Server {
             return "they aren't playing survival, and have no bag".into();
         }
         let mut got = Bag::default();
-        if let Some(c) = COLOURS.iter().position(|c| c.name == what) {
-            got.stuff.insert(c as u16, n);
+        if let Some(c) = colour::by_name(&what) {
+            got.stuff.insert(c.0, n);
         } else if self.reg.by_name(&what).is_some() {
             got.parts.insert(what.clone(), n);
         } else {

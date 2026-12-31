@@ -609,6 +609,26 @@ pub const COLOURS: &[ColourDef] = &[
         name: "red_carpet",
         rgb: [112, 26, 28],
     },
+    ColourDef {
+        name: "anodised",
+        rgb: [44, 46, 50],
+    },
+    ColourDef {
+        name: "polymer",
+        rgb: [24, 24, 26],
+    },
+    ColourDef {
+        name: "worn_anodised",
+        rgb: [78, 80, 85],
+    },
+    ColourDef {
+        name: "smoked_lens",
+        rgb: [10, 23, 37],
+    },
+    ColourDef {
+        name: "flat_earth",
+        rgb: [150, 133, 106],
+    },
 ];
 
 /// How the fluids besides water are drawn (`water::Fluid`). Not for
@@ -697,6 +717,12 @@ pub const TUBE: Colour = Colour(122);
 pub const SLIDE: Colour = Colour(123);
 /// What hotels have on their floors.
 pub const CARPET_RED: Colour = Colour(124);
+/// Finishes for the drawn parts of tools only.
+pub const ANODISED: Colour = Colour(125);
+pub const POLYMER: Colour = Colour(126);
+pub const WORN_ANODISED: Colour = Colour(127);
+pub const SMOKED_LENS: Colour = Colour(128);
+pub const FLAT_EARTH: Colour = Colour(129);
 
 /// How a colour's bricks are moulded. Most are the plain shiny plastic;
 /// materials have a surface that suits them, like the grained and ribbed
@@ -740,6 +766,10 @@ pub enum Finish {
     /// Short loops in rows, trodden flat and stained here and there, that go
     /// on from piece to piece.
     Carpet,
+    /// Satin black aluminium.
+    Anodised,
+    /// Matt, finely textured mouldings.
+    Polymer,
 }
 
 /// The finish of bricks of this colour.
@@ -758,7 +788,9 @@ pub fn finish(c: Colour) -> Finish {
         LEAF | LEAF_DARK | LEAF_LIGHT | LEAF_PINK | LEAF_WHITE | LEAF_ORANGE | LEAF_RED
         | LEAF_YELLOW | LEAF_CORAL | LEAF_PALE => Finish::Leaf,
         GOLD | COPPER | METAL => Finish::Metal,
-        OBSIDIAN | ICE => Finish::Polished,
+        OBSIDIAN | ICE | SMOKED_LENS => Finish::Polished,
+        ANODISED | WORN_ANODISED => Finish::Anodised,
+        POLYMER | FLAT_EARTH => Finish::Polymer,
         SNOW => Finish::Snow,
         GOLD_ORE | IRON_ORE => Finish::Ore,
         CACTUS => Finish::Cactus,
@@ -817,11 +849,16 @@ pub fn is_crystal(c: Colour) -> bool {
     CRYSTALS.contains(&c)
 }
 
+/// Colours that can occur on a brick or cable, including old saves.
+pub fn is_world_colour(c: Colour) -> bool {
+    (c.0 as usize) < COLOURS.len() && !(ANODISED.0..=FLAT_EARTH.0).contains(&c.0)
+}
+
 /// Whether players build with this colour (not just how something is
 /// drawn).
 pub fn is_buildable(c: Colour) -> bool {
     (c != LAMP_OFF && c != FIBER_ON && c != FIBER_OFF && c.0 < GAUGE_ON.0)
-        || (c.0 >= BARK.0 && (c.0 as usize) < COLOURS.len())
+        || (c.0 >= BARK.0 && is_world_colour(c))
 }
 
 /// Whether bricks of this colour are drawn glowing: lamps, and lit light
@@ -839,7 +876,8 @@ pub fn is_clear(c: Colour) -> bool {
 /// The colour called `name`, as plans have them (`plan/file.rs`).
 pub fn by_name(name: &str) -> Option<Colour> {
     let k = COLOURS.iter().position(|c| c.name == name)?;
-    Some(Colour(k as u16))
+    let c = Colour(k as u16);
+    is_world_colour(c).then_some(c)
 }
 
 pub fn get(c: Colour) -> Option<&'static ColourDef> {
@@ -849,6 +887,21 @@ pub fn get(c: Colour) -> Option<&'static ColourDef> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_finishes_are_only_for_drawing() {
+        for (c, surface) in [
+            (ANODISED, Finish::Anodised),
+            (WORN_ANODISED, Finish::Anodised),
+            (POLYMER, Finish::Polymer),
+            (SMOKED_LENS, Finish::Polished),
+            (FLAT_EARTH, Finish::Polymer),
+        ] {
+            assert_eq!(finish(c), surface);
+            assert!(!is_buildable(c) && !is_world_colour(c));
+            assert_eq!(by_name(get(c).unwrap().name), None);
+        }
+    }
 
     #[test]
     fn materials_are_where_they_say() {
@@ -878,7 +931,7 @@ mod tests {
             assert_eq!(get(c).unwrap().name, name);
             assert!(is_buildable(c));
         }
-        assert_eq!(COLOURS.len(), CARPET_RED.0 as usize + 1);
+        assert_eq!(COLOURS.len(), FLAT_EARTH.0 as usize + 1);
         assert!(!is_buildable(LAVA) && !is_buildable(AETHER));
         assert_eq!(finish(RED), Finish::Gloss);
         assert_eq!(finish(BARK), Finish::Bark);

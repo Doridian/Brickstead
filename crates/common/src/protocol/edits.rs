@@ -3,7 +3,7 @@
 use glam::I64Vec3;
 
 use crate::cable::Cable;
-use crate::colour::COLOURS;
+use crate::colour::is_world_colour;
 use crate::lattice::{self, SectionPos};
 use crate::orientation::Orientation;
 use crate::section::BrickFlags;
@@ -46,7 +46,7 @@ impl WireBrick {
             .paint
             .as_ref()
             .map_or(Colour(self.colour), |p| p.base());
-        if colour.0 as usize >= COLOURS.len() || !lattice::exists(self.position()) {
+        if !is_world_colour(colour) || !lattice::exists(self.position()) {
             return None;
         }
         Some(Brick {

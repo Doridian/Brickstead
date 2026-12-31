@@ -37,23 +37,37 @@ pub(super) fn tool(name: &str, size: (i32, i32, i32), parts: Vec<(UnitBox, Colou
 
 /// The silhouette and the colour of the lettering, for the inventory.
 pub(super) fn rifle(skin: crate::protocol::RifleSkin, lettering: Colour) -> BrickShape {
-    let parts = vec![
+    // The first box also sets the tool's base colour.
+    let mut parts = vec![
         (bx(0, 10, 1, 4, 13, 4), c::BLACK),
         (bx(4, 11, 2, 10, 12, 3), c::METAL),
-        (bx(10, 9, 0, 23, 14, 5), c::DARK_GREY),
+        (bx(10, 10, 0, 22, 13, 5), c::ANODISED),
+        (bx(10, 13, 1, 22, 14, 4), c::ANODISED),
         (bx(11, 14, 1, 15, 16, 4), c::TAN),
-        (bx(23, 8, 1, 36, 14, 4), c::BLACK),
+        (bx(22, 10, 1, 23, 14, 4), c::METAL),
+        (bx(23, 8, 1, 36, 14, 4), c::ANODISED),
         (bx(24, 11, 0, 32, 12, 1), lettering),
         (bx(24, 11, 4, 32, 12, 5), lettering),
-        (bx(26, 14, 1, 30, 16, 4), c::DARK_GREY),
-        (bx(25, 16, 0, 32, 20, 5), c::BLACK),
-        (bx(23, 3, 1, 27, 8, 4), c::DARK_GREY),
-        (bx(22, 0, 1, 26, 3, 4), c::BLACK),
-        (bx(31, 2, 1, 34, 8, 4), c::BLACK),
-        (bx(36, 10, 1, 47, 13, 4), c::DARK_GREY),
-        (bx(43, 9, 0, 50, 14, 5), c::BLACK),
-        (bx(48, 5, 0, 50, 9, 5), c::BLACK),
+        (bx(26, 14, 1, 30, 16, 4), c::WORN_ANODISED),
+        (bx(25, 16, 0, 32, 19, 5), c::ANODISED),
+        (bx(27, 19, 2, 29, 20, 3), c::ANODISED),
+        (bx(23, 6, 0, 28, 8, 5), c::ANODISED),
+        (bx(23, 3, 1, 27, 6, 4), c::POLYMER),
+        (bx(22, 1, 1, 26, 3, 4), c::POLYMER),
+        (bx(21, 0, 1, 26, 1, 4), c::POLYMER),
+        (bx(31, 5, 1, 34, 8, 4), c::POLYMER),
+        (bx(32, 2, 1, 35, 5, 4), c::POLYMER),
+        (bx(36, 10, 1, 41, 13, 4), c::WORN_ANODISED),
+        (bx(41, 10, 0, 49, 14, 5), c::POLYMER),
+        (bx(48, 5, 0, 50, 10, 5), c::POLYMER),
+        (bx(49, 10, 0, 50, 14, 5), c::POLYMER),
     ];
+    for i in 0..5 {
+        parts.push((
+            bx(41 + i, 9 - i, 1, (45 + i).min(48), 10 - i, 4),
+            c::POLYMER,
+        ));
+    }
     tool(skin.name(), (50, 20, 5), parts)
 }
 

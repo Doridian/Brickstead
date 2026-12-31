@@ -168,6 +168,10 @@ impl Renderer {
     pub(super) fn text_with_labels(&self, camera: &Camera, view_proj: glam::Mat4) -> Text {
         let mut text = self.hud.text;
         let size = Vec2::new(self.config.width as f32, self.config.height as f32);
+        let lens = self.lens.and_then(|l| {
+            let round = l.round(camera, view_proj, size)?;
+            Some((round, l.camera(camera).view_proj(size.x / size.y)))
+        });
         let mut shown: Vec<(f32, Vec2, &str)> = self
             .hud
             .labels
@@ -179,8 +183,14 @@ impl Renderer {
                 if clip.w <= 1.0 || dist >= LABEL_FADE.1 {
                     return None;
                 }
-                let ndc = clip.truncate().truncate() / clip.w;
-                let px = (Vec2::new(ndc.x, -ndc.y) * 0.5 + 0.5) * size;
+                let place = |clip: glam::Vec4| {
+                    let ndc = clip.truncate().truncate() / clip.w;
+                    (Vec2::new(ndc.x, -ndc.y) * 0.5 + 0.5) * size
+                };
+                let mut px = place(clip);
+                if let Some((round, through)) = &lens {
+                    px = round.label(px, place(*through * rel.extend(1.0)))?;
+                }
                 Some((dist, px, line.as_str()))
             })
             .collect();

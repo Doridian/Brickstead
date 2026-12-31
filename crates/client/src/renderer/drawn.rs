@@ -342,21 +342,35 @@ impl<'a> Drawn<'a> {
         }
     }
 
-    /// Draw the figures with the pipeline that's set.
-    pub(super) fn draw_figures(&self, pass: &mut wgpu::RenderPass) {
-        self.draw_parts(pass, self.figures_at, &self.figures.figures);
+    /// Draw the figures with the pipeline that's set, but for what's nearer
+    /// the eye than `from`.
+    pub(super) fn draw_figures(&self, pass: &mut wgpu::RenderPass, from: f64) {
+        self.draw_parts(pass, self.figures_at, &self.figures.figures, from);
     }
 
     /// The same for what only casts a shadow of them.
     pub(super) fn draw_shades(&self, pass: &mut wgpu::RenderPass) {
         let at = self.figures_at + self.figures.figures.len() as u32;
-        self.draw_parts(pass, at, &self.figures.shades);
+        self.draw_parts(pass, at, &self.figures.shades, 0.0);
     }
 
     /// Draw `parts`, whose places start at `i`. (They're sorted, so all of a
     /// part go in one draw.)
-    fn draw_parts(&self, pass: &mut wgpu::RenderPass, mut i: u32, parts: &[super::Placed]) {
-        for same in parts.chunk_by(|a, b| a.0 == b.0) {
+    fn draw_parts(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        mut i: u32,
+        parts: &[super::Placed],
+        from: f64,
+    ) {
+        let shows = |p: &super::Placed| {
+            from <= 0.0 || crate::avatar::joint_of(p).distance(self.eye) >= from
+        };
+        for same in parts.chunk_by(|a, b| a.0 == b.0 && shows(a) == shows(b)) {
+            if !shows(&same[0]) {
+                i += same.len() as u32;
+                continue;
+            }
             let part = &self.figures.figure_parts[same[0].0];
             pass.set_bind_group(1, &part.bind, &[]);
             draw_faces(pass, 0..part.free, i..i + same.len() as u32);

@@ -18,6 +18,7 @@ import json
 import math
 import os
 import pathlib
+import random
 import subprocess
 import sys
 import urllib.error
@@ -150,12 +151,12 @@ ONCE = {
     "lights_out": (1.5, 3, "One heavy electrical relay clunk, and rows of fluorescent lights losing power, their hum dying down at once, in a large empty room, no music, no voices"),
     "lights_back": (1.5, 3, "One heavy electrical breaker thrown, a loud clunk, then fluorescent tubes flickering on with ticks and a rising hum, in a large empty room, no music, no voices"),
     "step_wet": (0.5, 5, f"One single footstep in a thin puddle on a tiled floor, small wet slap, {DRY}"),
-    "rifle_shot": (1.5, 5, "One single gunshot of a 5.56 semi-automatic rifle fired outdoors, close, sharp supersonic crack with a punchy low thump and a short natural tail, one shot only, no music, no voices"),
+    "rifle_shot": (1.0, 4, "One M4 carbine shot fired close up, instant loud snappy crack with tight low-end punch, quick decay, dry outdoor range, single shot, game sound effect"),
     "rifle_far": (3, 3, "One single rifle gunshot heard from several hundred metres away across open hills, dull pop then a long rolling echo, one shot only, no music, no voices"),
     "rifle_dry": (0.5, 2, f"One dry-fire click of a rifle's trigger on an empty chamber, small metallic click, {DRY}"),
     "rifle_mag_out": (0.8, 2, f"One rifle magazine released and pulled out, button click then plastic sliding out of metal, {DRY}"),
     "rifle_mag_in": (0.8, 2, f"One full rifle magazine pushed firmly into the magazine well, clacking home, {DRY}"),
-    "rifle_bolt": (0.8, 2, f"One rifle's charging handle pulled back and let go, the bolt slamming forward, metallic, {DRY}"),
+    "rifle_bolt": (0.8, 2, f"One AR-15 bolt release pressed, the bolt carrier slamming forward into battery at once, a single heavy metallic clack, {DRY}"),
     "rifle_select": (0.5, 2, f"One small crisp metallic click of a rifle's selector lever, {DRY}"),
 }
 
@@ -199,6 +200,67 @@ SYNTHESIZED = {}
 # anyway.
 HIT = {"place": 0.25, "step_brick": 0.25, "step_wood": 0.25, "step_carpet": 0.3, "land": 0.5, "fox_bark": 0.4, "tick": 0.1}
 CRUNCH = {"step_grass": 0.32, "step_sand": 0.32, "step_snow": 0.32, "step_wet": 0.35}
+
+# A rifle's shot, fired many a second. Takes as they come are each another gun,
+# and most of what's loud in them is too low for small speakers. So it's laid
+# together: two takes without their lowest, under a crack, a blast and a thump
+# that are the same each time. Only the echo differs.
+CRACK = {"rifle_shot"}
+LAID = ("rifle_shot_4", "rifle_shot_1")
+
+
+def low(xs, hz):
+    """`xs` without what's higher than `hz`."""
+    k, y, out = 1 - math.exp(-2 * math.pi * hz / RATE), 0.0, []
+    for x in xs:
+        y += (x - y) * k
+        out.append(y)
+    return out
+
+
+def high(xs, hz):
+    return [x - y for x, y in zip(xs, low(xs, hz))]
+
+
+def even(xs):
+    """`xs` with 1 for its highest point."""
+    peak = max(map(abs, xs)) or 1
+    return [x / peak for x in xs]
+
+
+def crack(name):
+    """The shot, its echo as `name` has it."""
+    n = RATE * 55 // 100
+    same, differs = random.Random(556), random.Random(name)
+
+    def noise(rng, lo, hi, fades):
+        xs = even(low(low(high([rng.uniform(-1, 1) for _ in range(n)], lo), hi), hi))
+        return [x * math.exp(-i / RATE / fades) for i, x in enumerate(xs)]
+
+    def taken(name):
+        both = array.array("h", (RAW / f"{name}.pcm").read_bytes())
+        mono = [(l + r) / 65536 for l, r in zip(both[::2], both[1::2])]
+        peak = max(map(abs, mono))
+        on = max(next(i for i, v in enumerate(mono) if abs(v) > 0.35 * peak) - RATE // 2000, 0)
+        xs = even(high(high(mono[on : on + n], 220), 220))
+        return [x * math.exp(-i / RATE / 0.09) for i, x in enumerate(xs)] + [0.0] * (n - len(xs))
+
+    snap = noise(same, 1800, 14000, 0.005)
+    blast = noise(same, 350, 3800, 0.026)
+    thump = [math.sin(2 * math.pi * (75 * i / RATE + 1.9 * (1 - math.exp(-i / RATE / 0.018)))) * math.exp(-i / RATE / 0.045) for i in range(n)]
+    one, other = map(taken, LAID)
+    out = [1.3 * a + 1.5 * b + 0.55 * c + 0.9 * d + 0.5 * e for a, b, c, d, e in zip(snap, blast, thump, one, other)]
+    air = noise(differs, 250, 1700, 0.13)
+    echoes = [(differs.uniform(0.03, 0.045), 0.2), (differs.uniform(0.07, 0.1), 0.13), (differs.uniform(0.13, 0.17), 0.08)]
+    dull = low(out, 1500)
+    for i in range(n):
+        out[i] += 0.3 * air[i] * min(i / RATE / 0.012, 1)
+    for after, much in echoes:
+        k = int(after * RATE)
+        for i in range(k, n):
+            out[i] += much * dull[i - k]
+    # Pressed together, as an ear or a microphone has it that near.
+    return [math.tanh(2.6 * v) for v in out]
 
 
 def one_hit(mono, most, crunch):
@@ -284,9 +346,11 @@ def encode(name, loop):
         if most := HIT.get(kind) or CRUNCH.get(kind):
             first, last = one_hit(mono, most, kind in CRUNCH)
             mono = mono[first:last]
+        if kind in CRACK:
+            mono = crack(name)
         peak = max(map(abs, mono)) or 1
         # From just before it starts to where it's faded away.
-        loud = [i for i, v in enumerate(mono) if abs(v) > 0.03 * peak]
+        loud = [i for i, v in enumerate(mono) if abs(v) > (0.01 if kind in CRACK else 0.03) * peak]
         first = max(loud[0] - RATE // 500, 0)
         last = min(loud[-1] + RATE // 20, len(mono))
         gain = 0.9 * 32767 / peak

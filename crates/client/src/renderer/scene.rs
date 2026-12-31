@@ -11,6 +11,10 @@ use super::frame::{Frame, cleared, over};
 use super::globals::GRASS_FADE;
 use super::meshes::{CLOSE_STUD, FAR_STUD, STUD, STUDS_CLOSE, STUDS_FAR, draw_faces, draw_studs};
 
+/// What's joined nearer the eye than this (units) is in the player's own hands,
+/// or the flash before them.
+const AT_EYE: f64 = 40.0;
+
 /// The pipeline for what's drawn whole, and that for what may have some of it
 /// left out, set as they're needed.
 struct Either<'a> {
@@ -47,12 +51,14 @@ impl Renderer {
     ) {
         let sky = cleared(&self.targets.scene_view, wgpu::Color { r, g, b, a: 1.0 });
         let depth = (&self.targets.depth, LoadOp::Clear(0.0), StoreOp::Store);
+        // A scope's own tube isn't in the way of what's seen through it.
+        let from = if frame.within.is_some() { AT_EYE } else { 0.0 };
         let mut pass = frame.pass("main", &[sky], Some(depth));
         pass.set_bind_group(0, &self.shared.bind, &[]);
         self.meshes.corners.bind(&mut pass);
         pass.set_bind_group(2, &self.shadow.bind, &[]);
         self.draw_faces(&mut pass, drawn);
-        self.draw_free(&mut pass, drawn);
+        self.draw_free(&mut pass, drawn, from);
         // Cables hang past their section's bounds, so aren't culled by them.
         pass.set_pipeline(&self.pipelines.cable);
         let cables = drawn.sections().chain(drawn.moving());
@@ -98,7 +104,7 @@ impl Renderer {
     }
 
     /// The faces of shapes that aren't boxes.
-    fn draw_free(&self, pass: &mut wgpu::RenderPass, drawn: &Drawn) {
+    fn draw_free(&self, pass: &mut wgpu::RenderPass, drawn: &Drawn, from: f64) {
         let mut with = Either::new(&self.pipelines.whole.free, &self.pipelines.scene.free);
         let reach = GRASS_FADE[1].min(crate::lod::fade().1 as f32);
         for (i, g) in drawn.seen() {
@@ -110,7 +116,7 @@ impl Renderer {
             }
         }
         with.set(pass, true);
-        drawn.draw_figures(pass);
+        drawn.draw_figures(pass, from);
         for (i, g) in drawn.moving().filter(|(_, g)| g.free + g.grass_free > 0) {
             pass.set_bind_group(1, &g.bind, &[]);
             draw_faces(pass, 0..g.free + g.grass_free, i..i + 1);

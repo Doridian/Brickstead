@@ -474,7 +474,7 @@ impl Server {
                 let c = &mut self.clients[i];
                 c.light = light;
                 if c.pos.is_some_and(|eye| holding.sane(eye)) {
-                    c.fire.hold(holding, self.ticks);
+                    c.fire.hold(holding);
                     c.holding = holding;
                 }
             }

@@ -225,7 +225,7 @@ fn twenty_four_shots_cross_three_hundred_metres_in_one_tick() {
 }
 
 #[test]
-fn each_rifle_needs_its_own_complete_reload_after_thirty_shots() {
+fn each_rifle_needs_its_own_reload_after_thirty_shots_however_slow_the_server() {
     use brickstead_common::protocol::HandLight;
     let mut s = Server::new(1, None);
     let a = player(&mut s, EYE);
@@ -255,12 +255,14 @@ fn each_rifle_needs_its_own_complete_reload_after_thirty_shots() {
     s.ticks += 90;
     hold(&mut s, white, false);
     assert_eq!(shoot(&mut s), None);
-    for elapsed in [66, 84] {
-        hold(&mut s, white, true);
-        s.ticks += elapsed;
-        hold(&mut s, white, false);
-        assert_eq!(shoot(&mut s), (elapsed == 84).then_some(Impact::Air));
+    // (Only a few ticks have gone by here while they reloaded.)
+    hold(&mut s, white, true);
+    s.ticks += 5;
+    hold(&mut s, white, false);
+    for _ in 0..30 {
+        assert_eq!(shoot(&mut s), Some(Impact::Air));
     }
+    assert_eq!(shoot(&mut s), None);
 }
 
 #[test]

@@ -759,12 +759,14 @@ impl Clouds {
         globals: &wgpu::BindGroup,
         depth: &wgpu::BindGroup,
         times: Option<&mut GpuTimes>,
+        within: Option<[f32; 4]>,
     ) {
         let at = &self.sized;
         let mut pass = Passes {
             encoder,
             groups: [globals, depth, &self.noise],
             times,
+            within,
         };
         pass.run("clouds", &self.march, None, &[&at.cloud, &at.far]);
         pass.run("cloud soft", &self.soft, Some(&at.from_cloud), &[&at.soft]);
@@ -778,13 +780,15 @@ impl Clouds {
         globals: &wgpu::BindGroup,
         depth: &wgpu::BindGroup,
         mut times: Option<&mut GpuTimes>,
+        within: Option<[f32; 4]>,
     ) {
-        self.find(encoder, globals, depth, times.as_deref_mut());
+        self.find(encoder, globals, depth, times.as_deref_mut(), within);
         let at = &self.sized;
         let mut pass = Passes {
             encoder,
             groups: [globals, depth, &self.noise],
             times,
+            within,
         };
         if self.rays_show {
             pass.run("sun rays", &self.gaps, Some(&at.from_soft), &[&at.gaps]);
@@ -794,11 +798,12 @@ impl Clouds {
     }
 }
 
-/// Passes over all of what they draw to, one after another.
+/// Cloud passes, clipped to the scope when drawing the magnified view.
 struct Passes<'a> {
     encoder: &'a mut wgpu::CommandEncoder,
     groups: [&'a wgpu::BindGroup; 3],
     times: Option<&'a mut GpuTimes>,
+    within: Option<[f32; 4]>,
 }
 
 impl Passes<'_> {
@@ -834,6 +839,17 @@ impl Passes<'_> {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let (Some([x, y, w, h]), Some(to)) = (self.within, to.first()) {
+            // With some round it, for what's smoothed.
+            let size = [to.texture().width(), to.texture().height()];
+            let part = |from: f32, long: f32, of: u32| {
+                let lo = ((from * of as f32) as u32).saturating_sub(24).min(of - 1);
+                let hi = (((from + long) * of as f32) as u32 + 24).min(of);
+                (lo, hi.max(lo + 1) - lo)
+            };
+            let ((x, w), (y, h)) = (part(x, w, size[0]), part(y, h, size[1]));
+            pass.set_scissor_rect(x, y, w, h);
+        }
         pass.set_pipeline(pipeline);
         for (i, group) in (0..).zip(self.groups) {
             pass.set_bind_group(i, group, &[]);

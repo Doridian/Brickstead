@@ -36,6 +36,8 @@ const CACTUS = 13u;
 const PAPER = 14u;
 const TILED = 15u;
 const CARPET = 16u;
+const ANODISED = 17u;
+const POLYMER = 18u;
 
 // How much the seams between bricks of finish `kind` show, of plastic's:
 // leaves grow over them, and a carpet's laid in one.
@@ -200,21 +202,36 @@ fn carpet(at: vec3<f32>, px: f32) -> vec4<f32> {
     return vec4(tone - stain * shows(40.0, px), slope);
 }
 
+// Free quads carry unscaled mesh coordinates, eight per model unit.
+// Fine tool marks run along the length of the part.
+fn anodised_at(at: vec3<f32>, px: f32) -> Skin {
+    let a = shows(1.6, px);
+    let cut = lumps_by(at * vec3(0.67, 0.67, 0.12), a);
+    let slope = cut.yzw * vec3(0.06, 0.06, 0.008) * a;
+    // (What it shows of the sky is `steel_sheen`'s.)
+    return Skin(slope, 0.62 + 0.06 * cut.x * a, 0.4, 22.0, 0.0, 0.0, 0.0, 0.0);
+}
+
+fn polymer_at(at: vec3<f32>, px: f32) -> Skin {
+    let a = shows(1.35, px);
+    let fleck = lumps_by(at * 0.75, a);
+    return Skin(fleck.yzw * 0.10 * a, 1.0 + 0.14 * fleck.x * a, 0.038, 8.0, 0.004, 0.0, 0.0, 0.0);
+}
+
+// Swap the grain axis with y for both the surface and its slope.
+fn along_grain(v: vec3<f32>, grain: u32) -> vec3<f32> {
+    if grain == 1u { return v.yxz; }
+    if grain == 2u { return v.xzy; }
+    return v;
+}
+
 // The finish `kind` at `at` (section-local) on a face whose normal in the
 // same frame is `n`; `grain` is the axis its grain runs along (0 y, 1 x,
 // 2 z) and `px` a pixel's size there.
 fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin {
     var s = Skin(vec3(0.0), 1.0, 0.0, 20.0, 0.0, 0.0, 0.0, 0.0);
-    // Grained ones are worked out as if theirs ran along y.
-    var p = at;
-    var m = n;
-    if grain == 1u {
-        p = at.yxz;
-        m = n.yxz;
-    } else if grain == 2u {
-        p = at.xzy;
-        m = n.xzy;
-    }
+    let p = along_grain(at, grain);
+    let m = along_grain(n, grain);
     let end = smoothstep(0.7, 0.9, abs(m.y));
     var slope = vec3(0.0);
     switch kind {
@@ -342,6 +359,8 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
             s.mirror = 0.55;
             s.metal = 1.0;
         }
+        case ANODISED: { return anodised_at(at, px); }
+        case POLYMER: { return polymer_at(at, px); }
         case POLISHED: {
             s.gloss = 0.8;
             s.tight = 160.0;
@@ -396,12 +415,7 @@ fn skin_at(kind: u32, at: vec3<f32>, n: vec3<f32>, grain: u32, px: f32) -> Skin 
             s.mirror = 0.03;
         }
     }
-    if grain == 1u {
-        slope = slope.yxz;
-    } else if grain == 2u {
-        slope = slope.xzy;
-    }
-    s.slope = slope;
+    s.slope = along_grain(slope, grain);
     return s;
 }
 

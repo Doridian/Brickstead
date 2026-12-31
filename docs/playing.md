@@ -133,9 +133,9 @@ Tools are on the last page of the hotbar (Shift Q from the first), and under Too
 
 Under Tools in the inventory, choose Superbrick Arms (white lettering) or Bricked Up Arms (gold). Each has its own 30-round magazine. The window in its side shows roughly how full it is. The count and the selector setting are on screen.
 
-- **Break** (left mouse) fires once a press on SEMI. **Tip** (V) switches to GIGGLE for automatic fire while held. Press it again to go back.
+- **Break** (left mouse) fires once a press on SEMI. **Tip** (V) turns the selector on to GIGGLE for automatic fire while held, then to SAFE, on which nothing fires, and back to SEMI.
 - Hold **Place** (right mouse) to aim through the red dot sight. Scroll up for 4× or down for 2×. Sprinting or reloading lowers the sight.
-- **Turn** (R) reloads in 2.2 seconds, or 2.8 from empty to work the bolt too. Spare magazines never run out. Put the rifle away halfway through and you keep the old magazine.
+- **Turn** (R) reloads in 2.2 seconds, or 2.5 from empty, to press the bolt release too. Spare magazines never run out. Put the rifle away halfway through and you keep the old magazine.
 
 Shots can travel 300 m. They push loose builds and break bricks without giving you materials. Keep hitting the same tough brick before the cracks fade. Foes can be beaten this way. Peaceful animals are safe, and players can hurt each other only when both are in survival and the world allows fighting.
 

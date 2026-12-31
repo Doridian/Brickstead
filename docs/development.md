@@ -140,7 +140,7 @@ BRICKSTEAD_SAVES=DIR cargo test --release -p brickstead-server -- --ignored --no
 
 | Action | What it does |
 |---|---|
-| `W` | Wait half a second |
+| `W`, `W=ms` | Wait half a second, or that many milliseconds |
 | `SHOT=name` | Take a picture now as well, `name.png` next to `BRICKSTEAD_SCREENSHOT`, and go on |
 | `BITE` | Wait till something's on the hook |
 | `P`, `B`, `M` | Place, break, pick |
@@ -171,6 +171,7 @@ Building much at once:
 
 | Action | What it does |
 |---|---|
+| `RELOAD=way;seconds;rounds` | Keep the rifle that far into reloading, with so many rounds left. Ways: 0 the magazine's taken out by hand, 1 it's dropped, 2 it's flicked out |
 | `TOOL=name` | Take a tool in hand: `ice_picks`, `climbing_claws`, `gecko_gloves`, `grappling_hook`, `glider`, `compass`, `trowel`, `rifle`, `rifle_bricked_up` |
 | `WAY=wall` | Choose how to build: `single`, `row`, `stairs`, `wall`, `floor`, `room`, `paint`, `paint+`, `swap`, `swap+` |
 | `PULL=yaw;pitch;layers`, `LET` | Press the button that places and look there; let it go |

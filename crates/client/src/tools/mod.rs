@@ -119,7 +119,7 @@ impl Tool {
         let up = keys.name(Act::Up);
         match self {
             Tool::Rifle(_) => format!(
-                "rifle: {second} fires, hold {first} to aim, scroll for 2x or 4x. {} reloads, {} switches between semi and automatic",
+                "rifle: {second} fires, hold {first} to aim, scroll for 2x or 4x. {} reloads, {} turns the selector: semi, automatic, safe",
                 keys.name(Act::Turn),
                 keys.name(Act::Tip)
             ),

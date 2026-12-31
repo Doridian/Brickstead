@@ -165,6 +165,7 @@ fn walls_keep_high_sounds_out() {
             pitch: 1.0,
             from: None,
             delay: 0.0,
+            steady: false,
             outside,
         };
         let mut p = output::Playing::default();
@@ -223,6 +224,7 @@ fn hiss(from: DVec3, moments: usize) -> output::Running {
         pitch: 1.0,
         from: Some(from),
         delay: 0.1,
+        steady: false,
         outside: false,
     };
     output::Running::new(clip, 48_000.0, voice, &AHEAD)
@@ -285,7 +287,7 @@ fn what_is_behind_sounds_duller_than_what_is_ahead() {
 }
 
 #[test]
-fn all_eighteen_rifle_takes_decode_as_mono() {
+fn all_the_rifles_takes_decode_as_mono() {
     let mut n = 0;
     for sound in [
         Sound::RifleShot,
@@ -303,5 +305,5 @@ fn all_eighteen_rifle_takes_decode_as_mono() {
             n += 1;
         }
     }
-    assert_eq!(n, 18);
+    assert_eq!(n, 17);
 }

@@ -34,6 +34,9 @@ pub(super) type Depth<'a> = (&'a wgpu::TextureView, LoadOp<f32>, StoreOp);
 pub(super) struct Frame {
     pub(super) encoder: wgpu::CommandEncoder,
     pub(super) times: Option<GpuTimes>,
+    /// The only part of the scene that's drawn, if not all of it: a corner,
+    /// width and height.
+    pub(super) within: Option<[u32; 4]>,
 }
 
 impl Frame {
@@ -41,6 +44,7 @@ impl Frame {
         Self {
             encoder: device.create_command_encoder(&Default::default()),
             times,
+            within: None,
         }
     }
 
@@ -50,7 +54,7 @@ impl Frame {
         colours: &[Colour],
         depth: Option<Depth>,
     ) -> wgpu::RenderPass<'_> {
-        self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(name),
             color_attachments: colours,
             depth_stencil_attachment: depth.map(|(view, load, store)| {
@@ -63,6 +67,11 @@ impl Frame {
             timestamp_writes: self.times.as_mut().and_then(|t| t.pass(name)),
             occlusion_query_set: None,
             multiview_mask: None,
-        })
+        });
+        // (The shadows are a map of their own.)
+        if let Some([x, y, w, h]) = self.within.filter(|_| name != "shadow") {
+            pass.set_scissor_rect(x, y, w, h);
+        }
+        pass
     }
 }

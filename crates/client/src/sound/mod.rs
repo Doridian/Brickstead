@@ -75,6 +75,13 @@ struct Voice {
     from: Option<DVec3>,
     /// Seconds from now.
     delay: f32,
+    /// To begin just as long after it's asked for as any other, for what's
+    /// heard as a rhythm, though that's a little later than could be.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a browser starts them on time")
+    )]
+    steady: bool,
     /// Heard from outdoors (`Audio::muffle`).
     outside: bool,
 }
@@ -244,12 +251,12 @@ impl Audio {
 
     /// Play `sound` at `volume` (1 is normal).
     pub fn play(&mut self, sound: Sound, volume: f32) {
-        self.play_from(sound, volume, None);
+        self.play_from(sound, volume, None, None);
     }
 
     /// Play `sound` at `volume`, however far off, from the side `at` is on.
     pub fn play_towards(&mut self, sound: Sound, volume: f32, at: DVec3) {
-        self.play_from(sound, volume, Some(at));
+        self.play_from(sound, volume, Some(at), None);
     }
 
     /// Play `sound`, made at `at`.
@@ -261,7 +268,12 @@ impl Audio {
         }
     }
 
-    fn play_from(&mut self, sound: Sound, volume: f32, from: Option<DVec3>) {
+    /// Play `sound`, one of a quick row of them, `delay` seconds from now.
+    pub fn play_in_row(&mut self, sound: Sound, delay: f32) {
+        self.play_from(sound, 1.0, None, Some(delay));
+    }
+
+    fn play_from(&mut self, sound: Sound, volume: f32, from: Option<DVec3>, row: Option<f32>) {
         if self.muted || volume <= 0.0 {
             return;
         }
@@ -278,6 +290,7 @@ impl Audio {
             pitch: 1.0,
             from,
             delay: 0.0,
+            steady: row.is_some(),
             outside: sound.outside(),
         };
         let takes = sound.takes();
@@ -296,7 +309,7 @@ impl Audio {
             *last = (*last + on) % takes.len();
             let file = takes[*last];
             voice.pitch = size * (1.0 + varies * (2.0 * self.rng.next() - 1.0));
-            voice.delay = (k as f64 * BARK_EVERY) as f32;
+            voice.delay = row.unwrap_or((k as f64 * BARK_EVERY) as f32);
             if let Some(out) = self.out.as_mut().filter(|o| o.has(key(file))) {
                 out.play(key(file), voice, &self.ears);
                 continue;

@@ -192,7 +192,7 @@ impl Renderer {
                 draw_faces(&mut pass, 0..n, i..i + 1);
             }
         }
-        drawn.draw_figures(&mut pass);
+        drawn.draw_figures(&mut pass, 0.0);
         drawn.draw_shades(&mut pass);
         for &(i, g) in moving.iter().filter(|(_, g)| g.free + g.grass_free > 0) {
             pass.set_bind_group(1, &g.bind, &[]);

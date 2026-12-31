@@ -218,7 +218,7 @@ impl Sound {
     /// Its takes, of which one's played.
     pub(super) fn takes(self) -> &'static [File] {
         match self {
-            Sound::RifleShot => takes!("rifle_shot": 1 2 3 4 5),
+            Sound::RifleShot => takes!("rifle_shot": 1 2 3 4),
             Sound::RifleFar => takes!("rifle_far": 1 2 3),
             Sound::RifleDry => takes!("rifle_dry": 1 2),
             Sound::MagOut => takes!("rifle_mag_out": 1 2),
@@ -347,7 +347,9 @@ impl Sound {
     /// how much its pitch varies either way.
     pub(super) fn level(self) -> (f32, f32) {
         match self {
-            Sound::RifleShot | Sound::RifleFar => (0.82, 0.035),
+            // (As loud as goes, over everything else.)
+            Sound::RifleShot => (2.0, 0.006),
+            Sound::RifleFar => (0.82, 0.035),
             Sound::RifleDry | Sound::MagOut | Sound::MagIn | Sound::RifleBolt | Sound::Selector => {
                 (0.48, 0.04)
             }

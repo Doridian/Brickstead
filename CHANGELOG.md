@@ -6,7 +6,7 @@ What's new for those who play, or run a server. Versions with only small fixes a
 
 Players and servers have to update together: this version and older ones can't play with each other.
 
-- **Two brick rifles** are under Tools, Superbrick Arms in white and Bricked Up Arms in gold. Aim through a 2× or 4× red dot sight, flip from SEMI to GIGGLE for automatic fire and watch the magazine window as you shoot. Shots break bricks and hurt foes.
+- **Two brick rifles** are under Tools, Superbrick Arms in white and Bricked Up Arms in gold. Both have satin black metalwork, a studded rail and a curved magazine. Aim through a 2× or 4× red dot scope that magnifies only what's in its glass, turn the selector from SEMI to GIGGLE for automatic fire or to SAFE and watch the rounds disappear from the narrow magazine window as you shoot. Shots break bricks and hurt foes.
 
 ## 0.5.1 (2026-12-30)
 

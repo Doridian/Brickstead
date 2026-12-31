@@ -85,7 +85,7 @@ pub enum RifleSkin {
 /// The magazines are separate, even when a player owns both pieces.
 pub const ROUNDS: u8 = 30;
 pub const RELOAD: f64 = 2.2;
-pub const RELOAD_EMPTY: f64 = 2.8;
+pub const RELOAD_EMPTY: f64 = 2.5;
 pub const SHOT_RANGE: f64 = 30_000.0;
 
 impl RifleSkin {

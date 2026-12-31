@@ -467,7 +467,7 @@ impl Cable {
     /// A belt runs between pulleys turning about parallel axes, in the
     /// plane across them.
     pub fn valid(&self) -> bool {
-        if !self.exists() || self.colour as usize >= crate::colour::COLOURS.len() {
+        if !self.exists() || !crate::colour::is_world_colour(self.colour()) {
             return false;
         }
         let len = (self.b() - self.a()).as_dvec3().length();
