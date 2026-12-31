@@ -12,6 +12,7 @@ use glam::{DVec3, IVec3};
 
 use crate::physics::{self, Aabb};
 use crate::renderer::MAX_RIPPLES;
+use crate::runoff::Run;
 use crate::terrain::Terrain;
 
 /// How long a ripple lasts, in seconds.
@@ -164,6 +165,12 @@ const CURRENT_BUDGET: usize = 4096;
 /// frame at most.
 const SHORE_ROUND: f64 = 0.25;
 const SHORE_BUDGET: usize = 2048;
+/// Points looked at a frame for water that has run somewhere (`runoff.rs`):
+/// all of them in about a second. (2 µs a frame where there's none, 0.3 ms if
+/// all there is within sight is running water; Ryzen 9950X3D.)
+const RUNOFF_BUDGET: usize = 256;
+/// How far (units a second) its current changes to be sent again.
+const RUNOFF_SHIFT: f32 = 4.0;
 /// How far (units) from the rock the lava sea counts as open.
 pub const LAVA_OPEN: f32 = 400.0;
 
@@ -260,6 +267,14 @@ pub struct Currents {
     changed: bool,
     /// Whether what's looked at a few points at a time has changed.
     stale: bool,
+    /// Per point off the rivers, how water runs that got there by itself, as
+    /// last looked; the next point to look at; whether any has changed since
+    /// it was last put in the texels, and whether those have since they were
+    /// taken.
+    runoff: Vec<Option<Run>>,
+    runoff_next: usize,
+    runoff_stale: bool,
+    fresh: bool,
     /// The feet of falls: about where water lands from a step above.
     falls: Vec<DVec3>,
 }
@@ -279,6 +294,10 @@ impl Default for Currents {
             texels: Vec::new(),
             changed: false,
             stale: false,
+            runoff: Vec::new(),
+            runoff_next: 0,
+            runoff_stale: false,
+            fresh: false,
             falls: Vec::new(),
         }
     }
@@ -385,6 +404,7 @@ impl Currents {
                 ice: vec![None; CURRENT_SIDE * CURRENT_SIDE],
                 lava: vec![false; CURRENT_SIDE * CURRENT_SIDE],
                 rock: vec![false; CURRENT_SIDE * CURRENT_SIDE],
+                runoff: vec![None; CURRENT_SIDE * CURRENT_SIDE],
                 ..Self::default()
             };
         }
@@ -396,6 +416,7 @@ impl Currents {
             let mut ice = vec![None; CURRENT_SIDE * CURRENT_SIDE];
             let mut lava = vec![false; CURRENT_SIDE * CURRENT_SIDE];
             let mut rock = vec![false; CURRENT_SIDE * CURRENT_SIDE];
+            let mut runoff = vec![None; CURRENT_SIDE * CURRENT_SIDE];
             for j in 0..N {
                 for i in 0..N {
                     let (oi, oj) = (i + want.0 - self.corner.0, j + want.1 - self.corner.1);
@@ -405,6 +426,7 @@ impl Currents {
                         ice[(j * N + i) as usize] = self.ice[(oj * N + oi) as usize];
                         lava[(j * N + i) as usize] = self.lava[(oj * N + oi) as usize];
                         rock[(j * N + i) as usize] = self.rock[(oj * N + oi) as usize];
+                        runoff[(j * N + i) as usize] = self.runoff[(oj * N + oi) as usize];
                     }
                 }
             }
@@ -413,6 +435,7 @@ impl Currents {
             self.ice = ice;
             self.lava = lava;
             self.rock = rock;
+            self.runoff = runoff;
             self.corner = want;
             self.changed = true;
         }
@@ -456,6 +479,10 @@ impl Currents {
         // (Once round, as working out the rest again takes a while.)
         if self.sea_next < looks {
             self.changed |= self.stale;
+        }
+        let round = self.look_at_runoff(world, at.y);
+        if !self.changed && round && self.runoff_stale {
+            self.put_runoff();
         }
         if self.changed {
             self.stale = false;
@@ -549,7 +576,69 @@ impl Currents {
                         .push([sea as u8 as f32, ice, lava as u8 as f32, off]);
                 }
             }
+            self.put_runoff();
         }
+    }
+
+    /// How water runs that isn't a river's, at the next few points, seen from
+    /// height `y`. Whether that was the last of them.
+    fn look_at_runoff(&mut self, world: &brickstead_common::world::World, y: f64) -> bool {
+        for _ in 0..RUNOFF_BUDGET {
+            let k = self.runoff_next;
+            let (i, j) = ((k % CURRENT_SIDE) as i64, (k / CURRENT_SIDE) as i64);
+            let at = DVec3::new(
+                ((self.corner.0 + i) as f64 + 0.5) * CURRENT_CELL,
+                y,
+                ((self.corner.1 + j) as f64 + 0.5) * CURRENT_CELL,
+            );
+            let now = crate::runoff::run(world, at);
+            let shifted = match (now, self.runoff[k]) {
+                (Some(a), Some(b)) => {
+                    (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) > RUNOFF_SHIFT
+                        || (a[2] - b[2]).abs() > 0.1
+                }
+                (a, b) => a.is_some() != b.is_some(),
+            };
+            if shifted {
+                self.runoff[k] = now;
+                self.runoff_stale = true;
+            }
+            self.runoff_next = (k + 1) % self.runoff.len();
+            if self.runoff_next == 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Put it in the texels of the points no river is by. Beside it, where
+    /// there's none, it's as it is there: a stream is often narrower than
+    /// the points are apart, and would stand still between them.
+    fn put_runoff(&mut self) {
+        const N: i64 = CURRENT_SIDE as i64;
+        for k in 0..self.runoff.len() {
+            if !matches!(self.points[k], Some((i64::MIN, ..))) {
+                continue;
+            }
+            let run = self.runoff[k].unwrap_or_else(|| {
+                let (i, j) = (k as i64 % N, k as i64 / N);
+                let (mut sum, mut of) = ([0.0; 3], 0.0);
+                for (di, dj) in (-1..=1).flat_map(|dj| (-1..=1).map(move |di| (di, dj))) {
+                    let (ni, nj) = (i + di, j + dj);
+                    if (0..N).contains(&ni)
+                        && (0..N).contains(&nj)
+                        && let Some(r) = self.runoff[(nj * N + ni) as usize]
+                    {
+                        sum = std::array::from_fn(|a| sum[a] + r[a]);
+                        of += 1.0;
+                    }
+                }
+                sum.map(|v: f32| v / f32::max(of, 1.0))
+            });
+            self.texels[k] = [run[0], run[1], run[2], 0.0];
+        }
+        self.runoff_stale = false;
+        self.fresh = true;
     }
 
     /// The feet of falls on the grid (`falls`).
@@ -564,7 +653,7 @@ impl Currents {
         if self.seed == u64::MAX {
             return None;
         }
-        let changed = std::mem::take(&mut self.changed);
+        let changed = std::mem::take(&mut self.changed) | std::mem::take(&mut self.fresh);
         Some((
             (
                 self.corner.0 as f64 * CURRENT_CELL,

@@ -451,7 +451,7 @@ pub(super) fn mesh_side(
                     // Water's top: its corners' shares of the swell, in
                     // the order the shader draws them.
                     Some(share) if brickstead_common::colour::is_water(Colour(e.colour)) => {
-                        share([(u0, v0), (u1, v0), (u1, v1), (u0, v1)]) & 0xffff
+                        (share([(u0, v0), (u1, v0), (u1, v1), (u0, v1)]) | e.fluid as u32) & 0xffff
                     }
                     _ => (e.fluid | stands) as u32 | (e.grain as u32) << 1,
                 },

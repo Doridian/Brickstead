@@ -183,6 +183,48 @@ fn spilt_water_runs_on_after_loading() {
 }
 
 #[test]
+fn water_held_up_by_a_section_not_loaded_runs_on_once_it_is() {
+    use brickstead_common::water::CELL;
+    let mut server = Server::new(1, None);
+    let spawn = server.spawn().as_i64vec3();
+    let pos = SectionPos(SectionPos::containing(spawn).0 + glam::IVec3::new(0, 3, 0));
+    let load = |server: &mut Server, pos: SectionPos| {
+        server.load_around(WorldBox {
+            min: pos.origin(),
+            max: pos.origin() + I64Vec3::splat(1),
+        });
+    };
+    let under = SectionPos(pos.0 - glam::IVec3::Y);
+    server.load(pos);
+    assert!(server.world.section(under).is_none());
+    // At its bottom, in the air.
+    let o = pos.origin();
+    let (x, z) = (o.x.div_euclid(10) + 30, o.z.div_euclid(10) + 30);
+    let lo = o.y.div_euclid(UNITS_PER_PLATE as i64) * CELL;
+    let changed = (server.world).set_water(x, z, lo, lo + CELL, &[(lo, lo + CELL, false)]);
+    server.water_changed(x, z, changed);
+    server.stir(WorldBox {
+        min: I64Vec3::new(x * 10, o.y, z * 10),
+        max: I64Vec3::new(x * 10 + 10, o.y + 4, z * 10 + 10),
+    });
+    let held = |server: &Server| -> i64 {
+        let near = (-8..=8).flat_map(|dz| (-8..=8).map(move |dx| (x + dx, z + dz)));
+        near.flat_map(|(x, z)| server.world.water_spans(x, z, lo, lo + CELL))
+            .map(|s| s.1 - s.0)
+            .sum()
+    };
+    for _ in 0..60 {
+        server.tick();
+    }
+    assert!(held(&server) > 0, "it has nowhere to go");
+    load(&mut server, under);
+    for _ in 0..60 {
+        server.tick();
+    }
+    assert_eq!(held(&server), 0, "it falls");
+}
+
+#[test]
 fn water_flows_back_into_holes_dug_under_it() {
     use brickstead_common::colour::WATER;
     use brickstead_worldgen::SEA_LEVEL;
@@ -905,6 +947,82 @@ fn water_demo() {
         format!("name=Water (seed {seed})\nseed={seed}\n"),
     )
     .unwrap();
+}
+
+/// A world to look at running water in (`BRICKSTEAD_DEMO`: where to save it,
+/// `BRICKSTEAD_SEED`): a river let into a channel that steps down between
+/// ledges, over a cliff, and out through a drain.
+#[test]
+#[ignore]
+fn stream_demo() {
+    use brickstead_common::colour as c;
+    let root = std::path::PathBuf::from(std::env::var("BRICKSTEAD_DEMO").unwrap());
+    let seed: u64 = std::env::var("BRICKSTEAD_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+    let dir = root.join(format!("seed-{seed}"));
+    let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
+    let mut server = Server::new(seed, Some(saves));
+    let id = brickstead_common::orientation::Orientation::IDENTITY;
+    let spawn = server.spawn().floor().as_i64vec3();
+    let at = I64Vec3::new(
+        spawn.x.div_euclid(10) * 10,
+        (spawn.y + 600).div_euclid(4) * 4,
+        spawn.z.div_euclid(10) * 10,
+    );
+    let _a = join(&mut server, at.as_dvec3());
+    server.load_around(WorldBox {
+        min: at - I64Vec3::new(100, 400, 100),
+        max: at + I64Vec3::new(700, 200, 200),
+    });
+    // The floor's top, in plates.
+    let floor = |x: i64| match x {
+        ..8 => 0,
+        8..32 => -(x - 4) / 4,
+        32..44 => -10 - (x - 32) / 6,
+        _ => -52,
+    };
+    let mut put = |x: i64, y: i64, z: i64, colour| {
+        let p = at + I64Vec3::new(x * 10, y * 4, z * 10);
+        put_piece(&mut server, "plate_1x1", colour, id, p, true);
+    };
+    for x in -1..64i64 {
+        let (here, next) = (floor(x), floor(x + 1).min(floor(x)));
+        for z in -3..11i64 {
+            let ledge = !(0..8).contains(&z);
+            let wall = !(-2..10).contains(&z) || x == -1 || x == 63;
+            let top = here
+                + if wall {
+                    12
+                } else if ledge {
+                    3
+                } else {
+                    0
+                };
+            for y in next - 1..top {
+                put(x, y, z, if ledge { c::DARK_TAN } else { c::DARK_GREY });
+            }
+        }
+    }
+    let p = at + I64Vec3::new(620, floor(62) * 4, 40);
+    put_piece(&mut server, "drain", c::DARK_BLUE, id, p, false);
+    let river = WorldBox {
+        min: at,
+        max: at + I64Vec3::new(80, 12, 80),
+    };
+    server.world.flood(river);
+    server.stir(river);
+    for _ in 0..1800 {
+        server.tick();
+    }
+    server.save();
+    std::fs::write(
+        dir.join("world.txt"),
+        format!("name=Stream (seed {seed})\nseed={seed}\n"),
+    )
+    .unwrap();
+    eprintln!("the river's corner: {at:?}");
 }
 
 /// A river let out over a beach into the sea: the water runs on for ever,

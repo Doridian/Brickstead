@@ -2,6 +2,11 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
+## Next
+
+- **Water you let out looks like water**: a fall is one sheet from top to bottom instead of a stack of white slices, and a trickle that falls can be seen. Where it runs, its waves go the way it runs, faster where it's steeper.
+- **Fixed: water that stopped in mid-air** at the edge of what had been loaded, and stayed there.
+
 ## 0.5.2 (2026-12-31)
 
 Players and servers have to update together: this version and older ones can't play with each other.

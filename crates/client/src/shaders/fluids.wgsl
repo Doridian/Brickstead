@@ -516,7 +516,11 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
     if steep > 0.05 || in.at.x > 0.0 {
         let down = in.rel.y + g.refract.y + 140.0 * g.water.x;
         fall = smoothstep(0.0, 0.8, in.at.x);
-        churn = max(churn, fall * falling(xz.x + xz.y, down));
+        // (Streaked the way it slopes: down x, they lie beside one another
+        // along z.)
+        let along = in.waters.z * in.waters.z / max(steep * steep, 1e-4);
+        let streaks = mix(falling(xz.x, down), falling(xz.y, down), along);
+        churn = max(churn, fall * streaks);
         // (Too broken up to shine: the studs it's made of would show.)
         s = s * (1.0 - 0.7 * fall) + in.waters.zw * min(1.0, 0.6 / max(steep, 0.1)) * (1.0 - 0.7 * fall);
     }

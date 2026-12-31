@@ -201,6 +201,7 @@ impl Server {
                 self.wake_loose(pos);
             }
         }
+        self.wake_beside(pos);
     }
 
     pub(crate) fn load_saved(&mut self, pos: SectionPos) -> Option<Section> {

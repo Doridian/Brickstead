@@ -180,6 +180,46 @@ impl Server {
         }
     }
 
+    /// Wake the loose water of the sections round `pos`, just loaded, where
+    /// it touches it: it stopped there, as it would at a wall.
+    pub(crate) fn wake_beside(&mut self, pos: SectionPos) {
+        let layers = SECTION_SIZE as i64 / PLATE;
+        let ways = [IVec3::X, IVec3::Y, IVec3::Z];
+        for way in ways.into_iter().flat_map(|w| [w, -w]) {
+            let beside = SectionPos(pos.0 + way);
+            let Some(section) = self.world.section(beside) else {
+                continue;
+            };
+            let o = beside.origin();
+            let (x0, y0, z0) = (
+                o.x.div_euclid(STUD),
+                o.y.div_euclid(PLATE),
+                o.z.div_euclid(STUD),
+            );
+            // Its side towards `pos`.
+            let side = |way: i32, n: usize| match way {
+                1 => 0..1,
+                -1 => n - 1..n,
+                _ => 0..n,
+            };
+            let within = side(way.y, layers as usize);
+            let mut touching = Vec::new();
+            for z in side(way.z, COLS) {
+                for x in side(way.x, COLS) {
+                    let spans = section.water().column(x, z);
+                    for s in spans.iter().filter(|s| !s.natural) {
+                        let (from, to) = (s.lo as i64 / CELL, (s.hi as i64 - 1) / CELL);
+                        let cells = from.max(within.start as i64)..=to.min(within.end as i64 - 1);
+                        touching.extend(cells.map(|y| (x0 + x as i64, y0 + y, z0 + z as i64)));
+                    }
+                }
+            }
+            for c in touching {
+                self.flow.wake(c);
+            }
+        }
+    }
+
     /// Wake the cells in and round `b`: something there changed.
     pub(crate) fn stir(&mut self, b: WorldBox) {
         let grown = WorldBox {

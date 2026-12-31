@@ -254,6 +254,33 @@ fn water_running_down_is_smooth() {
     assert!(steps(200, 220).iter().all(|q| q.size >> 27 & 1 == 0));
 }
 
+/// Falling, what runs is cells part full with air between them
+/// (`flow.rs`): that's drawn as one fall, on past the section's edge too, and
+/// however little is in them.
+#[test]
+fn a_thin_fall_is_drawn_in_one_piece() {
+    use brickstead_common::water::{CELL, Q};
+    let reg = ShapeRegistry::builtin();
+    for held in [5, 15, 31] {
+        let mut world = World::new();
+        // Over the edge between two sections, at 1280.
+        for cell in 300..340 {
+            let lo = cell * CELL;
+            world.set_water(12, 12, lo, lo + CELL, &[(lo, lo + held, false)]);
+        }
+        let mut walls = 0;
+        for y in [1200, 1300] {
+            let pos = SectionPos::containing(I64Vec3::new(100, y, 100));
+            let quads = mesh_section(&reg, &world, pos).quads;
+            let of = |face| quads.iter().filter(|q| q.face() == face).count();
+            // Its top is in the upper one, its bottom in the lower one.
+            assert_eq!((of(2), of(3)), if y > 1280 { (1, 0) } else { (0, 1) });
+            walls += of(0);
+        }
+        assert_eq!(walls, 2, "one a section with {held} of {CELL}, {Q} a unit");
+    }
+}
+
 /// Still water whose level isn't quite the same all over isn't a waterfall
 /// anywhere: not where it's deep, over a ledge in it, or by a rock that
 /// overhangs it. Running down it is.

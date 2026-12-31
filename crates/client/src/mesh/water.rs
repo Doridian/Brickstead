@@ -28,6 +28,9 @@ const LEAP: i64 = 60;
 const FALLS: i64 = 16;
 /// How far up and down (units) the water meeting at a corner is looked at.
 const SLOPE_SEEN: i64 = 3 * SLOPE;
+/// In the upper bits of a top that isn't the sea's: it has a current
+/// (`top_bits`).
+const RUNS: u16 = 1 << 15;
 const SECTION_TOP: i32 = brickstead_common::lattice::SECTION_SIZE;
 
 impl Quad {
@@ -157,39 +160,37 @@ struct WaterFaces<'a> {
 
 impl WaterFaces<'_> {
     /// Runs of `fluid` in column (x, z) (section-local, may be outside the
-    /// section) between `lo` and `hi`, local steps, natural or not.
+    /// section) between `lo` and `hi`, local steps, natural or not. Falling
+    /// (aether: rising), a stream's cells are only part full (`flow.rs`), each
+    /// with air over what it holds: that's one run, however thin it is.
     fn runs(&self, fluid: Fluid, x: i64, z: i64, lo: i64, hi: i64) -> Vec<(i64, i64)> {
         let n = COLS as i64;
-        let top = TOP;
-        let spans: Vec<(i64, i64)> =
-            if (0..n).contains(&x) && (0..n).contains(&z) && lo >= 0 && hi <= top {
-                self.water
-                    .column(x as usize, z as usize)
-                    .iter()
-                    .filter(|s| s.fluid == fluid)
-                    .map(|s| (s.lo as i64, s.hi as i64))
-                    .collect()
-            } else {
-                self.world
-                    .fluid_spans(self.sx + x, self.sz + z, self.base + lo, self.base + hi)
-                    .into_iter()
-                    .filter(|s| s.3 == fluid)
-                    .map(|s| (s.0 - self.base, s.1 - self.base))
-                    .collect()
-            };
+        let inside = (0..n).contains(&x) && (0..n).contains(&z) && lo >= 0 && hi <= TOP;
+        let own = || {
+            (self.water.column(x as usize, z as usize).iter())
+                .filter(|s| s.fluid == fluid)
+                .map(|s| (s.lo as i64, s.hi as i64))
+        };
+        // (Whether one may go on past the section's edge over such a gap.)
+        let part = |v: i64| (1..CELL).contains(&v);
         let mut out: Vec<(i64, i64)> = Vec::new();
-        for (a, b) in spans {
-            let (a, b) = (a.max(lo), b.min(hi));
-            if b <= a {
-                continue;
-            }
-            match out.last_mut() {
-                // (Rising, a stream's cells are half full: one column.)
-                Some(l) if l.1 >= a || (fluid.rises() && a - l.1 < CELL) => l.1 = l.1.max(b),
-                _ => out.push((a, b)),
-            }
+        let mut join = |(a, b): (i64, i64)| match out.last_mut() {
+            Some(l) if a - l.1 < CELL => l.1 = l.1.max(b),
+            _ => out.push((a, b)),
+        };
+        if inside && !own().any(|(a, b)| part(a) || part(TOP - b)) {
+            own().for_each(&mut join);
+        } else {
+            let (from, to) = (self.base + lo - CELL, self.base + hi + CELL);
+            (self.world.fluid_spans(self.sx + x, self.sz + z, from, to))
+                .into_iter()
+                .filter(|s| s.3 == fluid)
+                .for_each(|s| join((s.0 - self.base, s.1 - self.base)));
         }
-        out
+        (out.into_iter())
+            .map(|(a, b)| (a.max(lo), b.min(hi)))
+            .filter(|(a, b)| a < b)
+            .collect()
     }
 
     /// Aether that rises free fades out towards its top: how high that is
@@ -378,8 +379,7 @@ impl WaterFaces<'_> {
             0
         };
         // (Unless it goes on past the section's top, or bottom.)
-        let slack = if fluid.rises() { CELL } else { 1 };
-        let open_top = hi <= TOP - slack || self.runs(fluid, x, z, TOP, TOP + slack).is_empty();
+        let open_top = hi < TOP || self.runs(fluid, x, z, TOP, TOP + 1).is_empty();
         // Its top's corners, where it's not flat (in `Quad::slope`'s
         // order: u is z, v is x).
         let mut slope = None;
@@ -393,21 +393,27 @@ impl WaterFaces<'_> {
                 slope = Some(c);
             }
         }
+        // What has run here runs on, by how it slopes (`runoff.rs`).
+        let loose = (self.water.column(cx, cz).iter())
+            .any(|s| s.fluid == Fluid::Water && !s.natural && s.hi as i64 == hi);
         if let Some(c) = slope {
             let at = self.origin + I64Vec3::new(x0 as i64, uh as i64, z0 as i64);
             let (wx, wz) = (at.x as f64 + 5.0, at.z as f64 + 5.0);
             let seed = RIVER_SEED.load(std::sync::atomic::Ordering::Relaxed);
-            let river = seed != u64::MAX
-                && brickstead_worldgen::rivers::at(seed, wx, wz).is_some_and(|r| r.stands_at(at.y));
+            let river = loose
+                || seed != u64::MAX
+                    && brickstead_worldgen::rivers::at(seed, wx, wz)
+                        .is_some_and(|r| r.stands_at(at.y));
             self.slopes.push(Quad::slope(
                 [x0, uh, z0],
                 c.map(|c| ((c.height.unwrap_or(own) - own) as i32, c.falls)),
                 river,
             ));
         } else if open_top {
-            self.push(2, uh, flat, fluid, bits);
+            let runs = loose && own != self.sea;
+            self.push(2, uh, flat, fluid, bits | if runs { RUNS } else { 0 });
         }
-        let surface = lo >= slack || self.runs(fluid, x, z, -slack, 0).is_empty();
+        let surface = lo > 0 || self.runs(fluid, x, z, -1, 0).is_empty();
         let waves = fluid == Fluid::Aether;
         if surface {
             // (Its corners' shares, in the order the shader draws them:
@@ -461,24 +467,36 @@ impl WaterFaces<'_> {
                 at = at.max(b);
             }
             for (a, b) in open {
-                let (ua, mut ub) = (unit(a), unit(b));
+                let (mut ua, mut ub) = (unit(a), unit(b));
                 if b == hi
                     && let Some(c) = slope
                 {
                     // (Its corners along this side.)
-                    let ends = match face {
-                        0 => [c[3], c[2]],
-                        1 => [c[0], c[1]],
-                        4 => [c[1], c[2]],
-                        _ => [c[0], c[3]],
+                    let (ends, at) = match face {
+                        0 => ([c[3], c[2]], [(x + 1, z), (x + 1, z + 1)]),
+                        1 => ([c[0], c[1]], [(x, z), (x, z + 1)]),
+                        4 => ([c[1], c[2]], [(x, z + 1), (x + 1, z + 1)]),
+                        _ => ([c[0], c[3]], [(x, z), (x + 1, z)]),
                     };
                     if let [Some(c0), Some(c1)] = ends.map(|c: Corner| c.height) {
-                        // One sheet with the water beside it.
+                        // One sheet with the water beside it, if that comes
+                        // to the same edge. (Under a ledge it may not.)
                         let (from, to) = (lo - LEAP * Q, hi + LEAP * Q);
-                        if a > lo || !self.runs(fluid, x + dx, z + dz, from, to).is_empty() {
+                        let near = self.runs(fluid, x + dx, z + dz, from, to);
+                        let edges: Vec<_> = (near.iter())
+                            .map(|r| {
+                                let top = unit(r.1) as i64;
+                                at.map(|(gx, gz)| self.corner(gx, gz, top).height.unwrap_or(top))
+                            })
+                            .collect();
+                        if edges.contains(&[c0, c1]) {
                             continue;
                         }
                         ub = (c0.max(c1) as i32).min(SECTION_TOP);
+                        if a > lo {
+                            let under = edges.iter().flatten().filter(|&&e| e < ua as i64);
+                            ua = under.fold(ua, |l, &e| l.min(e as i32)).max(unit(lo));
+                        }
                     }
                 }
                 if ub <= ua {
@@ -566,7 +584,7 @@ impl Shares {
 /// What a quad of water's top surface at height `y`, with corners `c`
 /// (section-local u = z, v = x, in the shader's order), carries in its
 /// colour's upper 16 bits. At sea level, how much of the swell each corner
-/// has, in eighths (3 bits each). Elsewhere, on a river, bit 15: the
+/// has, in eighths (3 bits each). Elsewhere, on a river, `RUNS`: the
 /// shader reads its current from `water::Currents`.
 pub(super) fn top_bits(
     shares: &mut Shares,
@@ -603,7 +621,7 @@ pub(super) fn top_bits(
         )
         .is_some_and(|r| r.stands_at(y))
     });
-    if river { 1 << 15 } else { 0 }
+    if river { RUNS as u32 } else { 0 }
 }
 
 /// A swell cell's share (cell `(cx, cz)` of the sea): by how deep the water
