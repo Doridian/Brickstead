@@ -69,6 +69,15 @@ fn messages_round_trip_on_the_wire() {
         ClientMsg::Hold(Holding::Glider(true), HandLight::None),
         ClientMsg::Hold(Holding::Gloves(Some(DVec3::X)), HandLight::None),
         ClientMsg::Pose(Posture::Prone),
+        ClientMsg::Hold(
+            Holding::Rifle {
+                skin: RifleSkin::BrickedUp,
+                aiming: true,
+                reloading: false,
+            },
+            HandLight::None,
+        ),
+        ClientMsg::Shoot(DVec3::NEG_Z),
         ClientMsg::Hold(Holding::Compass, HandLight::Torch),
         ClientMsg::Admin(Admin::Look(Some(Look::new(Show::One([3; 16]), "", 0)))),
         ClientMsg::Admin(Admin::Do {
@@ -86,6 +95,16 @@ fn messages_round_trip_on_the_wire() {
         assert_eq!(from_wire::<ClientMsg>(&to_wire(&m)).unwrap(), m);
     }
     let server = [
+        ServerMsg::EmptyRifle(RifleSkin::Superbrick),
+        ServerMsg::Shot {
+            who: Some(42),
+            from: DVec3::Y,
+            to: DVec3::X,
+            hit: Impact::Brick {
+                colour: 3,
+                strength: 0.8,
+            },
+        },
         ServerMsg::Welcome {
             seed: u64::MAX,
             gen_version: 1,

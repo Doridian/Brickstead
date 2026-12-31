@@ -11,7 +11,7 @@ use brickstead_common::survival::material;
 use glam::{DQuat, DVec3, Vec3};
 
 use super::hook::hand;
-use super::{Gear, Tool, compass, ease, fishing, kit, light, smooth, turned_aside};
+use super::{Gear, Tool, compass, ease, fishing, kit, light, rifle, smooth, turned_aside};
 use crate::avatar::{ARMS, MIDDLE_AT, Model, PALM};
 use crate::camera::Camera;
 use crate::mesh::SectionMesh;
@@ -38,8 +38,9 @@ const NET: usize = COMPASS + compass::PARTS;
 const ROD: usize = NET + 1;
 const LINE: usize = NET + 2;
 const FLOAT: usize = NET + 3;
+pub(crate) const RIFLE: usize = NET + 4;
 /// Better tools, swords and armour (`kit.rs`).
-pub(super) const KIT: usize = NET + 4;
+pub(super) const KIT: usize = RIFLE + rifle::PARTS;
 
 /// A pick's tip, from where it's held; and what touches the wall of a claw
 /// and a glove, from the palm.
@@ -79,6 +80,7 @@ pub fn parts() -> Vec<SectionMesh> {
             line(0.13, c::WHITE),
             fishing::float(),
         ])
+        .chain(rifle::parts())
         .chain(kit::parts())
         .map(|m| m.0)
         .collect()
@@ -482,6 +484,7 @@ fn at_rest(tool: Tool, k: usize, back: f64, chop: f64, breath: f64) -> (DVec3, D
             (at - DVec3::Z * out, facing(DVec3::new(0.0, -0.5, -1.0)))
         }
         Tool::Compass
+        | Tool::Rifle(_)
         | Tool::Flashlight
         | Tool::Trowel
         | Tool::SteelTrowel
@@ -539,7 +542,7 @@ pub fn in_hands(
     // Hanging down, they point ahead; in a wall, they're upright.
     let carried = |turned: DQuat| turned * DQuat::from_rotation_x(-1.3);
     match holding {
-        Holding::Nothing => Vec::new(),
+        Holding::Nothing | Holding::Rifle { .. } => Vec::new(),
         Holding::Picks(_) | Holding::Claws(_) | Holding::Gloves(_) => hands
             .iter()
             .map(|&(at, turned)| {
@@ -695,6 +698,9 @@ impl Gear {
             * DQuat::from_rotation_x(view.pitch as f64)
             * DQuat::from_rotation_z(view.roll as f64);
         let breath = 0.25 * (h.time * 1.7).sin();
+        if matches!(tool, Tool::Rifle(_)) {
+            return self.rifle.shown(view, first + RIFLE, look, breath);
+        }
         // Looking to the side from a wall, that arm goes along; both are
         // wanted to climb with.
         let wall = self.climb.as_ref().map(|c| {
@@ -789,7 +795,7 @@ impl Gear {
                 }
             }
             // (That's in `light_hand`.)
-            Tool::Flashlight => {}
+            Tool::Flashlight | Tool::Rifle(_) => {}
             Tool::Trowel | Tool::SteelTrowel | Tool::GoldenTrowel => {
                 let which = match tool {
                     Tool::Trowel => 0,
@@ -866,7 +872,7 @@ impl Gear {
 
 /// The player's own arm `k` (right, left), reaching to `hand` from their
 /// shoulder: which part, where its joint is and how it's turned.
-pub(super) fn arm(k: usize, eye: DVec3, look: DQuat, hand: DVec3) -> (usize, (DVec3, DQuat)) {
+pub(crate) fn arm(k: usize, eye: DVec3, look: DQuat, hand: DVec3) -> (usize, (DVec3, DQuat)) {
     let side = if k == 0 { 1.0 } else { -1.0 };
     let palm = PALM * DVec3::new(side, 1.0, 1.0);
     let shoulder = eye + look * DVec3::new(side * 9.0, -15.0, 4.0);

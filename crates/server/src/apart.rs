@@ -296,7 +296,7 @@ impl Server {
 
     /// Construct `k` was hit: what doesn't hold comes off it.
     /// Whether anything did.
-    fn come_apart(&mut self, k: usize, blow: &Blow) -> bool {
+    pub(crate) fn come_apart(&mut self, k: usize, blow: &Blow) -> bool {
         self.know_joints(k);
         let c = &self.constructs[k];
         let bounds: Vec<WorldBox> = c.bricks.iter().map(|b| self.reach(b)).collect();
@@ -617,7 +617,7 @@ impl Server {
         }
     }
 
-    fn is_riding(&self, client: u32) -> bool {
+    pub(crate) fn is_riding(&self, client: u32) -> bool {
         (self.constructs.iter()).any(|c| c.ride.as_ref().is_some_and(|r| r.client == client))
     }
 

@@ -100,7 +100,15 @@ impl App {
             Did::Press(Pad::Turn) => self.turning = Some(Instant::now()),
             Did::Release(Pad::Turn) => {
                 let long = |t: Instant| t.elapsed() > REPEAT_DELAY;
-                if self.turning.take().is_some_and(long) {
+                let tip = self.turning.take().is_some_and(long);
+                if self
+                    .fly
+                    .gear
+                    .rifle_action(if tip { Act::Tip } else { Act::Turn })
+                {
+                    return false;
+                }
+                if tip {
                     self.builder.tip(self.tip_axis());
                 } else {
                     self.builder.act(Act::Turn);

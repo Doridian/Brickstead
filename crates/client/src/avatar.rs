@@ -928,6 +928,17 @@ impl Figure {
                 }
                 Part::Hips => DQuat::from_rotation_y(0.1 * swing) * x(-0.6 * lean),
                 Part::Arm => {
+                    if let Some(rifle) = self.rifle() {
+                        let k = usize::from(side < 0.);
+                        let ready = light::looks(self.at.yaw, self.at.pitch) * x(PI * 0.5);
+                        let palm = ready * (PALM * DVec3::new(side, 1., 1.));
+                        let reach = rifle.hand(k) - at;
+                        let aim = DQuat::from_rotation_arc(
+                            palm.normalize(),
+                            reach.normalize_or(DVec3::NEG_Z),
+                        );
+                        return (first + i, at, aim * ready);
+                    }
                     // Against its legs; out to its sides in the air, and to
                     // the wheel in a seat.
                     let ahead = -swing * side * 0.75 + 0.95 * s - 0.35 * fly;
@@ -999,7 +1010,15 @@ impl Figure {
         .map(|(i, at, rot)| {
             // Meshed about their joints, in the middle of the mesh.
             let middle = DVec3::splat((MIDDLE * SCALE) as f64);
-            (i, at - rot * middle, 1.0, rot)
+            // Keep each arm on its shoulder as the two grips rise together.
+            let size = if let Some(k) = ARMS.iter().position(|&a| a == i - first)
+                && let Some(rifle) = self.rifle()
+            {
+                rifle.hand(k).distance(at) / PALM.length()
+            } else {
+                1.0
+            };
+            (i, at - rot * middle * size, size as f32, rot)
         })
     }
 
@@ -1032,12 +1051,26 @@ impl Figure {
         (only(seen).collect(), only(shade).collect())
     }
 
+    pub fn muzzle(&self) -> Option<DVec3> {
+        Some(self.rifle()?.muzzle())
+    }
+
+    fn rifle(&self) -> Option<crate::tools::rifle::Pose> {
+        if self.at.seated {
+            return None;
+        }
+        crate::tools::rifle::carried(self.at.holding, self.at.eye, self.at.yaw, self.at.pitch)
+    }
+
     /// The tool in its hands, as part of it: the tools' meshes start at
     /// `first`.
     pub fn tool(&self, first: usize) -> Vec<crate::renderer::Placed> {
         let light = self.at.light != HandLight::None;
         if self.at.holding == Holding::Nothing && !light || self.at.seated {
             return Vec::new();
+        }
+        if let Some(rifle) = self.rifle() {
+            return rifle.draw(first + crate::tools::show::RIFLE);
         }
         let hands = self.hands();
         let mut out = crate::tools::show::in_hands(
@@ -1074,10 +1107,10 @@ impl Figure {
     fn hands(&self) -> [(DVec3, DQuat); 2] {
         let pose = self.pose(0);
         [0, 1].map(|k| {
-            let (_, at, _, turned) = pose[ARMS[k]];
+            let (_, at, size, turned) = pose[ARMS[k]];
             let side = if k == 0 { 1.0 } else { -1.0 };
             let palm = DVec3::splat(MIDDLE_AT) + PALM * DVec3::new(side, 1.0, 1.0);
-            (at + turned * palm, turned)
+            (at + turned * palm * size as f64, turned)
         })
     }
 

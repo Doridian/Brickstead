@@ -39,6 +39,7 @@ const VENT_REACH: f64 = 1500.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
+    Brass,
     Bit,
     Bubble,
     Smoke,
@@ -140,6 +141,7 @@ impl Particle {
     /// How long it lasts, in seconds.
     fn life(&self) -> f64 {
         match self.kind {
+            Kind::Brass => 0.48,
             Kind::Bit => LIFE,
             Kind::Bubble => 30.0,
             Kind::Smoke => 7.0,
@@ -161,6 +163,7 @@ impl Particle {
     /// How big it is now, in units.
     fn size(&self) -> f64 {
         match self.kind {
+            Kind::Brass => 1.0,
             Kind::Bit => SIZE * (1.0 - self.age / LIFE),
             Kind::Bubble => (3.0 + self.age * 0.3).min(6.0),
             Kind::Smoke => (8.0 + self.age * 5.0) * (1.0 - (self.age / 7.0).powi(4)),
@@ -190,6 +193,9 @@ impl Particle {
     fn sides(&self, times: f64) -> [i32; 3] {
         let s = (self.size() * times).round() as i32;
         let mut sides = [s; 3];
+        if self.kind == Kind::Brass {
+            sides[(self.age * 18.) as usize % 3] = 2;
+        }
         if self.kind == Kind::Leaf {
             let turn = if self.vel == DVec3::ZERO {
                 1
@@ -210,7 +216,7 @@ impl Particle {
         let p = self;
         let pull = GRAVITY * crate::camera::weight(p.pos.y);
         match p.kind {
-            Kind::Bit => p.vel.y -= pull * dt,
+            Kind::Bit | Kind::Brass => p.vel.y -= pull * dt,
             Kind::Spray | Kind::Surf => p.vel.y -= 0.5 * pull * dt,
             Kind::Bubble => {
                 // Rising faster as they go, wobbling side to side.

@@ -29,6 +29,16 @@ pub use player::*;
 /// from the player's key (`auth.rs`).
 pub type PlayerId = [u8; 16];
 
+/// What stopped a shot. Strength is in seconds of mining.
+#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub enum Impact {
+    Air,
+    Brick { colour: u16, strength: f32 },
+    Construct(u16),
+    Player,
+    Foe,
+}
+
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
 pub enum ClientMsg {
     Hello {
@@ -119,6 +129,8 @@ pub enum ClientMsg {
     Rest(WireBrick),
     /// Hit this one of the foes among the animals (`Species::hostile`).
     HitFoe(u16),
+    /// Direction from the eye the server knows.
+    Shoot(DVec3),
     /// Something of running the server, from the menus.
     Admin(running::Admin),
     /// Building much at once.
@@ -424,6 +436,15 @@ pub enum ServerMsg {
     Bolt(crate::fauna::Bolt),
     /// Foes' blows near by, that came down this tick.
     Blows(crate::fauna::Blows),
+    /// No more shots until a reload finishes.
+    EmptyRifle(RifleSkin),
+    /// The shooter is omitted on their own echo.
+    Shot {
+        who: Option<u32>,
+        from: DVec3,
+        to: DVec3,
+        hit: Impact,
+    },
     /// What you may do here: sent on joining and when it changes.
     Standing(running::Standing),
     /// This is a dedicated server, whose `server.toml` sets these rules each

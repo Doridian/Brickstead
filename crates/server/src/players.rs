@@ -53,6 +53,7 @@ pub(crate) struct Client {
     pub pitch: f32,
     /// The tool in their hand.
     pub holding: Holding,
+    pub fire: crate::shots::Fire,
     pub light: HandLight,
     /// Standing, crouched or lying down.
     pub posture: Posture,
@@ -142,6 +143,7 @@ fn does_something(msg: &ClientMsg) -> bool {
         | ClientMsg::Hurt(..)
         | ClientMsg::Rise
         | ClientMsg::Make(_)
+        | ClientMsg::Shoot(_)
         | ClientMsg::Hit(_)
         | ClientMsg::Touch(_)
         | ClientMsg::HitFoe(_) => true,
@@ -263,6 +265,7 @@ impl Server {
             yaw: 0.0,
             pitch: 0.0,
             holding: Holding::Nothing,
+            fire: Default::default(),
             light: HandLight::None,
             posture: Posture::default(),
             players: Vec::new(),
@@ -471,6 +474,7 @@ impl Server {
                 let c = &mut self.clients[i];
                 c.light = light;
                 if c.pos.is_some_and(|eye| holding.sane(eye)) {
+                    c.fire.hold(holding, self.ticks);
                     c.holding = holding;
                 }
             }
@@ -519,6 +523,7 @@ impl Server {
             ClientMsg::Hurt(harm, halves) => self.hurt_self(i, harm, halves),
             ClientMsg::Rise => self.rise(i),
             ClientMsg::Make(shape) => self.make(i, shape),
+            ClientMsg::Shoot(dir) => self.shoot(i, dir),
             ClientMsg::Hit(id) => self.hit(i, id),
             ClientMsg::HitFoe(id) => self.hit_foe(i, id),
             ClientMsg::Admin(ask) => self.run(i, ask),

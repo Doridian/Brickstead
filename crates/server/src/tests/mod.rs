@@ -52,6 +52,7 @@ mod ruins;
 mod rules;
 mod running;
 mod saving;
+mod shots;
 mod showroom;
 mod spectators;
 mod stopped;

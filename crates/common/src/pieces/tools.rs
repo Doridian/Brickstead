@@ -35,6 +35,28 @@ pub(super) fn tool(name: &str, size: (i32, i32, i32), parts: Vec<(UnitBox, Colou
     paint(s, |i| parts[i].1, n, c::DARK_GREY)
 }
 
+/// The silhouette and the colour of the lettering, for the inventory.
+pub(super) fn rifle(skin: crate::protocol::RifleSkin, lettering: Colour) -> BrickShape {
+    let parts = vec![
+        (bx(0, 10, 1, 4, 13, 4), c::BLACK),
+        (bx(4, 11, 2, 10, 12, 3), c::METAL),
+        (bx(10, 9, 0, 23, 14, 5), c::DARK_GREY),
+        (bx(11, 14, 1, 15, 16, 4), c::TAN),
+        (bx(23, 8, 1, 36, 14, 4), c::BLACK),
+        (bx(24, 11, 0, 32, 12, 1), lettering),
+        (bx(24, 11, 4, 32, 12, 5), lettering),
+        (bx(26, 14, 1, 30, 16, 4), c::DARK_GREY),
+        (bx(25, 16, 0, 32, 20, 5), c::BLACK),
+        (bx(23, 3, 1, 27, 8, 4), c::DARK_GREY),
+        (bx(22, 0, 1, 26, 3, 4), c::BLACK),
+        (bx(31, 2, 1, 34, 8, 4), c::BLACK),
+        (bx(36, 10, 1, 47, 13, 4), c::DARK_GREY),
+        (bx(43, 9, 0, 50, 14, 5), c::BLACK),
+        (bx(48, 5, 0, 50, 9, 5), c::BLACK),
+    ];
+    tool(skin.name(), (50, 20, 5), parts)
+}
+
 /// A pair of ice picks, side by side.
 pub(super) fn ice_picks() -> BrickShape {
     let mut parts = Vec::new();

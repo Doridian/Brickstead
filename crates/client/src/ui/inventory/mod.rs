@@ -200,6 +200,9 @@ fn is_left_out(name: &str) -> bool {
 
 /// A shape's or colour's name as shown: words, not identifiers.
 pub fn display_name(name: &str) -> String {
+    if let Some(crate::tools::Tool::Rifle(skin)) = crate::tools::Tool::of(name) {
+        return format!("{} rifle", crate::tools::rifle::brand(skin));
+    }
     // (Which of its states a valve is in shows.)
     let name = if VALVES.contains(&name) {
         "water_valve"

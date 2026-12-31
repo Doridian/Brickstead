@@ -61,6 +61,11 @@ impl App {
             fov_y: self.camera.fov_y,
             roll: 0.0,
         };
+        self.fly.gear.rifle.view(&mut view);
+        if self.fly.gear.rifle.aiming() {
+            view.pos = self.camera.pos;
+            return view;
+        }
         if self.view == View::First {
             view.pos += self.fly.gear.swayed();
             view.roll = self.fly.gear.roll();

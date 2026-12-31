@@ -18,6 +18,13 @@ pub enum Ground {
 /// The game's sounds. `size` (0 small to 1 big) lowers a brick's pitch.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sound {
+    RifleShot,
+    RifleFar,
+    RifleDry,
+    MagOut,
+    MagIn,
+    RifleBolt,
+    Selector,
     /// A brick snapping into place.
     Place {
         size: f32,
@@ -211,6 +218,13 @@ impl Sound {
     /// Its takes, of which one's played.
     pub(super) fn takes(self) -> &'static [File] {
         match self {
+            Sound::RifleShot => takes!("rifle_shot": 1 2 3 4 5),
+            Sound::RifleFar => takes!("rifle_far": 1 2 3),
+            Sound::RifleDry => takes!("rifle_dry": 1 2),
+            Sound::MagOut => takes!("rifle_mag_out": 1 2),
+            Sound::MagIn => takes!("rifle_mag_in": 1 2),
+            Sound::RifleBolt => takes!("rifle_bolt": 1 2),
+            Sound::Selector => takes!("rifle_select": 1 2),
             Sound::Place { .. } => takes!("place": 1 2 3 4 5 6),
             Sound::Break { .. } => takes!("break": 1 2 3 4 5),
             Sound::Step(Ground::Brick) => takes!("step_brick": 1 2 3 4 5 6),
@@ -333,6 +347,10 @@ impl Sound {
     /// how much its pitch varies either way.
     pub(super) fn level(self) -> (f32, f32) {
         match self {
+            Sound::RifleShot | Sound::RifleFar => (0.82, 0.035),
+            Sound::RifleDry | Sound::MagOut | Sound::MagIn | Sound::RifleBolt | Sound::Selector => {
+                (0.48, 0.04)
+            }
             Sound::Place { .. } => (0.5, 0.05),
             Sound::Break { .. } => (0.45, 0.06),
             Sound::Step(_) => (0.16, 0.09),
@@ -379,6 +397,7 @@ impl Sound {
     /// heard near by.
     pub(super) fn reach(self) -> f64 {
         match self {
+            Sound::RifleShot | Sound::RifleFar => 2200.0,
             Sound::Howl | Sound::LionRoar => 2500.0,
             Sound::Cougar | Sound::TigerRoar => 1500.0,
             Sound::Hedgehog => 150.0,
@@ -402,6 +421,13 @@ impl Sound {
         !matches!(
             self,
             Sound::Place { .. }
+                | Sound::RifleShot
+                | Sound::RifleFar
+                | Sound::RifleDry
+                | Sound::MagOut
+                | Sound::MagIn
+                | Sound::RifleBolt
+                | Sound::Selector
                 | Sound::Break { .. }
                 | Sound::Step(_)
                 | Sound::Swim

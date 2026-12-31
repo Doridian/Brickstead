@@ -159,6 +159,8 @@ pub fn all() -> Vec<BrickShape> {
     all.extend(fish());
     all.extend([skirt("skirt_1x2", 2), skirt("skirt_1x4", 4)]);
     all.extend([breaker(BREAKERS[0], true), breaker(BREAKERS[1], false)]);
+    all.push(rifle(crate::protocol::RifleSkin::Superbrick, c::WHITE));
+    all.push(rifle(crate::protocol::RifleSkin::BrickedUp, c::GOLD));
     // (Newer ones go here.)
     all
 }

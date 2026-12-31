@@ -712,3 +712,48 @@ fn hints_in_the_chat_name_the_key_that_is_bound() {
     let lines = app.chat.lines(Instant::now(), 1280.0, "T");
     assert!(lines[0].0.contains("press H to set it"), "{lines:?}");
 }
+
+#[test]
+fn the_bound_break_key_fires_after_the_server_hears_which_rifle_we_hold() {
+    use brickstead_common::protocol::{Holding, RifleSkin};
+    let mut app = app();
+    let server = enter(&mut app, Mode::Creative, Bag::default(), None);
+    (app.grabbed, app.entered) = (true, None);
+    app.builder.set_shape(brick("rifle_bricked_up").kind.shape);
+    app.take_tool(false);
+    let bind = Bind::new(winit::keyboard::KeyCode::Comma.into());
+    app.menu.options.keys.set(Act::Break, &[bind]);
+    app.begin(app.keys().find(bind.on, app.mods).unwrap(), false);
+    app.end(bind.on);
+    app.fly.gear.step_rifle(&app.camera, false, 1. / 60.);
+    app.hear_server();
+    let msgs = said(&server);
+    let held = msgs
+        .iter()
+        .position(|m| {
+            matches!(
+                m,
+                ClientMsg::Hold(
+                    Holding::Rifle {
+                        skin: RifleSkin::BrickedUp,
+                        ..
+                    },
+                    _
+                )
+            )
+        })
+        .unwrap();
+    let shot = msgs
+        .iter()
+        .position(|m| matches!(m, ClientMsg::Shoot(_)))
+        .unwrap();
+    assert!(held < shot);
+    app.begin(Act::Place, false);
+    app.fly.gear.step_rifle(&app.camera, false, 0.25);
+    assert!(app.fly.gear.rifle.aiming());
+    app.begin(Act::Turn, false);
+    assert!(app.fly.gear.rifle.reloading());
+    assert!(!app.fly.gear.rifle.aiming());
+    app.set_inventory(true);
+    assert!(!app.fly.gear.rifle.reloading());
+}

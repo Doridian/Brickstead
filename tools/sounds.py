@@ -6,8 +6,8 @@
     python3 tools/sounds.py --encode           # only trim and encode anew
     python3 tools/sounds.py --check            # whether each is known here
 
-The key is read from $ELEVENLABS_KEY_FILE, or saves/.11labskey; it needs
-only the right to make sound effects. Takes are kept as they come in
+The key is read from $ELEVENLABS_KEY_FILE, saves/.11labskey, or .env
+(ELEVENLABS_KEY=...); it needs only the right to make sound effects. Takes are kept as they come in
 target/sounds, so that encoding anew costs nothing. Needs ffmpeg with
 libvorbis (or $FFMPEG). About 11 credits a second of sound.
 """
@@ -150,6 +150,13 @@ ONCE = {
     "lights_out": (1.5, 3, "One heavy electrical relay clunk, and rows of fluorescent lights losing power, their hum dying down at once, in a large empty room, no music, no voices"),
     "lights_back": (1.5, 3, "One heavy electrical breaker thrown, a loud clunk, then fluorescent tubes flickering on with ticks and a rising hum, in a large empty room, no music, no voices"),
     "step_wet": (0.5, 5, f"One single footstep in a thin puddle on a tiled floor, small wet slap, {DRY}"),
+    "rifle_shot": (1.5, 5, "One single gunshot of a 5.56 semi-automatic rifle fired outdoors, close, sharp supersonic crack with a punchy low thump and a short natural tail, one shot only, no music, no voices"),
+    "rifle_far": (3, 3, "One single rifle gunshot heard from several hundred metres away across open hills, dull pop then a long rolling echo, one shot only, no music, no voices"),
+    "rifle_dry": (0.5, 2, f"One dry-fire click of a rifle's trigger on an empty chamber, small metallic click, {DRY}"),
+    "rifle_mag_out": (0.8, 2, f"One rifle magazine released and pulled out, button click then plastic sliding out of metal, {DRY}"),
+    "rifle_mag_in": (0.8, 2, f"One full rifle magazine pushed firmly into the magazine well, clacking home, {DRY}"),
+    "rifle_bolt": (0.8, 2, f"One rifle's charging handle pulled back and let go, the bolt slamming forward, metallic, {DRY}"),
+    "rifle_select": (0.5, 2, f"One small crisp metallic click of a rifle's selector lever, {DRY}"),
 }
 
 # Goes round and round, in stereo.
@@ -218,8 +225,18 @@ def one_hit(mono, most, crunch):
     return first * step, last * step
 
 
+def the_key():
+    file = pathlib.Path(os.environ.get("ELEVENLABS_KEY_FILE", ROOT / "saves/.11labskey"))
+    if file.exists():
+        return file.read_text().strip()
+    for line in (ROOT / ".env").read_text().splitlines():
+        name, _, value = line.partition("=")
+        if name.strip() == "ELEVENLABS_KEY":
+            return value.strip().strip("\"'")
+    raise SystemExit("no key: see the top of this file")
+
+
 def generate(name, seconds, text, loop):
-    key = pathlib.Path(os.environ.get("ELEVENLABS_KEY_FILE", ROOT / "saves/.11labskey"))
     body = {
         "text": text,
         "duration_seconds": seconds,
@@ -230,7 +247,7 @@ def generate(name, seconds, text, loop):
     ask = urllib.request.Request(
         f"https://api.elevenlabs.io/v1/sound-generation?output_format=pcm_{RATE}",
         data=json.dumps(body).encode(),
-        headers={"xi-api-key": key.read_text().strip(), "content-type": "application/json"},
+        headers={"xi-api-key": the_key(), "content-type": "application/json"},
     )
     try:
         with urllib.request.urlopen(ask, timeout=180) as answer:

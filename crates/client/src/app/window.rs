@@ -453,6 +453,7 @@ impl App {
         match act {
             // (There's nothing for them to do but look.)
             _ if self.session.looks_on() && !matches!(act, Act::Flashlight | Act::Mute) => {}
+            _ if self.fly.gear.rifle_action(act) => {}
             Act::Copy => self.copy(false),
             Act::Cut => self.copy(true),
             Act::Paste => self.paste(),
@@ -498,6 +499,8 @@ impl App {
             self.menu.scroll(by);
         } else if self.book.is_open() {
             self.wheel_book(by);
+        } else if !self.busy() && self.fly.gear.rifle.aiming() {
+            self.fly.gear.rifle.magnify(by);
         } else if (self.fly.sprinting() || self.session.looks_on()) && !self.inventory.is_open() {
             // Sprinting, the wheel says how fast to fly. (Without a hotbar, the
             // wheel alone.)

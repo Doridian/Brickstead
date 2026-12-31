@@ -699,19 +699,30 @@ impl Server {
         }
     }
 
+    /// Whether a blow from one player may hurt another.
+    pub(crate) fn can_fight(&self, i: usize, k: usize) -> bool {
+        self.rules.fighting
+            && i != k
+            && self.survives(i)
+            && self.survives(k)
+            && self.alive(i)
+            && self.alive(k)
+            && self.ticks >= self.clients[k].at_work.safe_until
+    }
+
+    /// Whoever attacks gives up the shelter they had on joining.
+    pub(crate) fn attacks(&mut self, i: usize) {
+        let work = &mut self.clients[i].at_work;
+        (work.safe_until, work.waits_since) = (0, None);
+    }
+
     /// Client `i` hits player `id`.
     pub(crate) fn hit(&mut self, i: usize, id: u32) {
         let c = &self.clients[i];
         let Some(k) = self.clients.iter().position(|o| o.id == id && !o.gone) else {
             return;
         };
-        if !self.rules.fighting
-            || !(self.survives(i) && self.survives(k))
-            || i == k
-            || !(self.alive(i) && self.alive(k))
-            || self.ticks < c.at_work.hit_at + BLOWS
-            || self.ticks < self.clients[k].at_work.safe_until
-        {
+        if !self.can_fight(i, k) || self.ticks < c.at_work.hit_at + BLOWS {
             return;
         }
         let (Some(from), Some(to)) = (c.pos, self.clients[k].pos) else {
@@ -722,8 +733,7 @@ impl Server {
         }
         let work = &mut self.clients[i].at_work;
         work.hit_at = self.ticks;
-        // (Whoever fights isn't safe themselves.)
-        (work.safe_until, work.waits_since) = (0, None);
+        self.attacks(i);
         let push = (to - from).with_y(0.0).normalize_or_zero() * PUSH + DVec3::Y * PUSH / 2.0;
         self.clients[k].send(ServerMsg::Shove(push.as_vec3().to_array()));
         self.hurt(k, Harm::Player, self.kit(i).blow_to_player());
@@ -742,7 +752,7 @@ impl Server {
         if self.fauna.strike_foe(client, id, blow, reach, now) {
             let work = &mut self.clients[i].at_work;
             work.hit_at = self.ticks;
-            (work.safe_until, work.waits_since) = (0, None);
+            self.attacks(i);
         }
     }
 

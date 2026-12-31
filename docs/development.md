@@ -156,7 +156,7 @@ BRICKSTEAD_SAVES=DIR cargo test --release -p brickstead-server -- --ignored --no
 | `F` | Walk or fly |
 | `LIE` | Lie down or get up |
 | `L` | Flashlight on or off |
-| `USE`, `USE2` | Press the held tool's first or second button, or let it go |
+| `USE`, `USE2` | Press the held tool's first or second button, or let it go (on a rifle, `USE` aims and `USE2` fires) |
 | `STRIKE` | Swing the sword |
 | `V=yaw;pitch` | Turn the camera (degrees) |
 | `H=key;secs` | Hold a key that long: for driving, or W A S D, Space, Ctrl and Shift on foot |
@@ -165,19 +165,21 @@ BRICKSTEAD_SAVES=DIR cargo test --release -p brickstead-server -- --ignored --no
 | `HDR` | Next HDR setting |
 | `TOUCH` | Show it as by touch |
 | `T=text` | Say it in the chat, or run a command |
-| `ACT=name` | What the key kept under that name does (`input/bindings.rs`), such as `plans`, `mark`, `hold`, `place` or `nudge_up` |
+| `ACT=name` | What the key kept under that name does (`input/bindings.rs`), such as `plans`, `mark`, `hold`, `place` or `nudge_up`. On a rifle `ACT=turn` reloads and `ACT=tip` flips the selector |
 
 Building much at once:
 
 | Action | What it does |
 |---|---|
-| `TOOL=name` | Take a tool in hand: `ice_picks`, `climbing_claws`, `gecko_gloves`, `grappling_hook`, `glider`, `compass`, `trowel` |
+| `TOOL=name` | Take a tool in hand: `ice_picks`, `climbing_claws`, `gecko_gloves`, `grappling_hook`, `glider`, `compass`, `trowel`, `rifle`, `rifle_bricked_up` |
 | `WAY=wall` | Choose how to build: `single`, `row`, `stairs`, `wall`, `floor`, `room`, `paint`, `paint+`, `swap`, `swap+` |
 | `PULL=yaw;pitch;layers`, `LET` | Press the button that places and look there; let it go |
 | `PLAN=name` | Show the ghost of that plan, which `ACT=place` builds |
 | `READY=n` | The same for a ready-made vehicle, by number |
 | `PIECES=slope_;arch_` | Show the ghost of one of each piece whose name starts so |
 | `OPEN=file` | As if that was dropped on the window |
+
+For a picture through the sight use `BRICKSTEAD_ACTIONS=TOOL=rifle,USE,W`. For the gold rifle partway through reloading after a burst use `BRICKSTEAD_ACTIONS=TOOL=rifle_bricked_up,ACT=tip,USE2,W,USE2,ACT=turn,W`.
 
 Menus and screens:
 

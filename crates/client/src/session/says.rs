@@ -11,6 +11,10 @@ use brickstead_common::survival::health::Harm;
 use super::Session;
 
 impl Session {
+    pub fn shoot(&self, dir: glam::DVec3) {
+        self.send(ClientMsg::Shoot(dir));
+    }
+
     /// We start on a brick, or stop.
     pub fn mine(&self, brick: Option<WireBrick>) {
         self.send(ClientMsg::Mine(brick));

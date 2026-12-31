@@ -283,3 +283,25 @@ fn what_is_behind_sounds_duller_than_what_is_ahead() {
     assert!(behind.0 < 0.8 * ahead.0);
     assert!(behind.1 / behind.0 < 0.6 * ahead.1 / ahead.0);
 }
+
+#[test]
+fn all_eighteen_rifle_takes_decode_as_mono() {
+    let mut n = 0;
+    for sound in [
+        Sound::RifleShot,
+        Sound::RifleFar,
+        Sound::RifleDry,
+        Sound::MagOut,
+        Sound::MagIn,
+        Sound::RifleBolt,
+        Sound::Selector,
+    ] {
+        for &file in sound.takes() {
+            let c = unpacked(file);
+            assert_eq!(c.channels, 1);
+            assert!(rms(&c.samples) > 0.001, "{sound:?}");
+            n += 1;
+        }
+    }
+    assert_eq!(n, 18);
+}

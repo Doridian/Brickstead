@@ -86,6 +86,7 @@ mod saving;
 mod sections;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod seed;
+mod shots;
 mod staged;
 mod streaming;
 mod sun;
@@ -159,6 +160,7 @@ pub struct Server {
     wg: Arc<WorldGen>,
     saves: Option<Box<dyn Saves>>,
     clients: Vec<Client>,
+    shots: shots::Shots,
     /// Column bounds cache, (lo, hi) in sections.
     columns: Many<Slab, (i32, i32)>,
     /// Which sections of the deep have something to show, cached.
@@ -306,6 +308,7 @@ impl Server {
             reg,
             saves,
             clients: Vec::new(),
+            shots: Default::default(),
             columns: Many::default(),
             shown: Many::default(),
             built: Many::default(),
@@ -406,6 +409,7 @@ impl Server {
             self.hear(i);
         }
         self.make_waiting();
+        self.resolve_shots();
         self.times.done("messages");
         self.work();
         self.times.done("works");

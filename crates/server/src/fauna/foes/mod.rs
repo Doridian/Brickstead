@@ -412,6 +412,13 @@ impl Fauna {
         }
     }
 
+    /// Only live foes stand in the way of shots.
+    pub(crate) fn targets(&self) -> impl Iterator<Item = &Animal> {
+        self.animals
+            .iter()
+            .filter(|a| a.fight.as_ref().is_some_and(|f| f.gone.is_none()))
+    }
+
     /// Client `client` hits foe `id` for `halves` half hearts. Whether they
     /// could: how near they have to be is `reach` (units, from their eye).
     pub fn strike_foe(&mut self, client: u32, id: u16, halves: u8, reach: f64, now: Now) -> bool {

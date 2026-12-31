@@ -500,6 +500,8 @@ impl Terrain {
             | ServerMsg::Crash(_)
             | ServerMsg::Bolt(_)
             | ServerMsg::Blows(_)
+            | ServerMsg::EmptyRifle(_)
+            | ServerMsg::Shot { .. }
             | ServerMsg::Animals(..)
             | ServerMsg::Bands(_)
             | ServerMsg::Line(_)

@@ -24,9 +24,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+class Server(http.server.ThreadingHTTPServer):
+    # A page asks for more at once than the usual 5 waiting: macOS turns the
+    # rest away.
+    request_queue_size = 128
+
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
 handler = functools.partial(Handler, directory=HERE)
-with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
+with Server(("127.0.0.1", port), handler) as server:
     print(f"http://localhost:{port}/play")
     try:
         server.serve_forever()

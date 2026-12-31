@@ -513,7 +513,7 @@ impl World {
 
 /// Slab test for a ray from the origin. Returns the entry distance and
 /// the face entered, or `None` on a miss or when the origin is inside.
-fn ray_box(dir: DVec3, lo: DVec3, hi: DVec3) -> Option<(f64, Dir)> {
+pub fn ray_box(dir: DVec3, lo: DVec3, hi: DVec3) -> Option<(f64, Dir)> {
     let mut enter = f64::NEG_INFINITY;
     let mut exit = f64::INFINITY;
     let mut face = Dir::PosY;

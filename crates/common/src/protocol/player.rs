@@ -69,6 +69,32 @@ pub enum Holding {
     /// What they catch fish with.
     Net,
     Rod,
+    Rifle {
+        skin: RifleSkin,
+        aiming: bool,
+        reloading: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
+pub enum RifleSkin {
+    Superbrick,
+    BrickedUp,
+}
+
+/// The magazines are separate, even when a player owns both pieces.
+pub const ROUNDS: u8 = 30;
+pub const RELOAD: f64 = 2.2;
+pub const RELOAD_EMPTY: f64 = 2.8;
+pub const SHOT_RANGE: f64 = 30_000.0;
+
+impl RifleSkin {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Superbrick => "rifle",
+            Self::BrickedUp => "rifle_bricked_up",
+        }
+    }
 }
 
 /// What lights the way for a player, in their left hand: the right one's

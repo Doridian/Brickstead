@@ -240,3 +240,29 @@ fn one_sees_ones_own_body_but_not_the_head() {
         }
     }
 }
+
+#[test]
+fn both_hands_stay_on_either_rifle_as_it_is_raised_and_reloaded() {
+    use brickstead_common::protocol::RifleSkin;
+    for skin in [RifleSkin::Superbrick, RifleSkin::BrickedUp] {
+        for (aiming, reloading) in [(false, false), (true, false), (false, true)] {
+            let figure = Figure::new(Stance {
+                holding: Holding::Rifle {
+                    skin,
+                    aiming,
+                    reloading,
+                },
+                pitch: 0.3,
+                ..standing(DVec3::new(543., 200., 75.), 0.45)
+            });
+            let pose = figure.rifle().unwrap();
+            for (k, (palm, _)) in figure.hands().into_iter().enumerate() {
+                assert!(palm.distance(pose.hand(k)) < 0.001);
+            }
+            assert_eq!(
+                figure.tool(100)[0].0,
+                100 + crate::tools::show::RIFLE + skin as usize
+            );
+        }
+    }
+}

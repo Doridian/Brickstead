@@ -14,12 +14,13 @@ mod hook;
 pub mod kit;
 pub mod light;
 mod picks;
+pub(crate) mod rifle;
 pub mod show;
 
 use brickstead_common::colour::{self, Finish};
 use brickstead_common::fauna::band::sea::Kind;
 use brickstead_common::lattice::WorldBox;
-use brickstead_common::protocol::{HandLight, Holding};
+use brickstead_common::protocol::{HandLight, Holding, RifleSkin};
 use brickstead_common::section::BrickFlags;
 use brickstead_common::shape::Colour;
 use brickstead_common::survival::{material, trowel};
@@ -42,6 +43,7 @@ pub enum Tool {
     Glider,
     /// Which way they face, and how high up they are.
     Compass,
+    Rifle(RifleSkin),
     /// Right click switches it on and off ([`light`]).
     Flashlight,
     /// What much is built at once with (`survival/trowel.rs`): it does that
@@ -57,13 +59,15 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Picks,
         Self::Claws,
         Self::Gloves,
         Self::Hook,
         Self::Glider,
         Self::Compass,
+        Self::Rifle(RifleSkin::Superbrick),
+        Self::Rifle(RifleSkin::BrickedUp),
         Self::Flashlight,
         Self::Trowel,
         Self::SteelTrowel,
@@ -82,6 +86,7 @@ impl Tool {
             Tool::Hook => "grappling_hook",
             Tool::Glider => "glider",
             Tool::Compass => "compass",
+            Tool::Rifle(skin) => skin.name(),
             Tool::Flashlight => "flashlight",
             Tool::Trowel => "trowel",
             Tool::SteelTrowel => "steel_trowel",
@@ -113,6 +118,11 @@ impl Tool {
         };
         let up = keys.name(Act::Up);
         match self {
+            Tool::Rifle(_) => format!(
+                "rifle: {second} fires, hold {first} to aim, scroll for 2x or 4x. {} reloads, {} switches between semi and automatic",
+                keys.name(Act::Turn),
+                keys.name(Act::Tip)
+            ),
             Tool::Picks => format!(
                 "ice picks: face a wall and hold {grip} to dig in. {ways} climb, {up} jumps \
                  off, letting go falls. For ice, snow, rock, soil and wood: buildings take \
@@ -393,6 +403,7 @@ pub struct Gear {
     /// Chips struck off: where, and of what colour.
     chips: Vec<(DVec3, Colour)>,
     hands: show::Hands,
+    pub(crate) rifle: rifle::Rifle,
     /// What's mined with, while they do.
     pub mining: Option<material::Tool>,
     /// Seconds the sword's still out, having struck.
@@ -412,6 +423,10 @@ impl Gear {
         }
         self.let_go();
         (self.right, self.left, self.pressed) = (false, false, [false; 2]);
+        self.rifle.reset();
+        if let Some(Tool::Rifle(skin)) = tool {
+            self.rifle.skin = skin;
+        }
         self.held = tool;
         self.hands = Default::default();
         tool.is_some()
@@ -452,6 +467,7 @@ impl Gear {
     /// hung on to is kept hold of.
     pub fn unhand(&mut self) {
         self.latched |= self.climb.is_some();
+        self.rifle.reset();
         (self.right, self.left, self.pressed) = (false, false, [false; 2]);
     }
 
@@ -484,7 +500,9 @@ impl Gear {
 
     /// Whether it's in use, or about to be: nobody crouches with it then.
     pub fn busy(&self) -> bool {
-        let idle = |t| matches!(t, Tool::Compass | Tool::Flashlight) || t.lays() || t.angles();
+        let idle = |t| {
+            matches!(t, Tool::Compass | Tool::Flashlight | Tool::Rifle(_)) || t.lays() || t.angles()
+        };
         (self.right || self.left) && self.held.is_some_and(|t| !idle(t))
             || self.climb.is_some()
             || self.mantle.is_some()
@@ -641,7 +659,7 @@ impl Gear {
     pub fn dampened(&self, yaw: f32, pitch: f32, left: f32, up: f32) -> (f32, f32) {
         match &self.glide {
             Some(g) => g.dampened(yaw, pitch, left, up),
-            None => (left, up),
+            None => (left / self.rifle.zoom(), up / self.rifle.zoom()),
         }
     }
 
@@ -728,6 +746,11 @@ impl Gear {
             Some(Tool::Net) => Holding::Net,
             Some(Tool::Rod) => Holding::Rod,
             Some(Tool::Fish) => Holding::Nothing,
+            Some(Tool::Rifle(skin)) => Holding::Rifle {
+                skin,
+                aiming: self.rifle.aiming(),
+                reloading: self.rifle.reloading(),
+            },
         }
     }
 }

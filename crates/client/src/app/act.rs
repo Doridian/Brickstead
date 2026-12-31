@@ -371,7 +371,8 @@ impl App {
     pub(super) fn take_tool(&mut self, riding: bool) {
         self.light_up();
         let tool = (self.session.terrain()).and_then(|t| self.builder.tool(t.registry()));
-        let Some(tool) = tool.filter(|_| !riding && !self.session.looks_on()) else {
+        let Some(tool) = tool.filter(|_| !riding && !self.is_dead() && !self.session.looks_on())
+        else {
             self.fly.gear.hold(None);
             if self.spool().is_none() {
                 self.no_part();

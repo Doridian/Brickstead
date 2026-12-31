@@ -155,6 +155,13 @@ pub struct Session {
     crashes: Vec<Crash>,
     bolts: Vec<brickstead_common::fauna::Bolt>,
     blows: brickstead_common::fauna::Blows,
+    pub empty_rifles: [bool; 2],
+    pub shots: Vec<(
+        Option<u32>,
+        DVec3,
+        DVec3,
+        brickstead_common::protocol::Impact,
+    )>,
     /// Where the server's put us, till it's taken.
     put: Option<DVec3>,
     /// Bags lying about where somebody died.
@@ -263,6 +270,8 @@ impl Session {
             crashes: Vec::new(),
             bolts: Vec::new(),
             blows: Default::default(),
+            empty_rifles: [false; 2],
+            shots: Vec::new(),
             put: None,
             dropped: Vec::new(),
             riding: None,
@@ -516,7 +525,8 @@ impl Session {
             Some((_, l, _)) if l != light => true,
             Some((h, _, t)) => {
                 h != holding
-                    && (std::mem::discriminant(&h) != std::mem::discriminant(&holding)
+                    && (matches!(holding, Holding::Rifle { .. })
+                        || std::mem::discriminant(&h) != std::mem::discriminant(&holding)
                         || now - t >= REPORT_INTERVAL)
             }
         };
@@ -602,6 +612,16 @@ impl Session {
                     self.bolts.clear();
                 }
                 self.bolts.push(b);
+            }
+            ServerMsg::EmptyRifle(skin) => self.empty_rifles[skin as usize] = true,
+            ServerMsg::Shot { who, from, to, hit } => {
+                if self.shots.len() < 128
+                    && from.is_finite()
+                    && to.is_finite()
+                    && from.distance(to) <= brickstead_common::protocol::SHOT_RANGE + 1.0
+                {
+                    self.shots.push((who, from, to, hit));
+                }
             }
             ServerMsg::Blows(b) => {
                 if self.blows.fell.len() + self.blows.gave.len() > 1 << 6 {

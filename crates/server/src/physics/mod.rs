@@ -531,6 +531,29 @@ impl Physics {
         }
     }
 
+    /// Distance to the first solid part of this body, in world units.
+    pub fn ray_body(&self, h: BodyId, from: DVec3, dir: DVec3, far: f64) -> Option<f64> {
+        let y = self.yard(h);
+        let ray = Ray::new(y.origin.to(from), units::rv(dir.as_vec3()));
+        self.body(h)
+            .colliders()
+            .iter()
+            .filter_map(|&id| {
+                let c = &y.rapier.colliders[id];
+                c.shape()
+                    .cast_ray(c.position(), &ray, (far / UNITS_PER_METRE) as f32, true)
+            })
+            .min_by(f32::total_cmp)
+            .map(|t| t as f64 * UNITS_PER_METRE)
+    }
+
+    pub fn strike(&mut self, h: BodyId, at: DVec3, dir: DVec3) {
+        let point = self.yard(h).origin.to(at);
+        self.wake(h);
+        self.body_mut(h)
+            .apply_impulse_at_point(units::rv(dir.as_vec3() * 0.04), point, true);
+    }
+
     /// A player pushes body `h` at `at` (units) along `dir` (horizontal),
     /// walking at `speed` (units a second), for the next step.
     pub fn shove_body(&mut self, h: BodyId, at: DVec3, dir: DVec3, speed: f32) {

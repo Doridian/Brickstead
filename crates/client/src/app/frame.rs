@@ -46,9 +46,10 @@ impl App {
         self.times.start();
         self.apply_options();
         let now = Instant::now();
-        let dt = self
+        let elapsed = self
             .last_frame
-            .map_or(0.0, |last| (now - last).as_secs_f32().min(MAX_DT));
+            .map_or(0.0, |last| (now - last).as_secs_f64());
+        let dt = (elapsed as f32).min(MAX_DT);
         self.last_frame = Some(now);
         self.list_held &= self.pointer_locked() && !self.busy();
         let secs = dt as f64;
@@ -75,7 +76,7 @@ impl App {
             self.set_panel(|p, state| p.read_key(k, state));
         }
         self.feel_sea();
-        self.get_about(dt);
+        self.get_about(dt, elapsed);
         self.survive(dt);
         self.step_wilds(dt);
         self.times.done("move");
@@ -120,7 +121,7 @@ impl App {
         self.show_dark(&view, secs);
         self.times.done("water");
         if let Some(renderer) = &mut self.renderer {
-            renderer.set_crosshair(self.view != View::Front);
+            renderer.set_crosshair(self.view != View::Front && !self.fly.gear.rifle.aiming());
             renderer.render(&view, sky, &mut self.times);
         }
         if !std::mem::replace(&mut self.shown, true) {
@@ -266,13 +267,16 @@ impl App {
     }
 
     /// Walk, swim or fly on, unless we're riding.
-    fn get_about(&mut self, dt: f32) {
+    fn get_about(&mut self, dt: f32, elapsed: f64) {
         let riding = self.session.riding().is_some();
         self.crashes();
         if let Some(push) = self.session.take_shove().filter(|_| !riding) {
             self.fly.shove(push);
         }
         self.take_tool(riding);
+        if self.busy() && matches!(self.fly.gear.held(), Some(crate::tools::Tool::Rifle(_))) {
+            self.fly.gear.hold(None);
+        }
         if riding {
             // (They get out as they are then, not onto where they stood on
             // it as they got in, turned as far as it has since.)
@@ -281,6 +285,12 @@ impl App {
         } else if self.session.is_playing() && !self.is_dead() {
             let pad = self.pad_on_foot();
             self.fly.set_pad(pad);
+            // Keep the automatic cadence through slow frames. Don't replay a
+            // long pause such as a browser tab coming back into view.
+            let sprint = self.fly.running();
+            self.fly
+                .gear
+                .step_rifle(&self.camera, sprint, elapsed.min(0.25));
             let clock = self.weather_clock();
             (self.fly).feel(&self.weather, self.camera.pos, self.day(), clock);
             self.fly
@@ -316,6 +326,19 @@ impl App {
                 None => early.push(event),
             },
         );
+        use brickstead_common::protocol::RifleSkin;
+        for skin in [RifleSkin::Superbrick, RifleSkin::BrickedUp] {
+            if std::mem::take(&mut self.session.empty_rifles[skin as usize]) {
+                self.fly.gear.rifle.empty(skin);
+            }
+        }
+        if !self.fly.gear.rifle.shots.is_empty() {
+            let (at, right) = self.fly.gear.rifle.ejection(&self.view_camera());
+            for dir in self.fly.gear.rifle.shots.drain(..) {
+                self.session.shoot(dir);
+                self.particles.brass(at, right);
+            }
+        }
         if update.is_err() {
             log::error!("lost connection to the server");
             if self.dev.picture.is_some() {
@@ -461,8 +484,8 @@ impl App {
     /// outside.
     fn show_figures(&mut self, dt: f64) {
         let riding = self.session.riding().is_some();
-        let outside = self.view != View::First
-            && self.view_camera().pos.distance(self.camera.pos) > VIEW_HIDE_FIGURE;
+        let first = self.view == View::First || self.fly.gear.rifle.aiming();
+        let outside = !first && self.view_camera().pos.distance(self.camera.pos) > VIEW_HIDE_FIGURE;
         let own = Stance {
             // (Going down as smoothly as the view does.)
             eye: self.camera.pos + DVec3::Y * self.fly.bend(),
@@ -535,14 +558,12 @@ impl App {
         // What the player sees of themselves, and what of them only casts a
         // shadow.
         let (own_body, own_shade) = match self.figures.get(&OWN_FIGURE) {
-            Some(f) if self.view == View::First && self.session.is_playing() => {
-                f.own(self.tool_parts)
-            }
+            Some(f) if first && self.session.is_playing() => f.own(self.tool_parts),
             _ => Default::default(),
         };
         // The player's own hands, if there's a tool in them.
         let mut own_hands = Vec::new();
-        if self.view == View::First && !riding && self.session.is_playing() {
+        if first && !riding && self.session.is_playing() {
             let view = self.view_camera();
             own_hands = (self.fly.gear).first_person(&view, self.tool_parts, self.kit(), dt);
             own_hands.extend(self.shown_fish(&view));
@@ -852,7 +873,7 @@ impl App {
     /// steady).
     fn shaken(&self, quake: f64, t: f64) -> Camera {
         let mut view = self.view_camera();
-        if quake > 0.0 {
+        if quake > 0.0 && !self.fly.gear.rifle.aiming() {
             let shake = |a: f64, b: f64| 0.6 * (a * t).sin() + 0.4 * (b * t).sin();
             view.pos +=
                 DVec3::new(shake(41.0, 67.0), shake(53.0, 79.0), shake(47.0, 71.0)) * (2.5 * quake);

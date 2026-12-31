@@ -477,6 +477,10 @@ impl FlyController {
         self.speed = speed.clamp(MIN_SPEED, MAX_SPEED);
     }
 
+    pub fn running(&self) -> bool {
+        self.sprint || self.dash || self.holds(&[Key::CTRL, Key::PAD_L3])
+    }
+
     /// Whether Control is held (sprinting; with the wheel, the speed).
     pub fn sprinting(&self) -> bool {
         self.sprint
@@ -546,7 +550,7 @@ impl FlyController {
         up &= !self.risen && self.posture != Posture::Prone;
         let fresh = up && !self.was_up;
         self.was_up = up;
-        let sprint = self.sprint || self.dash || self.holds(&[Key::CTRL, Key::PAD_L3]);
+        let sprint = self.running();
         let (sy, cy) = camera.yaw.sin_cos();
         let ahead = Vec3::new(-sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, -sy);

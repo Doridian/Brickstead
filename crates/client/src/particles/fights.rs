@@ -102,6 +102,33 @@ impl Particles {
         }
     }
 
+    /// A case spins out to the right. Keep it small even close to the eye.
+    pub fn brass(&mut self, at: DVec3, right: DVec3) {
+        let vel = right * (96. + self.next() * 38.) + DVec3::Y * 65.;
+        self.list.push(Particle {
+            pos: at,
+            vel,
+            age: 0.,
+            colour: c::GOLD.0,
+            kind: Kind::Brass,
+        });
+    }
+
+    pub fn tracer(&mut self, muzzle: DVec3, to: DVec3) {
+        let dir = (to - muzzle).normalize_or_zero();
+        self.flash(6, muzzle, 42., Some(dir), [c::LAMP.0, c::YELLOW.0]);
+        let length = muzzle.distance(to).min(550.);
+        for k in 0..24 {
+            let at = muzzle + dir * (length * k as f64 / 24.);
+            self.fly(Kind::Slash, at, DVec3::ZERO, 0.155, c::LAMP.0);
+        }
+    }
+
+    pub fn impact(&mut self, at: DVec3, dir: DVec3, colour: u16) {
+        self.bits(5, at, (-dir * 55., 65.), colour);
+        self.dust(4, at, (-dir * 40., 30.), dust_of(colour));
+    }
+
     /// A blow falls. What it falls on, if that's bricks, is of `colour`.
     pub fn struck(&mut self, blow: &Blow, colour: Option<u16>) {
         let (at, way) = (blow.at(), blow.way());

@@ -2,6 +2,12 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
+## Next
+
+Players and servers have to update together: this version and older ones can't play with each other.
+
+- **Two brick rifles** are under Tools, Superbrick Arms in white and Bricked Up Arms in gold. Aim through a 2× or 4× red dot sight, flip from SEMI to GIGGLE for automatic fire and watch the magazine window as you shoot. Shots break bricks and hurt foes.
+
 ## 0.5.1 (2026-12-30)
 
 - **I opens the inventory**, and E only uses what you look at. The mirror is on U in place of I. Keys you've chosen yourself stay as they are.

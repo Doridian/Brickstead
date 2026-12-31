@@ -1,4 +1,4 @@
-//! What's seen and heard of foes' blows: teeth, claws and clubs coming down,
+//! What's seen and heard of shots and foes' blows, the flash and flying chips,
 //! the bricks they crack and break, and what they throw. All of it follows
 //! from what the server tells everybody near (`fauna::Blows`).
 
@@ -36,6 +36,7 @@ impl Fights {
 impl App {
     /// What the last frame's blows do, and what those before go on doing.
     pub(super) fn show_fights(&mut self, dt: f64) {
+        self.show_shots();
         let Blows { fell, gave } = self.session.take_blows();
         let eye = self.camera.pos;
         let mut heard: Vec<(Sound, DVec3)> = Vec::new();
@@ -82,6 +83,60 @@ impl App {
         if let Some(terrain) = self.session.terrain() {
             self.fights.cracks.step(dt, terrain, !gave.is_empty());
         }
+    }
+
+    fn show_shots(&mut self) {
+        use brickstead_common::colour::COLOURS;
+        use brickstead_common::protocol::Impact;
+        let mut shots = std::mem::take(&mut self.session.shots);
+        for (who, from, to, hit) in shots.drain(..) {
+            let dir = (to - from).normalize_or_zero();
+            if let Some(id) = who {
+                let sound = if from.distance(self.camera.pos) > 1250. {
+                    Sound::RifleFar
+                } else {
+                    Sound::RifleShot
+                };
+                self.audio.play_at(sound, from);
+                let muzzle = self
+                    .figures
+                    .get(&id)
+                    .and_then(|f| f.muzzle())
+                    .unwrap_or(from + dir * 32.);
+                self.particles.tracer(muzzle, to);
+            } else if self.view != super::aim::View::First
+                && !self.fly.gear.rifle.aiming()
+                && let Some(muzzle) = self
+                    .figures
+                    .get(&super::OWN_FIGURE)
+                    .and_then(|f| f.muzzle())
+            {
+                self.particles.tracer(muzzle, to);
+            }
+            let colour = match hit {
+                Impact::Brick { colour, strength } => {
+                    if strength.is_finite()
+                        && strength > 0.
+                        && let Some(t) = self.session.terrain()
+                    {
+                        self.fights.cracks.strike(
+                            t,
+                            to + dir * 0.1,
+                            strength,
+                            brickstead_common::rules::Crashes::Everything,
+                        );
+                    }
+                    colour
+                }
+                Impact::Construct(colour) => colour,
+                Impact::Air => continue,
+                Impact::Foe | Impact::Player => brickstead_common::colour::DARK_GREY.0,
+            };
+            if (colour as usize) < COLOURS.len() {
+                self.particles.impact(to, dir, colour);
+            }
+        }
+        self.session.shots = shots;
     }
 
     /// Something thrown bursts at `at`.

@@ -102,6 +102,10 @@ fn recipe(name: &str) -> Vec<(Colour, u32)> {
         (&["wheel", "small_wheels"], &[(METAL, 2), (BLACK, 8)]),
         (&["rope_spool", "belt"], &[(PLANKS, 2)]),
         (&["fishing_"], &[(PLANKS, 8), (METAL, 2)]),
+        (
+            &["rifle"],
+            &[(METAL, 120), (COPPER, 32), (GLASS, 12), (GOLD, 8)],
+        ),
         (&["compass"], &[(METAL, 2), (GLASS, 1)]),
         (&["torch"], &[(BARK, 1)]),
         // (With the battery in it.)
@@ -170,9 +174,11 @@ pub fn parts_for(name: &str) -> &'static [(&'static str, u32)] {
 
 /// Whether one of them's all there's any use for: gear, and what's held.
 pub fn makes_once(name: &str) -> bool {
-    const HELD: [&str; 14] = [
+    const HELD: [&str; 16] = [
         "fishing_net",
         "fishing_rod",
+        "rifle",
+        "rifle_bricked_up",
         "ice_picks",
         "climbing_claws",
         "gecko_gloves",
@@ -641,6 +647,19 @@ mod tests {
     }
 
     #[test]
+    fn both_rifles_are_made_once_from_the_same_materials() {
+        let reg = ShapeRegistry::builtin();
+        for name in ["rifle", "rifle_bricked_up"] {
+            let shape = reg.get(reg.by_name(name).unwrap()).unwrap();
+            assert!(makes_once(name));
+            assert_eq!(
+                cost(shape),
+                Cost::Recipe(vec![(METAL, 120), (COPPER, 32), (GLASS, 12), (GOLD, 8)])
+            );
+        }
+    }
+
+    #[test]
     fn a_full_bag_takes_no_more() {
         let reg = ShapeRegistry::builtin();
         let mut bag = Bag::default();
@@ -661,7 +680,7 @@ mod tests {
             .map(|k| reg.get(crate::shape::ShapeId(k)).unwrap())
             // (But a lamp hood is one, and plumbing is made of them.)
             .filter(|s| s.name != "lamp_hood" && crate::plumb::fixture(&s.name).is_none())
-            .filter(|s| s.name != "hose_spool")
+            .filter(|s| !makes_once(&s.name))
             .filter(|s| !crate::circuit::BREAKERS.contains(&s.name.as_str()))
             // (Nor what's caught, or caught with.)
             .filter(|s| !s.name.starts_with("fish"))

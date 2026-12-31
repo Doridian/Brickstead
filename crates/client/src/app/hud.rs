@@ -175,6 +175,7 @@ impl App {
         let mut life = size.map_or_else(Vec::new, |s| self.survival_ui(s));
         self.plans.buttons.clear();
         if let Some(size) = size.filter(|_| !self.busy()) {
+            self.fly.gear.rifle_hud(size, &mut life);
             let bar = self.plans_bar(size);
             life.extend(self.goals_ui(size, &bar));
             life.extend(bar);
@@ -199,6 +200,9 @@ impl App {
         // (For pictures of just the world.)
         if self.dev.no_hud {
             renderer.set_overlay_shown(false);
+            let mut dot = Vec::new();
+            self.fly.gear.rifle_dot(renderer.size(), &mut dot);
+            renderer.set_ui(&dot);
             return;
         }
         let looks_on = self.session.looks_on();
