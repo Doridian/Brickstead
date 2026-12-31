@@ -18,6 +18,8 @@ pub struct News {
     pub changed: Vec<(Circuit, bool)>,
     /// Where a box blew up.
     pub blown: Vec<DVec3>,
+    /// Breakers that somebody switched on or off (`doors.rs`).
+    pub levers: Vec<DVec3>,
     /// Doors that somebody opened (true) or shut (`doors.rs`).
     pub doors: Vec<(DVec3, bool)>,
 }

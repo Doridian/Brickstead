@@ -7,6 +7,10 @@ What's new for those who play, or run a server. Versions with only small fixes a
 Players and servers have to update together: this version and older ones can't play with each other.
 
 - **Two brick rifles** are under Tools, Superbrick Arms in white and Bricked Up Arms in gold. Both have satin black metalwork, a studded rail and a curved magazine. Aim through a 2× or 4× red dot scope that magnifies only what's in its glass, turn the selector from SEMI to GIGGLE for automatic fire or to SAFE and watch the rounds disappear from the narrow magazine window as you shoot. Shots break bricks and hurt foes.
+- **Doors open over a floor**: a door's sill is a plate high, so it swings over plates or tiles laid level with it. That's also what kept every door in castles shut.
+- **Wolves howl in many ways**: low, short, with a voice that breaks, after a bark or two, or as young ones do, and a pack doesn't repeat itself.
+- **Breakers in the backrooms sound right**: you hear the lever at the box, whatever it's for, and lights that come back do so with a clunk and a hum instead of a crash.
+- **Fixed: dark stripes** on the tubes under bricks.
 
 ## 0.5.1 (2026-12-30)
 

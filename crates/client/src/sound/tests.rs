@@ -16,7 +16,7 @@ fn rms(s: &[i16]) -> f32 {
     (sum / s.len() as f64).sqrt() as f32
 }
 
-const SOUNDS: [Sound; 82] = [
+const SOUNDS: [Sound; 83] = [
     Sound::Place { size: 0.0 },
     Sound::Break { size: 0.0 },
     Sound::Step(Ground::Brick),
@@ -35,6 +35,7 @@ const SOUNDS: [Sound; 82] = [
     Sound::Blast,
     Sound::LightsOut,
     Sound::LightsBack,
+    Sound::Lever,
     Sound::Swim,
     Sound::Land,
     Sound::Splash,
@@ -115,6 +116,24 @@ fn every_sound_starts_at_once_and_ends_quietly() {
             assert!((0.03..10.0).contains(&secs), "{sound:?} {k}: {secs} s");
             let end = peak(&c.samples[c.samples.len() - 40..]);
             assert!(end < all / 10, "{sound:?} {k} ends at {end}");
+        }
+    }
+}
+
+/// A pack that howls one after another doesn't howl the same howl, and all
+/// of them get their turn.
+#[test]
+fn the_same_take_isnt_heard_again_soon() {
+    let mut rng = Rng::default();
+    for n in [1, 2, 3, Sound::Howl.takes().len()] {
+        let mut last = VecDeque::new();
+        let heard: Vec<_> = (0..60 * n)
+            .map(|_| another(&mut rng, &mut last, n))
+            .collect();
+        assert!((0..n).all(|k| heard.contains(&k)), "{n}");
+        for some in heard.windows(n / 2 + 1) {
+            let different: HashSet<_> = some.iter().collect();
+            assert_eq!(different.len(), some.len(), "of {n}: {some:?}");
         }
     }
 }

@@ -146,7 +146,7 @@ fn guard(m: &mut Model) {
             let z = -37.75 + slot as f32 * 5.;
             panel(m, -0.625, 0.625, last, z - 1.875);
             last = z + 1.875;
-            let rim = |w, h, d| {
+            let rim = |w: f32, h: f32, d: f32| {
                 [
                     at(-w, z - h, d),
                     at(w, z - h, d),

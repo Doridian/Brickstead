@@ -174,7 +174,8 @@ pub enum Sound {
     /// One close by, that somebody uses.
     DoorOpen,
     DoorShut,
-    // A breaker blows up, and the lamps go out, or come back.
+    // A breaker's thrown, or blows up, and the lamps go out, or come back.
+    Lever,
     Blast,
     LightsOut,
     LightsBack,
@@ -196,10 +197,10 @@ macro_rules! file {
 /// The files of a sound's takes. (Statics, so that each is there once: they're
 /// known by where they are.)
 macro_rules! takes {
-    ($name:literal: $($k:literal)*) => {
+    ($($name:literal: $($k:literal)*),+) => {
         {
             static TAKES: &[File] =
-                &[$(file!(concat!($name, "_", $k))),*];
+                &[$($(file!(concat!($name, "_", $k))),*),+];
             TAKES
         }
     };
@@ -262,7 +263,11 @@ impl Sound {
             Sound::SkyThunder => takes!("thunder_sky": 1 2 3 4),
             Sound::Eruption => takes!("eruption": 1 2 3 4),
             Sound::Quake => takes!("quake": 1 2 3),
-            Sound::Howl => takes!("howl": 1 2 3 4),
+            Sound::Howl => takes!(
+                "howl": 1 2 3 4, "howl_low": 1 2, "howl_broken": 1 2,
+                "howl_rising": 1 2, "howl_short": 1 2, "howl_bark": 1 2,
+                "howl_young": 1 2 3
+            ),
             Sound::Growl => takes!("growl": 1 2 3 4),
             Sound::BearRoar => takes!("bear_roar": 1 2 3 4),
             Sound::LionRoar => takes!("lion_roar": 1 2 3),
@@ -334,7 +339,8 @@ impl Sound {
             Sound::Steam => takes!("steam": 1 2 3 4),
             Sound::Blast => takes!("breaker_blast": 1 2 3),
             Sound::LightsOut => takes!("lights_out": 1 2 3),
-            Sound::LightsBack => takes!("lights_back": 1 2 3),
+            Sound::LightsBack => takes!("lights_back": 1 2 3 4),
+            Sound::Lever => takes!("breaker_lever": 1 2 3 4),
             Sound::PipeKnock => takes!("pipe_knock": 1 2 3 4),
             Sound::Flicker => takes!("tube_flicker": 1 2 3),
             Sound::FarDoor => takes!("far_door": 1 2 3),
@@ -372,7 +378,9 @@ impl Sound {
             Sound::Chat | Sound::Tick => (0.14, 0.0),
             Sound::Thunder { .. } | Sound::Eruption | Sound::Quake => (1.0, 0.08),
             Sound::SkyThunder => (0.8, 0.1),
-            Sound::Howl | Sound::Growl | Sound::BigCat => (0.5, 0.05),
+            // (No two wolves have quite the same voice.)
+            Sound::Howl => (0.5, 0.12),
+            Sound::Growl | Sound::BigCat => (0.5, 0.05),
             Sound::BearRoar | Sound::LionRoar | Sound::TigerRoar | Sound::PawHit => (0.7, 0.06),
             Sound::Hedgehog | Sound::RabbitThump | Sound::Cheetah => (0.25, 0.08),
             Sound::CoyoteYip => (0.4, 0.12),
@@ -449,6 +457,7 @@ impl Sound {
                 | Sound::Fold
                 | Sound::DoorOpen
                 | Sound::DoorShut
+                | Sound::Lever
                 | Sound::Chat
                 | Sound::Tick
         )

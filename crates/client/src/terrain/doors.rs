@@ -1,10 +1,13 @@
 //! Doors that somebody opens or shuts. The server takes one door out and puts
 //! the other in; here it's seen to swing, and heard. While it does, its leaf
-//! is drawn on its own (`mesh/turning.rs`), and turned by the renderer.
+//! is drawn on its own (`mesh/turning.rs`), and turned by the renderer. The
+//! same goes for a breaker's box, but that's only heard.
 
 use std::time::Duration;
 
+use brickstead_common::circuit::BREAKERS;
 use brickstead_common::power::flipped;
+use brickstead_common::shape::BrickShape;
 use brickstead_common::world::Brick;
 
 use super::*;
@@ -15,7 +18,7 @@ const SWINGS: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
 pub(super) struct Doors {
-    /// The door just taken out, if that's the last that was done.
+    /// The door or breaker just taken out, if that's the last that was done.
     gone: Option<Brick>,
     /// Those that swing, and since when.
     swinging: Vec<(Instant, I64Vec3)>,
@@ -26,7 +29,8 @@ impl Terrain {
     pub(super) fn door_moved(&mut self, op: EditOp, brick: &Option<Brick>) {
         let reg = &self.ctx.reg;
         let gone = self.doors.gone.take();
-        let door = brick.and_then(|b| Some((b, reg.get(b.kind.shape).filter(|s| s.is_door())?)));
+        let moves = |s: &&BrickShape| s.is_door() || BREAKERS.contains(&&*s.name);
+        let door = brick.and_then(|b| Some((b, reg.get(b.kind.shape).filter(moves)?)));
         let Some((b, shape)) = door else {
             return;
         };
@@ -41,6 +45,10 @@ impl Terrain {
         let open = shape.name == brickstead_common::shape::DOORS[1];
         let middle = shape.placed_bounds(b.orient);
         let middle = b.pos.as_dvec3() + (middle.min + middle.max).as_dvec3() / 2.0;
+        if !shape.is_door() {
+            self.news.levers.push(middle);
+            return;
+        }
         self.news.doors.push((middle, open));
         self.doors.swinging.push((Instant::now(), b.pos));
         self.power.swing(b.pos, true);
@@ -67,15 +75,30 @@ mod tests {
     use brickstead_common::section::BrickFlags;
     use brickstead_common::shape::{BrickKind, Colour, DOORS};
 
+    use super::circuits::News;
     use super::*;
 
     /// Opening a door is news, once; building one or taking it out isn't.
     #[test]
     fn a_door_that_is_used_is_heard_of() {
+        let heard = used(DOORS[0], |n| n.doors.into_iter().map(|d| d.1).collect());
+        assert_eq!(heard, [vec![true], vec![false]]);
+    }
+
+    /// So is throwing a breaker.
+    #[test]
+    fn a_breaker_that_is_thrown_is_heard_of() {
+        let heard = used(BREAKERS[0], |n| n.levers);
+        assert_eq!(heard.map(|h| h.len()), [1, 1]);
+    }
+
+    /// What's news when a piece that's called `name` is put into its other
+    /// state, and back. There's none when it's built or taken out.
+    fn used<T>(name: &str, news: impl Fn(News) -> Vec<T>) -> [Vec<T>; 2] {
         let mut t = Terrain::new(1);
         let shut = Brick {
             kind: BrickKind {
-                shape: t.ctx.reg.by_name(DOORS[0]).unwrap(),
+                shape: t.ctx.reg.by_name(name).unwrap(),
                 colour: Colour(0),
             },
             pos: I64Vec3::new(40, 40_012, 40),
@@ -96,16 +119,16 @@ mod tests {
                 seq: None,
             };
             t.handle(edit, &mut |_| {});
-            let doors = t.take_news().doors;
-            doors.into_iter().map(|d| d.1).collect::<Vec<_>>()
+            news(t.take_news())
         };
         let [shut, open] = [shut, open].map(|b| WireBrick::new(&b));
-        assert_eq!(told(EditOp::Place(shut)), [false; 0]);
-        assert_eq!(told(EditOp::Remove(shut)), [false; 0]);
-        assert_eq!(told(EditOp::Place(open)), [true]);
-        assert_eq!(told(EditOp::Remove(open)), [false; 0]);
-        assert_eq!(told(EditOp::Place(shut)), [false]);
-        assert_eq!(told(EditOp::Remove(shut)), [false; 0]);
-        assert_eq!(told(EditOp::Place(shut)), [false; 0]);
+        assert!(told(EditOp::Place(shut)).is_empty());
+        assert!(told(EditOp::Remove(shut)).is_empty());
+        let there = told(EditOp::Place(open));
+        assert!(told(EditOp::Remove(open)).is_empty());
+        let back = told(EditOp::Place(shut));
+        assert!(told(EditOp::Remove(shut)).is_empty());
+        assert!(told(EditOp::Place(shut)).is_empty());
+        [there, back]
     }
 }

@@ -485,13 +485,13 @@ fn walls() -> Vec<BrickShape> {
     ]
 }
 
-/// The sides, sill and lintel of an opening.
-fn frame(w: i32, h: i32) -> [UnitBox; 4] {
+/// The sides, lintel and sill (up to `sill`) of an opening.
+fn frame(w: i32, h: i32, sill: i32) -> [UnitBox; 4] {
     [
-        bx(0, 0, 0, w, 2, S),
+        bx(0, 0, 0, w, sill, S),
         bx(0, h - 2, 0, w, h, S),
-        bx(0, 2, 0, 2, h - 2, S),
-        bx(w - 2, 2, 0, w, h - 2, S),
+        bx(0, sill, 0, 2, h - 2, S),
+        bx(w - 2, sill, 0, w, h - 2, S),
     ]
 }
 
@@ -515,7 +515,7 @@ pub(super) fn made_of(
 
 fn window(name: &str, studs: i32, bricks: i32) -> BrickShape {
     let (w, h) = (studs * S, bricks * B);
-    let frame = frame(w, h);
+    let frame = frame(w, h, 2);
     let pane = bx(2, 2, 4, w - 2, h - 2, 6);
     let mut parts: Vec<_> = frame.iter().map(|&b| (b, None)).collect();
     parts.push((pane, Some(c::GLASS)));
@@ -531,10 +531,11 @@ fn window(name: &str, studs: i32, bricks: i32) -> BrickShape {
 }
 
 /// The frame of a door, four studs wide and six bricks high, and the door in
-/// it: shut, or `open` out to the front, its hinges at -x.
+/// it: shut, or `open` out to the front, its hinges at -x. Its sill is a
+/// plate high, so that it swings over a floor or a path of plates before it.
 fn doorway(name: &str, open: Option<bool>) -> BrickShape {
     let (w, h) = (4 * S, 6 * B);
-    let frame = frame(w, h);
+    let frame = frame(w, h, P);
     let mut fills = frame.to_vec();
     let mut parts: Vec<_> = frame.iter().map(|&b| (b, None)).collect();
     if let Some(open) = open {
@@ -547,11 +548,11 @@ fn doorway(name: &str, open: Option<bool>) -> BrickShape {
             bx(lo.z - 2, lo.y, lo.x + 2, hi.z - 2, hi.y, hi.x + 2)
         };
         let leaf = |x0, y0, x1, y1| swung(bx(x0, y0, 4, x1, y1, 6));
-        fills.push(leaf(2, 2, w - 2, h - 2));
+        fills.push(leaf(2, P, w - 2, h - 2));
         // A panel below, and two panes over it with a rail between.
         let glass = [leaf(6, 34, 18, h - 6), leaf(22, 34, w - 6, h - 6)];
         let wood = [
-            leaf(2, 2, w - 2, 34),
+            leaf(2, P, w - 2, 34),
             leaf(2, h - 6, w - 2, h - 2),
             leaf(2, 34, 6, h - 6),
             leaf(18, 34, 22, h - 6),

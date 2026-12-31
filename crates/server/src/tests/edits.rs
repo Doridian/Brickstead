@@ -183,6 +183,11 @@ fn doors_open_and_shut_unless_something_is_in_the_way() {
     let open = brickstead_common::power::flipped(&reg, &shut).unwrap();
     server.load_around(server.reach(&open));
     server.world.place(&reg, shut).unwrap();
+    // It has a floor of plates before it, and a path behind.
+    for z in [10, -40] {
+        let floor = piece(&server, "plate_4x4", at + I64Vec3::new(0, 0, z));
+        server.world.place(&reg, floor).unwrap();
+    }
     let is_open = |s: &Server| s.world.find(&s.reg, open.key()).is_some();
     let toggle = |server: &mut Server, b: &Brick| {
         a.send(ClientMsg::Toggle(WireBrick::new(b))).unwrap();
@@ -200,7 +205,7 @@ fn doors_open_and_shut_unless_something_is_in_the_way() {
     assert_eq!(toggle(&mut server, &shut), 0);
     server.clients[0].pos = Some(feet + DVec3::new(0.0, eye, 60.0));
     // Or a brick does.
-    let brick = piece(&server, "brick_1x1", at + I64Vec3::new(0, 0, 30));
+    let brick = piece(&server, "brick_1x1", at + I64Vec3::new(0, 4, 30));
     let there = server.world.place(&reg, brick).unwrap();
     assert_eq!(toggle(&mut server, &shut), 0);
     server.world.remove(&reg, there).unwrap();

@@ -61,7 +61,7 @@ use brickstead_common::shape::{Colour, ShapeRegistry};
 use ground::{Pattern, Pieces};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 4;
+pub const GEN_VERSION: u16 = 5;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.

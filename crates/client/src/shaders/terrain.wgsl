@@ -251,21 +251,29 @@ fn edge_distance(local: vec2<f32>, size: vec2<f32>, edges: u32) -> f32 {
 // Signed distance (units, in the face's plane) from point `local` of a
 // brick's bottom face to the solid parts of its hollow underside: the
 // walls round its edges, tubes, pins. Negative inside them. `start` is
-// where the stud grid starts in the quad.
+// where the stud grid starts in the quad. It has to say how far the nearest
+// tube or pin is from anywhere, also from by a wall, where the nearest
+// corner of the studs has none: told of more room than there is, a ray goes
+// right through a tube's side.
 fn hollow_sdf(local: vec2<f32>, start: vec2<f32>, size: vec2<f32>, edges: u32) -> f32 {
     var f = edge_distance(local, size, edges) - WALL;
     let uv = start + local;
     let narrow_v = size.y <= 10.5 && (edges & 12u) == 12u;
     let narrow_u = size.x <= 10.5 && (edges & 3u) == 3u;
-    let corner = round(uv / 10.0) * 10.0;
+    // The corners there are tubes or pins at: so far from a real edge.
+    let far = select(TUBE_OUT + 0.5, 3.0, narrow_u || narrow_v);
+    let real = (vec4(edges) & vec4(1u, 4u, 2u, 8u)) != vec4(0u);
+    let first = select(vec2(-1e6), ceil((start + far) / 10.0) * 10.0, real.xy);
+    let last = select(vec2(1e6), floor((start + size - far) / 10.0) * 10.0, real.zw);
+    let corner = clamp(round(uv / 10.0) * 10.0, first, max(first, last));
     if narrow_u || narrow_v {
         var pin = corner;
         if narrow_u { pin.x = floor(uv.x / 10.0) * 10.0 + 5.0; }
         if narrow_v { pin.y = floor(uv.y / 10.0) * 10.0 + 5.0; }
-        if edge_distance(pin - start, size, edges) >= 3.0 {
+        if (narrow_u || first.x <= last.x) && (narrow_v || first.y <= last.y) {
             f = min(f, length(uv - pin) - PIN);
         }
-    } else if edge_distance(corner - start, size, edges) >= TUBE_OUT + 0.5 {
+    } else if all(first <= last) {
         let ring = abs(length(uv - corner) - (TUBE_IN + TUBE_OUT) * 0.5) - (TUBE_OUT - TUBE_IN) * 0.5;
         f = min(f, ring);
     }
@@ -303,7 +311,8 @@ fn hollow_relief(local: vec2<f32>, start: vec2<f32>, size: vec2<f32>, edges: u32
         p += ray.xy * step;
         z += ray.z * step;
     }
-    if !side {
+    // (One that's still on its way after so many steps goes along a side.)
+    if !side && z >= depth {
         // The inside of the top, darker in the corners.
         let open = smoothstep(0.0, 4.0, hollow_sdf(p, start, size, edges));
         return 0.28 * (0.6 + 0.4 * open);

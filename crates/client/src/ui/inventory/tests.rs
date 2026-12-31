@@ -59,7 +59,10 @@ fn nothing_overlaps_and_all_of_it_is_in_the_panel_whatever_is_shown() {
             assert!(l.panel.min.cmpge(Vec2::ZERO).all());
             assert!(end.y <= y - HOTBAR_CLEARANCE + 1.0 && end.x <= x);
             let cells: Vec<&Cell> = seen(&l).collect();
-            let shapes = cells.iter().filter(|c| key(c.target).0 % 2 == 0).count();
+            let shapes = cells
+                .iter()
+                .filter(|c| key(c.target).0.is_multiple_of(2))
+                .count();
             assert!(shapes >= 2, "{shapes} of {shown} at {x} {y}");
             for (i, a) in cells.iter().enumerate() {
                 let far = a.rect.min + a.rect.size;

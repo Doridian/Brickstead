@@ -19,7 +19,7 @@ mod kinds;
 mod output;
 mod unpack;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use glam::DVec3;
 use web_time::{Duration, Instant};
@@ -101,6 +101,17 @@ fn key(file: File) -> Key {
     file.name.as_ptr() as usize
 }
 
+/// One of `n` takes: any but those that were played just before (`last`), or
+/// a pack of wolves howls the same howl twice.
+fn another(rng: &mut Rng, last: &mut VecDeque<usize>, n: usize) -> usize {
+    last.truncate(n / 2);
+    let nth = (rng.next() * (n - last.len()) as f32) as usize;
+    let mut fresh = (0..n).filter(|k| !last.contains(k));
+    let take = fresh.nth(nth).unwrap_or(0);
+    last.push_front(take);
+    take
+}
+
 /// Plays sounds, if there's anywhere to play them.
 pub struct Audio {
     out: Option<Output>,
@@ -117,8 +128,8 @@ pub struct Audio {
     unpacker: Unpacker,
     unpacking: HashSet<Key>,
     waiting: Vec<(Key, Voice, Instant)>,
-    /// The last take played of each sound (by its first).
-    last: HashMap<Key, usize>,
+    /// The takes last played of each sound (by its first).
+    last: HashMap<Key, VecDeque<usize>>,
     /// How loud each ambience is to be, whether it's going, and when it
     /// was last heard.
     wanted: Mix,
@@ -303,11 +314,8 @@ impl Audio {
         };
         let yaps = if sound == Sound::Bark { 3 } else { 1 };
         for k in 0..yaps {
-            // Any but the last one.
-            let last = self.last.entry(key(first)).or_insert(0);
-            let on = 1 + (self.rng.next() * (takes.len() - 1) as f32) as usize;
-            *last = (*last + on) % takes.len();
-            let file = takes[*last];
+            let last = self.last.entry(key(first)).or_default();
+            let file = takes[another(&mut self.rng, last, takes.len())];
             voice.pitch = size * (1.0 + varies * (2.0 * self.rng.next() - 1.0));
             voice.delay = row.unwrap_or((k as f64 * BARK_EVERY) as f32);
             if let Some(out) = self.out.as_mut().filter(|o| o.has(key(file))) {

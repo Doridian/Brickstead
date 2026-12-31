@@ -57,6 +57,8 @@ impl Shell {
             b.put("door_1x4x6", (x + a, y, z), 0, look.timber);
             // (Room to come in.)
             b.keep((x + a, y + PLATE, z + 1), (4, HEAD * COURSE, 2));
+            // (And, at its hinge, for the door to swing in.)
+            b.keep((x + a, y + PLATE, z + 3), (1, HEAD * COURSE, 1));
         }
         let (every, high) = self.windows;
         if every > 0 {

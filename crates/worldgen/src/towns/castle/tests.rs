@@ -1,9 +1,10 @@
 use std::collections::VecDeque;
 
 use brickstead_common::connect::joints;
+use brickstead_common::power::flipped;
 use brickstead_common::section::BrickFlags;
 use brickstead_common::shape::{DOORS, ShapeRegistry};
-use brickstead_common::world::Brick;
+use brickstead_common::world::{Brick, World};
 
 use super::works::READY;
 use super::*;
@@ -142,6 +143,28 @@ fn is_building(what: lots::What) -> bool {
     what <= lots::What::House && !matches!(what, lots::What::Stairs(_))
 }
 
+/// The doors among `bricks` that something's in the way of: the server opens
+/// none that would swing into anything.
+fn stuck(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<String> {
+    let mut world = World::new();
+    for b in bricks {
+        // (What overlaps is said elsewhere.)
+        let _ = world.place(reg, *b);
+    }
+    let name = |b: &Brick| &reg.get(b.kind.shape).unwrap().name;
+    let mut out = Vec::new();
+    for door in bricks.iter().filter(|b| *name(b) == DOORS[0]) {
+        let open = flipped(reg, door).expect("a door opens");
+        let mut way = world.overlapping(reg, &open);
+        way.retain(|b| b != door);
+        if let Some(b) = way.first() {
+            let at = (door.pos / STUD).to_array();
+            out.push(format!("a door at {at:?} can't open for {}", name(b)));
+        }
+    }
+    out
+}
+
 /// What's wrong with a castle, if anything.
 fn wrong(reg: &ShapeRegistry, seed: u64, t: &Town) -> Vec<String> {
     let wg = WorldGen::new(seed, reg);
@@ -170,6 +193,8 @@ fn wrong(reg: &ShapeRegistry, seed: u64, t: &Town) -> Vec<String> {
             state: 0,
         })
         .collect();
+    bad.extend(stuck(reg, &bricks));
+    let mut say = |what: String| bad.push(what);
     let mut joined = vec![Vec::new(); bricks.len()];
     for (i, k, _) in joints(reg, &bricks) {
         joined[i].push(k);

@@ -829,6 +829,9 @@ impl App {
                 };
                 self.audio.play_at(sound, at);
             }
+            for at in news.levers {
+                self.audio.play_at(Sound::Lever, at);
+            }
             let eye = self.camera.pos;
             let here = brickstead_worldgen::realms::rooms::circuit(t.seed(), eye.as_i64vec3());
             // (Not of what was so before one came.)
