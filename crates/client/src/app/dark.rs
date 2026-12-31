@@ -45,6 +45,9 @@ impl App {
         self.damp += (damp - self.damp) * k;
         renderer.set_damp(self.damp);
         renderer.set_tape(self.menu.options.tape as f32 / 100.0);
+        let lamps = |l: [f32; 4]| l[1..].iter().fold(0.0, |m: f32, &l| m.max(l));
+        let lamps = (terrain.is_loaded()).then(|| air.at(view.pos).map_or(0.0, lamps));
+        renderer.set_bright(self.menu.options.bright as f32 / 100.0, lamps);
         renderer.light_constructs(|p| air.packed(p));
     }
 }

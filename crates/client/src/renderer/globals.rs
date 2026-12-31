@@ -11,6 +11,10 @@ use crate::camera::Camera;
 use crate::sight::{Look, MOST as LIGHTS};
 use crate::tools::light::{Shines, Source};
 
+/// Moonlight is the sun's off grey rock, but looks bluish to an eye used to
+/// the dark.
+const MOON_COLOUR: [f32; 4] = [0.82, 0.92, 1.15, 0.0];
+
 /// Studs shrink into the surface between these camera distances (units).
 const STUD_FADE: [f32; 2] = [1200.0, 1800.0];
 /// The same without fine detail.
@@ -109,6 +113,8 @@ pub(super) struct Globals {
     /// The sun's light's colour, and how much of the low sun's colours the
     /// sky has.
     pub(super) sunset: [f32; 4],
+    /// The colour of what shines (`sun`), be it the sun or the moon.
+    pub(super) shine: [f32; 4],
     /// Towards the moon, and how much of its face is lit.
     pub(super) moon: [f32; 4],
     /// x: how wet the ground is. y: how thick (per unit) a snowstorm is.
@@ -187,6 +193,21 @@ fn sizes_round(
     let from = |first: i64, eye: f64| ((first * swell::APART) as f64 - eye) as f32;
     let (x, z) = (from(s.first.0, eye.x), from(s.first.1, eye.z));
     (pairs, [x, z, swell::APART as f32, 0.0])
+}
+
+/// The colour of what shines. (Neither does as the one takes over from the
+/// other.)
+fn shine(sky: &crate::sky::Sky) -> [f32; 4] {
+    match sky.dir.y > -0.05 {
+        true => sky.light.extend(0.0).to_array(),
+        false => MOON_COLOUR,
+    }
+}
+
+/// `Globals::moon`.
+fn moon(sky: &crate::sky::Sky) -> [f32; 4] {
+    let lit = 0.5 - 0.5 * sky.dir.dot(sky.moon);
+    sky.moon.extend(lit).to_array()
 }
 
 impl Renderer {
@@ -336,10 +357,8 @@ impl Renderer {
                 None => [0.0; 4],
             }),
             sunset: sky.light.extend(sky.dusk).to_array(),
-            moon: sky
-                .moon
-                .extend(0.5 - 0.5 * sky.dir.dot(sky.moon))
-                .to_array(),
+            shine: shine(sky),
+            moon: moon(sky),
             wet: [0.0; 4],
             year: seasons.year,
             climes: seasons.grid,

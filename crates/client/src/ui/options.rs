@@ -24,6 +24,9 @@ pub struct Options {
     /// How much the picture's like an old video tape in the backrooms, in
     /// percent: its noise and wobble make some people unwell.
     pub tape: u16,
+    /// How bright the world's shown, in percent: what's dark gains most, and
+    /// white stays white.
+    pub bright: u16,
     #[serde(flatten)]
     pub graphics: Graphics,
     /// "Light graphics" as it was kept up to 0.2.6: all of `Graphics::LIGHT`.
@@ -49,6 +52,7 @@ impl Default for Options {
             goals: 2,
             fov: 70,
             tape: 100,
+            bright: 100,
             graphics: Graphics::FULL,
             light: false,
             fullscreen: false,
@@ -78,6 +82,7 @@ pub enum Item {
     Goals,
     Fov,
     Tape,
+    Bright,
     /// All of the graphics as one.
     Preset,
     Lines,
@@ -96,7 +101,7 @@ pub enum Item {
 /// The settings on the first page, in order.
 pub const ITEMS: &[Item] = if cfg!(target_arch = "wasm32") {
     // (A page is always the latest.)
-    ALL_ITEMS.split_at(8).0
+    ALL_ITEMS.split_at(9).0
 } else {
     ALL_ITEMS
 };
@@ -107,6 +112,7 @@ const ALL_ITEMS: &[Item] = &[
     Item::InvertY,
     Item::Fov,
     Item::Goals,
+    Item::Bright,
     Item::Tape,
     Item::Fullscreen,
     Item::Updates,
@@ -140,6 +146,7 @@ impl Item {
             Item::Mouse => "Mouse speed",
             Item::InvertY => "Invert mouse up/down",
             Item::Fov => "Field of view",
+            Item::Bright => "Brightness",
             Item::Tape => "Old tape in the backrooms",
             Item::Goals => "Goals in survival",
             Item::Preset => "Graphics",
@@ -164,6 +171,7 @@ impl Item {
             Item::Volume | Item::Weather => Some((0, 100, 5)),
             Item::Mouse => Some((20, 300, 10)),
             Item::Tape => Some((0, 100, 10)),
+            Item::Bright => Some((70, 160, 10)),
             Item::Fov => Some((50, 110, 5)),
             Item::Distance => Some((DISTANCE.0, DISTANCE.1, 1)),
             Item::Goals => Some((0, GOALS.len() as u16 - 1, 1)),
@@ -247,6 +255,7 @@ impl Options {
             Item::Mouse => Some(&mut self.mouse),
             Item::Fov => Some(&mut self.fov),
             Item::Tape => Some(&mut self.tape),
+            Item::Bright => Some(&mut self.bright),
             Item::Goals => Some(&mut self.goals),
             Item::Lines => Some(&mut self.graphics.lines),
             Item::Distance => Some(&mut self.graphics.distance),

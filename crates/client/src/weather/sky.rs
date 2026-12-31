@@ -7,10 +7,29 @@ use glam::Vec3;
 use super::{Grit, View};
 use crate::sky::Sky;
 
+/// How strongly a full moon high up shines, of the sun, and how much less
+/// light there is from all round for it: `Sky::ambient` has the moon's in it,
+/// as all of that counts for animals and panels. What faces the sky is as
+/// bright by the two as it would be without.
+const MOON: f32 = 0.16;
+const FROM_ROUND: f32 = 0.10;
+
+/// With the sun gone it's the moon that shines from one side, and casts
+/// shadows.
+fn moonlit(mut sky: Sky) -> Sky {
+    let gone = smoothstep(0.05, 0.2, -sky.dir.y as f64) as f32;
+    if gone > 0.0 && sky.moon.y > 0.0 {
+        sky.sun = sky.moon * (MOON * sky.moonlight * gone);
+        sky.ambient -= FROM_ROUND * sky.moonlight * gone;
+    }
+    sky
+}
+
 /// The sky as the weather leaves it: overcast greys it and dims the sun,
 /// rain hazes the distance, and lightning lights everything for a moment.
 /// Returns the sky and how much thicker the fog is.
-pub fn sky(mut sky: Sky, view: &View) -> (Sky, f32) {
+pub fn sky(sky: Sky, view: &View) -> (Sky, f32) {
+    let mut sky = moonlit(sky);
     let [cover, rain, _, _] = view.here;
     let overcast = smoothstep(0.45, 1.0, cover as f64) as f32;
     let overcast = overcast.max(0.8 * view.veil * view.veil);
@@ -108,4 +127,30 @@ pub fn realm_sky(mut sky: Sky, fog: f32, y: f64, warm: f32) -> (Sky, f32) {
     sky.ambient = ease(sky.ambient, 0.5 - 0.2 * day, out);
     sky.sun *= 1.0 + 0.3 * out;
     (sky, fog * (1.0 - out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_moon_takes_over_from_the_sun() {
+        // (The first night's is full.)
+        let night = moonlit(crate::sky::at(1.0));
+        assert!(night.sun.normalize().dot(night.moon) > 0.999);
+        let without = moonlit(crate::sky::at(5.0));
+        assert!(without.sun.length() < 0.01 * night.sun.length().max(0.1));
+        // What faces up is as bright as the moon's share all round would make
+        // it (`lit_surface`: 1.2 of what's all round, and 0.85 of what shines).
+        let up = |s: Sky| 1.2 * s.ambient + 0.85 * s.sun.y;
+        let was = 1.2 * crate::sky::at(1.0).ambient;
+        assert!((up(night) - was).abs() < 0.1 * was, "{} {was}", up(night));
+        // Never both, nor a jump from the one to the other.
+        let mut last = moonlit(crate::sky::at(0.7)).sun;
+        for k in 0..1000 {
+            let sun = moonlit(crate::sky::at(0.7 + k as f64 * 0.0006)).sun;
+            assert!((sun - last).length() < 0.04, "at {k}");
+            last = sun;
+        }
+    }
 }

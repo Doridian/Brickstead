@@ -267,6 +267,7 @@ impl Renderer {
             screen: [w, h, scene.screen[2], scene.screen[3]],
             stud_fade: [1e6, 2e6, 1.0, 0.0],
             lod_fade: [0.0; 4],
+            shine: [1.0; 4],
             // Lamps no brighter than white, among the menus.
             refract: [scene.refract[0], scene.refract[1], 1.0, 0.0],
             ..*scene

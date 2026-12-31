@@ -74,7 +74,7 @@ fn sun_on_water(refl: vec3<f32>, xz: vec2<f32>, footprint: f32) -> vec3<f32> {
         // (Evened out again once they're finer than a pixel.)
         glint += far * pow(towards, 140.0) * 1.5 * mix(bits, 0.75, smoothstep(12.0, 45.0, footprint));
     }
-    return glint * length(g.sun.xyz) * g.sunset.rgb;
+    return glint * length(g.sun.xyz) * g.shine.rgb;
 }
 
 // Rings spreading from where something disturbed the water.
@@ -195,7 +195,7 @@ fn swash(lit: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, side: f32, footprint: f32
         let thick = max(depth, 0.0) / max(abs(to_eye.y), 0.15);
         let through = min(exp(-thick / WATER_CLEAR), SHALLOW);
         let body = c * through + water_deep() * (g.sun.w * 1.5) * (1.0 - through);
-        c = mix(c, body * (1.0 - fresnel) + sky_along(refl) * fresnel + glint * g.sunset.rgb, film);
+        c = mix(c, body * (1.0 - fresnel) + sky_along(refl) * fresnel + glint * g.shine.rgb, film);
     }
     // Foam along its edge, on what faces up.
     let froth = (1.0 - smoothstep(0.0, 1.2, abs(depth - 0.5))) * m * smoothstep(0.5, 0.9, n.y)

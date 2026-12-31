@@ -236,6 +236,8 @@ A report has your words, a screenshot (which you can leave out in the dialog), t
 
 If the game is slow, start with the Graphics page. Resolution does the most; menus stay sharp whatever it is.
 
+**Brightness** makes the world brighter or darker, what's dark most of all: for a phone in the sun, or a dark room. The menus stay as they are.
+
 **Old tape in the backrooms** is how much the picture down there looks like an old video tape. Turn it down, or off, if the flicker and wobble trouble you.
 
 **HDR** makes lava, lamps, the sun and lightning brighter than white on displays that can show it. A good setting is the display's peak brightness divided by its SDR brightness, in nits. Linux doesn't say what those are, so it starts at 1.5 there. Screenshots are always SDR.

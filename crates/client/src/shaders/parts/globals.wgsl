@@ -24,7 +24,7 @@ struct Globals {
     shadow_proj: mat4x4<f32>,
     // The same for the far one.
     far_shadow_proj: mat4x4<f32>,
-    // xyz: towards the sun, scaled by its strength. w: ambient light level.
+    // xyz: towards the sun, scaled by its strength; or by night the moon. w: ambient light level.
     sun: vec4<f32>,
     // rgb: sky colour, also used for fog. a: fog density per unit.
     sky: vec4<f32>,
@@ -117,6 +117,8 @@ struct Globals {
     // rgb: the colour of the sun's light. w: how much of the low sun's
     // colours the sky has.
     sunset: vec4<f32>,
+    // rgb: the colour of what shines (`sun`): the sun, or by night the moon.
+    shine: vec4<f32>,
     // xyz: towards the moon. w: how much of its face is lit.
     moon: vec4<f32>,
     // x: how wet the ground is. y: how thick (per unit) a snowstorm is, z:

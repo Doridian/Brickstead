@@ -18,7 +18,10 @@ struct Post {
     secs: f32,
     // How far the eye's used to the dark, 0 to 1.
     night: f32,
-    unused: vec2<f32>,
+    // How many times as bright all looks to eyes not used to the light yet.
+    seen: f32,
+    // How bright the player has set it: 1 for as it is.
+    bright: f32,
 };
 
 @group(0) @binding(0) var from_tex: texture_2d<f32>;
@@ -132,7 +135,13 @@ fn in_the_dark(c: vec3<f32>) -> vec3<f32> {
 fn finished(uv: vec2<f32>) -> vec3<f32> {
     // (Smoothly, as it may be drawn smaller than it's shown.)
     let bloom = textureSampleLevel(bloom_tex, smooth_sampler, uv, 0.0).rgb;
-    return toned(in_the_dark(max(look(uv), vec3(0.0)) + bloom * post.bloom));
+    return toned(as_set(post.seen * in_the_dark(max(look(uv), vec3(0.0)) + bloom * post.bloom)));
+}
+
+// `c` as bright as the player has it: what's dark changes most, and white
+// stays white.
+fn as_set(c: vec3<f32>) -> vec3<f32> {
+    return c * pow(clamp(most(c), 1e-3, 1.0), 1.0 / post.bright - 1.0);
 }
 
 // Any number for a place, 0 to 1.

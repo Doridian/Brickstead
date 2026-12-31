@@ -37,6 +37,8 @@ pub struct Sky {
     /// Towards the moon, which goes round slower than the sun and so is lit
     /// from another side each night.
     pub moon: Vec3,
+    /// How much light it gives, of what a full one high up does.
+    pub moonlight: f32,
 }
 
 /// From 0 at `e0` to 1 at `e1`, gently at both ends.
@@ -96,11 +98,13 @@ pub fn in_season(day: f64, high: f32) -> Sky {
         0.35 * behind.cos(),
     );
     let moon = moon.normalize();
-    let night = NIGHT_LIGHT + MOONLIGHT * moonlight(moon, dir);
+    let moonlight = moonlight(moon, dir);
+    let night = NIGHT_LIGHT + MOONLIGHT * moonlight;
     Sky {
         light: sunlight(up),
         dusk: smoothstep(-0.34, -0.06, up) * smoothstep(0.34, 0.04, up),
         moon,
+        moonlight,
         sun: dir * smoothstep(-0.05, 0.15, up),
         ambient: night + (1.0 - night) * daylight,
         colour,

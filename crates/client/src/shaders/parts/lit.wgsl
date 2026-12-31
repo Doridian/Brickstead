@@ -14,7 +14,7 @@ fn snow_light(rel: vec3<f32>, n: vec3<f32>, flat_n: vec3<f32>, sky: f32, sun: f3
     let up = clamp(g.sun.y, 0.0, 1.0) * length(g.sun.xyz);
     // The less a face sees of the sky, the more it does of the ground.
     let side = 0.5 - 0.5 * flat_n.y;
-    let bounced = (0.10 + 0.34 * side) * round * round * (g.sun.w * vec3(0.82, 0.93, 1.12) + 0.45 * up * g.sunset.rgb * sky);
+    let bounced = (0.10 + 0.34 * side) * round * round * (g.sun.w * vec3(0.82, 0.93, 1.12) + 0.45 * up * g.shine.rgb * sky);
     let dist = length(rel);
     let near = 1.0 - smoothstep(250.0, 700.0, dist);
     if near <= 0.0 || sky < 0.5 {
@@ -53,8 +53,8 @@ fn ore_shine(rel: vec3<f32>, n: vec3<f32>, glow: vec3<f32>, held: vec3<f32>, sky
         c += 1.6 * glow * pow(max(dot(n, half_way), 0.0), 30.0);
     }
     if sun > 0.0 {
-        let half_way = normalize(normalize(g.sun_dir.xyz) + eye);
-        c += 1.8 * sun * g.sunset.rgb * pow(max(dot(n, half_way), 0.0), 40.0);
+        let half_way = normalize(shines_from() + eye);
+        c += 1.8 * sun * g.shine.rgb * pow(max(dot(n, half_way), 0.0), 40.0);
     }
     return c * near;
 }
@@ -130,7 +130,7 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
         + round_day.rgb * day_round() * max(1.0 + 2.0 * round_day.w * n.y, 0.0));
     // (Relief faces the lamps, wherever they are, more or less.)
     let relief = 1.0 + 0.5 * (dot(n, flat_n) - 1.0);
-    let straight = 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) * g.sunset.rgb;
+    let straight = 0.85 * sun * max(dot(n, g.sun.xyz), 0.0) * g.shine.rgb;
     let all_round = sky_light + DARK * opened(sky) + glow * relief + held + bounced;
     var diffuse = base * s.tone * (straight + all_round);
     // Corners get less of what comes from all round, but not of what the sun
@@ -150,7 +150,7 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
     }
     let view = normalize(rel);
     let refl = reflect(view, n);
-    let glint = s.gloss * sun * pow(max(dot(refl, normalize(g.sun_dir.xyz)), 0.0), s.tight) * length(g.sun.xyz);
+    let glint = s.gloss * sun * pow(max(dot(refl, shines_from()), 0.0), s.tight) * length(g.sun.xyz);
     let slant = pow(clamp(1.0 - abs(dot(view, n)), 0.0, 1.0), 5.0);
     let seen = (s.mirror + (0.35 * s.gloss + 0.18 * wet.x) * slant) * sky * sky * max(g.sun.w, 0.6 * wet.x);
     let tint = mix(vec3(1.0), base * 1.6, s.metal);
@@ -170,7 +170,7 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
     if s.glitter > 0.0 {
         lamps += ore_shine(rel, n, glow, held, sky, sun * length(g.sun.xyz)) * s.glitter;
     }
-    return diffuse * (1.0 - 0.45 * s.metal * sky) + tint * ((glint * g.sunset.rgb + around * seen) + lamps) * shine;
+    return diffuse * (1.0 - 0.45 * s.metal * sky) + tint * ((glint * g.shine.rgb + around * seen) + lamps) * shine;
 }
 
 // `shade` without the fog.

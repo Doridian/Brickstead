@@ -191,12 +191,17 @@ const GLOW_MOST = 8.0;
 // How bright the day is, for what bricks send back of it: the sky's part of
 // it and the sun's.
 fn day_round() -> vec3<f32> {
-    return 0.4 * g.sun.w * realm_tint() + 0.65 * length(g.sun.xyz) * g.sunset.rgb;
+    return 0.4 * g.sun.w * realm_tint() + 0.65 * length(g.sun.xyz) * g.shine.rgb;
 }
 
 // What lamps, crystals and lava give by `light` (`light_at`).
 fn glow_of(light: vec4<f32>) -> vec3<f32> {
     return mix(LAMP_LIGHT, TUBE_LIGHT, g.beyond.y) * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z + LAVA_LIGHT * light.w * light.w;
+}
+
+// Which way what shines is: the sun, or the moon.
+fn shines_from() -> vec3<f32> {
+    return normalize(g.sun.xyz + vec3(0.0, 1e-4, 0.0));
 }
 
 // The sun's shadow map (renderer/shadow.rs), for the passes that light

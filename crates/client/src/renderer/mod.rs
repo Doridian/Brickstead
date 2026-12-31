@@ -47,6 +47,7 @@ use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
 use crate::camera::Camera;
+use crate::eyes::Eyes;
 use crate::graphics::Graphics;
 use crate::post::{Post, SCENE};
 use device::present_mode;
@@ -103,6 +104,8 @@ pub struct Renderer {
     crater: Option<(DVec3, f32)>,
     /// The scope that's looked through.
     lens: Option<Lens>,
+    /// The player's eyes, and how bright they've set the world to be.
+    eye: Eye,
     /// How much to draw (`set_graphics`).
     graphics: Graphics,
     /// Whether there's no window to show frames in (`dev::Hidden`).
@@ -110,6 +113,34 @@ pub struct Renderer {
     /// What to do with a picture of the next frame, if one's wanted.
     capture: Option<Taken>,
 }
+
+/// What sees the picture.
+struct Eye {
+    eyes: Eyes,
+    /// How bright all is set to be, 1 for as it is.
+    bright: f32,
+    /// How much light of lamps and such falls on it (`set_bright`).
+    lamps: f32,
+    /// When (`Sea::secs`) and where it was last.
+    secs: f64,
+    at: DVec3,
+}
+
+impl Eye {
+    /// How many times as bright all looks to it, `at` a place with so much
+    /// `light` from the sky.
+    fn see(&mut self, light: f32, at: DVec3, secs: f64) -> f32 {
+        if at.distance(self.at) > ELSEWHERE {
+            self.eyes.forget();
+        }
+        let dt = (secs - self.secs) as f32;
+        (self.secs, self.at) = (secs, at);
+        self.eyes.see(light + 0.5 * self.lamps, dt)
+    }
+}
+
+/// Eyes this far (units) from where they were a frame ago didn't go there.
+const ELSEWHERE: f64 = 1000.0;
 
 /// The sea and rivers, as they move.
 #[derive(Default)]
@@ -268,6 +299,13 @@ impl Renderer {
                 },
                 plans: Default::default(),
                 sea: Default::default(),
+                eye: Eye {
+                    eyes: Eyes::default(),
+                    bright: 1.0,
+                    lamps: 0.0,
+                    secs: 0.0,
+                    at: DVec3::ZERO,
+                },
                 hud: hud::Hud::new(),
                 weather: None,
                 climes: Default::default(),
@@ -367,6 +405,16 @@ impl Renderer {
     /// How wet the floors are about here, indoors, 0 to 1.
     pub fn set_damp(&mut self, much: f32) {
         self.sea.damp = much;
+    }
+
+    /// How bright the player has set the world to be, 1 for as it is, and how
+    /// much light of lamps and such falls on the eye: none if that's not known
+    /// yet.
+    pub fn set_bright(&mut self, bright: f32, lamps: Option<f32>) {
+        (self.eye.bright, self.eye.lamps) = (bright, lamps.unwrap_or(0.0));
+        if lamps.is_none() {
+            self.eye.eyes.forget();
+        }
     }
 
     /// How much daylight there is in the air about the eye, and how far it's
@@ -549,7 +597,15 @@ impl Renderer {
         let saving = self.capture.is_some();
         let much = self.sea.tape * realms::rooms::inside(camera.pos.y);
         let night = 1.0 - crate::sky::smoothstep(0.25, 0.6, sky.ambient);
-        let looks = (much, self.sea.secs.rem_euclid(1000.0) as f32, night);
+        let light = sky.ambient * self.sea.open;
+        let seen = self.eye.see(light, camera.pos, self.sea.secs);
+        let looks = crate::post::Looks {
+            tape: much,
+            secs: self.sea.secs.rem_euclid(1000.0) as f32,
+            night,
+            seen,
+            bright: self.eye.bright,
+        };
         let shown = &self.targets.shown_view;
         let times = f.times.as_mut();
         self.post

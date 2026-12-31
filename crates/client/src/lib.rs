@@ -13,6 +13,7 @@ mod camera;
 mod clouds;
 mod cracks;
 mod damp;
+mod eyes;
 mod far_lights;
 mod files;
 mod flocks;

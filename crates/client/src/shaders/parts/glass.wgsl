@@ -77,7 +77,7 @@ fn glass(c: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, edge: f32, out: vec3<f32>, 
     }
     var lit = vec3(0.0);
     if dot(n, g.sun.xyz) > 0.0 && light.x > 0.6 {
-        lit = 5.0 * pow(max(dot(refl, normalize(g.sun_dir.xyz)), 0.0), 900.0) * g.sunset.rgb
+        lit = 5.0 * pow(max(dot(refl, shines_from()), 0.0), 900.0) * g.shine.rgb
             * length(g.sun.xyz) * sunlight(rel, n) * clear;
     }
     let keep = (1.0 - GLASS_ALPHA) * (1.0 - mirror);
@@ -137,7 +137,7 @@ fn crystal(base: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, ridge: f32, footprint:
     let lit = (0.12 + 0.6 * g.sun.w) * open_here;
     let pane = smoothstep(0.42, 0.46, refl.y) * (1.0 - smoothstep(0.60, 0.64, refl.y));
     c += vec3(0.32) * pane * seen * lit * (0.3 + 0.7 * front.x);
-    let sun = normalize(g.sun_dir.xyz);
+    let sun = shines_from();
     c += vec3(1.6) * pow(max(dot(refl, sun), 0.0), 180.0) * length(g.sun.xyz) * open_here;
     c += (base * 0.5 + 0.12) * ridge * 0.4;
     // Water in front of it has the scene's say.

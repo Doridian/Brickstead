@@ -66,7 +66,23 @@ struct Params {
     tape: f32,
     secs: f32,
     night: f32,
-    unused: [f32; 2],
+    /// How many times as bright all is, and what brightness is set.
+    seen: f32,
+    bright: f32,
+}
+
+/// How a picture's to look.
+#[derive(Clone, Copy)]
+pub struct Looks {
+    /// How much like an old tape, 0 to 1, and the time (seconds).
+    pub tape: f32,
+    pub secs: f32,
+    /// How far the eye's used to the dark, 0 to 1.
+    pub night: f32,
+    /// How many times as bright all looks to it (`eyes.rs`).
+    pub seen: f32,
+    /// How bright the player has set it, 1 for as it is.
+    pub bright: f32,
 }
 
 pub struct Post {
@@ -249,16 +265,20 @@ impl Post {
     }
 
     /// Gather the scene's bloom, and tone the scene into `shown`; for a
-    /// picture (`saving`), within white. `tape`: how much it's to look like
-    /// an old one, 0 to 1, and the time (seconds). `night`: how far the eye's
-    /// used to the dark, 0 to 1.
+    /// picture (`saving`), within white. how it's to look is in `Looks`.
     pub fn tone(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         shown: &wgpu::TextureView,
         saving: bool,
-        (tape, secs, night): (f32, f32, f32),
+        Looks {
+            tape,
+            secs,
+            night,
+            seen,
+            bright,
+        }: Looks,
         mut times: Option<&mut crate::gpu_times::GpuTimes>,
     ) {
         let params = Params {
@@ -268,7 +288,8 @@ impl Post {
             tape,
             secs,
             night,
-            unused: [0.0; 2],
+            seen,
+            bright,
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         let s = &self.sized;
