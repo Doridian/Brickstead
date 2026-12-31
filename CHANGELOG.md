@@ -7,6 +7,7 @@ What's new for those who play, or run a server. Versions with only small fixes a
 - **Water you let out looks like water**: a fall is one sheet from top to bottom instead of a stack of white slices, and a trickle that falls can be seen. Where it runs, its waves go the way it runs, faster where it's steeper.
 - **Boats are dry inside**: the sea no longer shows through the floor of one that lies low in it. One with a hole in its side is as wet as you would think.
 - **Fixed: water that stopped in mid-air** at the edge of what had been loaded, and stayed there.
+- **Fixed: a lighthouse's beam** began in the air beside it. It comes from the lamp, through the window.
 
 ## 0.5.2 (2026-12-31)
 

@@ -96,13 +96,27 @@ fn scene_off(pix: vec2<i32>, dir: vec3<f32>) -> f32 {
     return off;
 }
 
-// How much of beam `b` gets to `p`, `s` along it. (Its map may begin only past
-// what's round the lamp.)
+// How far along a beam (units) all of it is in its map, however that's turned.
+const MAPPED = 200.0;
+
+// How much of beam `b` gets to `p`, `s` along it. Its map is a cone that begins
+// at a point, past what's round the lamp, and the beam is wide from the start:
+// what of it is beside the map by the lamp has nothing in its way.
 fn reached(b: Beam, p: vec3<f32>, s: f32) -> f32 {
-    if b.light.x < 0.0 || s < 60.0 {
+    if b.light.x < 0.0 {
         return 1.0;
     }
-    return sight(u32(b.light.x), p, -normalize(p - b.at.xyz));
+    let i = u32(b.light.x);
+    if s < MAPPED {
+        let to = p - g.seen_from[i].xyz;
+        let along = g.seen_along[i];
+        // (The map's a square: its corners are further out than this.)
+        let ahead = dot(to, along.xyz);
+        if length(to - along.xyz * ahead) >= along.w * ahead {
+            return 1.0;
+        }
+    }
+    return sight(i, p, -normalize(p - b.at.xyz));
 }
 
 @fragment
