@@ -8,12 +8,13 @@ step() { # name command...
   local name=$1; shift
   "$@" >"$log/$name" 2>&1 && return
   echo "== $name"
-  grep -E '^error|^test .*FAILED|panicked|^(\S+: )' -A9 "$log/$name" | head -80
+  grep -E '^error|^test .*FAILED|panicked|^(\S+: )|^(PROTOCOL|GEN_VERSION) |^no ' -A9 "$log/$name" | head -80
   exit 1
 }
 nix=(nix develop -c)
 step format "${nix[@]}" cargo fmt --all --check
 step sizes python3 tools/sizes.py
+step versions python3 tools/versions.py
 step sounds python3 tools/sounds.py --check
 step lints "${nix[@]}" cargo clippy --workspace --all-targets -- -D warnings
 step tests "${nix[@]}" cargo test --workspace

@@ -16,8 +16,8 @@ What both sides must agree on goes in `common` or `worldgen`, once. What only on
 
 ## Rules
 
-- **`tools/check.sh` has to pass** before a push: format, lints, file and function sizes, tests, and the browser build joining a world. CI runs all but the last.
-- **Saved and wire forms.** Before 1.0.0 a release may break saved worlds, if its changelog says so; from then on they must load for good. Changing a saved form, or a shape's or colour's name, needs its migration (`common/src/migrate.rs`, `encode.rs`) and a test that reads the old one. Changing a message needs `PROTOCOL` raised.
+- **`tools/check.sh` has to pass** before a push: format, lints, file and function sizes, versions, tests, and the browser build joining a world. CI runs all but the last.
+- **Saved and wire forms.** Before 1.0.0 a release may break saved worlds, if its changelog says so; from then on they must load for good. Changing a saved form, or a shape's or colour's name, needs its migration (`common/src/migrate.rs`, `encode.rs`) and a test that reads the old one. Changing a message needs `PROTOCOL` raised, if it's still the last release's. `tools/versions.py` stops it, and `GEN_VERSION`, from going up more than once a release.
 - **Worldgen is the same everywhere.** No platform maths (`sin`, `powf` and the like differ), no iterating over hash maps into the result. If what it makes changes on purpose, change the golden hash, and raise `GEN_VERSION` if it's still the last release's (once a release, not once a change); if not on purpose, the golden test tells you.
 - **The server's tick has 33 ms** for everybody. Physics is shared out among threads and waited for (`server/src/crew.rs`), the rest is on one; work that can wait or be made ahead goes to threads of its own (`server/src/ahead.rs`). Nothing in a tick may look at every pair of things, or at all of the world.
 - **The client's frame** doesn't generate, mesh or decode on the main thread, and doesn't allocate or upload what hasn't changed. Measure with `BRICKSTEAD_GPU_TIMES=1` before and after touching a shader.

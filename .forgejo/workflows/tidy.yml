@@ -18,3 +18,11 @@ jobs:
       - uses: https://data.forgejo.org/actions/checkout@v7
       - name: Every sound has the prompt it was made with
         run: python3 tools/sounds.py --check
+  versions:
+    runs-on: nix
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+      - name: Fetch the releases to compare with
+        run: git fetch --depth 1 origin '+refs/tags/v*:refs/tags/v*'
+      - name: Protocol and worldgen versions go up once a release at most
+        run: python3 tools/versions.py
