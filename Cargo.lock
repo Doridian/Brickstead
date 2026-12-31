@@ -142,7 +142,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
 ]
 
 [[package]]
@@ -288,7 +288,7 @@ dependencies = [
  "nom 7.1.3",
  "num-traits",
  "rusticata-macros",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "time",
 ]
 
@@ -636,7 +636,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "web-time",
  "zstd",
 ]
@@ -1917,7 +1917,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "log",
  "presser",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "windows",
 ]
 
@@ -2287,7 +2287,7 @@ dependencies = [
  "attohttpc",
  "log",
  "rand",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "url",
  "xml-rs",
  "xmltree",
@@ -2480,7 +2480,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "windows-link 0.100.0",
 ]
 
@@ -2888,7 +2888,7 @@ dependencies = [
  "once_cell",
  "rustc-hash 1.1.0",
  "spirv",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "unicode-ident",
 ]
 
@@ -3700,7 +3700,7 @@ dependencies = [
  "smallvec",
  "spade",
  "static_assertions",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
 ]
 
 [[package]]
@@ -4051,7 +4051,7 @@ dependencies = [
  "rustc-hash 2.1.5",
  "rustls",
  "socket2",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "tokio",
  "tracing",
  "web-time",
@@ -4073,7 +4073,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "tinyvec",
  "tracing",
  "web-time",
@@ -4174,7 +4174,7 @@ dependencies = [
  "serde",
  "simba",
  "static_assertions",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "wide",
 ]
 
@@ -4354,7 +4354,7 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
 ]
 
 [[package]]
@@ -5123,11 +5123,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.28"
+version = "2.0.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dc5c747d4823c24c0773989248e657999da4f3e6eba09d54d797c5f3f74dced"
+checksum = "c1dfcc3ba68cfafb6c61ba4d65260ba1bc77fc3491e9f6f29de85a9f48131259"
 dependencies = [
- "thiserror-impl 2.0.28",
+ "thiserror-impl 2.0.29",
 ]
 
 [[package]]
@@ -5143,9 +5143,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.28"
+version = "2.0.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "285a655135c72c8fd80c76908cedb9aeff76faef0b3dc113efee16578a50aa0d"
+checksum = "eadf10195abdb4749cc4199321ffc9da4ec62c481aa6d067817aa9ae5b730a15"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5980,7 +5980,7 @@ dependencies = [
  "rustc-hash 1.1.0",
  "scopeguard",
  "smallvec",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
  "wgpu-core-deps-linux-android-bsd",
@@ -6069,7 +6069,7 @@ dependencies = [
  "scopeguard",
  "smallvec",
  "static_assertions",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "wasm-bindgen",
  "wayland-sys",
  "web-sys",
@@ -6455,7 +6455,7 @@ dependencies = [
  "log",
  "os_pipe",
  "rustix 1.1.7",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "tree_magic_mini",
  "wayland-backend",
  "wayland-client",
@@ -6496,7 +6496,7 @@ dependencies = [
  "rustls-pki-types",
  "sha2",
  "socket2",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "time",
  "tokio",
  "tracing",
@@ -6513,7 +6513,7 @@ checksum = "aad9059572c7dbd6901ccef37f3b7321678cd708dcf58a64b1921dbeab7bfede"
 dependencies = [
  "httlib-huffman",
  "octets",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "url",
 ]
 
@@ -6577,7 +6577,7 @@ dependencies = [
  "oid-registry",
  "ring",
  "rusticata-macros",
- "thiserror 2.0.28",
+ "thiserror 2.0.29",
  "time",
 ]
 
