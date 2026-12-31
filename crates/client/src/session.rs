@@ -28,6 +28,10 @@ use crate::terrain::{Terrain, TerrainEvent};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod hosting;
+#[cfg(not(target_arch = "wasm32"))]
+mod natpmp;
+#[cfg(not(target_arch = "wasm32"))]
+mod router;
 mod running;
 mod says;
 mod who;
@@ -312,9 +316,15 @@ impl Session {
     /// if any. `cert` is its TLS certificate's SHA-256, if known. Returns at
     /// once; the session ends, saying why, if the connection fails.
     #[cfg(target_arch = "wasm32")]
-    pub fn connect(url: &str, key: Option<Key>, cert: Option<CertHash>) -> Self {
+    pub fn connect(
+        url: &str,
+        key: Option<Key>,
+        cert: Option<CertHash>,
+        password: Option<String>,
+    ) -> Self {
         let known = crate::net::servers::known(url);
-        let end = crate::web::net::connect(url.to_owned(), key.or(known.0), cert.or(known.1));
+        let (key, cert) = (key.or(known.0), cert.or(known.1));
+        let end = crate::web::net::connect(url.to_owned(), key, cert, password);
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
             player: Default::default(),
@@ -329,10 +339,16 @@ impl Session {
     /// `key`, or else whichever we met there before, or else the one the public
     /// list has there. If that's nobody, whoever is there is taken for it, but
     /// said to be a stranger. Its TLS certificate must have the SHA-256 `cert`,
-    /// if given.
+    /// if given. `password` is what was typed in for it, or else it's what let
+    /// us in before.
     /// Blocks until joined.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn connect(url: &str, key: Option<Key>, cert: Option<CertHash>) -> anyhow::Result<Self> {
+    pub fn connect(
+        url: &str,
+        key: Option<Key>,
+        cert: Option<CertHash>,
+        password: Option<String>,
+    ) -> anyhow::Result<Self> {
         use crate::net::online;
         use brickstead_server::net;
         // (There's nobody in between on this computer.)
@@ -357,11 +373,14 @@ impl Session {
         if let Some(err) = &renewing {
             log::warn!("couldn't refresh the account: {err}");
         }
+        let kept = || crate::net::servers::password_of(&target.key?);
+        let password = password.or_else(kept);
         let login = crate::net::profile::with(|p| net::Login {
             identity: p.identity.clone(),
             name: p.name().into(),
             hub: p.hub().map(Into::into),
             account: p.certificate(),
+            password: password.clone(),
         });
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -378,12 +397,13 @@ impl Session {
                 Some(e) => anyhow::anyhow!(online::why_not(e, renewing.as_deref())),
                 None => err,
             })?;
-        crate::net::servers::remember(crate::net::servers::Saved::new(
+        let met = crate::net::servers::Saved::new(
             &brickstead_common::hub::one_line(&joined.status.name, 48),
             url.trim_start_matches("https://"),
             Some(joined.server),
             None,
-        ));
+        );
+        crate::net::servers::remember(met.with_password(password));
         joined.end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
             player: Default::default(),

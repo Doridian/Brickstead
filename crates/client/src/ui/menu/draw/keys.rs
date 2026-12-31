@@ -106,17 +106,6 @@ impl Menu {
         page.title("Keys", 2.0);
         let (said, wrong) = self.said_of_keys();
         let top = page.y;
-        // (Dark, as the sky behind it may be bright; and no wider than the
-        // window.)
-        let side = (page.px * 2.0).min(page.left);
-        let back = Rect {
-            min: Vec2::new(page.left - side, top - page.px * 2.0),
-            size: Vec2::new(
-                page.width + side * 2.0,
-                SAID as f32 * (page.line + page.px) + page.px * 3.0,
-            ),
-        };
-        page.fill(back, [0.05, 0.06, 0.1], 0.6);
         page.paragraph(&said, if wrong { WARM } else { PLAIN });
         page.y = top + SAID as f32 * (page.line + page.px) + page.gap;
 

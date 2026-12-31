@@ -11,6 +11,7 @@ use glam::Vec2;
 use winit::keyboard::KeyCode;
 
 use crate::plans::{Entry, Library, Source};
+use crate::ui::edit::{Edit, Laid, Mods, Room, Typed};
 use crate::ui::inventory::Rect;
 
 mod draw;
@@ -56,6 +57,9 @@ pub enum Ask {
     /// Copy what the player looks at.
     Copy,
     Close,
+    /// To the clipboard, and from there.
+    CopyText(String),
+    PasteText,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,9 +123,11 @@ pub struct Shelf {
     inside: bool,
     search: String,
     name: String,
-    /// Whether what's in the name field is replaced by what's typed.
-    fresh: bool,
     typing: Typing,
+    /// Where in that field, and what's selected.
+    edit: Edit,
+    /// Where the text of either field was last drawn.
+    laid: Vec<(Typing, Laid)>,
     tab: Tab,
     asking: Asking,
     /// Rows of pictures, and lines of the list, that are scrolled past; and
@@ -147,6 +153,11 @@ pub struct Shelf {
     pub said: Option<String>,
 }
 
+/// What may be typed.
+const ROOM: Room = Room {
+    most: MAX_NAME,
+    lines: false,
+};
 /// How far towards who looks a picture leans at first (radians).
 const TILT: f32 = 0.45;
 /// How far it's turned by a pixel's drag, and by itself in a second.
@@ -181,7 +192,7 @@ impl Shelf {
         self.inside = true;
         if plan.source == Source::Kept && plan.missing.is_empty() {
             self.name.clone_from(&plan.plan.name);
-            self.fresh = true;
+            self.edit = Edit::all();
             self.typing = Typing::Name;
         }
     }
@@ -229,6 +240,7 @@ impl Shelf {
     /// The pointer's at `at`.
     pub fn point(&mut self, at: Vec2) {
         self.cursor = Some(at);
+        self.edit.drag(at);
         if let Some(from) = &mut self.dragging {
             let by = at - std::mem::replace(from, at);
             self.turn += by.x * BY_PIXEL;
@@ -245,6 +257,7 @@ impl Shelf {
 
     pub fn release(&mut self) {
         self.dragging = None;
+        self.edit.release();
     }
 
     /// Whether what's under the pointer is turned by dragging.
@@ -269,13 +282,63 @@ impl Shelf {
     pub fn fill(&mut self, text: &str) {
         match self.typing {
             Typing::Search => self.search = text.trim().chars().take(MAX_NAME).collect(),
-            Typing::Name => (self.name, self.fresh) = (clean_name(text), false),
+            Typing::Name => self.name = clean_name(text),
             Typing::Nothing => {}
+        }
+        self.edit = Edit::at_end();
+    }
+
+    /// What's typed into, with where in it.
+    fn typed(&mut self) -> Option<(&mut Edit, &mut String)> {
+        let text = match self.typing {
+            Typing::Search => &mut self.search,
+            Typing::Name => &mut self.name,
+            Typing::Nothing => return None,
+        };
+        Some((&mut self.edit, text))
+    }
+
+    /// See to the text typed into, if any is.
+    fn with_typed<T>(&mut self, f: impl FnOnce(&mut Edit, &mut Vec<char>) -> T) -> Option<T> {
+        let (edit, text) = self.typed()?;
+        let mut chars: Vec<char> = text.chars().collect();
+        let done = f(edit, &mut chars);
+        let new: String = chars.into_iter().collect();
+        if *text != new {
+            *text = new;
+            if self.typing == Typing::Search {
+                self.row = 0;
+            }
+        }
+        Some(done)
+    }
+
+    /// The text of the field for `what` was drawn there.
+    fn lay(&mut self, what: Typing, laid: Laid) {
+        if self.typing == what {
+            self.edit.lay(laid.clone());
+        }
+        self.laid.retain(|l| l.0 != what);
+        self.laid.push((what, laid));
+    }
+
+    /// The pointer pressed in the field for `what`, typed into before or not.
+    fn press_field(&mut self, what: Typing, was: Typing, shift: bool) {
+        self.typing = what;
+        if was != what {
+            self.edit = Edit::at_end();
+        }
+        if let Some((_, laid)) = self.laid.iter().find(|l| l.0 == what) {
+            self.edit.lay(laid.clone());
+        }
+        if let Some(at) = self.cursor {
+            self.with_typed(|edit, text| edit.press(text, at, shift));
         }
     }
 
-    /// A press at the pointer. What's to be done, if the game's to do it.
-    pub fn press(&mut self, all: &Library) -> Option<Ask> {
+    /// A press at the pointer (`shift`: to select on to there). What's to be
+    /// done, if the game's to do it.
+    pub fn press(&mut self, all: &Library, shift: bool) -> Option<Ask> {
         let hit = self.hit();
         let was = std::mem::take(&mut self.typing);
         // (Whatever else is pressed, the name typed is taken.)
@@ -290,11 +353,8 @@ impl Shelf {
                 self.choose(Some(id));
                 self.inside = true;
             }
-            Some(Hit::Search) => self.typing = Typing::Search,
-            Some(Hit::Name) => {
-                self.typing = Typing::Name;
-                self.fresh = false;
-            }
+            Some(Hit::Search) => self.press_field(Typing::Search, was, shift),
+            Some(Hit::Name) => self.press_field(Typing::Name, was, shift),
             Some(Hit::Big) => self.dragging = self.cursor,
             Some(Hit::Tab(tab)) => (self.tab, self.line) = (tab, 0),
             Some(Hit::Press(p)) => return named.or_else(|| self.pressed(p, all)),
@@ -350,48 +410,37 @@ impl Shelf {
 
     /// Text put in from elsewhere, or typed.
     pub fn enter(&mut self, text: &str) {
-        let field = match self.typing {
-            Typing::Search => &mut self.search,
-            Typing::Name => {
-                if std::mem::take(&mut self.fresh) {
-                    self.name.clear();
-                }
-                &mut self.name
-            }
-            Typing::Nothing => return,
-        };
-        let room = MAX_NAME.saturating_sub(field.chars().count());
-        field.extend(text.chars().filter(|c| !c.is_control()).take(room));
-        if self.typing == Typing::Search {
-            self.row = 0;
-        }
+        self.with_typed(|edit, field| edit.insert(field, text, ROOM));
     }
 
-    /// A key pressed: `closes` if it's one that opened this.
+    /// A key pressed, with the text it types and what's held: `closes` if
+    /// it's one that opened this.
     pub fn key(
         &mut self,
-        code: KeyCode,
-        text: Option<&str>,
+        code: Option<KeyCode>,
+        (text, mods): (Option<&str>, Mods),
         closes: bool,
         all: &Library,
     ) -> Option<Ask> {
         if self.typing != Typing::Nothing {
             match code {
-                KeyCode::Enter | KeyCode::NumpadEnter if self.typing == Typing::Name => {
+                Some(KeyCode::Enter | KeyCode::NumpadEnter) if self.typing == Typing::Name => {
                     return self.named(all);
                 }
-                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape => {
+                Some(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape) => {
                     self.typing = Typing::Nothing;
+                    return None;
                 }
-                KeyCode::Backspace if self.typing == Typing::Search => {
-                    self.search.pop();
-                }
-                KeyCode::Backspace if std::mem::take(&mut self.fresh) => self.name.clear(),
-                KeyCode::Backspace => drop(self.name.pop()),
-                _ => self.enter(text.unwrap_or_default()),
+                _ => {}
             }
-            return None;
+            let typed = self.with_typed(|edit, field| edit.key(field, code, text, mods, ROOM));
+            return match typed? {
+                Typed::Copy(text) => Some(Ask::CopyText(text)),
+                Typed::Paste => Some(Ask::PasteText),
+                Typed::Done | Typed::NotOurs => None,
+            };
         }
+        let code = code?;
         match code {
             KeyCode::Escape if self.asking != Asking::Nothing => self.asking = Asking::Nothing,
             KeyCode::Escape => return Some(Ask::Close),

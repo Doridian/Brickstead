@@ -114,7 +114,7 @@ struct App {
     /// The library, and what's being set down, marked and built of it.
     plans: library::Plans,
     clipboard: crate::ui::clipboard::Clipboard,
-    mods: crate::ui::chat::Mods,
+    mods: crate::ui::edit::Mods,
     survive: survive::Survive,
     wilds: wilds::Wilds,
     particles: crate::particles::Particles,

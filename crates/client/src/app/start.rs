@@ -62,6 +62,8 @@ pub fn run() -> anyhow::Result<()> {
     app.touch.on = app.dev.touch;
     #[cfg(target_arch = "wasm32")]
     {
+        // (To ask for its password, or join it again.)
+        app.joined = linked();
         app.plans.files.hear_drops();
         crate::web::newer::watch();
     }
@@ -254,20 +256,38 @@ fn start_session(world: Option<&WorldInfo>) -> anyhow::Result<Session> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let cert = dev::asked("cert_hash").map(|h| brickstead_server::net::parse_hash(&h));
-            return Session::connect(&url, key, cert.transpose()?);
+            return Session::connect(&url, key, cert.transpose()?, dev::asked("password"));
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let hash = dev::asked("hash").and_then(|h| auth::unhex(&h));
-            return Ok(Session::connect(&url, key, hash));
+            return Ok(Session::connect(&url, key, linked_cert(), None));
         }
     }
     Ok(world.map_or_else(Session::idle, Session::singleplayer))
 }
 
+/// The certificate of the server a link is for.
+#[cfg(target_arch = "wasm32")]
+fn linked_cert() -> Option<brickstead_common::auth::CertHash> {
+    brickstead_common::auth::unhex(&dev::asked("hash")?)
+}
+
+/// The server whose link brought us here, if one did.
+#[cfg(target_arch = "wasm32")]
+fn linked() -> Option<super::rejoin::Joined> {
+    use brickstead_common::auth;
+    let place = dev::asked("connect")?;
+    let (address, key) = auth::split_key(&place)?;
+    Some(super::rejoin::Joined {
+        address: address.to_string(),
+        key: key.or_else(|| auth::unhex(&dev::asked("key")?)),
+        cert: linked_cert(),
+    })
+}
+
 /// The main menu, unless we're playing already, or the one asked for with
 /// BRICKSTEAD_MENU=main|worlds|create|servers|public|join|account|settings|graphics|keys|keys-taken|pause|
-/// mode|rules|players
+/// open|password|mode|rules|players
 /// (?menu= in the browser), for screenshots.
 fn start_menu(playing: bool) -> Menu {
     let mut menu = if playing { Menu::closed() } else { Menu::new() };
@@ -294,6 +314,14 @@ fn start_menu(playing: bool) -> Menu {
                 hash: String::new(),
             },
             "pause" => Screen::Pause,
+            "open" => Screen::Open {
+                password: String::new(),
+            },
+            "password" => Screen::Password {
+                server: ("example.org:4433".into(), None, None),
+                password: String::new(),
+                wrong: false,
+            },
             "mode" => Screen::Running(Sheet::Mode),
             "rules" => Screen::Running(Sheet::Rules),
             "players" => Screen::Running(Sheet::Players),

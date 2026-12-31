@@ -90,6 +90,7 @@ pub enum Health {
         players: u16,
         max_players: u16,
         accounts: bool,
+        password: bool,
         /// What kind of game it is.
         rules: String,
         /// Round trip.
@@ -345,6 +346,17 @@ pub fn why_not(err: &AuthError, renewing: Option<&str>) -> String {
             format!("your sign-in has run out, and there's no new one: {why}")
         }
         _ => err.to_string(),
+    }
+}
+
+/// Whether `why` we couldn't join is that we need the server's password, and
+/// if so whether we had a wrong one. (By what it says, as in the browser
+/// that's all that comes back from joining.)
+pub fn wants_password(why: &str) -> Option<bool> {
+    let is = |err: AuthError| why.contains(&err.to_string());
+    match is(AuthError::NeedsPassword) {
+        true => Some(false),
+        false => is(AuthError::WrongPassword).then_some(true),
     }
 }
 
@@ -662,6 +674,7 @@ impl Probes {
                         players: s.players,
                         max_players: s.max_players,
                         accounts: s.accounts.is_some(),
+                        password: s.password,
                         rules: s.rules,
                         millis: rtt.as_millis() as u32,
                     },
@@ -740,6 +753,7 @@ mod tests {
             players: 0,
             max_players: 0,
             accounts: false,
+            password: false,
             rules: String::new(),
             cert: [0; 32],
             protocol: 0,

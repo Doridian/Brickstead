@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use brickstead_common::auth::Key;
 use brickstead_common::hub::{Heartbeat, LISTED_SECS, Listed, Listing, one_line};
-use brickstead_server::access::{Network, networks_of};
+use brickstead_server::access::{Network, is_public, networks_of};
 use brickstead_server::config::{DESCRIPTION_MAX, NAME_MAX};
 use brickstead_server::net::{self, Target};
 
@@ -124,6 +124,7 @@ impl Servers {
             players: beat.players,
             max_players: beat.max_players,
             accounts: beat.accounts,
+            password: beat.password,
             rules: one_line(&beat.rules, brickstead_common::rules::TOLD_MAX),
             cert: beat.cert,
             protocol: beat.protocol,
@@ -271,35 +272,6 @@ impl Check {
     }
 }
 
-/// Whether `ip` is out on the internet, not on a network of someone's own
-/// or special in some way.
-fn is_public(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            !(ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_multicast()
-                || ip.is_documentation()
-                || a == 0
-                || a >= 240
-                || (a == 100 && (64..128).contains(&b))
-                || (a == 192 && b == 0 && c == 0)
-                || (a == 198 && (b == 18 || b == 19)))
-        }
-        IpAddr::V6(ip) => {
-            let s = ip.segments();
-            // Global unicast, but for documentation, and the ways to write
-            // an IPv4 address in it (6to4, Teredo).
-            (s[0] & 0xe000) == 0x2000
-                && !(s[0] == 0x2001 && s[1] == 0xdb8)
-                && !(s[0] == 0x2001 && s[1] == 0)
-                && s[0] != 0x2002
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +285,7 @@ mod tests {
             players: 1,
             max_players: 16,
             accounts: true,
+            password: false,
             rules: String::new(),
             cert: [1; 32],
             protocol: 1,

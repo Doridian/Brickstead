@@ -134,7 +134,7 @@ fn only_ops_look_on_unless_the_rules_let_everyone() {
     server.gamemode(&by, &["spectator"]);
     assert!(server.spectates(a));
     // It goes with being an op,
-    server.admin(&crate::admin::By::Console, "deop", &[&who.name]);
+    server.admin(&crate::admin::By::Console, "ops", &["remove", &who.name]);
     assert!(!server.spectates(a) && server.survives(a));
     // but not when it was done to them, and then they can't undo it.
     let console = crate::admin::By::Console;

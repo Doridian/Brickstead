@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
-use crate::ui::chat::Mods;
+use crate::ui::edit::Mods;
 
 /// Something the player does with a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

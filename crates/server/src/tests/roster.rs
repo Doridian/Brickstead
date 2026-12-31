@@ -50,7 +50,7 @@ fn the_list_says_who_is_here_and_how_far_off() {
     let mut server = Server::new(1, None);
     let host = join_as(&mut server, DVec3::ZERO, [9; 16]);
     let (_a, line) = guest(&mut server, 1, 40);
-    server.console("op Guest1");
+    server.console("ops add Guest1");
     let (you, all) = told(&mut server, &host).pop().unwrap();
     assert_eq!((you, all.len()), (server.clients[0].id, 2));
     // There's no network between the host and their own world.
@@ -76,7 +76,7 @@ fn only_ops_and_other_spectators_hear_who_looks_on() {
         ..Rules::new(Mode::Creative)
     });
     let ends: Vec<_> = (1..=4).map(|n| guest(&mut server, n, 40).0).collect();
-    server.console("op Guest1");
+    server.console("ops add Guest1");
     for _ in 0..12 {
         server.tick();
     }

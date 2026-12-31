@@ -138,6 +138,35 @@ pub fn networks_of(ip: IpAddr) -> impl Iterator<Item = (Network, usize)> {
     std::iter::once(((one, 64), 1)).chain(wide)
 }
 
+/// Whether `ip` is out on the internet, not on a network of someone's own
+/// or special in some way.
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !(ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_multicast()
+                || ip.is_documentation()
+                || a == 0
+                || a >= 240
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (b == 18 || b == 19)))
+        }
+        IpAddr::V6(ip) => {
+            let s = ip.segments();
+            // Global unicast, but for documentation, and the ways to write
+            // an IPv4 address in it (6to4, Teredo).
+            (s[0] & 0xe000) == 0x2000
+                && !(s[0] == 0x2001 && s[1] == 0xdb8)
+                && !(s[0] == 0x2001 && s[1] == 0)
+                && s[0] != 0x2002
+        }
+    }
+}
+
 impl Access {
     /// The lists in folder `dir`, kept there from now on. Ones that can't
     /// be read are an error, not empty: that would let the banned in.

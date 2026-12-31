@@ -192,7 +192,7 @@ impl App {
                     && let Some(text) = touch::ask(what, &now)
                 {
                     self.plans.shelf.fill(&text);
-                    self.library_key(winit::keyboard::KeyCode::Enter, None, false);
+                    self.library_key(Some(winit::keyboard::KeyCode::Enter), None, false);
                 }
                 self.plans.shelf.cursor = None;
             }

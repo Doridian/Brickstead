@@ -344,14 +344,15 @@ impl App {
         let plans = &mut self.plans;
         if !pressed {
             plans.shelf.release();
-        } else if let Some(ask) = plans.shelf.press(&plans.library) {
+        } else if let Some(ask) = plans.shelf.press(&plans.library, self.mods.shift) {
             self.library_ask(ask);
         }
     }
 
-    pub(super) fn library_key(&mut self, code: KeyCode, text: Option<&str>, closes: bool) {
+    pub(super) fn library_key(&mut self, code: Option<KeyCode>, text: Option<&str>, closes: bool) {
         let plans = &mut self.plans;
-        if let Some(ask) = plans.shelf.key(code, text, closes, &plans.library) {
+        let typed = (text, self.mods);
+        if let Some(ask) = plans.shelf.key(code, typed, closes, &plans.library) {
             self.library_ask(ask);
         }
     }
@@ -360,6 +361,8 @@ impl App {
         let library = &mut self.plans.library;
         match ask {
             Ask::Close => return self.set_library(false),
+            Ask::CopyText(text) => return self.clipboard.copy(text),
+            Ask::PasteText => return self.clipboard.ask(),
             Ask::Place(id) => {
                 let Some(entry) = library.get(id).cloned() else {
                     return;

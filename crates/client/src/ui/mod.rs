@@ -4,8 +4,10 @@
 
 pub mod bar;
 pub mod book;
+pub mod brick;
 pub mod chat;
 pub mod clipboard;
+pub mod edit;
 pub mod font;
 pub mod gizmo;
 pub mod goals;

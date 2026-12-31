@@ -14,6 +14,8 @@ use super::{Asking, Form, Hit, Press, Shelf, Tab, Typing};
 use crate::plans::pictures::Which;
 use crate::plans::{Entry, Library, Source};
 use crate::renderer::PlanPicture;
+use crate::ui::brick::{self, Brick};
+use crate::ui::edit::{self, Edit, Laid};
 use crate::ui::inventory::{Rect, display_name};
 use crate::ui::{self, UiRect};
 
@@ -112,22 +114,15 @@ impl Sheet {
     }
 
     fn button(&mut self, r: Rect, press: Press, label: &str, how: Look) {
-        let over = self.is_over(r) && how != Look::Off;
-        let (fill, edge) = match (how, over) {
-            (Look::Off, _) => ([0.14, 0.14, 0.16], [0.26, 0.26, 0.28]),
-            (Look::Main, false) => ([0.2, 0.42, 0.24], [0.5, 0.8, 0.55]),
-            (Look::Main, true) => ([0.28, 0.58, 0.33], [0.85, 1.0, 0.85]),
-            (Look::Bad, false) => ([0.45, 0.18, 0.16], [0.85, 0.5, 0.45]),
-            (Look::Bad, true) => ([0.62, 0.24, 0.2], [1.0, 0.8, 0.75]),
-            (Look::Plain, false) => ([0.2, 0.24, 0.36], [0.45, 0.5, 0.68]),
-            (Look::Plain, true) => ([0.32, 0.4, 0.62], [0.9, 0.92, 1.0]),
+        let brick = match how {
+            Look::Off => Brick::Off,
+            Look::Main => Brick::Go,
+            Look::Bad => Brick::Bad,
+            Look::Plain => Brick::Plain,
         };
-        self.fill(r, fill, 0.95);
-        self.edge(r, (self.px / 2.0).max(1.0), edge, 1.0);
         let label = self.cut(label, r.size.x - self.px);
-        let room = r.size - Vec2::new(ui::text_width(&label, self.px), self.line);
-        let rgb = if how == Look::Off { [0.5; 3] } else { WHITE };
-        self.text(r.min + room / 2.0, &label, rgb);
+        let look = (self.is_over(r), false);
+        brick::button(&mut self.out.rects, r, self.px, brick, &label, look);
         if how != Look::Off {
             self.hits.push((r, Hit::Press(press)));
         }
@@ -160,8 +155,9 @@ impl Sheet {
         }
     }
 
-    /// A field with `value` in it, or `hint` if that's nothing.
-    fn field(&mut self, r: Rect, hit: Hit, value: &str, hint: &str, typing: Option<bool>) {
+    /// A field with `value` in it, or `hint` if that's nothing, typed into
+    /// where `typing` says. Where its text went, for the mouse.
+    fn field(&mut self, r: Rect, hit: Hit, value: &str, hint: &str, typing: Option<&Edit>) -> Laid {
         self.fill(r, [0.02, 0.03, 0.05], 0.95);
         let edge = if typing.is_some() {
             [0.9, 0.92, 1.0]
@@ -170,27 +166,19 @@ impl Sheet {
         };
         self.edge(r, (self.px / 2.0).max(1.0), edge, 1.0);
         let at = r.min + Vec2::new(3.0 * self.px, (r.size.y - self.line) / 2.0);
-        let room = ((r.size.x - 6.0 * self.px) / (ui::CELL.x * self.px)) as usize;
         if value.is_empty() && typing.is_none() {
             let hint = self.cut(hint, r.size.x - 6.0 * self.px);
             self.text(at, &hint, DIM);
-        } else {
-            // The end of what's long, where it's typed.
-            let skip = value.chars().count().saturating_sub(room.saturating_sub(1));
-            let mut shown: String = value.chars().skip(skip).collect();
-            if typing == Some(true) {
-                let over = Rect {
-                    min: at - self.px,
-                    size: Vec2::new(ui::text_width(&shown, self.px), self.line) + self.px,
-                };
-                self.fill(over, [0.2, 0.32, 0.6], 1.0);
-            }
-            if typing.is_some() {
-                shown.push('_');
-            }
-            self.text(at, &shown, WHITE);
         }
         self.hits.push((r, hit));
+        let frame = edit::Frame {
+            at,
+            px: self.px,
+            across: ((r.size.x - 6.0 * self.px) / (ui::CELL.x * self.px)) as usize,
+            rows: 1,
+        };
+        let text: Vec<char> = value.chars().collect();
+        edit::draw(&mut self.out.rects, frame, &text, typing, WHITE)
     }
 }
 
@@ -294,7 +282,7 @@ impl Shelf {
     }
 
     /// Along the top: what this is, what's searched for, and the way out.
-    fn head(&self, s: &mut Sheet, room: Rect, inside: bool) {
+    fn head(&mut self, s: &mut Sheet, room: Rect, inside: bool) {
         let px = s.px;
         let shut = Rect {
             min: Vec2::new(room.min.x + room.size.x - s.high, room.min.y),
@@ -319,8 +307,9 @@ impl Shelf {
                 s.high,
             ),
         };
-        let typing = (self.typing == Typing::Search).then_some(false);
-        s.field(field, Hit::Search, &self.search, "Search", typing);
+        let typing = (self.typing == Typing::Search).then_some(&self.edit);
+        let laid = s.field(field, Hit::Search, &self.search, "Search", typing);
+        self.lay(Typing::Search, laid);
     }
 
     /// All the plans there are, as pictures.
@@ -478,8 +467,9 @@ impl Shelf {
         // From the top: what it is.
         let mut y = room.min.y;
         if self.typing == Typing::Name {
-            let name = self.name.clone();
-            s.field(strip(y, s.high), Hit::Name, &name, "Name", Some(self.fresh));
+            let field = strip(y, s.high);
+            let laid = s.field(field, Hit::Name, &self.name, "Name", Some(&self.edit));
+            self.lay(Typing::Name, laid);
             y += s.high + 2.0 * px;
         } else {
             let name = match e.source {

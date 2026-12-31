@@ -78,12 +78,19 @@ const HANDSHAKE_MS: i32 = 10_000;
 /// Start joining `url`: the server with the key `key` and the TLS
 /// certificate with SHA-256 `cert`, if those are known. Returns at once; if
 /// it fails the endpoint says why (`ServerMsg::Kicked`) and hangs up.
-pub fn connect(url: String, key: Option<Key>, cert: Option<CertHash>) -> ClientEnd {
+///
+/// `password` is what was typed in for it, or else it's what let us in before.
+pub fn connect(
+    url: String,
+    key: Option<Key>,
+    cert: Option<CertHash>,
+    password: Option<String>,
+) -> ClientEnd {
     let (game, net) = protocol::in_process();
     let (tx, rx) = net.into_parts();
     wasm_bindgen_futures::spawn_local(async move {
         let why = tx.clone();
-        if let Err(err) = pump(&url, key, cert, tx, rx).await {
+        if let Err(err) = pump(&url, (key, cert), password, tx, rx).await {
             log::error!("connection to {url} failed: {err}");
             let _ = why.send(ServerMsg::Kicked(format!("Couldn't join: {err}")));
         }
@@ -151,8 +158,8 @@ async fn wait_for<T>(
 
 async fn pump(
     url: &str,
-    key: Option<Key>,
-    cert: Option<CertHash>,
+    (key, cert): (Option<Key>, Option<CertHash>),
+    mut password: Option<String>,
     tx: protocol::Tx<ServerMsg>,
     rx: protocol::Rx<ClientMsg>,
 ) -> Result<(), String> {
@@ -229,16 +236,18 @@ async fn pump(
             .map_err(said)
     };
 
-    let joined = join(key, cert, renewing.as_deref(), &write, &arrived, &closed).await;
+    let known = (key, cert, renewing.as_deref());
+    let joined = join(known, &mut password, &write, &arrived, &closed).await;
     let result = match joined {
         Ok((server, status)) => {
             let address = url.trim_start_matches("https://");
-            crate::net::servers::remember(crate::net::servers::Saved::new(
+            let met = crate::net::servers::Saved::new(
                 &brickstead_common::hub::one_line(&status.name, 48),
                 address,
                 Some(server),
                 Some(cert),
-            ));
+            );
+            crate::net::servers::remember(met.with_password(password));
             *game.borrow_mut() = Some(tx);
             deliver();
             // Flush what the game sends until either side hangs up.
@@ -268,11 +277,11 @@ async fn pump(
 }
 
 /// Hear who the server is and say who we are. `renewing` is why our account's
-/// certificate couldn't be renewed, if it couldn't.
+/// certificate couldn't be renewed, if it couldn't. Without a `password` it
+/// becomes the one that let us in before.
 async fn join(
-    key: Option<Key>,
-    cert: CertHash,
-    renewing: Option<&str>,
+    (key, cert, renewing): (Option<Key>, CertHash, Option<&str>),
+    password: &mut Option<String>,
     write: &impl Fn(&[u8]) -> Result<(), String>,
     arrived: &Arrived,
     closed: &RefCell<bool>,
@@ -295,11 +304,15 @@ async fn join(
     let status = knock
         .check(&hello, key.as_ref())
         .map_err(|e| e.to_string())?;
-    let proof = crate::net::profile::with(|p| {
+    if password.is_none() {
+        *password = crate::net::servers::password_of(&hello.server);
+    }
+    let mut proof = crate::net::profile::with(|p| {
         let account = status.account_to_show(p.hub(), p.certificate())?;
         Ok::<_, auth::AuthError>(knock.prove(&hello, &p.identity, p.name(), account))
     })
     .map_err(|e| online::why_not(&e, renewing))?;
+    proof.password = (password.as_ref()).map(|p| knock.knows(&hello, &proof.key, p));
     write(&protocol::frame(&proof))?;
     let verdict: Verdict = wait_for(arrived, closed, |buf| {
         protocol::take_frame(buf, auth::MAX_HANDSHAKE)
@@ -308,5 +321,7 @@ async fn join(
     match verdict {
         Verdict::Welcome => Ok((hello.server, status)),
         Verdict::Refused(why) => Err(why),
+        Verdict::NeedsPassword => Err(auth::AuthError::NeedsPassword.to_string()),
+        Verdict::WrongPassword => Err(auth::AuthError::WrongPassword.to_string()),
     }
 }

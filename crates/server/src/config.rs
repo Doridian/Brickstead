@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use anyhow::{Context, ensure};
+use brickstead_common::auth;
 use brickstead_common::hub::{self, one_line};
 use brickstead_common::rules::Rules;
 use serde::Deserialize;
@@ -27,6 +28,8 @@ pub struct Config {
     /// Only players with an account at the hub get in; unless
     /// said, so if there is one.
     pub accounts: Option<bool>,
+    /// What players have to know to get in; nothing if it's empty.
+    pub password: String,
     /// The world's rules to hold to, by name, whatever it was made with.
     pub rules: toml::Table,
 }
@@ -43,6 +46,7 @@ impl Default for Config {
             address: None,
             hub: hub::DEFAULT_URL.map(str::to_string),
             accounts: None,
+            password: String::new(),
             rules: toml::Table::new(),
         }
     }
@@ -75,6 +79,11 @@ public = false
 # so to keep people out use the allowlist (/allowlist on). Without this
 # line: only if a hub is set.
 # accounts = false
+
+# A password that players have to type to join. Their game remembers it. With
+# the allowlist on nobody's asked for it: those on the list get in without,
+# and others don't get in.
+password = ""
 
 # The world's rules, set each time the server starts; those not given stay
 # as they were (creative, with nothing damaged, in a new world). /rule
@@ -122,6 +131,7 @@ impl Config {
         self.name = one_line(&self.name, NAME_MAX);
         self.description = one_line(&self.description, DESCRIPTION_MAX);
         ensure!(!self.name.is_empty(), "the server needs a name");
+        self.password = auth::password(&self.password).unwrap_or_default();
         if let Some(url) = &self.hub {
             self.hub = Some(hub::clean_url(url).map_err(anyhow::Error::msg)?);
         }

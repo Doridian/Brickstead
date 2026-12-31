@@ -12,6 +12,7 @@ use brickstead_common::rules::Mode;
 
 use crate::Server;
 use crate::access::is_account;
+use crate::help;
 use crate::players::Client;
 
 /// Looks up an account by name at the hub, answering later.
@@ -51,10 +52,6 @@ impl By {
         }
     }
 }
-
-const ADMIN_HELP: &str = "for ops: /kick NAME [why], /ban NAME [why], /pardon NAME, /bans, \
-    /ban-ip NAME or IP, /pardon-ip IP, /allowlist [on|off], /allow NAME, /disallow NAME, \
-    /op NAME, /deop NAME, /ops, /forget NAME (free it for another), /rule NAME VALUE, /gamemode creative|survival|spectator|world [NAME], /give WHAT [HOW MANY] [NAME] (in survival). A player's id does for NAME";
 
 impl Server {
     /// Let `player`, who has proved who they are, in from `ip`, or say why
@@ -138,12 +135,15 @@ impl Server {
         let mut words = line.split_whitespace();
         match words.next() {
             None => String::new(),
-            Some("help") => ADMIN_HELP.into(),
+            Some("help") => match words.next() {
+                Some(name) => help::about(name, true).unwrap_or_else(|| help::unknown(name, true)),
+                None => help::list(true),
+            },
             Some("who") => self.who(),
             Some("rule" | "rules") => self.rule(Some("console"), &words.collect::<Vec<_>>()),
             Some(verb) => self
                 .admin(&By::Console, verb, &words.collect::<Vec<_>>())
-                .unwrap_or_else(|| format!("unknown command {verb}; try help")),
+                .unwrap_or_else(|| help::unknown(verb, true)),
         }
     }
 
@@ -174,54 +174,43 @@ impl Server {
         changed
     }
 
-    pub(crate) fn admin_help(&self) -> &'static str {
-        ADMIN_HELP
-    }
-
     /// Carry out command `verb` of those only ops have; none if it isn't
     /// one. (The caller has checked `by` is one.)
     pub(crate) fn admin(&mut self, by: &By, verb: &str, args: &[&str]) -> Option<String> {
-        let rest = || args.get(1..).unwrap_or_default().join(" ");
-        let deed = match verb {
-            "op" => Deed::Op,
-            "deop" => Deed::Deop,
-            "ban" => Deed::Ban { why: rest() },
-            "pardon" | "unban" => Deed::Pardon,
-            "allow" => Deed::Allow,
-            "disallow" => Deed::Disallow,
-            "forget" => Deed::Forget,
-            "kick" => Deed::Kick { why: rest() },
-            "ban-ip" => match args.first().map(|a| a.parse()) {
-                Some(Ok(ip)) => return Some(self.ban_ip(by, ip)),
-                _ => Deed::BanIp,
-            },
-            "gamemode" => return Some(self.gamemode(by, args)),
-            "give" => return Some(self.give(by, args)),
-            "ops" => return Some(self.access.describe_ops()),
-            "bans" => return Some(self.access.describe_bans()),
-            "allowlist" => {
-                match args.first() {
-                    None => {}
-                    Some(&"on") => self.access.set_allowlist(true),
-                    Some(&"off") => self.access.set_allowlist(false),
-                    Some(_) => return Some("usage: /allowlist [on|off]".into()),
-                }
+        // The lists are each one command: alone it says who's on it.
+        let (what, args) = match (verb, args) {
+            ("kick" | "forget", args) => (verb, args),
+            ("gamemode", args) => return Some(self.gamemode(by, args)),
+            ("give", args) => return Some(self.give(by, args)),
+            ("ops", []) => return Some(self.access.describe_ops()),
+            ("bans", []) => return Some(self.access.describe_bans()),
+            ("allowlist", []) => return Some(self.access.describe_allowed()),
+            ("allowlist", [on @ ("on" | "off")]) => {
+                self.access.set_allowlist(*on == "on");
                 return Some(self.access.describe_allowed());
             }
-            "pardon-ip" => {
-                let Some(ip) = args.first().and_then(|a| a.parse().ok()) else {
-                    return Some("usage: /pardon-ip IP".into());
-                };
-                return Some(self.pardon_ip(ip));
-            }
+            ("ops" | "bans" | "allowlist", [what, args @ ..]) => (*what, args),
             _ => return None,
         };
-        let Some(name) = args.first() else {
-            return Some(match deed {
-                Deed::Kick { .. } => "usage: /kick NAME [why]".into(),
-                Deed::BanIp => "usage: /ban-ip NAME or IP".into(),
-                _ => format!("usage: /{verb} NAME"),
-            });
+        let Some((name, rest)) = args.split_first() else {
+            return Some(help::usage(verb));
+        };
+        let why = rest.join(" ");
+        let deed = match (verb, what) {
+            ("kick", _) => Deed::Kick { why },
+            ("forget", _) => Deed::Forget,
+            ("ops", "add") => Deed::Op,
+            ("ops", "remove") => Deed::Deop,
+            ("allowlist", "add") => Deed::Allow,
+            ("allowlist", "remove") => Deed::Disallow,
+            ("bans", "add-ip") => Deed::BanIp,
+            ("bans", "add" | "remove") => match (name.parse(), what) {
+                (Ok(ip), "add") => return Some(self.ban_ip(by, ip)),
+                (Ok(ip), _) => return Some(self.pardon_ip(ip)),
+                (Err(_), "add") => Deed::Ban { why },
+                (Err(_), _) => Deed::Pardon,
+            },
+            _ => return Some(help::usage(verb)),
         };
         Some(self.deal(by, name, deed))
     }
@@ -238,7 +227,7 @@ impl Server {
                 let ip = self.client_called(name).and_then(|i| self.clients[i].ip);
                 return match ip {
                     Some(ip) => self.ban_ip(by, ip),
-                    None => format!("{name} isn't an address or someone here"),
+                    None => format!("{name} isn't here"),
                 };
             }
             Deed::Forget => {
@@ -342,7 +331,7 @@ impl Server {
                 format!("{name} isn't an op"),
             ),
             Deed::Ban { .. } if self.access.is_op(&player.id) => {
-                format!("{name} is an op: /deop them first")
+                format!("{name} is an op: /ops remove them first")
             }
             Deed::Ban { why } => {
                 self.access.ban(player, why, by);
@@ -365,7 +354,7 @@ impl Server {
                 } else {
                     format!(
                         "banned {name}; without an account they can come back as someone new, \
-                         which /ban-ip or /allowlist on stops"
+                         which /bans add-ip or /allowlist on stops"
                     )
                 }
             }

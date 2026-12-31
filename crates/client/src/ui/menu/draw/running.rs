@@ -6,6 +6,7 @@ use glam::Vec2;
 
 use super::{Entry, HEADING, Page};
 use crate::ui;
+use crate::ui::brick::{self, Brick};
 use crate::ui::inventory::Rect;
 use crate::ui::menu::running::{Act, Control, Press, RULES, Sheet, acts};
 use crate::ui::menu::{Button, Menu};
@@ -32,10 +33,14 @@ impl Page {
                 size: Vec2::new(w, self.row_h),
             };
             if *picked {
-                self.fill(rect, [0.62, 0.5, 0.2], 0.92);
-                ui::outline(&mut self.out, rect.min, rect.size, self.px, HEADING, 1.0);
-                let over = rect.size - Vec2::new(ui::text_width(label, self.px), self.line);
-                self.text(rect.min + over / 2.0, label, [1.0; 3]);
+                brick::button(
+                    &mut self.out,
+                    rect,
+                    self.px,
+                    Brick::Bright,
+                    label,
+                    (false, true),
+                );
             } else {
                 self.button(rect, *b, label, true);
             }
@@ -226,7 +231,13 @@ impl Menu {
         if op && !page.wide {
             lists(page);
         }
-        page.field(0, "Find by name", &self.running.find, false, Some(false));
+        page.field(
+            0,
+            "Find by name",
+            &self.running.find,
+            false,
+            Some(&self.edit),
+        );
         let under = 2.0 * (page.row_h + page.gap) + SAID as f32 * page.line + page.gap;
         let shown = page.rows_over(under, 16);
         let count = self.running.listed().map_or(0, |p| p.count as usize);
@@ -336,9 +347,9 @@ impl Menu {
             _ => act.warning().unwrap_or_default(),
         };
         page.paragraph(warning, [1.0, 0.7, 0.6]);
-        let fresh = self.fresh;
+        let edit = self.edit.clone();
         for (k, (label, value)) in self.fields().into_iter().enumerate() {
-            page.field(k, label, value, false, Some(fresh));
+            page.field(k, label, value, false, Some(&edit));
         }
         page.row(self, &[(press(Press::Yes), true), (Button::Back, true)]);
     }

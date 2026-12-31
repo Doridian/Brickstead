@@ -71,6 +71,7 @@ mod gamemode;
 mod giving;
 mod goals;
 mod gusts;
+mod help;
 mod landing;
 mod players;
 mod plumbing;

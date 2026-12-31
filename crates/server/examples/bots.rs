@@ -171,6 +171,7 @@ fn main() -> anyhow::Result<()> {
             name: format!("Bot_{n}"),
             hub: None,
             account: None,
+            password: None,
         };
         let joined = rt.block_on(net::connect(&target, &login))?;
         joined.end.send(ClientMsg::Hello {

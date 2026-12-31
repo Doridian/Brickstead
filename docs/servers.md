@@ -1,6 +1,8 @@
 # Running a server
 
-To play with others on your network now and then, you don't need any of this: choose "Open to LAN" in the pause menu. You're the op, and bans and the allowlist are kept with the world.
+To play with others now and then, you don't need any of this: choose "Open to others" in the pause menu, for your network or for the internet. You're the op, and bans and the allowlist are kept with the world.
+
+Open to the internet, a world needs a password. The game asks the router by NAT-PMP or UPnP to pass its port (UDP) on, and has a link to send to friends: it opens the game on the hub's website, and goes in Add server in the downloaded one. If the router won't, or your provider doesn't give you an address of your own, it says so; then forward the port yourself, or run a server somewhere else.
 
 ## A dedicated server
 
@@ -32,19 +34,24 @@ When it starts, the server prints its address with its key, `ADDRESS:4433#KEY`. 
 
 Keep `server-key` secret. If you copy a world folder to run as another server, leave it out.
 
+## Password
+
+Set `password` in `server.toml` to have players type it before they get in. Their game remembers it. It's never sent as it is: the game only shows that it knows it. Someone who gets it wrong 10 times has to wait up to 5 minutes, along with everybody on their network.
+
+With the allowlist on, the password isn't asked for: those on the list get in without it, and others don't get in with it.
+
 ## Ops and commands
 
-Make yourself an op with `op NAME` in the server's console. After that you can use these in the chat as well:
+Make yourself an op with `ops add NAME` in the server's console. After that you can use these in the chat as well:
 
 | Command | What it does |
 |---|---|
-| `/op NAME`, `/deop NAME`, `/ops` | Who's an op |
-| `/kick NAME [why]` | Send somebody off |
-| `/ban NAME [why]`, `/pardon NAME`, `/bans` | Ban players |
-| `/ban-ip NAME or IP`, `/pardon-ip IP` | Ban addresses |
-| `/allowlist on\|off`, `/allow NAME`, `/disallow NAME` | Let in only those on a list |
+| `/ops` | Who's an op; `add NAME` and `remove NAME` change it |
+| `/allowlist` | Who's on the list; `on` lets in only those, `off` everybody, and `add NAME` and `remove NAME` change it |
+| `/bans` | Who's kept out; `add NAME [WHY]`, `add IP` and `remove NAME or IP` change it, and `add-ip NAME` bans the address somebody plays from |
+| `/kick NAME [WHY]` | Send somebody off |
 | `/forget NAME` | Free a name for somebody else |
-| `/rule NAME VALUE` | Change one of the world's rules |
+| `/rules NAME VALUE` | Change one of the world's rules |
 
 The pause menu has buttons for the same, under Players and World rules. The other commands for ops are in [playing.md](playing.md#chat-commands).
 

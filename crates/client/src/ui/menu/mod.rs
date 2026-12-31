@@ -9,10 +9,11 @@ use brickstead_common::auth::{self, CertHash, Key as ServerKey};
 use brickstead_common::rules::Mode;
 use brickstead_common::seed;
 use glam::Vec2;
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, NamedKey};
 
 mod draw;
 mod keys;
+pub mod open;
 mod report;
 pub mod running;
 mod servers;
@@ -20,6 +21,7 @@ mod servers;
 use crate::net::online::{self, Online, SignIn};
 use crate::net::profile;
 use crate::net::servers::{self as known, Saved};
+use crate::ui::edit::{Edit, Laid, Mods, Room, Typed, meant};
 use crate::ui::inventory::Rect;
 use crate::ui::options::{GRAPHICS, ITEMS, Item, Options};
 use crate::worlds::{self, WorldInfo, Worlds};
@@ -36,6 +38,8 @@ pub enum Action {
         key: Option<ServerKey>,
         /// Its TLS certificate, which the browser needs to know.
         cert: Option<CertHash>,
+        /// What was typed in for its password.
+        password: Option<String>,
     },
     Resume,
     /// Leave the game for the main menu.
@@ -46,8 +50,14 @@ pub enum Action {
     Update,
     /// Go on to the next HDR setting.
     Hdr,
-    /// Let others on the local network into this world.
-    OpenLan,
+    /// Let others into this world: those on the local network, or from the
+    /// `internet` too.
+    Open {
+        password: String,
+        internet: bool,
+    },
+    /// Put the link to give to friends in the clipboard.
+    CopyLink(String),
     /// Have a report written, of what there is to see behind the menu.
     Plans,
     Report,
@@ -89,6 +99,14 @@ pub enum Screen {
         address: String,
         hash: String,
     },
+    /// The password of a server that wants one, by its address, key and
+    /// certificate.
+    Password {
+        server: (String, Option<ServerKey>, Option<CertHash>),
+        password: String,
+        /// The one before was wrong.
+        wrong: bool,
+    },
     /// Our name, and the account we're signed in to.
     Account {
         name: String,
@@ -103,6 +121,10 @@ pub enum Screen {
     /// Which key does what (`keys.rs`); then back to the settings.
     Keys(Box<Screen>),
     Pause,
+    /// Opening this world to others (`open.rs`).
+    Open {
+        password: String,
+    },
     /// Saying what's wrong (`report.rs`).
     Report {
         text: String,
@@ -177,7 +199,11 @@ enum Button {
     /// The key picked back to what it was at first.
     Reset,
     Defaults,
+    /// To the screen for opening this world, and what's on it.
+    Share,
     OpenLan,
+    OpenInternet,
+    CopyLink,
     Fullscreen,
     Download,
     /// What kind of game a new world is.
@@ -227,8 +253,11 @@ impl Button {
             Button::AddKey => "Add key",
             Button::Reset => "Reset",
             Button::Defaults => "Defaults",
-            // (`Menu::lan` says if it is.)
+            // (`Menu::label` says if it is.)
+            Button::Share => "Open to others",
             Button::OpenLan => "Open to LAN",
+            Button::OpenInternet => "Open to internet",
+            Button::CopyLink => "Copy link",
             // (`Menu::label` says its key.)
             Button::Fullscreen => "Fullscreen",
             Button::Download => "Get the app",
@@ -273,16 +302,18 @@ pub struct Menu {
     scroll: usize,
     /// The text field typed into.
     field: usize,
-    /// Whether that field still holds what it was filled with, selected:
-    /// typing replaces it.
-    fresh: bool,
+    /// Where in it, and what's selected.
+    edit: Edit,
+    /// Where the fields' text was last drawn, by field.
+    laid: Vec<(usize, Laid)>,
     /// Where the mouse is, in pixels.
     pub cursor: Option<Vec2>,
+    /// Whether Shift is held, with which a click selects on to there.
+    pub shift: bool,
     /// What the HDR button says, where there's HDR to be had.
     pub hdr: Option<&'static str>,
-    /// Whether this world could be opened to the local network, and what
-    /// port it's at if it is.
-    pub lan: Option<Option<u16>>,
+    /// How far this world is open to others, if it can be.
+    pub lan: Option<open::Open>,
     /// What's set, for the game to go by.
     pub options: Options,
     /// In a browser that can fill the screen: whether that gives us its
@@ -326,8 +357,10 @@ impl Menu {
             selected: None,
             scroll: 0,
             field: 0,
-            fresh: true,
+            edit: Edit::all(),
+            laid: Vec::new(),
             cursor: None,
+            shift: false,
             hdr: None,
             lan: None,
             options: Options::load(),
@@ -373,7 +406,9 @@ impl Menu {
             self.scroll = 0;
         }
         self.field = 0;
-        self.fresh = true;
+        // (What it's filled with is selected: typing replaces it.)
+        self.edit = Edit::all();
+        self.laid.clear();
         self.asking = Default::default();
         self.screen = Some(screen);
     }
@@ -472,8 +507,10 @@ impl Menu {
                 vec![("New name", name)]
             }
             Some(Screen::Join { address, hash }) => {
-                vec![("Server address (host:port)", address), (HASH_LABEL, hash)]
+                vec![("Server address or link", address), (HASH_LABEL, hash)]
             }
+            Some(Screen::Password { password, .. }) => vec![("Password", password)],
+            Some(Screen::Open { password }) => vec![("Password for others to join", password)],
             Some(Screen::Account { name, hub }) => {
                 vec![("Name", name), ("Hub (for accounts)", hub)]
             }
@@ -536,12 +573,64 @@ impl Menu {
 
     /// Have `text` be what's in the field typed into.
     pub fn fill(&mut self, text: &str) {
+        self.edit = Edit::all();
+        self.with_field(|edit, v, room| {
+            edit.replace(v, 0..v.len(), &[], room.most);
+            edit.insert(v, text, room);
+        });
+    }
+
+    /// See to the text of the field typed into, if there is one.
+    fn with_field<T>(&mut self, f: impl FnOnce(&mut Edit, &mut Vec<char>, Room) -> T) -> Option<T> {
+        // (A report has lines, and room for more.)
+        let lines = self.is_reporting();
+        let most = if lines { report::MOST } else { 400 };
         let field = self.focus();
-        if let Some((_, v)) = self.fields().into_iter().nth(field) {
-            v.clear();
+        let mut edit = std::mem::take(&mut self.edit);
+        let done = self.fields().into_iter().nth(field).map(|(_, v)| {
+            let mut text: Vec<char> = v.chars().collect();
+            let done = f(&mut edit, &mut text, Room { most, lines });
+            *v = text.into_iter().collect();
+            done
+        });
+        self.edit = edit;
+        done
+    }
+
+    /// Go to field `k`, with all that's in it selected.
+    fn go_to_field(&mut self, k: usize) {
+        self.field = k;
+        self.edit = Edit::all();
+    }
+
+    /// A key pressed that may be for the field typed into.
+    pub fn type_key(&mut self, code: Option<KeyCode>, text: Option<&str>, mods: Mods) -> Typed {
+        let n = self.fields().len();
+        if code == Some(KeyCode::Tab) && n > 0 {
+            let by = if mods.shift { n - 1 } else { 1 };
+            let mut to = (self.focus() + by) % n;
+            // (Past a name that can't be typed into.)
+            if to == 0 && self.locked_name().is_some() {
+                to = (to + by) % n;
+            }
+            self.go_to_field(to);
+            return Typed::Done;
         }
-        self.fresh = false;
-        self.paste(text);
+        self.with_field(|edit, v, room| edit.key(v, code, text, mods, room))
+            .unwrap_or(Typed::NotOurs)
+    }
+
+    /// The mouse pressed in field `k`.
+    fn press_field(&mut self, k: usize, at: Vec2) {
+        if self.field != k {
+            self.field = k;
+            self.edit = Edit::at_end();
+        }
+        if let Some((_, laid)) = self.laid.iter().find(|l| l.0 == k) {
+            self.edit.lay(laid.clone());
+        }
+        let shift = self.shift;
+        self.with_field(|edit, v, _| edit.press(v, at, shift));
     }
 
     /// A left click where the mouse is.
@@ -579,8 +668,7 @@ impl Menu {
                 None
             }
             Hit::Field(k) => {
-                self.field = k;
-                self.fresh = false;
+                self.press_field(k, c);
                 None
             }
             Hit::Setting(k) => {
@@ -599,8 +687,11 @@ impl Menu {
         }
     }
 
-    /// The mouse moved: a slider held goes with it.
+    /// The mouse moved: a slider held goes with it, or what's selected.
     pub fn slide(&mut self) {
+        if let Some(c) = self.cursor {
+            self.edit.drag(c);
+        }
         let (Some(k), Some(c)) = (self.sliding, self.cursor) else {
             return;
         };
@@ -617,6 +708,7 @@ impl Menu {
 
     /// The mouse button's let go.
     pub fn release(&mut self) {
+        self.edit.release();
         if self.sliding.take().is_some() {
             self.options.save();
         }
@@ -692,7 +784,10 @@ impl Menu {
             Button::Resume => return Some(Action::Resume),
             Button::MainMenu => return Some(Action::Leave),
             Button::Hdr => return Some(Action::Hdr),
-            Button::OpenLan => return Some(Action::OpenLan),
+            Button::Share => self.show_open(),
+            Button::OpenLan => return self.open_world(false),
+            Button::OpenInternet => return self.open_world(true),
+            Button::CopyLink => return self.open_link().map(Action::CopyLink),
             Button::Plans => return Some(Action::Plans),
             Button::Report => return Some(Action::Report),
             Button::Screenshot => {
@@ -799,18 +894,35 @@ impl Menu {
                 Screen::Message(_, then) => self.show(*then),
                 _ => {}
             },
-            Button::Join => {
-                let (address, key, cert) = match screen {
-                    Screen::Join { .. } => self.typed_server()?,
-                    _ => {
-                        let r = self.picked()?;
-                        (r.address.clone(), r.key, r.cert)
-                    }
-                };
-                return Some(Action::Join { address, key, cert });
-            }
+            Button::Join => return self.join(screen),
         }
         None
+    }
+
+    /// Join the server picked, typed in or whose password was, on `screen`.
+    fn join(&mut self, screen: Screen) -> Option<Action> {
+        let mut password = None;
+        let (address, key, cert) = match screen {
+            Screen::Join { .. } => self.typed_server()?,
+            Screen::Password {
+                server,
+                password: typed,
+                ..
+            } => {
+                password = Some(auth::password(&typed)?);
+                server
+            }
+            _ => {
+                let r = self.picked()?;
+                (r.address.clone(), r.key, r.cert)
+            }
+        };
+        Some(Action::Join {
+            address,
+            key,
+            cert,
+            password,
+        })
     }
 
     /// The server typed in: its address, and key or certificate. None,
@@ -819,6 +931,9 @@ impl Menu {
         let Some(Screen::Join { address, hash }) = self.screen.clone() else {
             return None;
         };
+        if let Some((address, key, cert)) = known::from_link(&address) {
+            return Some((address, key, cert.filter(|_| !NATIVE)));
+        }
         // (Certificate hashes are also written with colons.)
         let digits = hash.replace([':', ' '], "");
         let hash = auth::unhex(&digits);
@@ -887,7 +1002,7 @@ impl Menu {
         match self.screen.as_ref()? {
             Screen::Main => {}
             Screen::Pause | Screen::Report { paused: false, .. } => return Some(Action::Resume),
-            Screen::Report { .. } => self.show(Screen::Pause),
+            Screen::Report { .. } | Screen::Open { .. } => self.show(Screen::Pause),
             Screen::Running(_) => self.running_back(),
             Screen::Rejoin(_) => return Some(Action::Leave),
             Screen::Message(_, then)
@@ -899,7 +1014,7 @@ impl Menu {
                 self.online.stop_looking();
                 self.show(Screen::Main);
             }
-            Screen::Join { .. } | Screen::Account { .. } => {
+            Screen::Join { .. } | Screen::Account { .. } | Screen::Password { .. } => {
                 self.show(Screen::Servers { public: false })
             }
             Screen::SignIn => {
@@ -916,7 +1031,10 @@ impl Menu {
 
     /// A key pressed (with the text it types), while a menu shows.
     pub fn key(&mut self, key: &Key, text: Option<&str>) -> Option<Action> {
-        if self.keys_page_key(key) || self.running_key(key) {
+        if self.keys_page_key(key)
+            || self.type_key(meant(key, None), text, Mods::default()) != Typed::NotOurs
+            || self.running_key(key)
+        {
             return None;
         }
         match key {
@@ -925,7 +1043,13 @@ impl Menu {
                 let main = match self.screen.as_ref()? {
                     Screen::Create { .. } => Button::Create,
                     Screen::Rename { .. } | Screen::Copy { .. } | Screen::Message(..) => Button::Ok,
-                    Screen::Join { .. } | Screen::Servers { .. } => Button::Join,
+                    Screen::Join { .. } | Screen::Password { .. } | Screen::Servers { .. } => {
+                        Button::Join
+                    }
+                    Screen::Open { .. } if self.lan.as_ref().is_some_and(|o| o.port.is_some()) => {
+                        return None;
+                    }
+                    Screen::Open { .. } => Button::OpenLan,
                     Screen::Account { .. } => Button::Save,
                     Screen::SignIn => Button::OpenPage,
                     Screen::Delete { .. } => Button::Delete,
@@ -959,23 +1083,6 @@ impl Menu {
                         let item = self.items()[self.field];
                         self.options.step(item, up);
                         self.options.save();
-                    }
-                }
-                return None;
-            }
-            Key::Named(NamedKey::Tab) => {
-                let n = self.fields().len().max(1);
-                self.field = (self.focus() + 1) % n;
-                self.fresh = true;
-                return None;
-            }
-            Key::Named(NamedKey::Backspace) => {
-                let (field, fresh) = (self.focus(), std::mem::take(&mut self.fresh));
-                if let Some((_, v)) = self.fields().into_iter().nth(field) {
-                    if fresh {
-                        v.clear();
-                    } else {
-                        v.pop();
                     }
                 }
                 return None;
@@ -1015,33 +1122,12 @@ impl Menu {
             }
             _ => {}
         }
-        self.paste(text.unwrap_or(""));
         None
     }
 
     /// Type `text` into the field typed into.
     pub fn paste(&mut self, text: &str) {
-        // (A report has lines, and room for more.)
-        let long = self.is_reporting();
-        let typed: String = match long {
-            true => (text.replace('\t', " ").chars())
-                .filter(|&c| c == '\n' || !c.is_control())
-                .collect(),
-            false => text.chars().filter(|c| !c.is_control()).collect(),
-        };
-        let most = if long { report::MOST } else { 200 };
-        if !typed.is_empty() {
-            let (field, fresh) = (self.focus(), std::mem::take(&mut self.fresh));
-            if let Some((_, v)) = self.fields().into_iter().nth(field)
-                && v.chars().count() < most
-            {
-                if fresh {
-                    v.clear();
-                }
-                let room = most - v.chars().count();
-                v.extend(typed.chars().take(room));
-            }
-        }
+        self.with_field(|edit, v, room| edit.insert(v, text, room));
     }
 }
 

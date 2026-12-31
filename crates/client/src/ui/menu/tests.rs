@@ -2,20 +2,22 @@ use super::servers::Row;
 use super::*;
 use brickstead_common::hub::{Account, User};
 
+/// Click the button called `label`.
+fn click_on(m: &mut Menu, label: &str) -> Option<Action> {
+    m.draw(Vec2::new(1280.0, 800.0), false);
+    let (rect, _) = *m
+        .hits
+        .iter()
+        .find(|(_, h)| matches!(h, Hit::Button(b) if b.label() == label))
+        .unwrap_or_else(|| panic!("no {label} button"));
+    m.cursor = Some(rect.centre());
+    m.click()
+}
+
 #[test]
 fn menus_go_where_their_buttons_say() {
     let mut m = Menu::new();
     let size = Vec2::new(1280.0, 800.0);
-    let click_on = |m: &mut Menu, label: &str| {
-        m.draw(size, false);
-        let (rect, _) = *m
-            .hits
-            .iter()
-            .find(|(_, h)| matches!(h, Hit::Button(b) if b.label() == label))
-            .unwrap_or_else(|| panic!("no {label} button"));
-        m.cursor = Some(rect.centre());
-        m.click()
-    };
     // HDR's button is there only where there's HDR.
     m.draw(size, false);
     let hdr = |m: &Menu| m.hits.iter().any(|h| h.1 == Hit::Button(Button::Hdr));
@@ -78,7 +80,8 @@ fn menus_go_where_their_buttons_say() {
         Some(Action::Join {
             address: "example.org".into(),
             key: Some([10; 32]),
-            cert: None
+            cert: None,
+            password: None,
         })
     );
     // Saved, picked from the list and joined with a second click.
@@ -167,12 +170,6 @@ fn menus_go_where_their_buttons_say() {
     assert!(p.options.fullscreen);
     assert_eq!(click_on(&mut p, "Fullscreen"), None);
     assert!(!p.options.fullscreen);
-    p.lan = Some(None);
-    assert_eq!(click_on(&mut p, "Open to LAN"), Some(Action::OpenLan));
-    // Once it is, there's nothing to press.
-    p.lan = Some(Some(4433));
-    p.draw(size, true);
-    assert!(!p.hits.iter().any(|h| h.1 == Hit::Button(Button::OpenLan)));
     assert_eq!(click_on(&mut p, "Main menu"), Some(Action::Leave));
     assert_eq!(click_on(&mut p, "Back to game"), Some(Action::Resume));
     assert_eq!(
@@ -266,6 +263,7 @@ fn an_address_brings_its_servers_key() {
         address: "example.org:4433".into(),
         key: Some([10; 32]),
         cert: None,
+        password: None,
     };
     let typed = format!(" example.org:4433#{ours}");
     assert_eq!(join(typed.clone(), String::new()).0, Some(with_key.clone()));
@@ -295,4 +293,105 @@ fn an_official_server_has_a_checkmark() {
         m.draw(size, false).len()
     };
     assert!(marks(true) > marks(false));
+}
+
+/// Fields are typed in as anywhere else: by mouse, and with the clipboard.
+#[test]
+fn fields_are_selected_in_by_mouse_and_copied_from() {
+    let control = Mods {
+        control: true,
+        shift: false,
+    };
+    let mut m = Menu::new();
+    m.show(Screen::Join {
+        address: "example.org:4433".into(),
+        hash: "abc".into(),
+    });
+    let copied = |m: &mut Menu| m.type_key(Some(KeyCode::KeyC), None, control);
+    assert_eq!(copied(&mut m), Typed::Copy("example.org:4433".into()));
+    m.draw(Vec2::new(1280.0, 800.0), false);
+    let (field, _) = *m.hits.iter().find(|(_, h)| *h == Hit::Field(0)).unwrap();
+    // Dragged from past its end to its very start, and off the field.
+    m.cursor = Some(field.min + field.size * Vec2::new(0.95, 0.5));
+    m.click();
+    m.cursor = Some(field.min - 20.0);
+    m.slide();
+    m.release();
+    assert_eq!(copied(&mut m), Typed::Copy("example.org:4433".into()));
+    assert_eq!(
+        m.type_key(Some(KeyCode::KeyV), Some("v"), control),
+        Typed::Paste
+    );
+    m.paste("a.example\n");
+    // And backwards from the first field to the last.
+    let back = Mods {
+        control: false,
+        shift: true,
+    };
+    m.type_key(Some(KeyCode::Tab), None, back);
+    assert_eq!(copied(&mut m), Typed::Copy("abc".into()));
+    let cut = m.type_key(Some(KeyCode::KeyX), None, control);
+    assert_eq!(cut, Typed::Copy("abc".into()));
+    assert_eq!(
+        m.screen(),
+        Some(&Screen::Join {
+            address: "a.example".into(),
+            hash: String::new()
+        })
+    );
+}
+
+#[test]
+fn a_world_is_only_opened_to_the_internet_with_a_password() {
+    use open::{Open, Outside};
+    let size = Vec2::new(1600.0, 900.0);
+    let opened = |password: &str, internet| {
+        let password = password.into();
+        Some(Action::Open { password, internet })
+    };
+    let mut p = Menu::closed();
+    p.show(Screen::Pause);
+    p.lan = Some(Open::default());
+    assert_eq!(click_on(&mut p, "Open to others"), None);
+    assert_eq!(click_on(&mut p, "Open to LAN"), opened("", false));
+    assert_eq!(click_on(&mut p, "Open to internet"), None);
+    assert!(matches!(p.screen(), Some(Screen::Message(..))));
+    assert_eq!(click_on(&mut p, "OK"), None);
+    p.fill(" open sesame ");
+    assert_eq!(
+        click_on(&mut p, "Open to internet"),
+        opened("open sesame", true)
+    );
+    // Once it is, there's its address to pass on, and nothing more to open.
+    p.lan = Some(Open {
+        port: Some(4433),
+        password: "open sesame".into(),
+        outside: Some(Outside::At {
+            address: "192.0.2.1:4433".into(),
+            link: "https://m.example/play".into(),
+        }),
+    });
+    p.draw(size, true);
+    let has = |b| p.hits.iter().any(|h| h.1 == Hit::Button(b));
+    assert!(!has(Button::OpenLan) && !has(Button::OpenInternet));
+    let copied = Action::CopyLink("https://m.example/play".into());
+    assert_eq!(click_on(&mut p, "Copy link"), Some(copied));
+}
+
+#[test]
+fn a_password_typed_goes_to_the_server_that_asked() {
+    let mut m = Menu::new();
+    let server = ("a.example".to_string(), Some([1; 32]), None);
+    m.show(Screen::Password {
+        server,
+        password: String::new(),
+        wrong: false,
+    });
+    assert_eq!(click_on(&mut m, "Join"), None);
+    m.fill("sesame");
+    let joined = click_on(&mut m, "Join");
+    assert!(matches!(
+        joined,
+        Some(Action::Join { key: Some(k), password: Some(p), .. }) if k == [1; 32] && p == "sesame"
+    ));
 }

@@ -95,6 +95,10 @@ pub enum AuthError {
     BadAccount,
     #[error("your sign-in has run out: check that the clock is right, or sign in again")]
     Expired,
+    #[error("this server has a password")]
+    NeedsPassword,
+    #[error("that isn't this server's password")]
+    WrongPassword,
 }
 
 /// `N` random bytes, fit for secrets.
@@ -311,6 +315,8 @@ pub struct ServerStatus {
     pub accounts: Option<String>,
     /// Its rules, as `Rules::told` says them.
     pub rules: String,
+    /// Whether it has a password.
+    pub password: bool,
 }
 
 impl ServerStatus {
@@ -358,6 +364,9 @@ pub struct Proof {
     /// The hub's word for the account the key belongs to
     /// ([`Certificate`]), if it does.
     pub account: Option<Vec<u8>>,
+    /// That they know the server's password ([`Knock::knows`]), if they have
+    /// one for it.
+    pub password: Option<[u8; 32]>,
     pub sig: Sig,
 }
 
@@ -366,6 +375,20 @@ pub enum Verdict {
     /// Come in: the game's messages follow.
     Welcome,
     Refused(String),
+    /// It takes the server's password.
+    NeedsPassword,
+    WrongPassword,
+}
+
+/// Longest password a server can have, in characters, and the shortest for
+/// one that's open to the internet, where anyone can try.
+pub const PASSWORD_MAX: usize = 64;
+pub const PASSWORD_MIN: usize = 6;
+
+/// `typed` as a server's password; none if there's nothing of it.
+pub fn password(typed: &str) -> Option<String> {
+    let password: String = typed.trim().chars().take(PASSWORD_MAX).collect();
+    (!password.is_empty()).then_some(password)
 }
 
 /// A player who has proved who they are.
@@ -386,6 +409,7 @@ pub enum Accept {
 
 const SERVER: &str = "brickstead server";
 const PLAYER: &str = "brickstead player";
+const PASSWORD: &str = "brickstead password";
 
 impl Knock {
     pub fn new(cert: CertHash) -> Self {
@@ -444,8 +468,25 @@ impl Knock {
             key,
             name: name.to_string(),
             account,
+            password: None,
             sig,
         }
+    }
+
+    /// What shows the server that answered `hello` that the player with `key`
+    /// knows `password`. It goes for this knock, this server and this player
+    /// only, so whoever gets it can't use it anywhere, and has to guess to
+    /// learn the password from it.
+    pub fn knows(&self, hello: &Hello, key: &Key, password: &str) -> [u8; 32] {
+        let parts: [&[u8]; 6] = [
+            &self.nonce,
+            &self.cert,
+            &hello.server,
+            &hello.nonce,
+            key,
+            password.as_bytes(),
+        ];
+        Sha256::digest(message(PASSWORD, &parts)).into()
     }
 
     fn proved<'a>(
@@ -782,5 +823,21 @@ mod tests {
         assert_eq!(anew.public(), read.public());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_password_shown_to_one_server_is_no_use_at_another() {
+        let (knock, me) = (Knock::new([1; 32]), Identity::generate().public());
+        let hello = |s: &Identity| knock.answer(s, &ServerStatus::default());
+        let (one, other) = (Identity::generate(), Identity::generate());
+        let hello_one = hello(&one);
+        let shown = knock.knows(&hello_one, &me, "open sesame");
+        assert_eq!(shown, knock.knows(&hello_one, &me, "open sesame"));
+        assert_ne!(shown, knock.knows(&hello_one, &me, "open sesam"));
+        assert_ne!(shown, knock.knows(&hello(&other), &me, "open sesame"));
+        assert_ne!(shown, knock.knows(&hello(&one), &me, "open sesame"));
+        assert_ne!(shown, knock.knows(&hello_one, &[9; 32], "open sesame"));
+        assert_eq!(password("  a b "), Some("a b".into()));
+        assert_eq!(password("   "), None);
     }
 }

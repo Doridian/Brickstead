@@ -326,9 +326,11 @@ Joining starts with a handshake on the connection's one stream, before any game 
 
 1. Both ends send a prelude: magic and `PROTOCOL`, the version of everything said between them.
 2. `Knock` (client): a nonce, and the hash of the TLS certificate it sees.
-3. `Hello` (server): its key, a nonce and its status (name, players, whether it needs accounts), signed with the knock. The client checks the signature, and the key against the one it knows this server by. Asking a server how it is stops here.
+3. `Hello` (server): its key, a nonce and its status (name, players, whether it needs accounts or a password), signed with the knock. The client checks the signature, and the key against the one it knows this server by. Asking a server how it is stops here.
 4. `Proof` (client): its key and name, and its account certificate if the server needs one, signed with all of the above.
 5. `Verdict` (server): welcome, or why not.
+
+If the server has a password, the proof also has a hash of it with both nonces, the certificate and both keys, which is good for this one time at this one server. Whoever runs a server you type a password into can still try to guess it from that, so it shouldn't be one you use elsewhere. A client that has none is refused with `NeedsPassword`, asks the player, and joins anew; what let it in is kept with the server's key. An address gets 10 wrong ones in 5 minutes. While the allowlist is on the password doesn't count, and those kept out by the lists hear that and not whether it was right.
 
 Both signatures cover both nonces, the server's key and the TLS certificate, so a proof works once, and one relayed by a server in the middle fails: its certificate isn't the real server's. (TLS itself proves the server holds the certificate; natively that's all that's asked of TLS.) Handshakes have 10 seconds, at most 128 go on at once, 8 per address (for IPv6 per /64, and 64 per /48), and their messages are at most 4 KiB. The client knows a server's key from having met it, from whoever gave them its address (`host:port#KEY`, which the server prints), or from the public list, which it asks before joining an address for the first time: the hub has reached the server there and had it prove its key. Then another key at that address is refused. Only if none of these has one is whoever answers taken for the server, and the player told so; from then on it's known. (Browsers have the certificate's hash or the public list either way.)
 

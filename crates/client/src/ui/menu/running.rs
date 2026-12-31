@@ -115,6 +115,15 @@ pub enum Press {
 }
 
 impl Press {
+    /// Whether it does something to somebody that they won't like.
+    pub(super) fn is_harsh(self) -> bool {
+        use Act::*;
+        matches!(
+            self,
+            Press::Yes | Press::Act(Kick | Ban | BanIp | Deop | Forget)
+        )
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Press::Mode => "Game mode",

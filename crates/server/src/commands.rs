@@ -8,7 +8,7 @@ use brickstead_worldgen::realms;
 use brickstead_worldgen::weather;
 
 use crate::admin::By;
-use crate::{FORCED_SECS, Server, TICK_HZ};
+use crate::{FORCED_SECS, Server, TICK_HZ, help};
 
 impl Server {
     /// Carry out a chat command from client `i`.
@@ -17,19 +17,9 @@ impl Server {
         let op = self.may_run(i);
         let mut words = command.split_whitespace();
         let reply = match (words.next(), words.next()) {
-            (Some("help"), _) => {
-                self.clients[i].send(ServerMsg::Chat(
-                    "commands: /time [noon|midnight|dawn|dusk|0-1], /season [spring|summer|autumn|winter], /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane], /find [desert|ocean|...], /pet [name|come|stay|free], /animal [duck|...], /rules, /who, /tp x y z (metres)".into()
-                ));
-                if self.rules.spectating && !op {
-                    let line = "/gamemode spectator: fly about unseen and look; /gamemode world: play on where you were";
-                    self.clients[i].send(ServerMsg::Chat(line.into()));
-                }
-                // (Nobody to run on one's own computer.)
-                if !op || self.clients[i].proven.is_none() {
-                    return;
-                }
-                self.admin_help().into()
+            (Some("help"), None) => help::list(op),
+            (Some("help"), Some(name)) => {
+                help::about(name, op).unwrap_or_else(|| help::unknown(name, op))
             }
             (Some("who"), _) => self.who(),
             (Some("pet" | "pets"), first) => {
@@ -70,7 +60,7 @@ impl Server {
                         self.chat(format!("{name} set the time to {when}"));
                         return;
                     }
-                    None => "usage: /time [noon|midnight|dawn|dusk|0-1]".into(),
+                    None => help::usage("time"),
                 }
             }
             (Some("season"), _) if !self.rules.seasons => {
@@ -90,7 +80,7 @@ impl Server {
                     self.chat(format!("{name} made it {}", s.name()));
                     return;
                 }
-                None => "usage: /season [spring|summer|autumn|winter]".into(),
+                None => help::usage("season"),
             },
             (Some("weather"), None) => {
                 let at = self.clients[i].pos.unwrap_or_default();
@@ -132,14 +122,12 @@ impl Server {
                         None => return,
                     }
                 }
-                None => {
-                    "usage: /weather [clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane]".into()
-                }
+                None => help::usage("weather"),
             },
             (Some(other), first) => {
                 let args: Vec<&str> = first.into_iter().chain(words).collect();
                 let by = By::Client(self.clients[i].id, name);
-                let unknown = format!("unknown command /{other}; try /help");
+                let unknown = help::unknown(other, op);
                 // Those not ops needn't know which there are.
                 if op {
                     self.admin(&by, other, &args).unwrap_or(unknown)

@@ -11,7 +11,9 @@ use brickstead_worldgen::GEN_VERSION;
 use web_time::Instant;
 
 use super::Session;
+use super::router::Router;
 use super::who::player_id;
+use crate::ui::menu::open::Open;
 
 /// What a local server lets others in by: who's at the door, the door
 /// itself, who may come in, and what the host's called.
@@ -25,6 +27,11 @@ pub(super) struct Guests {
 /// A world of ours opened to the local network.
 pub(super) struct Lan {
     port: u16,
+    key: brickstead_common::auth::Key,
+    door: std::sync::Arc<brickstead_server::net::Door>,
+    password: String,
+    /// From the internet too.
+    router: Option<Router>,
     runtime: Option<tokio::runtime::Runtime>,
     announced: Option<brickstead_server::lan::Announced>,
 }
@@ -32,6 +39,7 @@ pub(super) struct Lan {
 impl Drop for Lan {
     fn drop(&mut self) {
         self.announced = None;
+        self.router = None;
         // A moment for guests to hear that it's over: the world's stopped
         // before this.
         if let Some(rt) = self.runtime.take() {
@@ -104,16 +112,48 @@ impl Session {
         s
     }
 
-    /// Whether this world could be opened to the local network, and the port
-    /// if it is.
-    pub fn lan(&self) -> Option<Option<u16>> {
+    /// How far this world is open to others; none if it can't be.
+    pub fn lan(&self) -> Option<Open> {
         self.guests.as_ref()?;
-        Some(self.lan.as_ref().map(|l| l.port))
+        Some(self.lan.as_ref().map_or_else(Open::default, |l| Open {
+            port: Some(l.port),
+            password: l.password.clone(),
+            outside: l.router.as_ref().map(Router::said),
+        }))
+    }
+
+    /// Open this world to others, who need `password` if it isn't empty: on the
+    /// local network, and with `internet` from there too, which takes one.
+    /// Returns the port it's at.
+    pub fn open(&mut self, password: &str, internet: bool) -> anyhow::Result<u16> {
+        use brickstead_common::auth::{self, PASSWORD_MIN};
+        let password = auth::password(password);
+        let long = password.as_ref().map_or(0, |p| p.chars().count());
+        anyhow::ensure!(
+            !internet || long >= PASSWORD_MIN,
+            "open to the internet it needs a password of at least {PASSWORD_MIN} characters"
+        );
+        let port = self.open_to_lan(password.clone())?;
+        if let Some(lan) = &mut self.lan {
+            lan.door.set_password(password.clone());
+            lan.password = password.unwrap_or_default();
+            if internet {
+                // (The one before goes first, or it'd shut the port again.)
+                lan.router = None;
+                let hub = crate::net::profile::with(|p| p.hub().map(str::to_string));
+                let (key, cert) = (lan.key, lan.door.cert());
+                let link = move |at: std::net::SocketAddr| {
+                    crate::net::servers::link(hub.as_deref(), &at.to_string(), &key, &cert)
+                };
+                lan.router = Some(Router::open(port, link)?);
+            }
+        }
+        Ok(port)
     }
 
     /// Open this world to the local network: others there find it in their
     /// list of servers. Returns the port it's at.
-    pub fn open_to_lan(&mut self) -> anyhow::Result<u16> {
+    fn open_to_lan(&mut self, password: Option<String>) -> anyhow::Result<u16> {
         use std::net::{Ipv6Addr, SocketAddr};
         use std::sync::Arc;
 
@@ -140,6 +180,8 @@ impl Session {
         };
         let (key, name) = (identity.public(), status.name.clone());
         let door = Arc::new(net::Door::new(identity, Some(Accept::Keys), status));
+        // (Before anybody can knock.)
+        door.set_password(password);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("lan")
@@ -161,7 +203,7 @@ impl Session {
         runtime.spawn(Arc::new(listener).run(connect));
         let sent = guests.send(Guests {
             requests,
-            door,
+            door: door.clone(),
             access,
             host,
         });
@@ -172,6 +214,10 @@ impl Session {
             .ok();
         self.lan = Some(Lan {
             port,
+            key,
+            door,
+            password: String::new(),
+            router: None,
             runtime: Some(runtime),
             announced,
         });

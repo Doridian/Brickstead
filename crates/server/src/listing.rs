@@ -216,6 +216,7 @@ impl Work {
             max_players: status.max_players,
             accounts: status.accounts.is_some(),
             rules: status.rules,
+            password: status.password,
             cert: self.door.cert(),
             protocol: PROTOCOL,
             leaving,

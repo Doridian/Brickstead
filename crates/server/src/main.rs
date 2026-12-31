@@ -203,8 +203,10 @@ fn main() -> anyhow::Result<()> {
             max_players: config.max_players,
             accounts: config.accounts_at().map(str::to_string),
             rules: server.rules().told(),
+            ..Default::default()
         },
     ));
+    door.set_password(auth::password(&config.password));
 
     if let Some(hub) = config.accounts_at() {
         *door.revoked.write().expect("not poisoned") = Revoked::load(&world, hub);

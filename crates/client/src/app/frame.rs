@@ -695,6 +695,8 @@ impl App {
         if let Some(text) = self.clipboard.pasted() {
             if self.menu.is_open() {
                 self.menu.paste(&text);
+            } else if self.plans.shelf.is_open() {
+                self.plans.shelf.enter(&text);
             } else {
                 self.chat.type_text(&text);
             }

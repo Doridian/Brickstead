@@ -3,8 +3,9 @@
 
 use glam::Vec2;
 
-use super::{Button, Hit, Page, Rect, blink, wrap};
+use super::{Button, Hit, Page, Rect};
 use crate::ui;
+use crate::ui::edit::{self, Edit};
 
 impl Page {
     /// A box, checked or not, and what for: a click anywhere on its row
@@ -40,9 +41,17 @@ impl Page {
         self.y += self.row_h + self.gap;
     }
 
-    /// The `k`th field, `rows` lines high and typed into at its end, which
-    /// is what shows of more than that. What's `left` stands at its right.
-    pub(super) fn area(&mut self, k: usize, label: &str, value: &str, rows: usize, left: &str) {
+    /// The `k`th field, `rows` lines high and typed into where `focus` says.
+    /// What's `left` stands at its right.
+    pub(super) fn area(
+        &mut self,
+        k: usize,
+        label: &str,
+        value: &str,
+        rows: usize,
+        left: &str,
+        focus: &Edit,
+    ) {
         let px = self.px;
         self.text(Vec2::new(self.left, self.y), label, [0.8; 3]);
         let at = self.left + self.width - ui::text_width(left, px);
@@ -61,27 +70,16 @@ impl Page {
             [0.9, 0.92, 1.0],
             1.0,
         );
-        // (With room for the caret after a full line.)
-        let across = ((self.width - px * 6.0) / (ui::CELL.x * px)) as usize;
-        let mut lines = Vec::new();
-        for part in value.split('\n') {
-            let wrapped = wrap(part, across.saturating_sub(1));
-            if wrapped.is_empty() {
-                lines.push(String::new());
-            }
-            lines.extend(wrapped);
-        }
-        if blink()
-            && let Some(last) = lines.last_mut()
-        {
-            last.push('_');
-        }
-        let from = lines.len().saturating_sub(rows);
-        for (i, l) in lines[from..].iter().enumerate() {
-            let at = rect.min + px * 3.0 + Vec2::Y * (i as f32 * self.line);
-            self.text(at, l, [1.0; 3]);
-        }
+        let frame = edit::Frame {
+            at: rect.min + px * 3.0,
+            px,
+            across: ((self.width - px * 6.0) / (ui::CELL.x * px)) as usize,
+            rows,
+        };
+        let text: Vec<char> = value.chars().collect();
+        let laid = edit::draw(&mut self.out, frame, &text, Some(focus), [1.0; 3]);
         self.hits.push((rect, Hit::Field(k)));
+        self.laid.push((k, laid));
         self.y += rect.size.y + self.gap;
     }
 }

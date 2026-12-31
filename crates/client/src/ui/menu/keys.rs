@@ -8,7 +8,7 @@ use winit::keyboard::{Key, KeyCode, NamedKey};
 
 use super::{Hit, Menu, Screen};
 use crate::input::bindings::{self, Act, Bind, Bindings, MOST, On};
-use crate::ui::chat::Mods;
+use crate::ui::edit::Mods;
 
 /// A key being asked for.
 #[derive(Default)]

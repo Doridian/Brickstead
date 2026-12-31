@@ -275,6 +275,9 @@ pub struct Heartbeat {
     /// Its rules, as `Rules::told` says them; older servers don't.
     #[serde(default)]
     pub rules: String,
+    /// Whether it has a password; older servers don't say.
+    #[serde(default)]
+    pub password: bool,
     /// Its TLS certificate's hash, which browsers need.
     #[serde(with = "as_hex")]
     pub cert: auth::CertHash,
@@ -321,6 +324,9 @@ pub struct Listed {
     /// Its rules, as `Rules::told` says them; older servers don't.
     #[serde(default)]
     pub rules: String,
+    /// Whether it has a password; older servers don't say.
+    #[serde(default)]
+    pub password: bool,
     #[serde(with = "as_hex")]
     pub cert: auth::CertHash,
     pub protocol: u16,

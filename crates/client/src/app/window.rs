@@ -16,6 +16,7 @@ use super::{App, UserEvent};
 use crate::input::bindings::{Act, On};
 use crate::renderer::Renderer;
 use crate::ui::book::Page;
+use crate::ui::edit::{Typed, meant};
 
 /// Clicks do nothing in a world just entered till it has loaded, or for
 /// this long: a double click on it in the list enters with the first, and
@@ -43,6 +44,15 @@ fn notches(delta: MouseScrollDelta) -> f32 {
         MouseScrollDelta::LineDelta(_, y) => y,
         MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
     }
+}
+
+/// The key somebody typing means.
+fn typed_key(event: &KeyEvent) -> Option<KeyCode> {
+    let place = match event.physical_key {
+        PhysicalKey::Code(code) => Some(code),
+        PhysicalKey::Unidentified(_) => None,
+    };
+    meant(&event.logical_key, place)
 }
 
 impl App {
@@ -161,6 +171,7 @@ impl App {
         let size = self.renderer.as_ref().map(|r| r.size());
         self.press(button.into(), pressed);
         if self.menu.is_open() {
+            self.menu.shift = self.mods.shift;
             if !pressed {
                 self.menu.release();
             } else if !self.touch.on && self.menu.take_button(button, self.mods) {
@@ -293,10 +304,10 @@ impl App {
                 self.panel_key(code, event.repeat);
             }
         } else if self.plans.shelf.is_open() {
-            let text = event.text.as_deref().filter(|_| !self.mods.control);
+            let text = event.text.as_deref();
             if pressed {
                 let closes = !event.repeat && act == Some(Act::Plans);
-                self.library_key(code, text, closes);
+                self.library_key(typed_key(event), text, closes);
             }
         } else if self.shaping.picker.is_open() {
             if fresh {
@@ -304,7 +315,7 @@ impl App {
             }
         } else if self.chat.is_typing() {
             if pressed {
-                self.chat_key(code, event.text.as_deref());
+                self.chat_key(typed_key(event), event.text.as_deref());
             }
         } else if !pressed {
             self.end(on);
@@ -421,20 +432,25 @@ impl App {
 
     /// A key in the menu. True if that quits the game.
     fn menu_key(&mut self, event: &KeyEvent) -> bool {
-        let pressed = event.state == ElementState::Pressed;
-        if self.mods.control {
-            if pressed && event.physical_key == PhysicalKey::Code(KeyCode::KeyV) {
-                self.clipboard.ask();
-            }
+        if event.state != ElementState::Pressed {
             return false;
         }
-        pressed
-            && (self.menu.key(&event.logical_key, event.text.as_deref()))
-                .is_some_and(|a| self.menu_action(a))
+        let text = event.text.as_deref();
+        match self.menu.type_key(typed_key(event), text, self.mods) {
+            Typed::NotOurs if self.mods.control => {}
+            Typed::NotOurs => {
+                let action = self.menu.key(&event.logical_key, text);
+                return action.is_some_and(|a| self.menu_action(a));
+            }
+            Typed::Done => {}
+            Typed::Copy(text) => self.clipboard.copy(text),
+            Typed::Paste => self.clipboard.ask(),
+        }
+        false
     }
 
     /// A key while typing in the chat.
-    fn chat_key(&mut self, code: KeyCode, text: Option<&str>) {
+    fn chat_key(&mut self, code: Option<KeyCode>, text: Option<&str>) {
         use crate::ui::chat::Ask;
         match self.chat.key(code, text, self.mods) {
             Ask::Nothing => {}
@@ -671,7 +687,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ModifiersChanged(mods) => {
                 let held = mods.state();
-                self.mods = crate::ui::chat::Mods {
+                self.mods = crate::ui::edit::Mods {
                     // (Or Command, on a Mac. With Alt it's AltGr, which types.)
                     control: (held.control_key() && !held.alt_key()) || held.super_key(),
                     shift: held.shift_key(),

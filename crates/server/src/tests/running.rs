@@ -200,7 +200,7 @@ fn deeds_from_the_menus_do_what_their_commands_do() {
     let ban = || Deed::Ban {
         why: "  no\u{7} manners ".into(),
     };
-    assert!(deal(&mut server, &op, &guest, ban()).contains("/deop"));
+    assert!(deal(&mut server, &op, &guest, ban()).contains("/ops remove"));
     deal(&mut server, &op, &guest, Deed::Deop);
     assert!(deal(&mut server, &op, &guest, ban()).starts_with("banned Guest2"));
     let banned = one(&mut server, 2);
@@ -263,7 +263,7 @@ fn an_open_list_follows_what_others_change_and_a_closed_one_does_not() {
     let (mut server, op, _other) = world();
     look(&mut server, &op, Show::All, "").unwrap();
     assert_eq!(people(&while_told(&mut server, &op)), None, "nothing new");
-    server.console("op Guest2");
+    server.console("ops add Guest2");
     let told = people(&while_told(&mut server, &op)).unwrap();
     let is_op = |l: &Listed| matches!(l, Listed::Player(p) if p.name == "Guest2" && p.op);
     assert!(told.some.iter().any(is_op));
@@ -271,11 +271,11 @@ fn an_open_list_follows_what_others_change_and_a_closed_one_does_not() {
     let told = people(&while_told(&mut server, &op)).unwrap();
     assert!(names(&told).contains(&"Guest5"));
     ask(&mut server, &op, Admin::Look(None));
-    server.console("deop Guest2");
+    server.console("ops remove Guest2");
     assert_eq!(people(&while_told(&mut server, &op)), None);
     // Who's no op any more sees no more than others do.
     look(&mut server, &op, Show::Banned, "").unwrap();
-    server.console("deop Guest1");
+    server.console("ops remove Guest1");
     let told = while_told(&mut server, &op);
     assert!(!standing(&told).unwrap().op);
     assert_eq!(

@@ -11,6 +11,7 @@ use glam::Vec2;
 use web_time::{Duration, Instant};
 use winit::keyboard::KeyCode;
 
+use crate::ui::edit::{Edit, Mods, Room, Typed, highlight, pieces, word_at};
 use crate::ui::{self, UiRect};
 
 /// Messages kept, and lines typed; lines drawn at once over the hotbar, and
@@ -46,57 +47,17 @@ enum Place {
     Typed(usize),
 }
 
+/// What may be typed: one line.
+const ROOM: Room = Room {
+    most: CHAT_MAX,
+    lines: false,
+};
+
 /// The line being typed.
+#[derive(Default)]
 struct Typing {
     text: Vec<char>,
-    since: Instant,
-    /// Where typing goes, and the other end of what's selected in it.
-    caret: usize,
-    anchor: usize,
-}
-
-impl Typing {
-    fn selected(&self) -> Range<usize> {
-        self.caret.min(self.anchor)..self.caret.max(self.anchor)
-    }
-
-    fn go(&mut self, to: usize, select: bool) {
-        self.caret = to.min(self.text.len());
-        if !select {
-            self.anchor = self.caret;
-        }
-        self.since = Instant::now();
-    }
-
-    fn replace(&mut self, range: Range<usize>, with: impl IntoIterator<Item = char>) {
-        let room = CHAT_MAX.saturating_sub(self.text.len() - range.len());
-        let with: Vec<char> = with.into_iter().take(room).collect();
-        let at = range.start + with.len();
-        self.text.splice(range, with);
-        self.go(at, false);
-    }
-
-    /// Where the word before (or after) `from` begins (or ends).
-    fn word(&self, from: usize, back: bool) -> usize {
-        let space = |i: usize| self.text[i].is_whitespace();
-        let mut i = from;
-        if back {
-            while i > 0 && space(i - 1) {
-                i -= 1;
-            }
-            while i > 0 && !space(i - 1) {
-                i -= 1;
-            }
-        } else {
-            while i < self.text.len() && space(i) {
-                i += 1;
-            }
-            while i < self.text.len() && !space(i) {
-                i += 1;
-            }
-        }
-        i
-    }
+    edit: Edit,
 }
 
 /// A row of text in the panel, as last drawn: where, which characters.
@@ -115,13 +76,6 @@ pub enum Ask {
     Paste,
     Send(String),
     Close,
-}
-
-/// Modifier keys held.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Mods {
-    pub control: bool,
-    pub shift: bool,
 }
 
 #[derive(Default)]
@@ -164,12 +118,7 @@ impl Chat {
 
     /// Open the panel to type a line.
     pub fn open(&mut self) {
-        self.typing = Some(Typing {
-            text: Vec::new(),
-            since: Instant::now(),
-            caret: 0,
-            anchor: 0,
-        });
+        self.typing = Some(Typing::default());
         self.scroll = 0;
         self.picked = None;
     }
@@ -200,89 +149,52 @@ impl Chat {
     pub fn type_text(&mut self, text: &str) {
         self.picked = None;
         if let Some(t) = &mut self.typing {
-            let one_line = text
-                .trim_end_matches(['\r', '\n'])
-                .replace("\r\n", " ")
-                .replace(['\n', '\t'], " ");
-            let typed: Vec<char> = one_line.chars().filter(|c| !c.is_control()).collect();
-            if !typed.is_empty() {
-                t.replace(t.selected(), typed);
-            }
+            t.edit.insert(&mut t.text, text, ROOM);
         }
     }
 
     /// A key pressed while the panel's open, with the text it types.
-    pub fn key(&mut self, code: KeyCode, text: Option<&str>, mods: Mods) -> Ask {
-        if mods.control {
-            match code {
-                KeyCode::KeyC | KeyCode::Insert => {
-                    return self.selection().map_or(Ask::Nothing, Ask::Copy);
-                }
-                KeyCode::KeyX => {
-                    let cut = self.selection();
-                    if let Some(t) = self.typing.as_mut().filter(|_| self.picked.is_none()) {
-                        t.replace(t.selected(), []);
-                    }
-                    return cut.map_or(Ask::Nothing, Ask::Copy);
-                }
-                KeyCode::KeyV => return Ask::Paste,
-                _ => {}
-            }
-        }
+    pub fn key(&mut self, code: Option<KeyCode>, text: Option<&str>, mods: Mods) -> Ask {
         let page = self.rows.iter().filter(|r| r.said.is_some()).count().max(2) - 1;
+        let picked = self.selection().filter(|_| self.picked.is_some());
         let Some(t) = &mut self.typing else {
             return Ask::Nothing;
         };
-        let (caret, len) = (t.caret, t.text.len());
-        let some = t.selected();
         match code {
-            KeyCode::Enter | KeyCode::NumpadEnter => {
+            Some(KeyCode::Enter | KeyCode::NumpadEnter) => {
                 return self.send().map_or(Ask::Close, Ask::Send);
             }
-            KeyCode::Escape => {
+            Some(KeyCode::Escape) => {
                 self.close();
                 return Ask::Close;
             }
-            KeyCode::Insert if mods.shift => return Ask::Paste,
-            KeyCode::KeyA if mods.control => {
-                t.anchor = 0;
-                t.go(len, true);
-            }
-            KeyCode::ArrowUp => self.recall(true),
-            KeyCode::ArrowDown => self.recall(false),
-            KeyCode::PageUp => self.scroll += page,
-            KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(page),
-            KeyCode::ArrowLeft if mods.control => t.go(t.word(caret, true), mods.shift),
-            KeyCode::ArrowRight if mods.control => t.go(t.word(caret, false), mods.shift),
-            // Out of a selection at its end, not past it.
-            KeyCode::ArrowLeft if !mods.shift && !some.is_empty() => t.go(some.start, false),
-            KeyCode::ArrowRight if !mods.shift && !some.is_empty() => t.go(some.end, false),
-            KeyCode::ArrowLeft => t.go(caret.saturating_sub(1), mods.shift),
-            KeyCode::ArrowRight => t.go(caret + 1, mods.shift),
-            KeyCode::Home => t.go(0, mods.shift),
-            KeyCode::End => t.go(len, mods.shift),
-            KeyCode::Backspace | KeyCode::Delete => {
-                let range = match (code, some.is_empty()) {
-                    (_, false) => some,
-                    (KeyCode::Backspace, _) if mods.control => t.word(caret, true)..caret,
-                    (KeyCode::Backspace, _) => caret.saturating_sub(1)..caret,
-                    _ if mods.control => caret..t.word(caret, false),
-                    _ => caret..(caret + 1).min(len),
-                };
-                t.replace(range, []);
-            }
-            // (With Control it's a shortcut we don't have.)
-            _ if mods.control => return Ask::Nothing,
-            _ => {
-                if let Some(text) = text {
-                    self.type_text(text);
-                }
+            Some(KeyCode::ArrowUp) => self.recall(true),
+            Some(KeyCode::ArrowDown) => self.recall(false),
+            Some(KeyCode::PageUp) => {
+                self.scroll += page;
                 return Ask::Nothing;
             }
+            Some(KeyCode::PageDown) => {
+                self.scroll = self.scroll.saturating_sub(page);
+                return Ask::Nothing;
+            }
+            _ => {
+                // (What was said can be copied, but not cut.)
+                if let Some(said) = picked
+                    && let (true, Some(KeyCode::KeyC | KeyCode::KeyX | KeyCode::Insert))
+                    | (_, Some(KeyCode::Copy | KeyCode::Cut)) = (mods.control, code)
+                {
+                    return Ask::Copy(said);
+                }
+                match t.edit.key(&mut t.text, code, text, mods, ROOM) {
+                    Typed::NotOurs => return Ask::Nothing,
+                    Typed::Copy(text) => return Ask::Copy(text),
+                    Typed::Paste => return Ask::Paste,
+                    Typed::Done => {}
+                }
+            }
         }
-        if !matches!(code, KeyCode::PageUp | KeyCode::PageDown) {
-            self.picked = None;
-        }
+        self.picked = None;
         Ask::Nothing
     }
 
@@ -308,7 +220,8 @@ impl Chat {
             0 => std::mem::take(&mut self.draft),
             n => self.said[self.said.len() - n].clone(),
         };
-        t.replace(0..t.text.len(), line.chars());
+        t.text = line.chars().collect();
+        t.edit = Edit::at_end();
     }
 
     /// The text selected, if any.
@@ -331,7 +244,7 @@ impl Chat {
             }
             None => {
                 let t = self.typing.as_ref()?;
-                t.text[t.selected()].iter().collect()
+                t.edit.selection(&t.text)?
             }
         };
         (!text.is_empty()).then_some(text)
@@ -363,27 +276,23 @@ impl Chat {
         let Some(place) = self.cursor.and_then(|c| self.place(c, None)) else {
             return;
         };
-        let again = self
-            .clicked
-            .is_some_and(|(at, p)| p == place && at.elapsed() < DOUBLE);
-        self.clicked = Some((Instant::now(), place));
         match place {
             Place::Typed(i) => {
                 self.picked = None;
-                let Some(t) = &mut self.typing else { return };
-                t.go(i, shift);
-                if again {
-                    // A word: this one, not the next if it's at its end.
-                    let end = t.word(t.word((i + 1).min(t.text.len()), true), false);
-                    t.anchor = t.word(end, true);
-                    t.go(end, true);
+                self.clicked = None;
+                if let Some(t) = &mut self.typing {
+                    t.edit.press_at(&t.text, i, shift);
+                    self.dragging = t.edit.is_dragging();
                 }
             }
             Place::Said(n, i) => {
+                let again = (self.clicked.replace((Instant::now(), place)))
+                    .is_some_and(|(at, p)| p == place && at.elapsed() < DOUBLE);
                 let from = self.picked.filter(|_| shift).map_or(place, |p| p.0);
                 self.picked = Some((from, place));
                 if again && let Some((_, line)) = self.log.get(n - self.dropped) {
-                    let w = word_at(line, i);
+                    let line: Vec<char> = line.chars().collect();
+                    let w = word_at(&line, i);
                     self.picked = Some((Place::Said(n, w.start), Place::Said(n, w.end)));
                     self.dragging = false;
                 }
@@ -402,7 +311,7 @@ impl Chat {
             (Some(p @ Place::Said(..)), Some((_, to))) => *to = p,
             (Some(Place::Typed(i)), None) => {
                 if let Some(t) = &mut self.typing {
-                    t.go(i, true);
+                    t.edit.go(i, true);
                 }
             }
             _ => {}
@@ -440,18 +349,18 @@ impl Chat {
             typed.push(t.text.len()..t.text.len()); // Room for the caret.
         }
         let row_of = |i: usize| typed.iter().rposition(|r| r.start <= i).unwrap_or(0);
-        let caret_row = row_of(t.caret);
+        let caret = t.edit.caret(t.text.len());
+        let caret_row = row_of(caret);
         let first = (caret_row + 1).saturating_sub(TYPED_ROWS);
         let shown = &typed[first..typed.len().min(first + TYPED_ROWS)];
         let input = Vec2::new(left, bottom - shown.len() as f32 * cell.y - 2.0 * pad);
         let box_size = Vec2::new(width, bottom - input.y);
         out.push(UiRect::srgb(input, box_size, [0.03, 0.04, 0.07], 0.92));
         ui::outline(&mut out, input, box_size, px / 2.0, [0.55, 0.6, 0.8], 1.0);
-        let blue = [0.2, 0.36, 0.75];
-        let some = t.selected();
+        let some = t.edit.selected(t.text.len());
         for (k, r) in shown.iter().enumerate() {
             let at = input + Vec2::new(pad, pad + k as f32 * cell.y);
-            highlight(&mut out, at, cell, r, &some, blue);
+            highlight(&mut out, at, cell, r, &some);
             let text: String = t.text[r.clone()].iter().collect();
             ui::plain_text(&mut out, at, &text, px, [1.0; 3]);
             self.rows.push(Row {
@@ -460,8 +369,8 @@ impl Chat {
                 chars: r.clone(),
             });
         }
-        if t.since.elapsed().as_millis() % 1000 < 500 {
-            let col = t.caret - typed[caret_row].start;
+        if t.edit.is_blink() {
+            let col = caret - typed[caret_row].start;
             let k = (caret_row - first) as f32;
             let at = input + Vec2::new(pad + col as f32 * cell.x - px, pad + k * cell.y);
             let bar = Vec2::new(px, cell.y);
@@ -499,7 +408,7 @@ impl Chat {
             {
                 let start = if n == from { a } else { 0 };
                 let end = if n == to { b } else { usize::MAX };
-                highlight(&mut out, at, cell, &r, &(start..end), blue);
+                highlight(&mut out, at, cell, &r, &(start..end));
             }
             let text: String = line.chars().skip(r.start).take(r.len()).collect();
             ui::plain_text(&mut out, at, &text, px, [0.92; 3]);
@@ -545,53 +454,6 @@ impl Chat {
     }
 }
 
-/// Mark the part of row `r`, drawn at `at`, that's in `some`.
-fn highlight(
-    out: &mut Vec<UiRect>,
-    at: Vec2,
-    cell: Vec2,
-    r: &Range<usize>,
-    some: &Range<usize>,
-    rgb: [f32; 3],
-) {
-    let (from, to) = (some.start.max(r.start), some.end.min(r.end));
-    if from < to {
-        let min = at + Vec2::new((from - r.start) as f32 * cell.x, 0.0);
-        let size = Vec2::new((to - from) as f32 * cell.x, cell.y);
-        out.push(UiRect::srgb(min, size, rgb, 0.9));
-    }
-}
-
-/// The word of `line` that its `i`th character is in or ends.
-fn word_at(line: &str, i: usize) -> Range<usize> {
-    let chars: Vec<char> = line.chars().collect();
-    let i = i.min(chars.len());
-    let word = |c: &&char| !c.is_whitespace();
-    let before = chars[..i].iter().rev().take_while(word).count();
-    let after = chars[i..].iter().take_while(word).count();
-    i - before..i + after
-}
-
-/// `line` in pieces of at most `width` characters, broken after spaces
-/// where a word fits: all of it, end to end.
-fn pieces(line: &[char], width: usize) -> Vec<Range<usize>> {
-    let mut out = Vec::new();
-    let mut at = 0;
-    while line.len() - at > width {
-        let cut = line[at..at + width]
-            .iter()
-            .rposition(|&c| c == ' ')
-            .filter(|&i| i > 0)
-            .map_or(width, |i| i + 1);
-        out.push(at..at + cut);
-        at += cut;
-    }
-    if at < line.len() || out.is_empty() {
-        out.push(at..line.len());
-    }
-    out
-}
-
 /// `line` in lines of at most `wide` characters.
 pub fn wrap(line: &str, wide: usize) -> Vec<String> {
     let chars: Vec<char> = line.chars().collect();
@@ -625,7 +487,7 @@ mod tests {
     fn send(c: &mut Chat, line: &str) -> Ask {
         c.open();
         c.type_text(line);
-        c.key(KeyCode::Enter, None, NONE)
+        c.key(Some(KeyCode::Enter), None, NONE)
     }
 
     #[test]
@@ -651,8 +513,8 @@ mod tests {
         for line in ["one", "two", "two"] {
             assert_eq!(send(&mut chat, line), Ask::Send(line.into()));
         }
-        let up = |c: &mut Chat| c.key(KeyCode::ArrowUp, None, NONE);
-        let down = |c: &mut Chat| c.key(KeyCode::ArrowDown, None, NONE);
+        let up = |c: &mut Chat| c.key(Some(KeyCode::ArrowUp), None, NONE);
+        let down = |c: &mut Chat| c.key(Some(KeyCode::ArrowDown), None, NONE);
         chat.open();
         chat.type_text("thr");
         down(&mut chat);
@@ -669,13 +531,13 @@ mod tests {
         up(&mut chat);
         chat.type_text("!");
         assert_eq!(
-            chat.key(KeyCode::Enter, None, NONE),
+            chat.key(Some(KeyCode::Enter), None, NONE),
             Ask::Send("two!".into())
         );
         chat.open();
         up(&mut chat);
         assert_eq!(typed(&chat), "two!");
-        assert_eq!(chat.key(KeyCode::Escape, None, NONE), Ask::Close);
+        assert_eq!(chat.key(Some(KeyCode::Escape), None, NONE), Ask::Close);
         assert!(!chat.is_typing());
     }
 
@@ -689,30 +551,30 @@ mod tests {
         );
         chat.open();
         chat.type_text("brick house");
-        chat.key(KeyCode::ArrowLeft, None, CONTROL);
+        chat.key(Some(KeyCode::ArrowLeft), None, CONTROL);
         chat.type_text("red\r\n");
         chat.type_text(" ");
         assert_eq!(typed(&chat), "brick red house");
-        chat.key(KeyCode::Home, None, SHIFT);
+        chat.key(Some(KeyCode::Home), None, SHIFT);
         assert_eq!(
-            chat.key(KeyCode::KeyC, Some("\u{3}"), CONTROL),
+            chat.key(Some(KeyCode::KeyC), Some("\u{3}"), CONTROL),
             Ask::Copy("brick red ".into())
         );
         chat.type_text("a\nb ");
         assert_eq!(typed(&chat), "a b house");
-        chat.key(KeyCode::KeyA, None, CONTROL);
+        chat.key(Some(KeyCode::KeyA), None, CONTROL);
         assert_eq!(
-            chat.key(KeyCode::KeyX, None, CONTROL),
+            chat.key(Some(KeyCode::KeyX), None, CONTROL),
             Ask::Copy("a b house".into())
         );
         assert_eq!(typed(&chat), "");
-        assert_eq!(chat.key(KeyCode::KeyV, None, CONTROL), Ask::Paste);
-        assert_eq!(chat.key(KeyCode::KeyC, None, CONTROL), Ask::Nothing);
+        assert_eq!(chat.key(Some(KeyCode::KeyV), None, CONTROL), Ask::Paste);
+        assert_eq!(chat.key(Some(KeyCode::KeyC), None, CONTROL), Ask::Nothing);
         chat.type_text("one two");
-        chat.key(KeyCode::Backspace, None, CONTROL);
+        chat.key(Some(KeyCode::Backspace), None, CONTROL);
         assert_eq!(typed(&chat), "one ");
-        chat.key(KeyCode::Home, None, NONE);
-        chat.key(KeyCode::Delete, None, NONE);
+        chat.key(Some(KeyCode::Home), None, NONE);
+        chat.key(Some(KeyCode::Delete), None, NONE);
         assert_eq!(typed(&chat), "ne ");
     }
 
@@ -730,7 +592,7 @@ mod tests {
             let r = c.rows.iter().find(|r| r.said == said).unwrap();
             r.at + Vec2::new(i as f32 * cell.x + 1.0, cell.y / 2.0)
         };
-        let copied = |c: &mut Chat| c.key(KeyCode::KeyC, None, CONTROL);
+        let copied = |c: &mut Chat| c.key(Some(KeyCode::KeyC), None, CONTROL);
         // Dragged from one message into the next.
         let (from, to) = (spot(&chat, Some(0), 5), spot(&chat, Some(1), 3));
         chat.moved(from);

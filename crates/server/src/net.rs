@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use brickstead_common::auth::{
@@ -33,14 +33,38 @@ pub struct ConnectRequest {
     pub ip: IpAddr,
     /// Kept up to date for as long as they're there.
     pub line: Arc<Line>,
+    pub word: Word,
     /// Their endpoint, or why not.
-    pub reply: oneshot::Sender<Result<ClientEnd, String>>,
+    pub reply: oneshot::Sender<Result<ClientEnd, Verdict>>,
+}
+
+/// What somebody at the door had to say for the password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Word {
+    /// It's right, or there's none to know.
+    Right,
+    Missing,
+    Wrong,
+    /// Their network had too many wrong ones: this one wasn't looked at.
+    TooMany,
 }
 
 impl Server {
     /// Let in whoever's at the door, or say why not.
     pub fn admit(&mut self, r: ConnectRequest) {
-        let end = self.join(r.player, r.ip);
+        // (Those the lists keep out hear of that, whatever they know.)
+        let needs_word = !self.access.has_allowlist() && self.access.check(&r.player, r.ip).is_ok();
+        let refused = match r.word {
+            Word::Missing => Some(Verdict::NeedsPassword),
+            Word::Wrong => Some(Verdict::WrongPassword),
+            Word::TooMany => Some(Verdict::Refused(TOO_MANY.into())),
+            Word::Right => None,
+        };
+        if let Some(verdict) = refused.filter(|_| needs_word) {
+            let _ = r.reply.send(Err(verdict));
+            return;
+        }
+        let end = self.join(r.player, r.ip).map_err(Verdict::Refused);
         if end.is_ok()
             && let Some(c) = self.clients.last_mut()
         {
@@ -59,6 +83,12 @@ const HANDSHAKE_TIME: Duration = Duration::from_secs(10);
 /// /64, and eight times as many from a /48): they're anyone at all.
 const HANDSHAKES: usize = 128;
 const HANDSHAKES_EACH: usize = 8;
+
+/// How many wrong passwords one network may try in how long: guessing one of
+/// six letters at that rate takes centuries.
+const GUESSES: usize = 10;
+const GUESSES_IN: Duration = Duration::from_secs(5 * 60);
+const TOO_MANY: &str = "too many wrong passwords: try again in a few minutes";
 
 /// Largest message taken from a player, in bytes.
 const MAX_FROM_PLAYER: usize = 1 << 16;
@@ -231,6 +261,10 @@ pub struct Door {
     /// Handshakes going on.
     busy: Semaphore,
     from: Mutex<HashMap<Network, usize>>,
+    /// What players have to know, if anything.
+    password: RwLock<Option<String>>,
+    /// Wrong passwords from each network, since when.
+    wrong: Mutex<HashMap<Network, (usize, Instant)>>,
 }
 
 impl Door {
@@ -243,7 +277,41 @@ impl Door {
             certs: Mutex::default(),
             busy: Semaphore::new(HANDSHAKES),
             from: Mutex::default(),
+            password: RwLock::default(),
+            wrong: Mutex::default(),
         }
+    }
+
+    /// Have players need `password` from here on, or none.
+    pub fn set_password(&self, password: Option<String>) {
+        self.status.write().expect("not poisoned").password = password.is_some();
+        *self.password.write().expect("not poisoned") = password;
+    }
+
+    /// What `proof` says for the password, from `ip`.
+    fn word(&self, ip: IpAddr, knock: &Knock, hello: &Hello, proof: &Proof) -> Word {
+        let password = self.password.read().expect("not poisoned");
+        let Some(password) = &*password else {
+            return Word::Right;
+        };
+        let Some(shown) = proof.password else {
+            return Word::Missing;
+        };
+        let mut wrong = self.wrong.lock().expect("not poisoned");
+        wrong.retain(|_, (_, since)| since.elapsed() < GUESSES_IN);
+        let full = |(network, times): (Network, usize)| {
+            (wrong.get(&network)).is_some_and(|&(n, _)| n >= GUESSES * times)
+        };
+        if networks_of(ip).any(full) {
+            return Word::TooMany;
+        }
+        if shown == knock.knows(hello, &proof.key, password) {
+            return Word::Right;
+        }
+        for (network, _) in networks_of(ip) {
+            wrong.entry(network).or_insert((0, Instant::now())).0 += 1;
+        }
+        Word::Wrong
     }
 
     /// Whether who came with `pass` was signed out since.
@@ -482,12 +550,14 @@ async fn meet(
     let let_in = match admitted {
         Ok(player) => {
             let (reply, end) = oneshot::channel();
+            let word = door.word(ip, &knock, &hello, &proof);
             let line = line.clone();
             connect
                 .send(ConnectRequest {
                     player,
                     ip,
                     line,
+                    word,
                     reply,
                 })
                 .ok()
@@ -496,7 +566,7 @@ async fn meet(
         }
         Err(why) => {
             log::info!("{ip} was refused: {why}");
-            Err(why)
+            Err(Verdict::Refused(why))
         }
     };
     match let_in {
@@ -504,8 +574,8 @@ async fn meet(
             say(&mut send, &Verdict::Welcome).await?;
             Ok(Some((connection, line, pass, (end, send, recv))))
         }
-        Err(why) => {
-            say(&mut send, &Verdict::Refused(why)).await?;
+        Err(verdict) => {
+            say(&mut send, &verdict).await?;
             let _ = send.finish().await; // Once they have it.
             Ok(None)
         }
@@ -533,6 +603,8 @@ pub struct Login {
     /// The hub they use, and its certificate for their account.
     pub hub: Option<String>,
     pub account: Option<Vec<u8>>,
+    /// The server's password, if they have one for it.
+    pub password: Option<String>,
 }
 
 /// A connection to a server that has proved who it is.
@@ -638,11 +710,15 @@ pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
         status,
     } = reach(target).await?;
     let account = status.account_to_show(login.hub.as_deref(), login.account.clone())?;
-    let proof = knock.prove(&hello, &login.identity, &login.name, account);
+    let mut proof = knock.prove(&hello, &login.identity, &login.name, account);
+    let password = login.password.as_deref();
+    proof.password = password.map(|p| knock.knows(&hello, &proof.key, p));
     say(&mut send, &proof).await?;
     match hear::<Verdict>(&mut recv).await? {
         Some(Verdict::Welcome) => {}
         Some(Verdict::Refused(why)) => bail!("{why}"),
+        Some(Verdict::NeedsPassword) => bail!(auth::AuthError::NeedsPassword),
+        Some(Verdict::WrongPassword) => bail!(auth::AuthError::WrongPassword),
         None => bail!("the server hung up"),
     }
     let (end, net) = protocol::in_process();
@@ -663,8 +739,6 @@ pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
 mod tests {
     use brickstead_common::protocol::{ClientMsg, EditOp, ServerMsg, WireBrick};
     use brickstead_worldgen::GEN_VERSION;
-
-    use std::time::Instant;
 
     use super::*;
 
@@ -711,6 +785,7 @@ mod tests {
             name: name.into(),
             hub: None,
             account: None,
+            password: None,
         }
     }
 
@@ -1027,7 +1102,7 @@ mod tests {
             &e.end,
             |m| matches!(m, ServerMsg::Chat(l) if l.contains("unknown"))
         ));
-        let said = h.server.console("ban Eve being rude");
+        let said = h.server.console("bans add Eve being rude");
         assert!(said.contains("banned Eve"), "{said}");
         assert!(h.until(
             &e.end,
@@ -1039,13 +1114,60 @@ mod tests {
         // Ann again from elsewhere takes over from the first.
         let again = h.join(h.target(), &ann).unwrap();
         assert!(h.until(&a.end, |m| matches!(m, ServerMsg::Kicked(_))));
-        h.server.console("op ann");
+        h.server.console("ops add ann");
         again.end.send(hello()).unwrap();
         again.end.send(ClientMsg::Chat("/bans".into())).unwrap();
         assert!(h.until(
             &again.end,
             |m| matches!(m, ServerMsg::Chat(l) if l.contains("Eve"))
         ));
+    }
+
+    /// What kept `login` out of `h`, or nothing.
+    fn refused(h: &mut Hosted, login: &Login) -> Option<String> {
+        h.join(h.target(), login).err().map(|err| err.to_string())
+    }
+
+    #[test]
+    fn a_password_lets_in_who_knows_it_and_the_allowlist_goes_before_it() {
+        let mut h = host(Some(Accept::Keys));
+        h.door.set_password(Some("open sesame".into()));
+        let mut ann = login("Ann");
+        assert!(refused(&mut h, &ann).unwrap().contains("has a password"));
+        ann.password = Some("open sesam".into());
+        assert!(refused(&mut h, &ann).unwrap().contains("isn't this server"));
+        ann.password = Some("open sesame".into());
+        assert_eq!(refused(&mut h, &ann), None);
+
+        // On the list one needn't know it; off it that's no help.
+        ann.password = None;
+        let eve = Login {
+            password: Some("open sesame".into()),
+            ..login("Eve")
+        };
+        h.server.console("allowlist add Ann");
+        assert!(refused(&mut h, &ann).unwrap().contains("has a password"));
+        h.server.console("allowlist on");
+        assert_eq!(refused(&mut h, &ann), None);
+        assert!(refused(&mut h, &eve).unwrap().contains("allowlist"));
+
+        // Whoever's banned is told so.
+        h.server.console("allowlist off");
+        h.server.console("bans add Ann");
+        assert!(refused(&mut h, &ann).unwrap().contains("banned"));
+    }
+
+    #[test]
+    fn passwords_cant_be_guessed_for_long() {
+        let mut h = host(Some(Accept::Keys));
+        h.door.set_password(Some("open sesame".into()));
+        let mut eve = login("Eve");
+        for n in 0..GUESSES {
+            eve.password = Some(format!("guess {n}"));
+            assert!(refused(&mut h, &eve).unwrap().contains("isn't this server"));
+        }
+        eve.password = Some("open sesame".into());
+        assert!(refused(&mut h, &eve).unwrap().contains("too many"));
     }
 
     #[test]

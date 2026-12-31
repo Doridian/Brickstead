@@ -17,6 +17,8 @@ use super::{Button, Hit, Menu, ROWS, SERVER_ROWS, Screen};
 use crate::input::bindings::Act;
 use crate::net::online::SignIn;
 use crate::net::profile;
+use crate::ui::brick::{self, Brick};
+use crate::ui::edit::{self, Edit, Laid};
 use crate::ui::inventory::Rect;
 use crate::ui::options::Item;
 use crate::ui::{self, UiRect};
@@ -33,9 +35,41 @@ const NARROWEST: f32 = 34.0;
 const VERSION: &str = concat!("Brickstead ", env!("CARGO_PKG_VERSION"));
 
 const HEADING: [f32; 3] = [1.0, 0.95, 0.75];
+/// The game's name, letter by letter.
+const NAME: [[f32; 3]; 4] = [
+    [0.85, 0.2, 0.16],
+    [0.97, 0.78, 0.2],
+    [0.2, 0.45, 0.8],
+    [0.25, 0.65, 0.33],
+];
+/// The plate a screen's on.
+const PLATE: [f32; 3] = [0.1, 0.12, 0.17];
+/// A row that's picked, and one the mouse is on.
+const PICKED: [f32; 3] = [0.16, 0.38, 0.68];
+const OVER: [f32; 3] = [0.18, 0.22, 0.32];
 
-/// When the menu first drew, for the caret's blink.
-static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
+impl Button {
+    /// The brick it's on.
+    fn brick(self) -> Brick {
+        match self {
+            Button::Singleplayer
+            | Button::Play
+            | Button::Create
+            | Button::Ok
+            | Button::Join
+            | Button::Resume
+            | Button::OpenPage
+            | Button::Send => Brick::Go,
+            Button::Back | Button::Cancel | Button::Quit | Button::MainMenu => Brick::Quiet,
+            Button::Delete | Button::Remove => Brick::Bad,
+            Button::Download => Brick::Bright,
+            #[cfg(not(target_arch = "wasm32"))]
+            Button::Update => Brick::Bright,
+            Button::Running(p) if p.is_harsh() => Brick::Bad,
+            _ => Brick::Plain,
+        }
+    }
+}
 
 /// A row of a list: what it says at its left and right, and whether it's
 /// picked.
@@ -66,10 +100,12 @@ const CHECKMARK: [&str; 7] = [
 const CHECKED: [f32; 3] = [0.35, 0.85, 1.0];
 
 /// A screen being laid out, from the top down.
-struct Page {
+pub(super) struct Page {
     out: Vec<UiRect>,
     /// What can be clicked, and where.
     hits: Vec<(Rect, Hit)>,
+    /// Where the fields' text went.
+    laid: Vec<(usize, Laid)>,
     /// How big the window is, and a font pixel.
     size: Vec2,
     px: f32,
@@ -97,6 +133,7 @@ impl Page {
         let mut page = Self {
             out: Vec::new(),
             hits: Vec::new(),
+            laid: Vec::new(),
             size,
             px,
             top,
@@ -138,6 +175,34 @@ impl Page {
         }
     }
 
+    /// Put a plate under all that's been laid out from the `from`th
+    /// rectangle on, as far as there's room round it.
+    fn plate(&mut self, from: usize) {
+        let around = |(min, max): (Vec2, Vec2), r: &UiRect| {
+            let [x, y, w, h] = r.rect;
+            (min.min(Vec2::new(x, y)), max.max(Vec2::new(x + w, y + h)))
+        };
+        let none = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+        let (min, max) = self.out[from..].iter().fold(none, around);
+        if min.x > max.x {
+            return;
+        }
+        let px = self.px;
+        let studs = brick::STUD * px;
+        let min = (min - 6.0 * px).max(Vec2::ZERO).floor();
+        let max = (max + 6.0 * px).min(self.size).floor();
+        let mut under = Vec::new();
+        if min.y >= studs {
+            brick::studs(&mut under, min.x, min.y, max.x - min.x, px, PLATE, 0.9);
+        }
+        let rect = Rect {
+            min,
+            size: max - min,
+        };
+        brick::side(&mut under, rect, px, PLATE, 0.86);
+        self.out.splice(from..from, under);
+    }
+
     /// How far down it goes.
     fn bottom(&self) -> f32 {
         self.halves.map_or(self.y, |(_, left)| self.y.max(left))
@@ -170,8 +235,19 @@ impl Page {
         ui::text(&mut self.out, Vec2::new(left, self.y), text, px, rgb);
     }
 
-    fn title(&mut self, text: &str, scale: f32) {
-        self.centred(text, scale, HEADING);
+    pub(super) fn title(&mut self, text: &str, scale: f32) {
+        self.lettered(text, scale, &[HEADING]);
+    }
+
+    /// The same, its letters in `colours` by turns.
+    fn lettered(&mut self, text: &str, scale: f32, colours: &[[f32; 3]]) {
+        let px = self.px * scale;
+        let left = ((self.size.x - ui::text_width(text, px)) / 2.0).floor();
+        let at = Vec2::new(left, self.y.floor());
+        match scale > 1.0 {
+            true => brick::lettering(&mut self.out, at, text, px, colours),
+            false => self.centred(text, scale, colours[0]),
+        }
         self.y += self.line * scale + self.line;
     }
 
@@ -180,7 +256,7 @@ impl Page {
         wrap(text, (self.width / (ui::CELL.x * self.px)) as usize)
     }
 
-    fn paragraph(&mut self, text: &str, rgb: [f32; 3]) {
+    pub(super) fn paragraph(&mut self, text: &str, rgb: [f32; 3]) {
         for l in self.wrapped(text) {
             self.text(Vec2::new(self.left, self.y), &l, rgb);
             self.y += self.line + self.px;
@@ -202,17 +278,9 @@ impl Page {
 
     /// Button `b` saying `label`, which can be pressed if it's `enabled`.
     fn button(&mut self, rect: Rect, b: Button, label: &str, enabled: bool) {
-        let (fill, edge) = match (enabled, enabled && self.is_over(rect)) {
-            (false, _) => ([0.18, 0.18, 0.2], [0.3, 0.3, 0.32]),
-            (true, false) => ([0.25, 0.3, 0.45], [0.55, 0.6, 0.8]),
-            (true, true) => ([0.35, 0.45, 0.7], [0.9, 0.92, 1.0]),
-        };
-        self.fill(rect, fill, 0.92);
-        let edge_w = self.px / 2.0;
-        ui::outline(&mut self.out, rect.min, rect.size, edge_w, edge, 1.0);
-        let room = rect.size - Vec2::new(ui::text_width(label, self.px), self.line);
-        let colour = if enabled { [1.0; 3] } else { [0.55; 3] };
-        self.text(rect.min + room / 2.0, label, colour);
+        let brick = if enabled { b.brick() } else { Brick::Off };
+        let look = (self.is_over(rect), true);
+        brick::button(&mut self.out, rect, self.px, brick, label, look);
         if enabled {
             self.hits.push((rect, Hit::Button(b)));
         }
@@ -227,7 +295,7 @@ impl Page {
     }
 
     /// A row of buttons side by side.
-    fn row(&mut self, menu: &Menu, buttons: &[(Button, bool)]) {
+    pub(super) fn row(&mut self, menu: &Menu, buttons: &[(Button, bool)]) {
         let n = buttons.len() as f32;
         let w = (self.width - self.gap * (n - 1.0)) / n;
         for (k, &(b, enabled)) in buttons.iter().enumerate() {
@@ -286,9 +354,9 @@ impl Page {
                 size: Vec2::new(width, row_h),
             };
             if picked {
-                self.fill(rect, [0.3, 0.4, 0.65], 0.9);
+                brick::side(&mut self.out, rect, px, PICKED, 1.0);
             } else if self.is_over(rect) {
-                self.fill(rect, [0.18, 0.2, 0.3], 0.9);
+                self.fill(rect, OVER, 0.9);
             }
             let at = rect.min + Vec2::new(px * 3.0, (row_h - self.line) / 2.0);
             let room = (width - px * 6.0) / (ui::CELL.x * px);
@@ -321,9 +389,8 @@ impl Page {
     }
 
     /// A text field, the `k`th. Can't be typed into if it's `locked`; typed
-    /// into it's `focus`, with what it holds selected if that's to be
-    /// replaced.
-    fn field(&mut self, k: usize, label: &str, value: &str, locked: bool, focus: Option<bool>) {
+    /// into it's where `focus` says.
+    fn field(&mut self, k: usize, label: &str, value: &str, locked: bool, focus: Option<&Edit>) {
         let px = self.px;
         self.text(Vec2::new(self.left, self.y), label, [0.8; 3]);
         self.y += self.line + px;
@@ -340,24 +407,18 @@ impl Page {
             [0.35, 0.38, 0.5]
         };
         ui::outline(&mut self.out, rect.min, rect.size, px / 2.0, edge, 1.0);
-        // The end of a long value, so what's typed shows.
-        let room = ((self.width - px * 6.0) / (ui::CELL.x * px)) as usize;
-        let skip = (value.chars().count()).saturating_sub(room.saturating_sub(1));
-        let mut shown: String = value.chars().skip(skip).collect();
-        if focus == Some(true) && !shown.is_empty() {
-            let over = Rect {
-                min: rect.min + px * 2.0,
-                size: Vec2::new(ui::text_width(&shown, px) + px * 2.0, self.row_h - px * 4.0),
-            };
-            self.fill(over, [0.2, 0.32, 0.6], 1.0);
-        }
-        if focus.is_some() && blink() {
-            shown.push('_');
-        }
-        let at = rect.min + Vec2::new(px * 3.0, (self.row_h - self.line) / 2.0);
-        self.text(at, &shown, if locked { [0.55; 3] } else { [1.0; 3] });
+        let frame = edit::Frame {
+            at: rect.min + Vec2::new(px * 3.0, (self.row_h - self.line) / 2.0),
+            px,
+            across: ((self.width - px * 6.0) / (ui::CELL.x * px)) as usize,
+            rows: 1,
+        };
+        let text: Vec<char> = value.chars().collect();
+        let rgb = if locked { [0.55; 3] } else { [1.0; 3] };
+        let laid = edit::draw(&mut self.out, frame, &text, focus, rgb);
         if !locked {
             self.hits.push((rect, Hit::Field(k)));
+            self.laid.push((k, laid));
         }
         self.y += self.row_h + self.gap * 2.0;
     }
@@ -377,7 +438,7 @@ impl Page {
                 min: rect.min,
                 size: Vec2::new(self.width * along, self.row_h),
             };
-            self.fill(far, [0.3, 0.42, 0.72], 0.75);
+            brick::side(&mut self.out, far, px, PICKED, 1.0);
         }
         let at = rect.min + Vec2::new(px * 5.0, (self.row_h - self.line) / 2.0);
         self.text(at, label, [1.0; 3]);
@@ -443,7 +504,8 @@ impl Menu {
             min: Vec2::ZERO,
             size,
         };
-        page.fill(veil, [0.02, 0.03, 0.06], if in_game { 0.55 } else { 0.25 });
+        page.fill(veil, [0.02, 0.03, 0.06], if in_game { 0.5 } else { 0.1 });
+        let from = page.out.len();
         match &screen {
             Screen::Main => self.main_page(&mut page),
             Screen::Pause => self.pause_page(&mut page),
@@ -461,6 +523,8 @@ impl Menu {
             Screen::Copy { world, .. } => {
                 self.form_page(&mut page, &format!("Copy {}", world.name), Button::Ok)
             }
+            Screen::Open { .. } => self.open_page(&mut page),
+            Screen::Password { wrong, .. } => self.password_page(&mut page, *wrong),
             Screen::Join { .. } => self.form_page(&mut page, "Add a server", Button::Join),
             Screen::Account { .. } => self.form_page(&mut page, "Account", Button::Save),
             Screen::Delete { world } => {
@@ -484,13 +548,21 @@ impl Menu {
             }
         }
         let bottom = page.bottom();
+        if screen != Screen::Main {
+            page.plate(from);
+        }
         self.hits = page.hits;
+        let field = self.focus();
+        if let Some((_, laid)) = page.laid.iter().find(|l| l.0 == field) {
+            self.edit.lay(laid.clone());
+        }
+        self.laid = page.laid;
         (page.out, bottom)
     }
 
     /// What button `b` says, as things are.
     fn label(&self, b: Button) -> String {
-        match (b, self.hdr, self.lan.flatten()) {
+        match (b, self.hdr, self.lan.as_ref().and_then(|o| o.port)) {
             (Button::Hdr, Some(set), _) => set.into(),
             (Button::Fullscreen, ..) if self.touch && self.options.fullscreen => {
                 "Leave fullscreen".into()
@@ -511,7 +583,7 @@ impl Menu {
                 None => b.label().into(),
             },
             (Button::Running(p), ..) => self.running_label(p),
-            (Button::OpenLan, _, Some(port)) => format!("Open to LAN, port {port}"),
+            (Button::Share, _, Some(port)) => format!("Open to others, port {port}"),
             (Button::Mode, ..) => match self.screen {
                 Some(Screen::Create { mode, .. }) => format!("Mode: {}", mode.name()),
                 _ => b.label().into(),
@@ -521,7 +593,10 @@ impl Menu {
     }
 
     fn main_page(&self, page: &mut Page) {
-        page.title(brickstead_common::GAME_NAME, 3.0);
+        // As big as fits, with room for its rim.
+        let name = brickstead_common::GAME_NAME;
+        let most = (page.size.x - 4.0 * page.px) / ui::text_width(name, page.px);
+        page.lettered(name, most.floor().clamp(2.0, 4.0), &NAME);
         let mut buttons = vec![
             (Button::Singleplayer, true),
             (Button::Multiplayer, true),
@@ -548,8 +623,8 @@ impl Menu {
             (Button::Report, true),
             (Button::MainMenu, true),
         ];
-        if let Some(open) = self.lan {
-            buttons.insert(1, (Button::OpenLan, open.is_none()));
+        if self.lan.is_some() {
+            buttons.insert(1, (Button::Share, true));
         }
         if cfg!(not(target_arch = "wasm32")) {
             buttons.push((Button::Quit, true));
@@ -719,19 +794,24 @@ impl Menu {
         page.row(self, &buttons);
     }
 
-    /// A screen with text to fill in, and `ok` to go by it.
-    fn form_page(&mut self, page: &mut Page, heading: &str, ok: Button) {
-        page.title(heading, 2.0);
+    /// The fields to fill in on this screen.
+    pub(super) fn fields_part(&mut self, page: &mut Page) {
         let (focus, name) = (self.focus(), self.locked_name());
-        let fresh = self.fresh;
+        let edit = self.edit.clone();
         for (k, (label, value)) in self.fields().into_iter().enumerate() {
-            let focus = (k == focus).then_some(fresh);
+            let focus = (k == focus).then_some(&edit);
             match name.as_ref().filter(|_| k == 0) {
                 Some(name) => page.field(k, "Name (your account's)", name, true, focus),
                 None => page.field(k, label, value, false, focus),
             }
         }
         page.y += page.gap;
+    }
+
+    /// A screen with text to fill in, and `ok` to go by it.
+    fn form_page(&mut self, page: &mut Page, heading: &str, ok: Button) {
+        page.title(heading, 2.0);
+        self.fields_part(page);
         if let Some(Screen::Create { mode, .. }) = &self.screen {
             let what = match mode {
                 Mode::Creative => "Fly, build with everything, and nothing hurts.",
@@ -762,12 +842,6 @@ impl Menu {
         buttons.push((Button::Back, true));
         page.row(self, &buttons);
     }
-}
-
-/// Whether the caret shows: every other half second.
-fn blink() -> bool {
-    let since = START.get_or_init(web_time::Instant::now).elapsed();
-    (since.as_millis() / 500).is_multiple_of(2)
 }
 
 /// `text` in lines of at most `width` characters, broken between words,

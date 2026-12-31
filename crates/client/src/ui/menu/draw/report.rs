@@ -17,7 +17,7 @@ impl Menu {
             0..NEARLY => format!("{room} left"),
             _ => String::new(),
         };
-        page.area(0, "What's wrong?", text, ROWS, &left);
+        page.area(0, "What's wrong?", text, ROWS, &left, &self.edit);
         page.checkbox(Button::Screenshot, "Include screenshot", shot);
         let with = "with the world's name or server's address, where you are and the time there.";
         let (fate, colour) = match Fate::now() {

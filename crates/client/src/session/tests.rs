@@ -19,9 +19,13 @@ fn worlds_open_to_the_local_network() {
         mode: None,
     };
     let mut host = Session::singleplayer(&world);
-    assert_eq!(host.lan(), Some(None));
-    let port = host.open_to_lan().unwrap();
-    assert_eq!(host.lan(), Some(Some(port)));
+    let at = |host: &Session| host.lan().map(|o| o.port);
+    assert_eq!(at(&host), Some(None));
+    // Not to the internet without a password.
+    assert!(host.open("", true).is_err() && host.open("short", true).is_err());
+    assert_eq!(at(&host), Some(None));
+    let port = host.open("open sesame", false).unwrap();
+    assert_eq!(at(&host), Some(Some(port)));
     let name = crate::net::profile::with(|p| p.name().to_string());
 
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -30,15 +34,21 @@ fn worlds_open_to_the_local_network() {
         key: None,
         cert: None,
     };
-    let join = |name: &str| {
+    let join_with = |name: &str, password: Option<&str>| {
         let login = net::Login {
             identity: Identity::generate(),
             name: name.into(),
             hub: None,
             account: None,
+            password: password.map(Into::into),
         };
         rt.block_on(net::connect(&target, &login))
     };
+    let refused = join_with("Guest", None).err().expect("it has a password");
+    assert!(refused.to_string().contains("has a password"), "{refused}");
+    // Opened again without, it has none.
+    assert_eq!(host.open("", false).unwrap(), port);
+    let join = |name: &str| join_with(name, None);
     let refused = join(&name).err().expect("that's the host's name");
     assert!(refused.to_string().contains("another name"), "{refused}");
     let guest = join("Guest").unwrap();

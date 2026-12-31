@@ -31,7 +31,7 @@ fn press(shelf: &mut Shelf, all: &Library, hit: Hit) -> Option<Ask> {
     let at = shelf.hits.iter().find(|h| h.1 == hit);
     let at = at.unwrap_or_else(|| panic!("no {hit:?}")).0;
     shelf.point(at.centre());
-    let ask = shelf.press(all);
+    let ask = shelf.press(all, false);
     shelf.release();
     ask
 }
@@ -117,7 +117,12 @@ fn it_is_searched_and_named_by_typing() {
     let type_in = |shelf: &mut Shelf, text: &str| {
         for c in text.chars() {
             // (The key that shuts it is a letter like any here.)
-            let ask = shelf.key(KeyCode::KeyP, Some(&c.to_string()), true, &all);
+            let ask = shelf.key(
+                Some(KeyCode::KeyP),
+                (Some(&c.to_string()), Mods::default()),
+                true,
+                &all,
+            );
             assert_eq!(ask, None);
         }
     };
@@ -127,13 +132,18 @@ fn it_is_searched_and_named_by_typing() {
     let found = shelf.matching(&all);
     assert_eq!(found.len(), 1);
     let plan = found[0].clone();
-    shelf.key(KeyCode::Escape, None, false, &all);
+    shelf.key(Some(KeyCode::Escape), (None, Mods::default()), false, &all);
     shelf.name(&plan);
     type_in(&mut shelf, "Castle");
-    let enter = shelf.key(KeyCode::Enter, None, false, &all);
+    let enter = shelf.key(Some(KeyCode::Enter), (None, Mods::default()), false, &all);
     assert_eq!(enter, Some(Ask::Rename(plan.id, "Castle".into())));
     assert!(!shelf.is_typing());
-    let shut = shelf.key(KeyCode::KeyP, Some("p"), true, &all);
+    let shut = shelf.key(
+        Some(KeyCode::KeyP),
+        (Some("p"), Mods::default()),
+        true,
+        &all,
+    );
     assert_eq!(shut, Some(Ask::Close));
 }
 

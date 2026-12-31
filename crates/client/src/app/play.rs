@@ -37,9 +37,12 @@ impl App {
             Action::Play(world) => {
                 self.play_own(world);
             }
-            Action::Join { address, key, cert } => {
-                self.join_picked(&Joined { address, key, cert });
-            }
+            Action::Join {
+                address,
+                key,
+                cert,
+                password,
+            } => self.join_picked(&Joined { address, key, cert }, password),
             Action::Resume => {
                 self.menu.close();
                 self.set_grab(true);
@@ -51,10 +54,14 @@ impl App {
             Action::Quit => return true,
             #[cfg(not(target_arch = "wasm32"))]
             Action::Update => return self.update(),
-            Action::OpenLan =>
-            {
-                #[cfg(not(target_arch = "wasm32"))]
-                match self.session.open_to_lan() {
+            Action::CopyLink(link) => self.clipboard.copy(link),
+            #[cfg(target_arch = "wasm32")]
+            Action::Open { .. } => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::Open { password, internet } => {
+                match self.session.open(&password, internet) {
+                    // (The screen says how that goes.)
+                    Ok(_) if internet => {}
                     Ok(port) => {
                         self.menu.close();
                         self.set_grab(true);

@@ -341,7 +341,7 @@ impl App {
             "MENU" => self.menu.show(crate::ui::menu::Screen::Pause),
             "REPORT" => self.ask_report(false, String::new()),
             "ENTER" if self.plans.shelf.is_open() => {
-                self.library_key(winit::keyboard::KeyCode::Enter, None, false);
+                self.library_key(Some(winit::keyboard::KeyCode::Enter), None, false);
             }
             // What Enter does in a menu: sends a report, say.
             "ENTER" => {
