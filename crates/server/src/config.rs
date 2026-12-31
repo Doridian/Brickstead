@@ -1,6 +1,7 @@
 //! A dedicated server's settings (§7.6): `server.toml` in the world folder,
 //! written with everything explained the first time. Arguments override it.
 
+use std::net::SocketAddr;
 use std::path::Path;
 
 use anyhow::{Context, ensure};
@@ -28,6 +29,8 @@ pub struct Config {
     /// Only players with an account at the hub get in; unless
     /// said, so if there is one.
     pub accounts: Option<bool>,
+    /// Where to serve how the server's doing (`metrics.rs`), if at all.
+    pub metrics: Option<SocketAddr>,
     /// What players have to know to get in; nothing if it's empty.
     pub password: String,
     /// The world's rules to hold to, by name, whatever it was made with.
@@ -46,6 +49,7 @@ impl Default for Config {
             address: None,
             hub: hub::DEFAULT_URL.map(str::to_string),
             accounts: None,
+            metrics: None,
             password: String::new(),
             rules: toml::Table::new(),
         }
@@ -79,6 +83,11 @@ public = false
 # so to keep people out use the allowlist (/allowlist on). Without this
 # line: only if a hub is set.
 # accounts = false
+
+# Serve how the server's doing (how long ticks take, how many play and so on)
+# for Prometheus or an OpenTelemetry collector, at http://ADDRESS:PORT/metrics.
+# Whoever can reach that can read it: 127.0.0.1 is for this computer alone.
+# metrics = "127.0.0.1:9433"
 
 # A password that players have to type to join. Their game remembers it. With
 # the allowlist on nobody's asked for it: those on the list get in without,
@@ -176,6 +185,18 @@ mod tests {
         let written: Config = toml::from_str(TEMPLATE).unwrap();
         assert_eq!(written, Config::default());
         assert!(toml::from_str::<Config>("pubic = true").is_err());
+    }
+
+    #[test]
+    fn metrics_are_off_unless_asked_for() {
+        assert_eq!(Config::default().metrics, None);
+        let read = |s: &str| toml::from_str::<Config>(s).map(|c| c.metrics);
+        assert_eq!(read(TEMPLATE).unwrap(), None);
+        let asked = TEMPLATE.replace("# metrics =", "metrics =");
+        let here = "127.0.0.1:9433".parse().unwrap();
+        assert_eq!(read(&asked).unwrap(), Some(here));
+        assert!(read("metrics = true").is_err());
+        assert!(read("metrics = \"9433\"").is_err());
     }
 
     #[test]

@@ -24,6 +24,7 @@ use wtransport::{ClientConfig, Connection, Identity, RecvStream, SendStream, Ser
 
 use crate::Server;
 use crate::access::{Network, networks_of};
+use crate::metrics::tally::{Refusal, Traffic};
 use crate::revoked::Revoked;
 use crate::roster::{Line, SIGNED_OUT};
 
@@ -35,7 +36,7 @@ pub struct ConnectRequest {
     pub line: Arc<Line>,
     pub word: Word,
     /// Their endpoint, or why not.
-    pub reply: oneshot::Sender<Result<ClientEnd, Verdict>>,
+    pub reply: oneshot::Sender<Result<ClientEnd, (Refusal, Verdict)>>,
 }
 
 /// What somebody at the door had to say for the password.
@@ -61,16 +62,36 @@ impl Server {
             Word::Right => None,
         };
         if let Some(verdict) = refused.filter(|_| needs_word) {
-            let _ = r.reply.send(Err(verdict));
+            let _ = r.reply.send(Err((Refusal::Password, verdict)));
             return;
         }
-        let end = self.join(r.player, r.ip).map_err(Verdict::Refused);
+        let end = self
+            .join(r.player.clone(), r.ip)
+            .map_err(|why| (self.refusal(&r.player, r.ip), Verdict::Refused(why)));
         if end.is_ok()
             && let Some(c) = self.clients.last_mut()
         {
             c.line = Some(r.line);
         }
         let _ = r.reply.send(end);
+    }
+
+    /// Which kind of refusal it was that `player` has just had from
+    /// [`join`](Self::join), for counting.
+    fn refusal(&self, player: &Player, ip: IpAddr) -> Refusal {
+        let access = &self.access;
+        let op = access.is_op(&player.id);
+        if access.ban_of(&player.id).is_some() || access.is_ip_banned(ip) {
+            Refusal::Banned
+        } else if access.has_allowlist() && !op && !access.is_allowed(&player.id) {
+            Refusal::NotAllowed
+        } else if !op && self.clients.iter().filter(|c| !c.gone).count() >= self.max_players {
+            Refusal::Full
+        } else if access.find(&player.name).is_some_and(|p| p.id != player.id) {
+            Refusal::Name
+        } else {
+            Refusal::Other
+        }
     }
 }
 
@@ -111,13 +132,14 @@ const LOOKS: Duration = Duration::from_millis(500);
 /// is sent into `end`, what `end` receives is written to `send`. Returns
 /// once either side is done. Messages over `max` bytes aren't taken, and
 /// none while `waiting` of them wait to be heard: the sender's own
-/// computer keeps the rest.
+/// computer keeps the rest. What's copied is counted in `traffic`.
 async fn pump<In, Out>(
     end: Endpoint<In, Out>,
     mut send: SendStream,
     mut recv: RecvStream,
     max: usize,
     waiting: usize,
+    traffic: Option<&Traffic>,
 ) where
     In: bitcode::DecodeOwned + Send + 'static,
     Out: bitcode::Encode + Send + 'static,
@@ -148,7 +170,11 @@ async fn pump<In, Out>(
         while let Some(msg) = out_rx.recv().await {
             let frame = protocol::frame(&msg);
             match tokio::time::timeout(TAKES, send.write_all(&frame)).await {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => {
+                    if let Some(t) = traffic {
+                        t.sent.count(frame.len());
+                    }
+                }
                 // The other end's hung up, but what it said last may be here
                 // and not read yet: the reader's done when it is.
                 Ok(Err(_)) => return tokio::time::sleep(LAST_WORDS).await,
@@ -164,7 +190,12 @@ async fn pump<In, Out>(
             }
             let msg: In = match read_frame(&mut recv, max).await {
                 Ok(Some(body)) => match protocol::from_wire(&body) {
-                    Ok(msg) => msg,
+                    Ok(msg) => {
+                        if let Some(t) = traffic {
+                            t.received.count(4 + body.len());
+                        }
+                        msg
+                    }
                     Err(err) => {
                         log::warn!("dropping connection: bad message: {err}");
                         return;
@@ -261,6 +292,8 @@ pub struct Door {
     /// Handshakes going on.
     busy: Semaphore,
     from: Mutex<HashMap<Network, usize>>,
+    /// Who came, and what was said.
+    pub traffic: Traffic,
     /// What players have to know, if anything.
     password: RwLock<Option<String>>,
     /// Wrong passwords from each network, since when.
@@ -277,6 +310,7 @@ impl Door {
             certs: Mutex::default(),
             busy: Semaphore::new(HANDSHAKES),
             from: Mutex::default(),
+            traffic: Traffic::default(),
             password: RwLock::default(),
             wrong: Mutex::default(),
         }
@@ -460,18 +494,22 @@ async fn serve(
     let ip = incoming.remote_address().ip().to_canonical();
     let (Ok(permit), Some(turn)) = (door.busy.try_acquire(), Turn::take(door, ip)) else {
         incoming.refuse();
+        door.traffic.refused(Refusal::Busy);
         bail!("{ip} turned away: too many at the door");
     };
     let met = tokio::time::timeout(HANDSHAKE_TIME, meet(incoming, connect, door, ip))
         .await
-        .with_context(|| format!("{ip} took too long to say who they are"))??;
+        .with_context(|| format!("{ip} took too long to say who they are"))
+        .flatten()
+        .inspect_err(|err| door.traffic.refused(Refusal::of_failure(err)));
     drop((permit, turn));
-    let Some((connection, line, pass, (end, send, recv))) = met else {
+    let Some((connection, line, pass, (end, send, recv))) = met? else {
         return Ok(());
     };
     let measure = async {
         loop {
             line.set(connection.rtt());
+            door.traffic.ping.add(connection.rtt());
             if door.is_out(pass.as_ref()) {
                 line.sign_out(); // (The server says so, and hangs up.)
             }
@@ -479,7 +517,7 @@ async fn serve(
         }
     };
     tokio::select! {
-        () = pump(end, send, recv, MAX_FROM_PLAYER, MOST_WAITING) => {}
+        () = pump(end, send, recv, MAX_FROM_PLAYER, MOST_WAITING, Some(&door.traffic)) => {}
         () = measure => {}
     }
     drop(connection);
@@ -510,7 +548,7 @@ async fn meet(
     recv.read_exact(&mut theirs).await?;
     if let Err(err) = auth::check_prelude(&theirs) {
         let _ = send.finish().await;
-        bail!("{ip}: {err}");
+        return Err(anyhow::Error::new(err).context(ip));
     }
     let Some(knock) = hear::<Knock>(&mut recv).await? else {
         return Ok(None);
@@ -535,15 +573,18 @@ async fn meet(
     let admitted = match accept {
         Some(accept) => knock
             .admit(&hello, &proof, &accept, brickstead_common::hub::now())
-            .map_err(|err| err.to_string())
+            .map_err(|err| (Refusal::of(&err), err.to_string()))
             .and_then(|player| {
                 pass = Pass::of(&proof, &accept);
                 match door.is_out(pass.as_ref()) {
-                    true => Err(SIGNED_OUT.into()),
+                    true => Err((Refusal::Account, SIGNED_OUT.into())),
                     false => Ok(player),
                 }
             }),
-        None => Err("the server can't confirm accounts yet: try again in a minute".into()),
+        None => Err((
+            Refusal::NoHub,
+            "the server can't confirm accounts yet: try again in a minute".into(),
+        )),
     };
     let line = Arc::new(Line::default());
     line.set(connection.rtt());
@@ -564,19 +605,23 @@ async fn meet(
                 .context("server stopped")?;
             end.await.context("server stopped")?
         }
-        Err(why) => {
+        Err((kind, why)) => {
             log::info!("{ip} was refused: {why}");
-            Err(Verdict::Refused(why))
+            Err((kind, Verdict::Refused(why)))
         }
     };
     match let_in {
         Ok(end) => {
             say(&mut send, &Verdict::Welcome).await?;
+            door.traffic.joined();
             Ok(Some((connection, line, pass, (end, send, recv))))
         }
-        Err(verdict) => {
-            say(&mut send, &verdict).await?;
-            let _ = send.finish().await; // Once they have it.
+        Err((kind, verdict)) => {
+            door.traffic.refused(kind);
+            // (Hanging up on it isn't one more that failed.)
+            if say(&mut send, &verdict).await.is_ok() {
+                let _ = send.finish().await; // Once they have it.
+            }
             Ok(None)
         }
     }
@@ -723,7 +768,7 @@ pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
     }
     let (end, net) = protocol::in_process();
     let task = tokio::spawn(async move {
-        pump(net, send, recv, protocol::MAX_FRAME, usize::MAX).await;
+        pump(net, send, recv, protocol::MAX_FRAME, usize::MAX, None).await;
         connection.close(0u32.into(), b"bye");
         let _ = tokio::time::timeout(Duration::from_millis(500), endpoint.wait_idle()).await;
     });

@@ -45,6 +45,8 @@ pub mod lan;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod listing;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod metrics;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 mod old_void;
 mod parked;

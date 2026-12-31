@@ -3,7 +3,7 @@
 //! ```text
 //! brickstead-server [--world DIR] [--seed SEED] [--port 4433] [--name NAME]
 //!     [--public|--no-public] [--lan|--no-lan] [--hub URL]
-//!     [--accounts|--offline]
+//!     [--accounts|--offline] [--metrics ADDRESS:PORT]
 //! ```
 //!
 //! A new world is made from a random seed unless one is given (a number, or
@@ -30,6 +30,7 @@ use brickstead_server::access::Access;
 use brickstead_server::behind::Behind;
 use brickstead_server::config::Config;
 use brickstead_server::listing::{self, Listed};
+use brickstead_server::metrics::Meter;
 use brickstead_server::net::{self, ConnectRequest, Door, Listener};
 use brickstead_server::revoked::Revoked;
 use brickstead_server::{Server, TICK_HZ, lan};
@@ -48,7 +49,8 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 const ROTATE_EVERY: Duration = Duration::from_secs(10 * 24 * 60 * 60);
 
 const USAGE: &str = "brickstead-server [--world DIR] [--seed SEED] [--port 4433] [--name NAME] \
-    [--public|--no-public] [--lan|--no-lan] [--hub URL] [--accounts|--offline]";
+    [--public|--no-public] [--lan|--no-lan] [--hub URL] [--accounts|--offline] \
+    [--metrics ADDRESS:PORT]";
 
 fn write_hash(path: &std::path::Path, hash: &str) {
     if let Err(err) = std::fs::write(path, format!("{hash}\n")) {
@@ -92,6 +94,10 @@ fn args() -> anyhow::Result<Args> {
             "--no-lan" => overrides.push(Box::new(|c| c.lan = false)),
             "--accounts" => overrides.push(Box::new(|c| c.accounts = Some(true))),
             "--offline" => overrides.push(Box::new(|c| c.accounts = Some(false))),
+            "--metrics" => {
+                let at = value()?.parse().context("--metrics takes ADDRESS:PORT")?;
+                overrides.push(Box::new(move |c| c.metrics = Some(at)));
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -177,6 +183,7 @@ fn main() -> anyhow::Result<()> {
         .context("reading the server's key")?;
     let key = identity.public();
     let saves = Behind::open(&world).with_context(|| format!("opening {}", world.display()))?;
+    let saved = saves.saved();
     let mut server = Server::new(seed, Some(Box::new(saves)));
     server.access = access;
     let (rules, upkeep) = config.rules(*server.rules(), server.upkeep())?;
@@ -213,6 +220,9 @@ fn main() -> anyhow::Result<()> {
     }
 
     let rt = tokio::runtime::Runtime::new()?;
+    let mut meter = (config.metrics)
+        .map(|at| rt.block_on(Meter::start(at, &mut server, door.clone(), saved)))
+        .transpose()?;
     let addr = SocketAddr::from((Ipv6Addr::UNSPECIFIED, config.port));
     let certificate = net::self_signed()?;
     // The land around the start takes a quarter of a second to work out (its
@@ -324,6 +334,9 @@ fn main() -> anyhow::Result<()> {
             door.status.write().expect("not poisoned").rules = rules.told();
         }
         let took = start.elapsed();
+        if let Some(meter) = &mut meter {
+            meter.tick(&server, took);
+        }
         if let Some(said) = pace.tick(took, period) {
             log::log!(
                 if said.late {

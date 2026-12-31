@@ -17,6 +17,7 @@ Players and servers have to update together: this version and older ones can't p
 - **Lava hardens in water**, with a hiss and a cloud of steam: a lava lake gets a crust of obsidian, and lava that has run somewhere turns to basalt. A storm's rain does it too, in worlds where storms do damage. The sky islands' aether turns to crystal or ice. What the land has by itself stays as it is until somebody lets one run into the other.
 - **Breakers in the backrooms sound right**: you hear the lever at the box, whatever it's for, and lights that come back do so with a clunk and a hum instead of a crash.
 - **Fixed: dark stripes** on the tubes under bricks.
+- **Servers can be watched with Prometheus or OpenTelemetry**: `metrics = "127.0.0.1:9433"` in `server.toml`, or `--metrics`, serves how long ticks take, how many play, how saving goes and more. It's off unless you ask for it, and says nothing of who plays.
 
 ## 0.5.1 (2026-12-30)
 

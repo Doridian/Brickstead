@@ -160,6 +160,11 @@ impl Ahead {
         }
     }
 
+    /// How much is being done, or waits to be.
+    pub fn asked(&self) -> usize {
+        self.asked.len()
+    }
+
     /// How many more sections may be asked for now.
     pub fn room(&self) -> usize {
         MOST - self.asked.len().min(MOST)

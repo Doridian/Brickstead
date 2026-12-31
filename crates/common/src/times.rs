@@ -19,6 +19,9 @@ pub struct Steps {
     /// How long each whole round took.
     whole: Vec<Duration>,
     told: Instant,
+    /// How long each step has taken since the start, if anybody asks
+    /// ([`Self::add_up`]).
+    sums: Option<Vec<(&'static str, Duration)>>,
 }
 
 impl Steps {
@@ -32,11 +35,22 @@ impl Steps {
             steps: Vec::new(),
             whole: Vec::new(),
             told: now,
+            sums: None,
         }
     }
 
+    /// From here on, add up how long each step takes, too.
+    pub fn add_up(&mut self) {
+        self.sums.get_or_insert_default();
+    }
+
+    /// How long each step has taken in all since [`Self::add_up`].
+    pub fn sums(&self) -> &[(&'static str, Duration)] {
+        self.sums.as_deref().unwrap_or_default()
+    }
+
     pub fn start(&mut self) {
-        if self.on {
+        if self.on || self.sums.is_some() {
             self.start = Instant::now();
             self.last = self.start;
         }
@@ -44,12 +58,21 @@ impl Steps {
 
     /// The step called `name` is done.
     pub fn done(&mut self, name: &'static str) {
-        if !self.on {
+        if !self.on && self.sums.is_none() {
             return;
         }
         let now = Instant::now();
         let took = now - self.last;
         self.last = now;
+        if let Some(sums) = &mut self.sums {
+            match sums.iter_mut().find(|s| s.0 == name) {
+                Some((_, all)) => *all += took,
+                None => sums.push((name, took)),
+            }
+        }
+        if !self.on {
+            return;
+        }
         match self.steps.iter_mut().find(|s| s.0 == name) {
             Some((_, all, most)) => {
                 *all += took;

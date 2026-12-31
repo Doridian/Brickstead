@@ -13,13 +13,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brickstead_common::lattice::SectionPos;
 use brickstead_common::region::{Backend, FsBackend, RegionError, RegionStore, region_of};
 use glam::IVec3;
 
 use crate::away::FILES;
+use crate::metrics::tally::Saved;
 use crate::saving::{
     BEAMS_FILE, BREAKERS_FILE, CLOCK_FILE, CONSTRUCTS_FILE, LIVES_FILE, PETS_FILE, PLAYERS_FILE,
     RULES_FILE, SIGNALS_FILE, Saves, away_file,
@@ -131,6 +132,7 @@ struct Waiting {
 struct Shared {
     waiting: Mutex<Waiting>,
     more: Condvar,
+    saved: Arc<Saved>,
 }
 
 impl Shared {
@@ -186,6 +188,11 @@ where
             files: backend()?,
             thread: Some(thread),
         })
+    }
+
+    /// How writing goes, kept up to date.
+    pub fn saved(&self) -> Arc<Saved> {
+        self.shared.saved.clone()
     }
 
     fn save_file(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
@@ -259,6 +266,7 @@ fn write<B: Backend>(
             w.now = Arc::new(std::mem::take(&mut w.sections));
             (std::mem::take(&mut w.files), w.now.clone(), w.stop)
         };
+        let start = Instant::now();
         let note = Note::of(&files, &sections, left);
         // (If there's no writing that, there's none of the rest either.)
         let noted = note.as_ref().map_or(Ok(()), |n| n.write(&mut backend));
@@ -287,10 +295,12 @@ fn write<B: Backend>(
             let done = saved && failed.is_empty() && backend.write_file(NOTE, &[]).is_ok();
             left = !done;
         }
+        let all = saved && failed.is_empty();
+        shared.saved.wrote(start.elapsed(), all);
         let mut w = shared.waiting();
         w.now = Arc::default();
         w.written.extend(sections.keys().map(|&p| region_of(p)));
-        w.failed = !(saved && failed.is_empty());
+        w.failed = !all;
         if w.failed && last {
             log::error!("giving up: the last changes aren't saved");
             return;
@@ -471,7 +481,6 @@ fn widest(a: (i32, i32), b: (i32, i32)) -> (i32, i32) {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Instant;
 
     use brickstead_common::region::Storage;
 

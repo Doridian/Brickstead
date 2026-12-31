@@ -23,6 +23,7 @@ nix run .#brickstead-server -- --world worlds/home --name "Our town"
 | `--lan`, `--no-lan` | Whether games on the same network find it by themselves |
 | `--accounts`, `--offline` | Whether players need an account |
 | `--hub URL` | The hub that keeps accounts and the public list |
+| `--metrics ADDRESS:PORT` | Serve [metrics](#metrics) there |
 
 All but the world and seed can be set in `server.toml` in the world folder instead. It's written the first time, with everything explained.
 
@@ -58,6 +59,70 @@ The pause menu has buttons for the same, under Players and World rules. The othe
 All this is kept in `access.json`; edit it only while the server's stopped. Without accounts a banned player can come back with a new key, so use the allowlist to keep people out.
 
 With accounts, the server hears from the hub when a player signs a device out or deletes their account, and sends them off at once if they're there. If the hub is away at the time, it hears of it later; what players signed in with runs out after a day at most.
+
+## Metrics
+
+The server can tell [Prometheus](https://prometheus.io), or anything else that reads its text format, how it's doing. It doesn't unless asked to, with `--metrics 127.0.0.1:9433` or in `server.toml`:
+
+```toml
+metrics = "127.0.0.1:9433"
+```
+
+They're at `http://127.0.0.1:9433/metrics` then, over plain HTTP and without a password. There are no names, ids, addresses or chat in them, but whoever can reach the port can read them, so keep it to your own computer or network (`0.0.0.0:9433`, or `[::]:9433`, is every network it's on). For Prometheus:
+
+```yaml
+scrape_configs:
+  - job_name: brickstead
+    static_configs:
+      - targets: ["127.0.0.1:9433"]
+```
+
+The server doesn't send anything by OTLP. For OpenTelemetry, have a collector fetch them with its [prometheus receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/prometheusreceiver), which is in the `contrib` build:
+
+```yaml
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: brickstead
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["127.0.0.1:9433"]
+exporters:
+  otlp_http:
+    endpoint: https://otel.example.org
+service:
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      exporters: [otlp_http]
+```
+
+| Metric | What it says |
+|---|---|
+| `brickstead_tick_duration_seconds` | How long ticks take, a histogram. There should be 30 a second, so each has 0.033 |
+| `brickstead_ticks_late_total` | Ticks that took longer than that |
+| `brickstead_tick_step_seconds_total{step}` | What they spent it on |
+| `brickstead_players`, `brickstead_players_max` | Players there, and how many there may be |
+| `brickstead_joins_total`, `brickstead_refusals_total{reason}` | Who got in, and who didn't: `banned`, `not_allowed` (not on the allowlist), `full`, `name` (taken, or no good), `account`, `no_hub` (accounts can't be confirmed yet), `password` (a wrong one, or none, as when a player's game first finds out it takes one), `version`, `busy` (too many joining at once), `failed` (hung up, took too long, or not a game) or `other` |
+| `brickstead_messages_total{direction}`, `brickstead_message_bytes_total{direction}` | What's said to players (`out`) and by them (`in`), without what the network adds |
+| `brickstead_ping_seconds` | Everybody's ping once a second, a histogram |
+| `brickstead_sections_loaded`, `brickstead_sections_unsaved` | Sections of the world in memory, and those changed since the last save |
+| `brickstead_terrain_jobs_pending` | Pieces of land still being made |
+| `brickstead_constructs{state}` | Vehicles and other loose things near players, `awake` or `asleep` |
+| `brickstead_animals{kind}` | Animals (`animal`) and foes (`foe`) |
+| `brickstead_save_duration_seconds` | How long the disk takes over a save, a histogram |
+| `brickstead_save_failures_total`, `brickstead_last_save_timestamp_seconds` | Saves that failed, and when one last went well |
+| `brickstead_build_info{version,protocol,gen_version}` | What's running |
+| `process_start_time_seconds` | When it started |
+| `process_resident_memory_bytes`, `process_cpu_seconds_total` | Memory and CPU time (on Linux) |
+
+Worth looking at:
+
+- `rate(brickstead_tick_duration_seconds_count[5m])` under 30: the world runs slower than it should.
+- `histogram_quantile(0.99, rate(brickstead_tick_duration_seconds_bucket[5m]))`: how long the long ticks are.
+- `time() - brickstead_last_save_timestamp_seconds` over 60: nothing's being saved. It's every 5 seconds or so.
+- `time() - process_start_time_seconds`: how long it's been up.
 
 ## Joining without the menu
 
