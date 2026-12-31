@@ -53,7 +53,7 @@ Crouching is slower and quieter, fits through gaps three bricks high, never goes
 | C, X | Next colour, or the one before |
 | Z, Y | Undo, redo |
 | N | Choose how to build: rows, walls, rooms, brushes and more |
-| I | Set up a mirror |
+| U | Set up a mirror |
 | G | Set the loose thing you look at back into the world |
 | Control C, X, V | Copy, cut, paste |
 | P | Your plans |
@@ -63,7 +63,8 @@ Crouching is slower and quieter, fits through gaps three bricks high, never goes
 
 | Key | What it does |
 |---|---|
-| E | Inventory; or use what you look at: a seat, door, switch, bed or animal |
+| I | Inventory |
+| E | Use what you look at: a seat, door, switch, bed or animal |
 | K, J | What you can make, and goals (survival) |
 | T or Enter | Chat |
 | Tab | Hold to see who's here |
@@ -102,11 +103,11 @@ To make a plan, press O and right click two corners of a box. Hold the right but
 
 P opens your plans, to search, rename, export and set down, and to see what each takes. Export saves a plan as an LDraw model. Drop an LDraw or Studio model, or a plan's file, on the window to import it.
 
-The last row of the inventory, Vehicles, has some that are ready to go: a hovercraft, a buggy, a cart, a helicopter, a jet and a boat. The hovercraft and the buggy have headlamps: L turns them on and off.
+Vehicles in the inventory has some that are ready to go: a hovercraft, a buggy, a cart, a helicopter, a jet and a boat. The hovercraft and the buggy have headlamps: L turns them on and off.
 
 ## Survival
 
-You build with what you've mined. Hold the left button on a brick, and the right tool comes to hand by itself. The numbers over the hotbar are how many of each piece you have enough for, and E shows what's in your bag.
+You build with what you've mined. Hold the left button on a brick, and the right tool comes to hand by itself. The numbers over the hotbar are how many of each piece you have enough for, and I shows what's in your bag.
 
 - K opens what you can make: gear, tools and parts, with what each takes and where to look for what's missing.
 - J opens the goals, most with something given for them.

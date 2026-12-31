@@ -2,6 +2,12 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
+## Next
+
+- **I opens the inventory**, and E only uses what you look at. The mirror is on U in place of I. Keys you've chosen yourself stay as they are.
+- **The inventory is easier to look at**: pick a category on the left, and its pieces are shown bigger, by themselves. Everything, at the end of the list, has all of them at once, and the colours are always there.
+- **An action can have more than one key**: pick it in Settings, Keys, and press Add key. Chat's second key is one of its own that way.
+
 ## 0.5.0 (2026-12-30)
 
 Players and servers have to update together: this version and older ones can't play with each other.

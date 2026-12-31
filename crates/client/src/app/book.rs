@@ -16,8 +16,8 @@ use crate::ui::making::{self, Chosen, Do, Makes};
 /// What the icons over a panel were last meshed for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Icons {
-    /// The inventory's, in a colour.
-    Bag(u16),
+    /// The inventory's, in a colour, of a category.
+    Bag(u16, usize),
     Page(Page),
 }
 
@@ -29,7 +29,10 @@ impl App {
     /// it isn't survival. (By touch the keys aren't told.)
     pub(super) fn pages(&self) -> Vec<(Page, String)> {
         let key = |act| self.keys().name(act);
-        let mut all = vec![(Page::Bag, key(Act::Use)), (Page::Make, key(Act::Make))];
+        let mut all = vec![
+            (Page::Bag, key(Act::Inventory)),
+            (Page::Make, key(Act::Make)),
+        ];
         if self.shows_goals() {
             all.push((Page::Goals, key(Act::Goals)));
         }

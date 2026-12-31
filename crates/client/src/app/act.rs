@@ -310,6 +310,16 @@ impl App {
         true
     }
 
+    /// There's nothing there to use. Said once: whoever looks for the
+    /// inventory there finds it.
+    pub(super) fn nothing_to_use(&mut self) {
+        if !std::mem::replace(&mut self.told_inventory, true) {
+            let key = self.keys().name(Act::Inventory);
+            self.chat
+                .push(format!("nothing to use there; {key} opens the inventory"));
+        }
+    }
+
     /// Get into the seat under the crosshair and drive, or get out.
     pub(super) fn ride(&mut self) {
         if self.session.riding().is_some() {

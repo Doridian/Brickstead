@@ -325,7 +325,7 @@ impl App {
             false => {
                 let keys = self.keys();
                 let (mine, build) = (keys.held(Act::Break), keys.held(Act::Place));
-                let (bag, chat) = (keys.name(Act::Use), keys.name(Act::Chat));
+                let (bag, chat) = (keys.name(Act::Inventory), keys.name(Act::Chat));
                 [
                     format!("hold {mine} to mine, and build with {build}"),
                     format!(

@@ -3,7 +3,7 @@
 use glam::Vec2;
 
 use super::{Button, HEADING, Hit, Menu, Page, Rect};
-use crate::input::bindings::{self, Act};
+use crate::input::bindings::{self, Act, Bind};
 use crate::ui;
 
 const PLAIN: [f32; 3] = [0.8, 0.85, 0.9];
@@ -44,6 +44,21 @@ fn listed(acts: &[Act]) -> String {
     }
 }
 
+/// "T, Enter", or "T +1" if that's more than `most` letters.
+fn shown(binds: &[Bind], most: usize) -> String {
+    let all: Vec<String> = binds.iter().map(|b| b.shown()).collect();
+    for n in (1..=all.len()).rev() {
+        let mut said = all[..n].join(", ");
+        if n < all.len() {
+            said += &format!(" +{}", all.len() - n);
+        }
+        if n == 1 || said.chars().count() <= most {
+            return said;
+        }
+    }
+    String::new()
+}
+
 impl Menu {
     /// What there is to say over the list, and whether something's wrong.
     fn said_of_keys(&self) -> (String, bool) {
@@ -66,15 +81,23 @@ impl Menu {
                 let said = format!("{what} has no key now. Press one for it. Escape: go without.");
                 return (said, true);
             }
-            let said =
-                format!("Press a key for {what}, or click its row. Escape: leave it as it is.");
+            let said = match self.asking.more {
+                true => format!(
+                    "Press one more key for {what}, or one it has to take that away. Escape: \
+                     leave it as it is."
+                ),
+                false => {
+                    format!("Press a key for {what}, or click its row. Escape: leave it as it is.")
+                }
+            };
             return (said, false);
         }
         let without: Vec<Act> = keys.without().collect();
         if !without.is_empty() {
             return (format!("Without a key: {}.", listed(&without)), true);
         }
-        let said = "Pick one, then press its new key. Escape is always the way to the menu.";
+        let said = "Pick one, then press its new key. Add key gives it one more. Escape is always the \
+                    way to the menu.";
         (said.into(), false)
     }
 
@@ -142,6 +165,7 @@ impl Menu {
             self,
             &[
                 (Button::Back, true),
+                (Button::AddKey, picked.is_some()),
                 (Button::Reset, changed),
                 (Button::Defaults, true),
             ],
@@ -157,16 +181,22 @@ impl Menu {
         }
         let keys = &self.options.keys;
         let clashing = (asked.then_some(self.asking.taken).flatten()).map(|b| b.shown());
-        let (key, colour) = match (keys.of(act), clashing) {
-            (_, Some(taken)) => (format!("{taken}?"), WARM),
-            _ if asked => ("...".into(), [1.0; 3]),
-            (None, _) => ("no key".into(), WARM),
+        let side = page.px * 4.0;
+        let room = rect.size.x - 3.0 * side - ui::text_width(act.label(), page.px);
+        let has = shown(keys.of(act), (room / ui::text_width(" ", page.px)) as usize);
+        let more = |next: &str| match self.asking.more && !has.is_empty() {
+            true => format!("{has}, {next}"),
+            false => next.into(),
+        };
+        let (key, colour) = match clashing {
+            Some(taken) => (more(&format!("{taken}?")), WARM),
+            _ if asked => (more("..."), [1.0; 3]),
+            _ if has.is_empty() => ("no key".into(), WARM),
             // (Another colour for what's been changed.)
-            (Some(b), _) if keys.is_first(act) => (b.shown(), HEADING),
-            (Some(b), _) => (b.shown(), [0.55, 0.9, 1.0]),
+            _ if keys.is_first(act) => (has, HEADING),
+            _ => (has, [0.55, 0.9, 1.0]),
         };
         let y = rect.min.y + (rect.size.y - page.line) / 2.0;
-        let side = page.px * 4.0;
         page.text(Vec2::new(rect.min.x + side, y), act.label(), [1.0; 3]);
         let left = rect.min.x + rect.size.x - side - ui::text_width(&key, page.px);
         page.text(Vec2::new(left, y), &key, colour);

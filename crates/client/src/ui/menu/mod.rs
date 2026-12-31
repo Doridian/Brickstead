@@ -172,6 +172,8 @@ enum Button {
     Settings,
     Graphics,
     Keys,
+    /// One more key for the action picked.
+    AddKey,
     /// The key picked back to what it was at first.
     Reset,
     Defaults,
@@ -222,6 +224,7 @@ impl Button {
             Button::Settings => "Settings",
             Button::Graphics => "Graphics",
             Button::Keys => "Keys",
+            Button::AddKey => "Add key",
             Button::Reset => "Reset",
             Button::Defaults => "Defaults",
             // (`Menu::lan` says if it is.)
@@ -707,6 +710,7 @@ impl Menu {
                 self.show(Screen::Keys(Box::new(screen)));
                 self.scroll = 0;
             }
+            Button::AddKey => self.ask_more(self.field),
             Button::Reset => self.reset_key(),
             Button::Defaults => {
                 match screen {

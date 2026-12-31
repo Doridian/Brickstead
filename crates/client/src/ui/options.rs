@@ -435,9 +435,9 @@ mod tests {
         let was = r#"{"volume":40,"clouds":1}"#;
         let o: Options = serde_json::from_str(was).unwrap();
         assert_eq!(o.keys, Bindings::default(), "there were none yet");
-        let was = r#"{"volume":40,"keys":{"use":"KeyU","dance":"KeyI","undo":"Nope","redo":7}}"#;
+        let was = r#"{"volume":40,"keys":{"use":"Comma","dance":"KeyI","undo":"Nope","redo":7}}"#;
         let mut o: Options = serde_json::from_str(was).unwrap();
-        assert_eq!((o.volume, o.keys.name(Act::Use)), (40, "U".into()));
+        assert_eq!((o.volume, o.keys.name(Act::Use)), (40, ",".into()));
         assert_eq!(o.keys.without().count(), 0);
         let back: Options = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
         assert_eq!(back, o);

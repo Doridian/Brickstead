@@ -381,6 +381,10 @@ impl App {
     fn dev_action_with(&mut self, what: &str, with: &str, now: Instant) {
         let key = |name: &str| Key::all().find(|k| k.name().eq_ignore_ascii_case(name));
         match what {
+            "INV" => {
+                self.set_inventory(true);
+                self.inventory.show_named(with);
+            }
             "T" => self.say(with.to_string()),
             // CLICK=x;y: in a menu, at that pixel.
             "CLICK" => {

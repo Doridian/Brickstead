@@ -12,7 +12,7 @@ use crate::input::bindings::Act;
 use crate::mesh::mesh_section;
 use crate::ui::bar::Bar;
 use crate::ui::book;
-use crate::ui::inventory::Carried;
+use crate::ui::inventory::{Carried, Target};
 
 /// One brick of `shape` in `colour`, meshed on its own for the hotbar, with
 /// the middle and size of its bounds in the mesh's frame.
@@ -271,9 +271,10 @@ impl App {
         };
         inv.set_tabs(survival);
         inv.layout(reg, renderer.size());
+        let shuts = self.menu.options.keys.name(Act::Inventory);
         let plans_key = self.menu.options.keys.name(Act::Plans);
         let button = super::library::Button::over(inv, self.touch.on, &plans_key);
-        let hover = inv.hover();
+        let (hover, shown) = (inv.hover(), inv.shown());
         let tabs = inv.tabs(&pages);
         let cursor = inv.cursor;
         let layout = inv.layout(reg, renderer.size());
@@ -283,19 +284,19 @@ impl App {
             (self.builder.shape(), colour),
             self.builder.hud(reg).selected,
             survival.then_some(carried),
-            &key,
+            &shuts,
         );
         book::draw_strip(&mut all, &tabs, cursor);
         all.extend(button.iter().flat_map(|b| b.draw()));
         renderer.set_ui(&all);
         self.plans.button = button;
-        if self.icons_shown != Some(Icons::Bag(colour)) {
+        if self.icons_shown != Some(Icons::Bag(colour, shown)) {
             let icons: Vec<_> = layout
                 .icon_cells()
                 .map(|(shape, ..)| hotbar_brick(reg, shape, colour))
                 .collect();
             renderer.set_icons(&icons);
-            self.icons_shown = Some(Icons::Bag(colour));
+            self.icons_shown = Some(Icons::Bag(colour, shown));
         }
         // The one pointed at turns slowly, to show all of it.
         let spin = self.started.elapsed().as_secs_f32() * 1.5;
@@ -304,7 +305,9 @@ impl App {
             .map(|(shape, rect, target)| {
                 let turn = if hover == Some(target) { spin } else { 0.0 };
                 // What there isn't enough for is small.
-                let some = !survival || bag.enough_for(reg, kind(shape)) > 0;
+                let some = !survival
+                    || matches!(target, Target::Category(_))
+                    || bag.enough_for(reg, kind(shape)) > 0;
                 let size = rect.size.x * if some { 1.0 } else { 0.5 };
                 (rect.centre(), size, turn)
             })

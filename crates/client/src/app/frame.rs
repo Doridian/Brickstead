@@ -15,6 +15,8 @@ use super::aim::View;
 use super::{App, OWN_FIGURE, TitleStats};
 use crate::avatar::{Figure, Stance};
 use crate::camera::Camera;
+use crate::input::bindings::{Act, On};
+use crate::input::keys;
 use crate::lit_air::LitAir;
 use crate::renderer::{DAYLIGHT, Renderer};
 use crate::session::SEATED_EYE;
@@ -373,6 +375,15 @@ impl App {
         let ride = self.session.riding();
         ride.and_then(|r| Some(self.session.terrain()?.keys_read(r.id)))
             .unwrap_or(0)
+    }
+
+    /// Whether what they drive goes by a key of `act`.
+    pub(super) fn drives_with(&self, act: Act) -> bool {
+        let read = self.keys_read();
+        self.keys().of(act).iter().any(|b| match b.on {
+            On::Key(code) => keys::of(code).is_some_and(|k| read & k.bit() != 0),
+            On::Mouse(_) => false,
+        })
     }
 
     /// Riding: sit in the seat, turning with the vehicle, and send the

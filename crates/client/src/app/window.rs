@@ -159,6 +159,7 @@ impl App {
     pub(super) fn mouse(&mut self, pressed: bool, button: MouseButton) -> bool {
         let left = button == MouseButton::Left;
         let size = self.renderer.as_ref().map(|r| r.size());
+        self.press(button.into(), pressed);
         if self.menu.is_open() {
             if !pressed {
                 self.menu.release();
@@ -264,6 +265,9 @@ impl App {
             return false;
         }
         let on = code.map(On::from);
+        if let Some(on) = on {
+            self.press(on, pressed);
+        }
         let act = on.and_then(|on| self.keys().find(on, self.mods));
         // (In a browser too: filled by its own F11 it wouldn't let us have
         // its keys. On a key that types it's only for playing.)
@@ -334,7 +338,7 @@ impl App {
             return;
         }
         match act {
-            Act::Chat | Act::ChatToo if locked => {
+            Act::Chat if locked => {
                 self.chat.open();
                 // The mouse is for the chat now, as in a menu.
                 self.held = None;
@@ -357,9 +361,9 @@ impl App {
             Act::Goals if self.book.is_open() || self.inventory.is_open() || locked => {
                 self.turn_to(Page::Goals);
             }
-            Act::Use if self.book.is_open() => self.open_book(Some(Page::Bag)),
+            Act::Inventory if self.book.is_open() => self.open_book(Some(Page::Bag)),
             _ if self.book.is_open() => {}
-            Act::Use if self.inventory.is_open() => self.set_inventory(false),
+            Act::Inventory if self.inventory.is_open() => self.set_inventory(false),
             Act::Plans if self.inventory.is_open() => self.set_library(true),
             _ if self.inventory.is_open() => {
                 if self.builder.act(act) {
@@ -369,7 +373,7 @@ impl App {
             // (The dead do nothing.)
             _ if self.is_dead() => {}
             // With the pointer already free (after Escape, say).
-            Act::Use if !locked => self.set_inventory(true),
+            Act::Inventory if !locked => self.set_inventory(true),
             Act::Plans if !locked => self.set_library(true),
             _ if !locked => {}
             _ if self.plans_act(act) => {}
@@ -384,10 +388,22 @@ impl App {
         }
     }
 
+    /// Keep what's held, whatever has the keys.
+    fn press(&mut self, on: On, pressed: bool) {
+        self.down.retain(|&o| o != on);
+        if pressed {
+            self.down.push(on);
+        }
+    }
+
     /// `on` was let go, and with it whatever it's held for.
     pub(super) fn end(&mut self, on: On) {
-        let keys = *self.keys();
-        for act in keys.all_on(on) {
+        for act in self.keys().all_on(on) {
+            // (It goes on by another of its keys that's still held.)
+            let on = |&o: &On| self.keys().find(o, self.mods) == Some(act);
+            if self.down.iter().any(on) {
+                continue;
+            }
             match act {
                 Act::Break => self.hit(MouseButton::Left, false),
                 Act::Place => {
@@ -444,9 +460,12 @@ impl App {
             Act::Redo => self.undo(true),
             Act::Use => {
                 if !self.use_aimed() {
-                    self.set_inventory(true);
+                    self.nothing_to_use();
                 }
             }
+            // (Or it's a key of what they drive.)
+            Act::Inventory if self.drives_with(Act::Inventory) => {}
+            Act::Inventory => self.set_inventory(true),
             Act::Settle => self.settle(),
             // (What they drive may have lamps that go by the same key.)
             Act::Flashlight if self.keys_held.bits() & self.keys_read() != 0 => {}
@@ -501,6 +520,7 @@ impl App {
         self.held = None;
         self.list_held = false;
         self.keys_held.clear();
+        self.down.clear();
         let was = self.grabbed;
         self.set_grab(false);
         self.fly.release_all();

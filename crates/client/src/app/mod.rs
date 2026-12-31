@@ -143,7 +143,7 @@ struct App {
     ride_yaw: Option<f64>,
     /// The slots last meshed for the hotbar.
     hotbar_shown: Option<Vec<crate::build::Slot>>,
-    /// The creative inventory (E); what icons over a panel were
+    /// The creative inventory; what icons over a panel were
     /// last meshed for is in `icons_shown`.
     inventory: crate::ui::inventory::Inventory,
     /// The settings of a brick, while they're open.
@@ -152,6 +152,10 @@ struct App {
     pub(super) list_held: bool,
     /// The keys key sensors read that are held.
     keys_held: crate::input::keys::Held,
+    /// Every key and button that's down.
+    down: Vec<crate::input::bindings::On>,
+    /// Whether they've been told that using isn't the inventory's key.
+    told_inventory: bool,
     /// Gamepads, for key sensors too.
     pads: crate::input::gamepad::Pads,
     /// Which of its buttons were down last frame, on foot.

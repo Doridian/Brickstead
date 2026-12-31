@@ -183,7 +183,7 @@ Menus and screens:
 
 | Action | What it does |
 |---|---|
-| `INV` | Open or close the inventory |
+| `INV`, `INV=slopes` | Open or close the inventory; open it at that category |
 | `SCROLL` | Scroll it down by ten rows |
 | `MENU` | Open or close the pause menu |
 | `CLICK=x;y` | Click there in a menu |

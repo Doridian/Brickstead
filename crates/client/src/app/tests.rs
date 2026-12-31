@@ -626,7 +626,7 @@ fn the_player_list_shows_while_its_key_is_held_and_nothing_opens() {
     assert!(app.list_held);
     app.end(tab);
     assert!(!app.list_held);
-    for opened in [Act::Chat, Act::Use] {
+    for opened in [Act::Chat, Act::Inventory] {
         app.begin(Act::Players, false);
         app.begin(opened, false);
         app.frame();
@@ -645,9 +645,9 @@ fn whatever_key_breaking_and_walking_are_on_they_stop_as_it_is_let_go() {
     let mut app = app();
     let _server = enter(&mut app, Mode::Creative, Bag::default(), None);
     (app.grabbed, app.entered) = (true, None);
-    let code = winit::keyboard::KeyCode::KeyU;
+    let code = winit::keyboard::KeyCode::Comma;
     let bind = Bind::new(code.into());
-    app.menu.options.keys.set(Act::Break, Some(bind));
+    app.menu.options.keys.set(Act::Break, &[bind]);
     app.begin(app.keys().find(bind.on, app.mods).unwrap(), false);
     assert_eq!(app.held.map(|h| h.0), Some(MouseButton::Left));
     app.end(bind.on);
@@ -655,8 +655,8 @@ fn whatever_key_breaking_and_walking_are_on_they_stop_as_it_is_let_go() {
     // The mouse button it was on does nothing now.
     app.mouse(true, MouseButton::Left);
     assert!(app.held.is_none());
-    app.menu.options.keys.set(Act::Break, None);
-    app.menu.options.keys.set(Act::Sprint, Some(bind));
+    app.menu.options.keys.set(Act::Break, &[]);
+    app.menu.options.keys.set(Act::Sprint, &[bind]);
     app.begin(Act::Sprint, false);
     assert!(app.fly.sprinting());
     app.end(bind.on);
@@ -664,11 +664,50 @@ fn whatever_key_breaking_and_walking_are_on_they_stop_as_it_is_let_go() {
 }
 
 #[test]
+fn walking_goes_on_while_either_of_its_keys_is_held() {
+    use winit::keyboard::KeyCode;
+    let mut app = app();
+    let _server = enter(&mut app, Mode::Creative, Bag::default(), None);
+    app.grabbed = true;
+    let (one, other) = (On::from(KeyCode::ControlLeft), On::from(KeyCode::Comma));
+    app.menu.options.keys.add(Act::Sprint, Bind::new(other));
+    app.begin(Act::Sprint, false);
+    app.down = vec![other];
+    app.end(one);
+    assert!(app.fly.sprinting());
+    app.down.clear();
+    app.end(other);
+    assert!(!app.fly.sprinting());
+}
+
+#[test]
+fn using_nothing_leaves_the_inventory_shut_and_says_its_key_once() {
+    let mut app = app();
+    let _server = enter(&mut app, Mode::Creative, Bag::default(), None);
+    app.grabbed = true;
+    for _ in 0..2 {
+        app.begin(Act::Use, false);
+        assert!(!app.inventory.is_open());
+    }
+    let lines = app.chat.lines(Instant::now(), 1280.0, "T");
+    let said = lines
+        .iter()
+        .filter(|l| l.0.contains("I opens the inventory"));
+    assert_eq!(said.count(), 1, "{lines:?}");
+    app.begin(Act::Inventory, false);
+    assert!(app.inventory.is_open());
+    app.begin(Act::Use, false);
+    assert!(app.inventory.is_open());
+    app.begin(Act::Inventory, false);
+    assert!(!app.inventory.is_open());
+}
+
+#[test]
 fn hints_in_the_chat_name_the_key_that_is_bound() {
     let mut app = app();
     let _server = enter(&mut app, Mode::Creative, Bag::default(), None);
     let code = winit::keyboard::KeyCode::KeyH;
-    (app.menu.options.keys).set(Act::Settle, Some(Bind::new(code.into())));
+    (app.menu.options.keys).set(Act::Settle, &[Bind::new(code.into())]);
     app.settle();
     let lines = app.chat.lines(Instant::now(), 1280.0, "T");
     assert!(lines[0].0.contains("press H to set it"), "{lines:?}");

@@ -53,6 +53,7 @@ impl App {
         match target {
             Target::Shape(shape) => self.builder.set_shape(shape),
             Target::Colour(c) => self.builder.set_colour(c),
+            Target::Category(k) => self.inventory.show(k),
             Target::Ready(k) => {
                 self.set_inventory(false);
                 self.set_down_ready(k);

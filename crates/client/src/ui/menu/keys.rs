@@ -1,4 +1,5 @@
-//! The menus' Keys: which key does what, and asking for another. A key
+//! The menus' Keys: which keys do what, and asking for another, instead of
+//! those an action has or besides them. A key
 //! something else has is only taken when it's pressed again, and whatever
 //! loses one so is asked about next. Escape stops the asking.
 
@@ -6,7 +7,7 @@ use winit::event::MouseButton;
 use winit::keyboard::{Key, KeyCode, NamedKey};
 
 use super::{Hit, Menu, Screen};
-use crate::input::bindings::{self, Act, Bind, On};
+use crate::input::bindings::{self, Act, Bind, Bindings, MOST, On};
 use crate::ui::chat::Mods;
 
 /// A key being asked for.
@@ -16,6 +17,8 @@ pub(super) struct Asking {
     pub(super) of: Option<usize>,
     /// What was pressed that others have: once more, and it's taken.
     pub(super) taken: Option<Bind>,
+    /// It's to be one more, or one the less if the action has it.
+    pub(super) more: bool,
     /// Shift or Control is down: let go with nothing pressed between, it's
     /// the key itself.
     modifier: Option<On>,
@@ -52,6 +55,12 @@ impl Menu {
             reveal: true,
             ..Default::default()
         };
+    }
+
+    /// The same for one besides those it has.
+    pub(super) fn ask_more(&mut self, k: usize) {
+        self.ask_key(k);
+        self.asking.more = true;
     }
 
     /// Leave it at that: which was asked about, if one was.
@@ -129,10 +138,21 @@ impl Menu {
             self.asking.taken = Some(bind);
             return false;
         }
-        for &other in &others {
-            keys.set(other, None);
+        keys.free(act, bind);
+        let mut mine = keys.of(act).to_vec();
+        if !self.asking.more {
+            mine = vec![bind];
+        } else if mine.contains(&bind) {
+            mine.retain(|&b| b != bind);
+        } else {
+            // (Full, the last makes way.)
+            mine.truncate(MOST - 1);
+            mine.push(bind);
         }
-        keys.set(act, Some(bind));
+        keys.set(act, &mine);
+        let others: Vec<Act> = (others.into_iter())
+            .filter(|&other| keys.of(other).is_empty())
+            .collect();
         self.options.save();
         let mut lost = std::mem::take(&mut self.asking.lost);
         lost.extend(others);
@@ -147,14 +167,24 @@ impl Menu {
         true
     }
 
-    /// The action picked gets the key it had at first, or that's asked
-    /// about if something else has it.
+    /// The action picked gets the keys it had at first. One that something
+    /// else has is asked about.
     pub(super) fn reset_key(&mut self) {
         if let Some(act) = act(self.field)
             && !self.options.keys.is_first(act)
         {
-            self.ask_key(self.field);
-            self.give(bindings::Bindings::first(act));
+            let keys = &mut self.options.keys;
+            let (free, taken): (Vec<Bind>, Vec<Bind>) =
+                (Bindings::first(act).iter()).partition(|&&b| keys.clashes(act, b).is_empty());
+            if !free.is_empty() {
+                keys.set(act, &free);
+                self.options.save();
+            }
+            if let Some(&bind) = taken.first() {
+                self.ask_key(self.field);
+                self.asking.more = !free.is_empty();
+                self.give(bind);
+            }
         }
     }
 
@@ -177,7 +207,7 @@ impl Menu {
     /// Dev aid: as it is when a key's pressed that something else has.
     pub fn ask_for_taken(&mut self) {
         self.ask_key(1);
-        self.give(bindings::Bindings::first(Act::Use));
+        self.give(Bindings::first(Act::Use)[0]);
     }
 }
 
@@ -219,9 +249,9 @@ mod tests {
     fn the_next_key_pressed_is_the_new_one_and_is_kept() {
         let mut m = menu();
         ask(&mut m, Act::Use);
-        assert!(m.is_asking() && press(&mut m, KeyCode::KeyU));
+        assert!(m.is_asking() && press(&mut m, KeyCode::Comma));
         assert!(!m.is_asking());
-        assert_eq!(name(&m, Act::Use), "U");
+        assert_eq!(name(&m, Act::Use), ",");
         assert_eq!(super::super::Options::load().keys, m.options.keys);
         // With Control, where that's any use.
         ask(&mut m, Act::Undo);
@@ -235,6 +265,43 @@ mod tests {
         // Back to what it was, by the button for it.
         m.reset_key();
         assert_eq!(name(&m, Act::Forward), "W");
+    }
+
+    #[test]
+    fn an_action_can_have_more_keys_and_lose_one_again() {
+        let mut m = menu();
+        let k = place(Act::Forward).unwrap();
+        let more = |m: &mut Menu, code| {
+            m.ask_more(k);
+            press(m, code)
+        };
+        assert!(more(&mut m, KeyCode::F7));
+        let keys = |m: &Menu, act| -> Vec<String> {
+            (m.options.keys.of(act).iter().map(|b| b.shown())).collect()
+        };
+        assert_eq!(keys(&m, Act::Forward), ["W", "F7"]);
+        // The one it has is taken from it.
+        assert!(more(&mut m, KeyCode::KeyW));
+        assert_eq!(keys(&m, Act::Forward), ["F7"]);
+        // One of two that chat has: it isn't asked about, as it has another.
+        assert!(!more(&mut m, KeyCode::Enter) && press(&mut m, KeyCode::Enter));
+        assert!(!m.is_asking());
+        assert_eq!(keys(&m, Act::Chat), ["T"]);
+        assert_eq!(keys(&m, Act::Forward), ["F7", "Enter"]);
+        // Never more than there's room for.
+        for code in [KeyCode::F8, KeyCode::F9, KeyCode::F10] {
+            assert!(more(&mut m, code));
+        }
+        assert_eq!(keys(&m, Act::Forward), ["F7", "Enter", "F8", "F10"]);
+        // Chat's back to both once Enter's given up.
+        m.field = place(Act::Chat).unwrap();
+        m.reset_key();
+        assert!(m.is_asking() && press(&mut m, KeyCode::Enter));
+        assert_eq!(keys(&m, Act::Chat), ["T", "Enter"]);
+        // Picked anew, the next key's the only one.
+        ask(&mut m, Act::Forward);
+        assert!(press(&mut m, KeyCode::KeyW));
+        assert_eq!(keys(&m, Act::Forward), ["W"]);
     }
 
     #[test]

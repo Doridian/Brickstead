@@ -162,6 +162,8 @@ impl App {
             panel: None,
             list_held: false,
             keys_held: Default::default(),
+            down: Vec::new(),
+            told_inventory: false,
             pads: crate::input::gamepad::Pads::new(),
             pad_keys: 0,
             eye_open: None,
