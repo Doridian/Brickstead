@@ -2,7 +2,7 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
-## Next
+## 0.5.2 (2026-12-31)
 
 Players and servers have to update together: this version and older ones can't play with each other.
 
