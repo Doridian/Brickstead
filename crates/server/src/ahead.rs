@@ -4,7 +4,8 @@
 //! the sections round players, as they come near, so that building there
 //! needn't wait; what's built on others, for its lamps and wires
 //! (`grid.rs`), and what's over its solar panels; the boats tied up there
-//! (`berths.rs`); and the lie of the land for animals (`ground.rs`).
+//! (`berths.rs`); the lie of the land for animals (`ground.rs`); and how
+//! what's changed looks from afar (`far.rs`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, channel};
@@ -21,6 +22,7 @@ use brickstead_worldgen::lighthouses::Lighthouse;
 use brickstead_worldgen::{Berth, WorldGen};
 use glam::IVec2;
 
+use crate::far::cubes;
 use crate::grid;
 use crate::ground::{self, Changed, Tile};
 
@@ -42,6 +44,8 @@ pub enum Job {
     Sun(Panels),
     /// The lighthouses in a square (`beams.rs`).
     Lights(IVec2),
+    /// How some changed sections look from afar (`far.rs`): which lot.
+    Far(u32),
 }
 
 /// Whose panels: a section's in the world, or a construct's (its id).
@@ -70,6 +74,7 @@ pub enum Done {
     Ground(Slab, Tile),
     Sun(Panels, Vec<Point>),
     Lights(IVec2, Vec<Lighthouse>),
+    Far(u32, Vec<cubes::Found>),
 }
 
 /// Most sections being made at once: what's asked for by someone who has
@@ -84,6 +89,8 @@ pub const KEPT_FOR_WHOLE: usize = 128;
 struct Queue {
     urgent: VecDeque<Job>,
     rest: VecDeque<Job>,
+    /// Lots of `Job::Far`, once there's nothing else to do.
+    far: VecDeque<(u32, cubes::Task)>,
     /// What's changed by the columns to look at (`Job::Ground`).
     changed: HashMap<Slab, Changed>,
     /// The panels to look up from (`Job::Sun`).
@@ -108,13 +115,15 @@ impl Ahead {
         let reg = Arc::new(ShapeRegistry::builtin());
         let wg = Arc::new(WorldGen::new(seed, &reg));
         let store = Arc::new(ground::Store::default());
+        let pieces = Arc::new(cubes::Store::default());
         // Some of the cores: in singleplayer the game has work for them too.
         for i in 0..(threads::count() / 4).clamp(1, 8) {
             let (queue, finished) = (queue.clone(), finished.clone());
             let (reg, wg, store) = (reg.clone(), wg.clone(), store.clone());
+            let pieces = pieces.clone();
             threads::spawn(format!("ahead-{i}"), move || {
                 let roles = Roles::new(&reg);
-                while let Some((job, changed, mut up)) = next_job(&queue) {
+                while let Some((job, given)) = next_job(&queue) {
                     let done = match job {
                         Job::Bounds(col) if col.0.is_deep() => {
                             Done::Shown(col, wg.deep_shown(col.0, col.1.x, col.1.y))
@@ -137,12 +146,16 @@ impl Ahead {
                             Done::Berths(col, wg.berths(&reg, x, z))
                         }
                         Job::Ground(slab) => {
-                            Done::Ground(slab, ground::tile(&wg, &reg, &store, slab, changed))
+                            Done::Ground(slab, ground::tile(&wg, &reg, &store, slab, given.changed))
                         }
                         Job::Lights(at) => {
                             Done::Lights(at, brickstead_worldgen::lighthouses::in_square(&wg, at))
                         }
+                        Job::Far(lot) => {
+                            Done::Far(lot, cubes::look(&wg, &reg, &pieces, given.task))
+                        }
                         Job::Sun(of) => {
+                            let mut up = given.up;
                             wg.shade(&reg, &mut up.points, &up.skip);
                             Done::Sun(of, up.points)
                         }
@@ -184,6 +197,8 @@ impl Ahead {
                 Job::Built(_) | Job::Berths(_) | Job::Ground(_) | Job::Sun(_) | Job::Lights(_) => {
                     queue.rest.push_back(job)
                 }
+                // (With what's to be done: `ask_far`.)
+                Job::Far(_) => {}
             }
             wake.notify_one();
         }
@@ -225,6 +240,15 @@ impl Ahead {
         self.ask(Job::Sun(of));
     }
 
+    /// Have the sections of `task` looked at from afar, as lot `lot`.
+    pub fn ask_far(&mut self, lot: u32, task: cubes::Task) {
+        self.asked.insert(Job::Far(lot));
+        let (queue, wake) = &*self.queue;
+        let mut queue = queue.lock().expect("not poisoned");
+        queue.far.push_back((lot, task));
+        wake.notify_one();
+    }
+
     /// Have `waste` freed.
     pub fn discard(&self, waste: Vec<Arc<Section>>) {
         let (queue, wake) = &*self.queue;
@@ -240,9 +264,19 @@ impl Ahead {
     }
 }
 
-/// The next job (and what's changed where, if it's a `Ground`, or the
-/// panels, if it's a `Sun`), once there is one; none when it's over.
-fn next_job(queue: &Shared) -> Option<(Job, Changed, Skywards)> {
+/// What some jobs come with.
+#[derive(Default)]
+struct With {
+    /// What's changed there, for a `Ground`.
+    changed: Changed,
+    /// The panels, for a `Sun`.
+    up: Skywards,
+    /// The sections, for a `Far`.
+    task: cubes::Task,
+}
+
+/// The next job, once there is one; none when it's over.
+fn next_job(queue: &Shared) -> Option<(Job, With)> {
     let (all, wake) = &**queue;
     let mut queue = all.lock().expect("not poisoned");
     loop {
@@ -257,16 +291,20 @@ fn next_job(queue: &Shared) -> Option<(Job, Changed, Skywards)> {
             queue = all.lock().expect("not poisoned");
             continue;
         }
+        let mut with = With::default();
         if let Some(job) = job.or_else(|| queue.rest.pop_front()) {
-            let changed = match job {
-                Job::Ground(slab) => queue.changed.remove(&slab),
-                _ => None,
-            };
-            let up = match job {
-                Job::Sun(of) => queue.skywards.remove(&of),
-                _ => None,
-            };
-            return Some((job, changed.unwrap_or_default(), up.unwrap_or_default()));
+            match job {
+                Job::Ground(slab) => {
+                    with.changed = queue.changed.remove(&slab).unwrap_or_default();
+                }
+                Job::Sun(of) => with.up = queue.skywards.remove(&of).unwrap_or_default(),
+                _ => {}
+            }
+            return Some((job, with));
+        }
+        if let Some((lot, task)) = queue.far.pop_front() {
+            with.task = task;
+            return Some((Job::Far(lot), with));
         }
         queue = wake.wait(queue).expect("not poisoned");
     }

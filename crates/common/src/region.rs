@@ -509,6 +509,26 @@ impl<B: Backend> RegionStore<B> {
         Ok(range)
     }
 
+    /// All that's saved in the regions at (x, z), however high. Reads their
+    /// headers only.
+    pub fn saved_in(&mut self, x: i32, z: i32) -> Result<Vec<SectionPos>, RegionError> {
+        let ys: Vec<i32> =
+            (self.files()?.get(&(x, z))).map_or(Vec::new(), |f| f.iter().copied().collect());
+        let mut out = Vec::new();
+        for y in ys {
+            let key = IVec3::new(x, y, z);
+            let Some(r) = self.region(key, false)? else {
+                continue;
+            };
+            let there = (0..ENTRIES).filter(|&i| r.contains(i)).map(|i| {
+                let (i, n) = (i as i32, REGION_SIZE);
+                SectionPos(key * n + IVec3::new(i % n, i / n % n, i / n / n))
+            });
+            out.extend(there);
+        }
+        Ok(out)
+    }
+
     /// Save blobs as (position, blob, section version). Each region's share
     /// of the batch is written atomically; regions that grew too sparse are
     /// compacted afterwards.

@@ -51,6 +51,7 @@ impl Server {
                 Done::Ground(col, tile) => self.fauna.learn(col, tile),
                 Done::Sun(of, points) => self.seen(of, &points),
                 Done::Lights(at, list) => self.learn_lights(at, list),
+                Done::Far(lot, found) => self.far.learn(lot, found, self.ticks),
             }
         }
     }
@@ -303,6 +304,7 @@ impl Server {
         }
         *self.changes.entry(slab(section)).or_default() += 1;
         self.fauna.changed(slab(section), self.ticks);
+        self.far.changed(section, self.ticks);
     }
 
     /// Drop loaded sections no client is near, once they're safe to lose:

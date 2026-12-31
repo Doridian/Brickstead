@@ -224,6 +224,21 @@ impl Layer {
             Layer::Rooms(_) | Layer::Deep(_) | Layer::Air | Layer::Rim => false,
         }
     }
+
+    /// The same of what players have built or changed in it: there may be
+    /// some between the ground and the islands, and over those.
+    pub fn changes_seen_from(self, y: f64) -> bool {
+        match self {
+            Layer::Air => Layer::Ground.seen_from(y) || Layer::Sky.seen_from(y),
+            Layer::Rim => Layer::Sky.seen_from(y) || y > SPACE_NEAR,
+            _ => self.seen_from(y),
+        }
+    }
+
+    /// Whether anything in it is ever seen from afar.
+    pub fn shows_afar(self) -> bool {
+        !self.is_rooms() && !self.is_deep()
+    }
 }
 
 /// How near (units) a storey of the backrooms has to be to be there.

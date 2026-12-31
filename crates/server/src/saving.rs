@@ -38,6 +38,8 @@ pub trait Saves: Send {
         from: i32,
         to: i32,
     ) -> Result<Option<(i32, i32)>, RegionError>;
+    /// All sections saved in the region files at (x, z).
+    fn saved_in(&mut self, x: i32, z: i32) -> Result<Vec<SectionPos>, RegionError>;
     /// Put `data` that can't be read aside under `name`, unless something
     /// is there already.
     fn set_aside(&mut self, name: &str, data: &[u8]) -> std::io::Result<()>;
@@ -129,6 +131,10 @@ where
         to: i32,
     ) -> Result<Option<(i32, i32)>, RegionError> {
         RegionStore::saved_range(self, x, z, from, to)
+    }
+
+    fn saved_in(&mut self, x: i32, z: i32) -> Result<Vec<SectionPos>, RegionError> {
+        RegionStore::saved_in(self, x, z)
     }
 
     fn set_aside(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {

@@ -474,6 +474,19 @@ pub enum ServerMsg {
         back: Vec<Circuit>,
         blown: Vec<[i64; 3]>,
     },
+    /// How a section that isn't as generated looks from afar (packed,
+    /// `far::Shown`), however far off it is; none: as the seed has it.
+    Far {
+        section: SectionPos,
+        shown: Option<Vec<u8>>,
+    },
+    /// The client should drop what it was sent of those in `layer` in square
+    /// (x, z) of `far::PLOT` columns a side: it's too far off to see.
+    ForgetFar {
+        x: i32,
+        z: i32,
+        layer: Layer,
+    },
 }
 
 /// Whose beam it is.

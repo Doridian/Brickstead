@@ -386,6 +386,19 @@ where
         Ok(saved.into_iter().chain(coming).reduce(widest))
     }
 
+    fn saved_in(&mut self, x: i32, z: i32) -> Result<Vec<SectionPos>, RegionError> {
+        // (First, as in `saved_range`.)
+        let mut all: HashSet<SectionPos> = {
+            let w = self.shared.waiting();
+            (w.sections.keys().chain(w.now.keys()))
+                .filter(|p| (region_of(**p).x, region_of(**p).z) == (x, z))
+                .copied()
+                .collect()
+        };
+        all.extend(self.read(|store| store.saved_in(x, z))?);
+        Ok(all.into_iter().collect())
+    }
+
     fn set_aside(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
         if self.files.read_file(name)?.is_none() {
             self.files.write_file(name, data)?;
@@ -584,6 +597,10 @@ mod tests {
             assert_eq!(s.load(at(1)).unwrap(), Some(vec![1; 90_000]));
             assert_eq!(s.load(at(3)).unwrap(), None);
             assert_eq!(s.saved_range(3, -4, -9, 9).unwrap(), Some((1, 2)));
+            let mut all = s.saved_in(0, -1).unwrap();
+            all.sort_by_key(|p| p.0.y);
+            assert_eq!(all, [at(1), at(2)]);
+            assert_eq!(s.saved_in(0, 0).unwrap(), []);
             assert!(start.elapsed() < BUSY, "waited");
             busy.store(false, Ordering::Relaxed);
             written(&s);

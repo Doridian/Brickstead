@@ -107,17 +107,19 @@ impl Terrain {
             .collect();
         let shown: Detail = lod::layers(cam.y)
             .filter(|l| {
-                l.seen_from(cam.y)
+                l.changes_seen_from(cam.y)
                     || was_shown.contains(l)
                         && [-DETAIL_MARGIN, DETAIL_MARGIN]
                             .iter()
-                            .any(|d| l.seen_from(cam.y + d))
+                            .any(|d| l.changes_seen_from(cam.y + d))
             })
             .collect();
         let now = (centre, detail, shown);
-        if self.lod_centre.as_ref() != Some(&now) {
+        if self.lod_centre.as_ref() != Some(&now) || self.builds.take_new() {
             self.detail = now.1.clone();
-            self.lod_wanted = (now.2.iter()).flat_map(|&l| lod::select(l, cam)).collect();
+            self.lod_wanted = (now.2.iter())
+                .flat_map(|&l| self.builds.select(l, cam))
+                .collect();
             self.lod_centre = Some(now);
             let mut queue: Vec<LodKey> = self
                 .lod_wanted
@@ -137,8 +139,10 @@ impl Terrain {
                 break;
             };
             self.lod_meshing.insert(key);
-            self.jobs.submit(Job::Lod(key));
+            self.builds.fresh(key);
+            self.jobs.submit(Job::Lod(key, self.builds.of(key)));
         }
+        self.remake_lods();
         let complete = self.lod_queue.is_empty()
             && !self.lod_meshing.iter().any(|k| self.lod_wanted.contains(k));
         // Where nothing's shown yet (come from far off, say) they needn't
@@ -169,6 +173,52 @@ impl Terrain {
                 }
                 keep
             });
+        }
+    }
+
+    /// Section `pos` looks like `shown` from afar, or if none as the seed has
+    /// it.
+    pub(super) fn seen_afar(&mut self, pos: SectionPos, shown: Option<Vec<u8>>) {
+        self.builds.told(pos, shown);
+        for level in 1..=lod::MAX_LEVEL {
+            let key = LodKey::of(pos, level);
+            if self.lod_shown.contains(&key)
+                || self.lod_meshing.contains(&key)
+                || self.lod_ready.contains_key(&key)
+            {
+                self.builds.outdated(key);
+            }
+        }
+    }
+
+    /// Have nodes made again whose builds have changed, a few at a time.
+    fn remake_lods(&mut self) {
+        let most = (self.jobs.capacity() / 4).max(1);
+        while self.builds.remaking() < most && self.jobs.in_flight() < self.jobs.capacity() {
+            let (shown, ready) = (&self.lod_shown, &self.lod_ready);
+            let there = |k: &LodKey| shown.contains(k) || ready.contains_key(k);
+            let Some(key) = self.builds.next(there, |k| self.lod_meshing.contains(k)) else {
+                break;
+            };
+            self.jobs.submit(Job::Lod(key, self.builds.of(key)));
+        }
+    }
+
+    /// Node `key` has been made again.
+    pub(super) fn show_remade(
+        &mut self,
+        key: LodKey,
+        mesh: LodMesh,
+        emit: &mut impl FnMut(TerrainEvent),
+    ) {
+        if self.lod_shown.contains(&key) {
+            emit(TerrainEvent::UploadLod(key, mesh));
+        } else if let Some(ready) = self.lod_ready.get_mut(&key) {
+            *ready = mesh;
+        } else if self.lod_meshing.remove(&key) && self.lod_wanted.contains(&key) {
+            // (Gone and wanted again meanwhile. The other's no newer.)
+            self.lod_ready.insert(key, mesh);
+            self.lod_came.push(key);
         }
     }
 }

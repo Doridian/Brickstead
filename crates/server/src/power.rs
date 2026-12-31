@@ -36,6 +36,8 @@ impl Server {
             .grid
             .update(self.day(), self.ticks.is_multiple_of(grid::GATE_TICKS));
         self.tend_beams(&changes);
+        self.far
+            .lamps_changed(&changes.lamps, &self.grid, self.ticks);
         if changes.is_empty() {
             return;
         }

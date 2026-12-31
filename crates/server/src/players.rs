@@ -75,6 +75,8 @@ pub(crate) struct Client {
     pub sent: HashMap<Slab, Sent>,
     /// Columns still to send, nearest first.
     pub pending: Vec<Slab>,
+    /// What they've been sent of what's changed far off.
+    pub far: crate::far::Told,
     /// Not there any more: seen off at the end of the tick's messages.
     pub gone: bool,
     /// We hung up on them, and said why: nothing they still say counts.
@@ -276,6 +278,7 @@ impl Server {
             radius: STREAM_RADIUS,
             sent: HashMap::new(),
             pending: Vec::new(),
+            far: Default::default(),
             gone: false,
             kicked: false,
             chatted: None,

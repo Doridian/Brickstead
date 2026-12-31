@@ -12,6 +12,7 @@ pub mod compress;
 pub mod connect;
 pub mod craft;
 pub mod encode;
+pub mod far;
 pub mod fauna;
 pub mod footing;
 pub mod goals;

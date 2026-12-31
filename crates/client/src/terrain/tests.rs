@@ -65,7 +65,7 @@ fn job_costs() {
             let start = Instant::now();
             for (x, z) in round(2) {
                 let layer = Layer::Ground;
-                std::hint::black_box(lod::mesh(&ctx.wg, LodKey { layer, level, x, z }));
+                std::hint::black_box(lod::mesh(&ctx.wg, LodKey::new(layer, level, x, z), &[]));
             }
             println!("  lod {level}: {}", took(start, 25));
         }

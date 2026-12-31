@@ -2,6 +2,7 @@
 
 use brickstead_worldgen::realms::{Isles, Sheet};
 
+use super::built::Seeded;
 use super::*;
 
 /// Cells per node side, with a one-cell border.
@@ -12,7 +13,7 @@ type Wet = (i32, i32, bool);
 
 /// Build a node of the sky: its islands' tops, undersides and sides, and
 /// what stands on them.
-pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
+pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> (LodMesh, Seeded) {
     let cell = key.cell();
     let (ox, oz) = key.origin();
     let n = CELLS as i64;
@@ -81,7 +82,7 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     let low = low.map(|y| y.div_euclid(part as i32));
     let lows = slabs.iter().flatten().map(|s| s.0).chain(lowest).chain(low);
     let Some(base) = lows.min() else {
-        return empty(cell as f32);
+        return (empty(cell as f32), Seeded::default());
     };
     let at = |i: i64, j: i64| &slabs[((j + 1) * B + i + 1) as usize];
     let part = part as i32;
@@ -178,7 +179,7 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
         built.faces(base * part, &mut quads);
     }
     let faces = Some(crate::mesh::by_face(&mut quads));
-    LodMesh {
+    let lod = LodMesh {
         origin: DVec3::new(ox as f64, (base as i64 * cell) as f64, oz as f64),
         scale: unit as f32,
         mesh: SectionMesh {
@@ -187,7 +188,24 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             ..Default::default()
         },
         lights: Vec::new(),
-    }
+    };
+    let skins: Vec<Vec<_>> = (slabs.iter())
+        .map(|s| s.iter().map(|s| isles.colours(s.2)).collect())
+        .collect();
+    let there = move |p: I64Vec3| {
+        let near = |v: i64, o: i64| ((v - o).div_euclid(cell) + 1).clamp(0, B - 1);
+        let k = (near(p.z, oz) * B + near(p.x, ox)) as usize;
+        let y = p.y.div_euclid(cell) as i32;
+        let n = slabs[k].iter().position(|s| (s.0..s.1).contains(&y))?;
+        let ((_, hi, _, bare), (turf, rock)) = (slabs[k][n], skins[k][n]);
+        let top = if bare { rock } else { turf };
+        Some([top, if y + 1 == hi { top } else { rock }])
+    };
+    let seeded = Seeded {
+        at: Some(Box::new(there)),
+        ..Default::default()
+    };
+    (lod, seeded)
 }
 
 /// The faces of the aether in each cell.

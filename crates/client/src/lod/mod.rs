@@ -1,12 +1,13 @@
 //! Far terrain (§11): coarse stand-ins beyond the streamed area.
 //!
 //! A node at level *n* covers 2ⁿ⁻¹ × 2ⁿ⁻¹ section columns with a 32 × 32
-//! grid of cells 20·2ⁿ⁻¹ units wide. For now the terrain is a pure height
-//! field, so the client builds nodes itself from the generator's heights
-//! (§10.3): each cell is a box up to the plate-rounded height, meshed as
-//! merged tops and cliff sides in the ordinary quad format, in cell units.
-//! Player edits don't show in the distance yet.
+//! grid of cells 20·2ⁿ⁻¹ units wide. What's as generated the client makes
+//! itself from the generator's heights (§10.3): each cell is a box up to the
+//! rounded height, meshed as merged tops and cliff sides in the ordinary quad
+//! format, in cell units. Sections that aren't, it's sent by the server as
+//! cubes half a cell wide, which take the place of those (`built.rs`).
 
+mod built;
 mod city;
 mod ground;
 mod hell;
@@ -15,7 +16,8 @@ mod space;
 
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use brickstead_common::lattice::SECTION_SIZE;
+use brickstead_common::far::{SPLIT, VIEW};
+use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
 use brickstead_common::layer::Layer;
 use brickstead_common::shape::Colour;
 use brickstead_worldgen::SEA_LEVEL;
@@ -30,15 +32,10 @@ use crate::mesh::{Quad, SectionMesh, pack_pos};
 const CELLS: usize = 32;
 /// Cell width at level 1, in units (2 studs).
 const CELL: i64 = 20;
-/// The coarsest level; a node there covers 32 × 32 columns.
-pub const MAX_LEVEL: u8 = 6;
+pub use brickstead_common::far::LEVELS as MAX_LEVEL;
 /// Trees and rocks are drawn up to this level; beyond it they'd be under
 /// a pixel.
 const TREE_LEVEL: u8 = 3;
-/// A node is split while the camera is closer than this many node widths.
-const SPLIT: f64 = 4.0;
-/// Coarsest nodes are drawn out to this many node widths.
-const VIEW: f64 = 6.0;
 /// How many columns off there's full detail: as the server sends them, or
 /// fewer if that's asked for (`Graphics::distance`).
 static REACH: AtomicI32 = AtomicI32::new(brickstead_server::STREAM_RADIUS);
@@ -84,9 +81,40 @@ pub struct LodKey {
     /// Node coordinates: columns `x * span .. (x + 1) * span`.
     pub x: i32,
     pub z: i32,
+    /// Which part of its layer it is, from the bottom up: those with nothing
+    /// in them but what's built can be too tall for one mesh.
+    pub part: u8,
 }
 
+/// How many sections tall a part of those is.
+const PART: i32 = 15;
+/// And there are never more of them than this.
+pub const PARTS: u8 = 5;
+
 impl LodKey {
+    pub fn new(layer: Layer, level: u8, x: i32, z: i32) -> Self {
+        Self {
+            layer,
+            level,
+            x,
+            z,
+            part: 0,
+        }
+    }
+
+    /// The node of `level` that section `pos` is in.
+    pub fn of(pos: SectionPos, level: u8) -> Self {
+        let (layer, up) = (Layer::of(pos.0.y), level - 1);
+        let part = match layer {
+            Layer::Air | Layer::Rim => ((pos.0.y - layer.span().0) / PART) as u8,
+            _ => 0,
+        };
+        Self {
+            part,
+            ..Self::new(layer, level, pos.0.x >> up, pos.0.z >> up)
+        }
+    }
+
     /// Columns per side.
     pub fn span(self) -> i32 {
         1 << (self.level - 1)
@@ -107,10 +135,8 @@ impl LodKey {
         let (x, z, level) = (self.x * 2, self.z * 2, self.level - 1);
         let layer = self.layer;
         [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dz)| LodKey {
-            layer,
-            level,
-            x: x + dx,
-            z: z + dz,
+            part: self.part,
+            ..LodKey::new(layer, level, x + dx, z + dz)
         })
     }
 
@@ -122,7 +148,8 @@ impl LodKey {
             (other, self)
         };
         let up = coarse.level - fine.level;
-        self.layer == other.layer && (fine.x >> up, fine.z >> up) == (coarse.x, coarse.z)
+        (self.layer, self.part) == (other.layer, other.part)
+            && (fine.x >> up, fine.z >> up) == (coarse.x, coarse.z)
     }
 
     /// Distance in columns from `p` (in columns) to the node's footprint.
@@ -175,25 +202,14 @@ pub fn select(layer: Layer, cam: DVec3) -> Vec<LodKey> {
     let p = DVec2::new(cam.x, cam.z) / SECTION_SIZE as f64;
     // Full-detail columns are within this many columns of the camera.
     let full_reach = reach() as f64 + 1.0;
-    let top = LodKey {
-        layer,
-        level: MAX_LEVEL,
-        x: 0,
-        z: 0,
-    }
-    .span() as f64;
+    let top = LodKey::new(layer, MAX_LEVEL, 0, 0).span() as f64;
     let reach = (VIEW + 1.0) as i32;
     let centre = (p / top).floor().as_ivec2();
     let mut out = Vec::new();
     let mut stack: Vec<LodKey> = Vec::new();
     for z in -reach..=reach {
         for x in -reach..=reach {
-            let key = LodKey {
-                layer,
-                level: MAX_LEVEL,
-                x: centre.x + x,
-                z: centre.y + z,
-            };
+            let key = LodKey::new(layer, MAX_LEVEL, centre.x + x, centre.y + z);
             if key.distance_to(p) < VIEW * top {
                 stack.push(key);
             }
@@ -230,14 +246,31 @@ const HELL_VIEW: f64 = 52_000.0;
 /// And space's rocks: further off they're too small to see.
 const SPACE_VIEW: f64 = 24_000.0;
 
-/// Build a node: what's seen of `key` from afar.
-pub fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
-    match key.layer {
+pub use built::Sent;
+
+/// Build a node: what's seen of `key` from afar, where it isn't as the seed
+/// has it as `sent`.
+pub fn mesh(wg: &WorldGen, key: LodKey, sent: &Sent) -> LodMesh {
+    let changed = built::read(sent, key.level);
+    let (mut lod, seeded) = match key.layer {
         Layer::Sky => sky::mesh(wg, key),
         Layer::Hell => hell::mesh(wg, key),
         Layer::Space(_) => space::mesh(wg, key),
-        _ => ground::mesh(wg, key),
-    }
+        // (Nothing but what's built.)
+        Layer::Air | Layer::Rim => {
+            let (x, z) = key.origin();
+            let nothing = LodMesh {
+                origin: DVec3::new(x as f64, 0.0, z as f64),
+                scale: 1.0,
+                mesh: SectionMesh::default(),
+                lights: Vec::new(),
+            };
+            (nothing, Default::default())
+        }
+        _ => ground::mesh(wg, key, |at| changed.contains_key(&at)),
+    };
+    built::add(&mut lod, key, &changed, &seeded);
+    lod
 }
 
 /// One face, of colour `colour`: which and how `u` and `v` lie is as in

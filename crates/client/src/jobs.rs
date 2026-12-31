@@ -43,8 +43,8 @@ pub enum Job {
     /// The same for one that's been meshed, of which only some is new.
     /// Its colours (if so) without lighting it, and its light.
     Again(SectionPos, World, bool, Relit),
-    /// Build a far-terrain node.
-    Lod(LodKey),
+    /// Build a far-terrain node, with what's changed in it.
+    Lod(LodKey, Vec<(SectionPos, Arc<[u8]>)>),
     /// How far a light sees.
     Sight(Box<Ask>),
     /// The seed's lighthouses in a square (`lighthouses::SQUARE`).
@@ -145,7 +145,7 @@ impl Context {
                 };
                 Done::Again(pos, mesh, light)
             }
-            Job::Lod(key) => Done::Lod(key, lod::mesh(&self.wg, key)),
+            Job::Lod(key, changed) => Done::Lod(key, lod::mesh(&self.wg, key, &changed)),
             Job::Sight(ask) => Done::Sight(sight::trace(&self.reg, &self.solids, *ask)),
             Job::Lights(at) => Done::Lights(at, lighthouses::in_square(&self.wg, at)),
         }

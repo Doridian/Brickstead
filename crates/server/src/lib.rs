@@ -35,6 +35,7 @@ mod berths;
 mod breakers;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod config;
+mod far;
 pub mod fauna;
 mod grid;
 mod ground;
@@ -244,6 +245,8 @@ pub struct Server {
     changes: Map<Slab, u32>,
     /// What a dev run is to be shown.
     staged: Option<staged::Staged>,
+    /// How what's changed looks from afar.
+    far: far::Far,
     /// The boats at jetties.
     berths: berths::Berths,
     /// The thread that sends to players elsewhere, once there are any.
@@ -358,6 +361,7 @@ impl Server {
             fauna: fauna::Fauna::new(seed, pets),
             changes: Map::default(),
             staged: staged::asked(),
+            far: Default::default(),
             berths: berths::Berths::new(constructs.taken),
             post: None,
         };
@@ -380,6 +384,7 @@ impl Server {
     pub fn work_ahead(&mut self) {
         self.ahead = Some(ahead::Ahead::new(self.seed));
         self.fauna.on = true;
+        self.far.on = true;
     }
 
     pub fn has_clients(&self) -> bool {
@@ -466,6 +471,8 @@ impl Server {
         self.times.done("telling where");
         self.animals();
         self.times.done("animals");
+        self.show_far();
+        self.times.done("far");
         let late = self.ticks % SAVE_INTERVAL;
         self.saving |= late == 0;
         let falling = !self.falls.is_empty() || !self.works.is_idle();

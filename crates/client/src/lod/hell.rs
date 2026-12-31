@@ -1,5 +1,6 @@
 //! The depths from afar: slabs of rock and lava, one over the other.
 
+use super::built::Seeded;
 use super::*;
 use brickstead_worldgen::city;
 
@@ -23,7 +24,7 @@ fn at(beds: &[Vec<Bed>], i: i64, j: i64) -> &[Bed] {
 
 /// Build a node of the depths: the caves under them, the land, the roof
 /// and what's in it, and what stands on the land.
-pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
+pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> (LodMesh, Seeded) {
     let cell = key.cell();
     let (ox, oz) = key.origin();
     let n = CELLS as i64;
@@ -96,7 +97,7 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
         realms::iron_far(wg.seed(), xs, zs, (cell as f64 * 0.3).max(11.0), cuboid);
     }
     let faces = Some(crate::mesh::by_face(&mut quads));
-    LodMesh {
+    let lod = LodMesh {
         origin: DVec3::new(ox as f64, base as f64, oz as f64),
         scale: unit as f32,
         mesh: SectionMesh {
@@ -105,7 +106,20 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             ..Default::default()
         },
         lights: Vec::new(),
-    }
+    };
+    let there = move |p: I64Vec3| {
+        let near = |v: i64, o: i64| (v - o).div_euclid(cell).clamp(-1, n);
+        let y = (p.y - base).div_euclid(unit) as i32;
+        let mut beds = at(&beds, near(p.x, ox), near(p.z, oz)).iter();
+        let b = beds.find(|b| (b.lo..b.hi).contains(&y))?;
+        let high = y >= b.hi - part.min(4);
+        Some([b.top, if high { b.top } else { b.side }])
+    };
+    let seeded = Seeded {
+        at: Some(Box::new(there)),
+        ..Default::default()
+    };
+    (lod, seeded)
 }
 
 /// The tops and undersides of the slabs.

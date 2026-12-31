@@ -70,15 +70,7 @@ fn detail_reaches_past_its_fade() {
 fn a_node_has_tops_everywhere() {
     let wg = WorldGen::new(1, &ShapeRegistry::builtin());
     for level in [1, 3, MAX_LEVEL] {
-        let m = mesh(
-            &wg,
-            LodKey {
-                layer: Layer::Ground,
-                level,
-                x: -1,
-                z: 2,
-            },
-        );
+        let m = mesh(&wg, LodKey::new(Layer::Ground, level, -1, 2), &[]);
         let top_area: i64 = m
             .mesh
             .quads
@@ -112,12 +104,12 @@ fn towns_stand_in_the_distance() {
         .expect("a station");
     let t = t.as_ref().as_ref().expect("a station");
     let span = SECTION_SIZE as i64;
-    let key = LodKey {
-        layer: Layer::Ground,
-        level: 1,
-        x: (t.x0 + t.size / 2).div_euclid(span) as i32,
-        z: (t.z0 + t.size / 2).div_euclid(span) as i32,
-    };
+    let key = LodKey::new(
+        Layer::Ground,
+        1,
+        (t.x0 + t.size / 2).div_euclid(span) as i32,
+        (t.z0 + t.size / 2).div_euclid(span) as i32,
+    );
     const B: usize = CELLS + 2;
     let (mut heights, mut tops, mut sides) = ([i64::MIN; B * B], [0; B * B], [SOIL.0; B * B]);
     raise_towns(&wg, key, &mut heights, &mut tops, &mut sides);
@@ -160,13 +152,8 @@ fn a_heavenly_city_is_seen_from_afar() {
             let t = std::time::Instant::now();
             for x in (x - r).div_euclid(span)..=(x + r).div_euclid(span) {
                 for z in (z - r).div_euclid(span)..=(z + r).div_euclid(span) {
-                    let key = LodKey {
-                        layer: Layer::Sky,
-                        level,
-                        x: x as i32,
-                        z: z as i32,
-                    };
-                    let m = mesh(&wg, key);
+                    let key = LodKey::new(Layer::Sky, level, x as i32, z as i32);
+                    let m = mesh(&wg, key, &[]);
                     n += 1;
                     quads += m.mesh.quads.len();
                     most = most.max(m.mesh.quads.len());
@@ -190,4 +177,153 @@ fn a_heavenly_city_is_seen_from_afar() {
             out[0].2
         );
     }
+}
+
+/// Node `key`, with `changed` sections as `cubes` says for each cube (its
+/// middle, in units).
+fn with_built(
+    wg: &WorldGen,
+    key: LodKey,
+    changed: &[SectionPos],
+    cubes: impl Fn(I64Vec3) -> Option<Colour>,
+) -> LodMesh {
+    use brickstead_common::far::{Grid, Shown, side};
+    let one = |&pos: &SectionPos| {
+        let mut grid = Grid::new(key.level);
+        let (n, cube) = (side(key.level), key.cell() / 2);
+        for k in 0..n * n * n {
+            let (x, y, z) = (k % n, k / n % n, k / n / n);
+            let c = I64Vec3::new(x as i64, y as i64, z as i64);
+            grid.set(x, y, z, cubes(pos.origin() + c * cube + cube / 2));
+        }
+        let lights = Vec::new();
+        (pos, Shown { grid, lights }.pack().into())
+    };
+    mesh(wg, key, &changed.iter().map(one).collect::<Vec<_>>())
+}
+
+/// Whether anything one looks down on is over each half of a cell.
+fn is_covered(m: &LodMesh, key: LodKey) -> bool {
+    let unit = m.scale as i64;
+    let half = key.cell() / 2;
+    let n = 2 * CELLS as i64;
+    let mut all = vec![false; (n * n) as usize];
+    for q in m.mesh.quads.iter().filter(|q| q.face() == 2) {
+        let [x, z] = [q.pos & 1023, q.pos >> 20 & 1023].map(|v| v as i64 * unit);
+        let [d, w] = [q.size & 1023, q.size >> 10 & 1023].map(|v| v as i64 * unit);
+        for j in (z / half..(z + d) / half).filter(|j| *j < n) {
+            for i in (x / half..(x + w) / half).filter(|i| *i < n) {
+                all[(j * n + i) as usize] = true;
+            }
+        }
+    }
+    all.iter().all(|c| *c)
+}
+
+/// The sections of column (x, z) from what's `under` its lowest ground to
+/// what's over the highest.
+fn surface(wg: &WorldGen, x: i32, z: i32, under: i32) -> Vec<SectionPos> {
+    let (lo, hi) = wg.column_bounds(x, z);
+    let at = |y| SectionPos(IVec3::new(x, y, z));
+    (lo - under..=hi).map(at).collect()
+}
+
+#[test]
+fn a_tower_stands_in_the_distance_and_the_land_round_it_stays() {
+    use brickstead_common::colour::RED;
+    let wg = WorldGen::new(1, &ShapeRegistry::builtin());
+    let key = LodKey::new(Layer::Ground, 3, 0, 0);
+    let top = wg.surface_height(700, 700);
+    let pos = SectionPos::containing(I64Vec3::new(700, top + 1500, 700));
+    let tower = |p: I64Vec3| (p.x < 760 && p.z < 760).then_some(RED);
+    let m = with_built(&wg, key, &[pos], tower);
+    let red = |m: &LodMesh, face: u8| {
+        let all = m.mesh.quads.iter().filter(|q| q.face() == face);
+        all.filter(|q| q.colour == RED.0 as u32).count()
+    };
+    let without = mesh(&wg, key, &[]);
+    for face in 0..6 {
+        assert_eq!(red(&m, face), red(&without, face) + 1, "face {face}");
+    }
+    assert_eq!(m.mesh.quads.len(), without.mesh.quads.len() + 6);
+    assert!(is_covered(&m, key));
+}
+
+#[test]
+fn a_hole_has_a_floor_and_walls() {
+    let wg = WorldGen::new(1, &ShapeRegistry::builtin());
+    for level in 1..=MAX_LEVEL {
+        // All of the ground there is in one column of sections, taken out.
+        let key = LodKey::new(Layer::Ground, level, 0, 0);
+        let hole = surface(&wg, 0, 0, 0);
+        let m = with_built(&wg, key, &hole, |_| None);
+        assert!(is_covered(&m, key), "level {level}");
+        let floor = hole[0].origin().y;
+        let y = |q: &Quad| (q.pos >> 10 & 1023) as i64 * m.scale as i64 + m.origin.y as i64;
+        let tops = m.mesh.quads.iter().filter(|q| q.face() == 2);
+        assert!(tops.map(y).any(|y| y == floor), "level {level}");
+        if level == 1 {
+            continue; // (All of it's gone, and its neighbours have walls.)
+        }
+        // It's at the node's corner: open to the two sides within.
+        let [mut x, mut z] = [0, 0];
+        for q in m.mesh.quads.iter() {
+            let [i, k] = [q.pos & 1023, q.pos >> 20 & 1023].map(|v| v as i64 * m.scale as i64);
+            x += i64::from(q.face() == 1 && i == 640 && k < 640 && y(q) < floor + 640);
+            z += i64::from(q.face() == 5 && k == 640 && i < 640 && y(q) < floor + 640);
+        }
+        assert!(x > 0 && z > 0, "level {level}: {x} and {z} walls");
+    }
+}
+
+/// What the server makes of land as it was generated looks as the client has
+/// it, near enough.
+#[test]
+fn land_as_it_was_takes_its_own_place() {
+    let wg = WorldGen::new(1, &ShapeRegistry::builtin());
+    let top = |x, z| wg.surface_height(x, z);
+    for (level, x, z) in (1..=MAX_LEVEL).flat_map(|l| [(l, 0, 0), (l, 3, -2), (l, -5, 7)]) {
+        let key = LodKey::new(Layer::Ground, level, x, z);
+        let span = key.span();
+        let some = surface(&wg, x * span + span / 2, z * span + span / 2, 1);
+        let ground = |p: I64Vec3| {
+            let h = top(p.x, p.z);
+            (p.y < h.max(SEA_LEVEL)).then_some(if p.y < h { SOIL } else { ROCK })
+        };
+        let m = with_built(&wg, key, &some, ground);
+        assert!(is_covered(&m, key), "level {level} at {x}, {z}");
+    }
+}
+
+#[test]
+fn open_sea_stays_as_it_was_beside_whats_built_in_it() {
+    use brickstead_common::colour::{RED, WATER};
+    let wg = WorldGen::new(1, &ShapeRegistry::builtin());
+    let sea = |m: &LodMesh| -> i64 {
+        let tops = m
+            .mesh
+            .quads
+            .iter()
+            .filter(|q| q.colour >> 16 & SEA_TOP != 0);
+        tops.map(|q| q.area() * (m.scale as i64).pow(2)).sum()
+    };
+    let mut near = (-60..60).flat_map(|z| (-60..60).map(move |x| (x, z)));
+    let node = |(x, z)| LodKey::new(Layer::Ground, 1, x, z);
+    let all_sea = |at: &(i32, i32)| {
+        let mid = |v: i32| v as i64 * 640 + 320;
+        wg.surface_height(mid(at.0), mid(at.1)) < SEA_LEVEL - 100
+            && sea(&mesh(&wg, node(*at), &[])) == 640 * 640
+    };
+    let (x, z) = near.find(all_sea).expect("sea");
+    let key = node((x, z));
+    let pos = SectionPos(IVec3::new(x, -1, z));
+    let o = pos.origin();
+    // A pier, with the sea round it.
+    let pier = |p: I64Vec3| match p.x < o.x + 40 {
+        true => Some(RED),
+        false => (p.y < SEA_LEVEL).then_some(WATER),
+    };
+    let m = with_built(&wg, key, &[pos], pier);
+    assert_eq!(sea(&m), 600 * 640);
+    assert!(m.water_quads() > 0);
 }

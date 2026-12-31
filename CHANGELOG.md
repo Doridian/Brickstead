@@ -2,6 +2,12 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
+## Next
+
+Players and servers have to update together: this version and older ones can't play with each other.
+
+- **What you build shows from afar**: towers, towns, bridges and pits are seen as far as the land is, in their own shape and colours, with their lamps at night. So is what storms and foes have left of them, and water let in or drained. Changes show within seconds while you look on from another hill, and worlds you already have show it all too.
+
 ## 0.5.3 (2026-12-31)
 
 - **Water you let out looks like water**: a fall is one sheet from top to bottom instead of a stack of white slices, and a trickle that falls can be seen. Where it runs, its waves go the way it runs, faster where it's steeper.

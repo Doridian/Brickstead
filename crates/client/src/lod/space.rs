@@ -1,5 +1,6 @@
 //! Space from afar: its rocks, in cubes.
 
+use super::built::Seeded;
 use super::*;
 use brickstead_common::lattice::SectionPos;
 use realms::space::Rock;
@@ -10,7 +11,7 @@ const CUBES: f64 = 2.5;
 const LEAST: f64 = 0.3;
 
 /// Build a node of a storey of space.
-pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
+pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> (LodMesh, Seeded) {
     let cell = key.cell();
     let (ox, oz) = key.origin();
     let (first, last) = key.layer.span();
@@ -21,11 +22,12 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     // (Halves of a cell, for what's drawn as a box.)
     let unit = cell / 2;
     let mut quads = Vec::new();
-    for rock in Rock::near(wg.seed(), o, o + size) {
+    let rocks = Rock::near(wg.seed(), o, o + size);
+    for rock in &rocks {
         for (k, (a, b)) in rock.parts().enumerate() {
             let wide = (b - a).x / 1.45;
             if wide > CUBES * cell as f64 {
-                cubes(&rock, (a, b), o, size, cell, &mut quads);
+                cubes(rock, (a, b), o, size, cell, &mut quads);
                 continue;
             }
             let mid = ((a + b) / 2.0).floor().as_i64vec3();
@@ -42,7 +44,7 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
         }
     }
     let faces = Some(crate::mesh::by_face(&mut quads));
-    LodMesh {
+    let lod = LodMesh {
         origin: o.as_dvec3(),
         scale: unit as f32,
         mesh: SectionMesh {
@@ -51,7 +53,24 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             ..Default::default()
         },
         lights: Vec::new(),
-    }
+    };
+    let there = move |p: I64Vec3| {
+        let mid = ((p - o).div_euclid(I64Vec3::splat(cell)) * cell + o + cell / 2).as_dvec3();
+        let large = |r: &&Rock| {
+            let mut parts = r.parts();
+            parts.any(|(a, b)| (b - a).x / 1.45 > CUBES * cell as f64)
+        };
+        let c = rocks
+            .iter()
+            .filter(large)
+            .find_map(|r| r.far(mid, cell as f64))?;
+        Some([c, c])
+    };
+    let seeded = Seeded {
+        at: Some(Box::new(there)),
+        ..Default::default()
+    };
+    (lod, seeded)
 }
 
 /// The part of `rock` between two corners, as far as it's in the node from

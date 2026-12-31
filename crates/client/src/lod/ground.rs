@@ -3,6 +3,7 @@
 use brickstead_common::colour::{BARK, ROCK, SOIL, WATER};
 use brickstead_worldgen::{Tree, biome, city, rocks_in, towns, trees_in};
 
+use super::built::Seeded;
 use super::*;
 
 /// Cells per node side, with a one-cell border.
@@ -61,6 +62,25 @@ impl Land {
         }
     }
 
+    /// Itself, for what's built in it.
+    fn seeded(self, key: LodKey) -> Seeded {
+        let (cell, n) = (key.cell(), CELLS as i64);
+        let (ox, oz) = key.origin();
+        let sea = (0..n * n).map(|k| self.sea(k % n, k / n)).collect();
+        let at = move |p: I64Vec3| {
+            let (i, j) = ((p.x - ox).div_euclid(cell), (p.z - oz).div_euclid(cell));
+            let k = Self::index(i.clamp(-1, n), j.clamp(-1, n));
+            // (Its top cell is all as its top.)
+            let under = self.heights[k] - p.y.div_euclid(cell);
+            let side = if under == 1 { self.tops } else { self.sides };
+            (under > 0).then(|| [Colour(self.tops[k]), Colour(side[k])])
+        };
+        Seeded {
+            at: Some(Box::new(at)),
+            sea,
+        }
+    }
+
     fn index(i: i64, j: i64) -> usize {
         (j + 1) as usize * B + (i + 1) as usize
     }
@@ -97,8 +117,13 @@ impl Land {
     }
 }
 
-/// Build a node from the generator's height field.
-pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
+/// Build a node from the generator's height field, but for the lights of
+/// sections that have `changed`.
+pub(super) fn mesh(
+    wg: &WorldGen,
+    key: LodKey,
+    changed: impl Fn(SectionPos) -> bool,
+) -> (LodMesh, Seeded) {
     let cell = key.cell();
     let (ox, oz) = key.origin();
     let land = Land::new(wg, key);
@@ -123,7 +148,7 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     let size = key.span() as i64 * SECTION_SIZE as i64;
     wg.beacons((ox, ox + size), (oz, oz + size), |b| {
         // (A lighthouse may have been changed since: `terrain/beams.rs`.)
-        if b.strength == brickstead_worldgen::LIGHTHOUSE {
+        if b.strength == brickstead_worldgen::LIGHTHOUSE || changed(SectionPos::containing(b.at)) {
             return;
         }
         // Over the land as it's drawn, which is coarser than it is.
@@ -141,7 +166,7 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
     // Water last, for the renderer to draw it again (`water_quads`).
     quads.sort_by_key(is_water_top);
     let faces = Some(crate::mesh::by_face(&mut quads));
-    LodMesh {
+    let lod = LodMesh {
         origin: DVec3::new(ox as f64, (base * cell) as f64, oz as f64),
         scale: cell as f32,
         mesh: SectionMesh {
@@ -150,7 +175,8 @@ pub(super) fn mesh(wg: &WorldGen, key: LodKey) -> LodMesh {
             ..Default::default()
         },
         lights,
-    }
+    };
+    (lod, land.seeded(key))
 }
 
 /// The tops of the cells; the sea's apart, in pieces of `patch` cells.
@@ -308,7 +334,8 @@ fn woods(wg: &WorldGen, key: LodKey, base: i64, quads: &mut Vec<Quad>) {
     let mut cuboid = |min: [i64; 3], max: [i64; 3], colour: u16| {
         let c = |v: i64| v.div_euclid(cell);
         let r = |v: i64| (v + cell / 2).div_euclid(cell);
-        let (x0, z0) = (r(min[0]), r(min[2]));
+        // (A tree's leaves may reach over the node's edge.)
+        let (x0, z0) = (r(min[0]).max(0), r(min[2]).max(0));
         let (x1, z1) = (r(max[0]).max(x0 + 1), r(max[2]).max(z0 + 1));
         let y0 = (r(min[1]) - base).clamp(0, 1022);
         let y1 = (c(max[1] + cell - 1) - base).clamp(y0 + 1, 1023);

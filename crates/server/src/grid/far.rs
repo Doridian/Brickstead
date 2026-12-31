@@ -6,6 +6,8 @@ use brickstead_common::lattice::SectionPos;
 use brickstead_common::power::Role;
 use brickstead_common::quick::Set;
 
+use glam::I64Vec3;
+
 use super::Grid;
 
 impl Grid {
@@ -18,6 +20,23 @@ impl Grid {
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.sections.len()
+    }
+
+    /// Its lamps in section `pos` that are lit.
+    pub fn lit_in(&self, pos: SectionPos) -> Vec<I64Vec3> {
+        let parts = self.sections.get(&pos).into_iter().flatten();
+        parts
+            .filter_map(|&id| Some(self.slots[id as usize].as_ref()?.part.pos))
+            .filter(|p| self.lit_lamps.contains(p))
+            .collect()
+    }
+
+    /// Whether any lamp in section `pos` isn't lit.
+    pub fn has_unlit(&self, pos: SectionPos) -> bool {
+        let parts = self.sections.get(&pos).into_iter().flatten();
+        parts
+            .filter_map(|&id| self.slots[id as usize].as_ref())
+            .any(|s| s.part.role == Role::Lamp && !self.lit_lamps.contains(&s.part.pos))
     }
 
     /// Whether there's nothing electrical in section `pos`.

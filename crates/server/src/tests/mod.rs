@@ -34,6 +34,7 @@ mod deep;
 mod driving;
 mod edits;
 mod falling;
+mod far;
 mod flowing;
 mod foes;
 mod goals;

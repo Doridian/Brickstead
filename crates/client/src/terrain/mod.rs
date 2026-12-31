@@ -14,6 +14,7 @@
 
 mod again;
 mod beams;
+mod builds;
 mod buried;
 mod circuits;
 mod constructs;
@@ -202,6 +203,8 @@ pub struct Terrain {
     lod_came: Vec<LodKey>,
     lod_meshing: Set<LodKey>,
     lod_queue: Vec<LodKey>,
+    /// What's changed of them since it was generated.
+    builds: builds::Builds,
     /// Messages for the server.
     outbox: Vec<ClientMsg>,
     /// Constructs: their bricks as spawned, and where they are now.
@@ -266,6 +269,7 @@ impl Terrain {
             lod_came: Vec::new(),
             lod_meshing: Set::default(),
             lod_queue: Vec::new(),
+            builds: Default::default(),
             outbox: Vec::new(),
             constructs: Map::default(),
             world: World::new(),
@@ -356,6 +360,8 @@ impl Terrain {
                 self.unearthed(pos, &data);
                 self.incoming.push_back((pos, data));
             }
+            ServerMsg::Far { section, shown } => self.seen_afar(section, shown),
+            ServerMsg::ForgetFar { x, z, layer } => self.builds.forget((layer, IVec2::new(x, z))),
             ServerMsg::Beams(news) => self.beams.told(news),
             ServerMsg::Circuits { dead, back, blown } => self.circuits(dead, back, blown),
             ServerMsg::Lit {
@@ -686,6 +692,10 @@ impl Terrain {
                 }
 
                 Done::Lod(key, mesh) => {
+                    if self.builds.remade(key) {
+                        self.show_remade(key, mesh, &mut emit);
+                        continue;
+                    }
                     self.lod_meshing.remove(&key);
                     if self.lod_wanted.contains(&key) && !self.lod_shown.contains(&key) {
                         self.lod_ready.insert(key, mesh);

@@ -16,7 +16,7 @@ Decisions taken are recorded in §13, and what's been built, in the order it was
 | Saving | Every section that's been changed is saved, whole; the rest is generated again. Region files of 8³ sections, copy-on-write slots, zstd, written incrementally off-thread. |
 | Worldgen | Deterministic and versioned. Clients generate sections nobody has changed themselves, to save bandwidth. |
 | Rendering | Per-section meshes with face culling between bricks, each brick's face merged into few rectangles. Studs in a separate instanced pass. |
-| LOD | Coarse stand-ins the client makes from the generator's heights (§14, Client-side far terrain). A Voxy-style mip pyramid of voxelized sections, rendered GPU-driven, **(later)** |
+| LOD | Coarse stand-ins the client makes from the generator's heights, with grids of cubes from the server for what's been changed (§11.1). Rendered GPU-driven **(later)** |
 
 ## 2. Scale and lattice
 
@@ -303,7 +303,7 @@ All of it goes over the one reliable, ordered stream. Datagrams, with snapshot d
 |---|---|
 | Sections (full detail) | Streamed nearest first within the full-detail radius, a column at a time: `Pristine(gen_version)` where nobody has changed anything, or `Full(blob)`. |
 | Section edits | As they happen: `Edit {section, from_version, op}`, with bricks named by `BrickKey`. A client that sees a gap in the versions drops the column and asks for it again (`Resend`). Several to one section in a tick go as one `Edits`. Much at once is asked for as a work ([building.md](building.md), §1), which the server does a bit at a time. |
-| Far terrain | Not at all: the client makes it itself (§11.1), so what players changed doesn't show from afar. |
+| Far terrain | What's as generated not at all: the client makes it itself. Of sections that aren't, how they look from afar (`Far`), as fine as the client draws them there (§11.1). |
 | Players | A list of those a client can see when it changes, at most ten times a second. Clients ease the figures towards it. |
 | Constructs | What they're made of once (`ConstructSpawn`, after the `Edit`s that take the bricks out of the world), then their pose each tick while they move, less often further off. |
 | Animals | What changed since the last telling, more often the nearer (§15). |
@@ -638,11 +638,15 @@ Heights, and coarse boxes for what's built or grown, can be asked for without la
 
 ### 11.1 Data
 
-The client makes far terrain itself, in nodes of 32 × 32 cells of the generator's heights (`client/src/lod/`; §14, Client-side far terrain). A Voxy-style pyramid of what's really there, players' builds included, is **(later)**:
+Far terrain comes from two places. What's as generated the client makes itself, in nodes of 32 × 32 cells of the generator's heights (`client/src/lod/`; §14, Client-side far terrain): that takes no bandwidth and no disk. What isn't, the server tells it (`far.rs` in `common` and `server`), a section at a time.
 
-- **LOD level 1** voxelizes a section into a 32³ grid of 20-unit (2-stud) cells: majority material, plus a coverage value.
-- **Level n** is 32³ cells covering 2ⁿ⁻¹ sections per axis, built by downsampling 2×2×2 children.
-- On the server, a modified section marks its LOD parents dirty. They are rebuilt lazily and rate-limited, then stored in a LOD region store with the same file format as §8.2, and streamed to clients.
+- **Cubes.** A changed section is a grid of 64³ cubes a stud wide at level 1, and at each level after that one of half as many a side, down to 2³ at level 6: always half as wide as far terrain's cells there. A section's faces lie between cubes at all six levels, so each section has grids of its own and an edit changes no others': there's no pyramid over sections to keep up. A brick takes the cubes its boxes come nearest to, and at least one each way, so walls stay however thin; the one that takes up most of a cube gives it its colour. A coarser cube is there if half of what it's made of is, in the colour most of that has, what's on top counting for more, so grass doesn't turn to soil. Water's in it as it stands, and lamps are lit or not.
+- **Which sections** aren't as generated is read from the saves' region headers as somebody comes within sight (two files a tick at most, the nearest first), and heard of by `note_built` as they change, whoever or whatever does it: players, storms, foes, water. What reaches into a section from a changed one beside it counts too, if it isn't what the generator had reach there. So does a lamp that gets no power any more from wires players cut elsewhere. What's under the ground is left out unless the section over it has changed as well.
+- **When.** The threads that make terrain ahead do it once they've nothing else to do, up to eight sections at a time. A change shows after half a second or so; what goes on changing (a lamp that blinks, water running) is looked at ever more seldom, down to every 16 s. Nothing of it is saved: it's worked out again each time the server runs, and forgotten once nobody's in sight.
+- **To whom.** Each client gets a section at the finest level it may draw it at from where it is (`far::level_at`), again at a finer one as it comes nearer, and is told to drop it past the furthest nodes. At most 24 kB a tick go to a client over the network, the nearest first, and none while it's behind (`BEHIND`).
+- **Drawing it** (`lod/built.rs`). The client keeps what it's sent packed. A node is made as the seed has it; its faces are then cut away in the sections that have changed, whose cubes are meshed in their place, and where a cube beside the border is open to ground the seed has, that gets a face, so that a pit has walls. Open sea in a changed section stays the seed's, waves and all, wherever there's still sea in it. Between the ground and the islands, and over those, the seed has nothing, and there are nodes only where something's built. A node is made again (and swapped in place) 0.4 s after the first change in it.
+- **What it costs** (release; `a_town_from_afar_costs`, a town of 41,000 bricks with blinking lamps): 0.001 ms a tick, 0.16 at most. Someone who comes within sight of it is sent 2 kB from 200 columns off, 4 from 100, 28 from 40 and 199 from 10, what blinks in the next half minute included. A frame takes as long as without it (RX 7900, 720p).
+- **What moves** isn't in it: constructs are drawn as they are from as far as they're 5 pixels long (`away.rs`).
 
 ### 11.2 Distances
 
