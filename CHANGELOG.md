@@ -7,6 +7,7 @@ What's new for those who play, or run a server. Versions with only small fixes a
 Players and servers have to update together: this version and older ones can't play with each other.
 
 - **What you build shows from afar**: towers, towns, bridges and pits are seen as far as the land is, in their own shape and colours, with their lamps at night. So is what storms and foes have left of them, and water let in or drained. Changes show within seconds while you look on from another hill, and worlds you already have show it all too.
+- **Mountains cast shadows**: valleys lie in the shade in the morning and evening, and a tall tower of yours shades the land behind it.
 
 ## 0.5.3 (2026-12-31)
 

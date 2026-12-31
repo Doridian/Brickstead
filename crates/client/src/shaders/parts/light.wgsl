@@ -203,6 +203,8 @@ fn glow_of(light: vec4<f32>) -> vec3<f32> {
 // things; the shadow pass itself doesn't bind it.
 @group(2) @binding(0) var shadow_map: texture_depth_2d;
 @group(2) @binding(1) var shadow_sampler: sampler_comparison;
+// What shades from further off (renderer/far_shadow.rs).
+@group(2) @binding(2) var far_shadow_map: texture_depth_2d;
 
 // How far along its normal a point is pushed before looking it up in the
 // shadow map (units), so surfaces don't shadow themselves: about a texel
@@ -213,35 +215,61 @@ fn glow_of(light: vec4<f32>) -> vec3<f32> {
 const SHADOW_NORMAL_OFFSET = 1.5;
 const SHADOW_GRAZING_OFFSET = 3.0;
 
+// The depth the near map spans (units), as in renderer/shadow.rs, and how
+// wide a texel of the far one is, at its finest.
+const SHADOW_DEPTH = 6000.0;
+const FAR_TEXEL = 23.4;
+
 // How much sunlight reaches camera-relative `rel` (normal `n`): 0 in
-// shadow, 1 in the open or outside the map, faded towards its edges.
+// shadow, 1 in the open or outside the maps, faded towards their edges.
 fn sunlight(rel: vec3<f32>, n: vec3<f32>) -> f32 {
     let facing = clamp(dot(n, g.sun.xyz), 0.0, 1.0);
     let push = SHADOW_NORMAL_OFFSET + SHADOW_GRAZING_OFFSET * (1.0 - facing);
     let p = g.shadow_proj * vec4(rel + n * push, 1.0);
     // Fade out over the outer tenth of the map, and past its depth.
     let edge = max(abs(p.x), abs(p.y));
-    let fade = smoothstep(0.9, 1.0, edge) + select(0.0, 1.0, p.z > 1.0);
-    if fade >= 1.0 {
+    let fade = clamp(smoothstep(0.9, 1.0, edge) + select(0.0, 1.0, p.z > 1.0), 0.0, 1.0);
+    // What the near map has the far one needn't: that's looked up from where
+    // the near one ends towards the sun, or all would have a second, blurred
+    // shadow.
+    let far = far_sunlight(rel, n, facing, clamp(p.z, 0.0, 1.0) * SHADOW_DEPTH * (1.0 - fade));
+    if fade >= 1.0 || far <= 0.0 {
+        return far;
+    }
+    return far * mix(looked_up(shadow_map, p.xyz), 1.0, fade);
+}
+
+// By the far map, starting `along` units towards the sun.
+fn far_sunlight(rel: vec3<f32>, n: vec3<f32>, facing: f32, along: f32) -> f32 {
+    // (Far terrain's steps grow with the distance, and would shade each other.)
+    let push = (1.5 + 2.0 * (1.0 - facing)) * max(FAR_TEXEL, 0.006 * length(rel));
+    let start = rel + n * push + g.sun.xyz / max(length(g.sun.xyz), 1e-4) * (along + push);
+    let p = g.far_shadow_proj * vec4(start, 1.0);
+    let edge = max(abs(p.x), abs(p.y));
+    if edge >= 1.0 || p.z <= 0.0 || p.z > 1.0 {
         return 1.0;
     }
+    return mix(looked_up(far_shadow_map, p.xyz), 1.0, smoothstep(0.8, 1.0, edge));
+}
+
+// How much light gets to `p` (clip space) by `map`.
+fn looked_up(map: texture_depth_2d, p: vec3<f32>) -> f32 {
     let uv = p.xy * vec2(0.5, -0.5) + 0.5;
-    let texel = 1.0 / f32(textureDimensions(shadow_map).x);
-    // Nine bilinear comparisons a texel apart: a soft 4×4-texel
-    // footprint, so a shadow edge fades over a few texels.
+    let texel = 1.0 / f32(textureDimensions(map).x);
     var lit = 0.0;
     if cheaply() {
         // Four, spread as wide.
         for (var i = 0; i < 4; i++) {
             let o = (vec2(f32(i % 2), f32(i / 2)) * 1.5 - 0.75) * texel;
-            lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + o, p.z);
+            lit += textureSampleCompareLevel(map, shadow_sampler, uv + o, p.z);
         }
-        return mix(0.25 * lit, 1.0, clamp(fade, 0.0, 1.0));
+        return 0.25 * lit;
     }
+    // Nine bilinear comparisons a texel apart: a soft 4×4-texel
+    // footprint, so a shadow edge fades over a few texels.
     for (var i = 0; i < 9; i++) {
         let o = vec2(f32(i % 3) - 1.0, f32(i / 3) - 1.0) * texel;
-        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + o, p.z);
+        lit += textureSampleCompareLevel(map, shadow_sampler, uv + o, p.z);
     }
-    lit *= 1.0 / 9.0;
-    return mix(lit, 1.0, clamp(fade, 0.0, 1.0));
+    return lit * (1.0 / 9.0);
 }

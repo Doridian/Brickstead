@@ -211,6 +211,16 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
 // The sun's shadow map: just the depth of each quad, seen from the sun.
 @vertex
 fn vs_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> @builtin(position) vec4<f32> {
+    return g.shadow_proj * vec4(corner_of(vi, section), 1.0);
+}
+
+@vertex
+fn vs_far_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> @builtin(position) vec4<f32> {
+    return g.far_shadow_proj * vec4(corner_of(vi, section), 1.0);
+}
+
+// Where a corner of a quad is, camera-relative.
+fn corner_of(vi: u32, section: u32) -> vec3<f32> {
     let q = quads[vi / 4u];
     let face = (q.size >> 20u) & 7u;
     let axis = face / 2u;
@@ -221,8 +231,7 @@ fn vs_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u
     let u = AXES[(axis + 1u) % 3u];
     let v = AXES[(axis + 2u) % 3u];
     let d = offsets[section];
-    let rel = d.origin.xyz + rotate(d.rot, (p + u * c.x * size.x + v * c.y * size.y) * d.origin.w);
-    return g.shadow_proj * vec4(rel, 1.0);
+    return d.origin.xyz + rotate(d.rot, (p + u * c.x * size.x + v * c.y * size.y) * d.origin.w);
 }
 
 // Distance (units) at which a brick edge starts to darken, and the width

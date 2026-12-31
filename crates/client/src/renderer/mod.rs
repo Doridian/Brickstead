@@ -9,6 +9,7 @@ mod drawn;
 mod frame;
 mod globals;
 pub(crate) use globals::WAVE_PERIOD;
+mod far_shadow;
 mod hud;
 mod layouts;
 mod lens;
@@ -468,7 +469,7 @@ impl Renderer {
         crate::times::ASKED.frame();
         self.hang_ropes(camera.pos);
         self.show_hulls(camera.pos);
-        self.shadow.follow(sky.sun);
+        self.shadow.follow(sky.sun, camera.pos);
         let view_proj = camera.view_proj(self.size().x / self.size().y);
         let globals = self.globals(camera, view_proj, &sky);
         if let Some(w) = &self.weather {
@@ -520,6 +521,7 @@ impl Renderer {
             frame.within = Some(within);
             if sunny {
                 self.draw_shadows(&mut frame, &drawn);
+                self.draw_far_shadows(&mut frame, &drawn);
             }
             self.draw_world(&mut frame, &drawn, camera, [r, g, b]);
             self.lenses
@@ -537,6 +539,7 @@ impl Renderer {
         let f = &mut frame;
         if sunny && glass.is_none() {
             self.draw_shadows(f, &drawn);
+            self.draw_far_shadows(f, &drawn);
         }
         self.draw_world(f, &drawn, camera, [r, g, b]);
         if glass.is_some() {

@@ -22,6 +22,8 @@ struct Globals {
     view_proj: mat4x4<f32>,
     // Camera-relative position to the sun's shadow map (clip space).
     shadow_proj: mat4x4<f32>,
+    // The same for the far one.
+    far_shadow_proj: mat4x4<f32>,
     // xyz: towards the sun, scaled by its strength. w: ambient light level.
     sun: vec4<f32>,
     // rgb: sky colour, also used for fog. a: fog density per unit.

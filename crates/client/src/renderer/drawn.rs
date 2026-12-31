@@ -288,6 +288,11 @@ impl<'a> Drawn<'a> {
         })
     }
 
+    /// All far terrain, in view or not.
+    pub(super) fn all_far(&self) -> impl Iterator<Item = (u32, &'a Far)> {
+        (self.lods_at..).zip(self.lods.iter().map(|(_, far)| *far))
+    }
+
     /// The nodes of all far terrain, and their places.
     pub(super) fn far_keys(&self) -> impl Iterator<Item = (u32, LodKey)> {
         (self.lods_at..).zip(self.lods.iter().map(|(k, _)| *k))

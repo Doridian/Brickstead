@@ -139,6 +139,7 @@ impl World {
 
 impl Renderer {
     pub fn upload_section(&mut self, pos: SectionPos, mesh: &SectionMesh) {
+        self.shadow.far.touch();
         let section = self.meshes.take(mesh);
         self.world.sections.insert(pos, section);
     }
@@ -319,6 +320,7 @@ impl Renderer {
     }
 
     pub fn upload_lod(&mut self, key: LodKey, lod: &LodMesh) {
+        self.shadow.far.touch();
         self.far_lights.upload(&self.device, key, &lod.lights);
         let mut gpu = self.meshes.take(&lod.mesh);
         gpu.roofed = key.layer == brickstead_common::layer::Layer::Hell;

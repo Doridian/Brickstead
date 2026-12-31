@@ -40,6 +40,8 @@ pub(super) struct Globals {
     pub(super) view_proj: [[f32; 4]; 4],
     /// Camera-relative position to the shadow map's clip space.
     pub(super) shadow_proj: [[f32; 4]; 4],
+    /// The same for the far one (`far_shadow.rs`).
+    pub(super) far_shadow_proj: [[f32; 4]; 4],
     pub(super) sun: [f32; 4],
     pub(super) sky: [f32; 4],
     pub(super) stud_fade: [f32; 4],
@@ -241,6 +243,7 @@ impl Renderer {
         let mut globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             shadow_proj: shadow_proj.to_cols_array_2d(),
+            far_shadow_proj: self.shadow.far_proj(camera.pos).to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, sky.ambient],
             sky: [colour.x, colour.y, colour.z, fog_density],
             stud_fade: [

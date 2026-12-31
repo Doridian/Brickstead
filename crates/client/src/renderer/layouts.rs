@@ -10,7 +10,7 @@ pub(super) struct Layouts {
     pub(super) globals: BindGroupLayout,
     /// Group 1 of what's drawn from meshes (`meshes.rs`).
     pub(super) section: BindGroupLayout,
-    /// The sun's shadow map.
+    /// The sun's shadow maps, near and far.
     pub(super) shadow: BindGroupLayout,
     /// What glass reads: the scene's depth and colour before it, how far
     /// the water in front is, and how deep the nearest glass.
@@ -120,7 +120,11 @@ impl Layouts {
             ),
             shadow: layout(
                 "shadow map",
-                &[depth(0), sampler(1, wgpu::SamplerBindingType::Comparison)],
+                &[
+                    depth(0),
+                    sampler(1, wgpu::SamplerBindingType::Comparison),
+                    depth(2),
+                ],
             ),
             near: layout("water near", &[depth(0), texels(1), texels(2), depth(3)]),
             water: layout("water", &[depth(0), texels(1)]),

@@ -21,6 +21,8 @@ pub(super) struct Casting {
     pub(super) faces: Pipeline,
     pub(super) free: Pipeline,
     pub(super) cables: Pipeline,
+    /// Faces into the far one.
+    pub(super) far: Pipeline,
 }
 
 pub(super) struct Pipelines {
@@ -168,14 +170,15 @@ impl Pipelines {
             studs: mask(&studs),
             free: mask(&free),
         };
-        let mut cast = |shader: &Shader| {
+        let mut cast = |shader: &Shader, seen: &'static str| {
             let (layout, shader) = (casting.clone(), shader.clone());
-            jobs.add(move || create_shadow_pipeline(device, &layout, shader.get(device)))
+            jobs.add(move || create_shadow_pipeline(device, &layout, shader.get(device), seen))
         };
         let shadow = Casting {
-            faces: cast(&terrain),
-            free: cast(&free),
-            cables: cast(&cable),
+            faces: cast(&terrain, "vs_shadow"),
+            free: cast(&free, "vs_shadow"),
+            cables: cast(&cable, "vs_shadow"),
+            far: cast(&terrain, "vs_far_shadow"),
         };
         let mut surface = |far| {
             let (layout, shader) = (water.clone(), terrain.clone());
@@ -351,13 +354,14 @@ fn create_shadow_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
+    seen: &str,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shadow"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_shadow"),
+            entry_point: Some(seen),
             compilation_options: Default::default(),
             buffers: &[],
         },

@@ -260,6 +260,7 @@ impl Renderer {
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             shadow_proj: shadow_proj.to_cols_array_2d(),
+            far_shadow_proj: shadow_proj.to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, 1.0],
             sky: [0.0; 4],
             // (The window's size: the scene may be drawn smaller.)
