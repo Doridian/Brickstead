@@ -7,6 +7,7 @@ use glam::{DVec3, Vec3};
 use rapier3d::prelude::*;
 
 use super::cushion::Cushion;
+use super::rails::{ASTRAY, Railed};
 use super::units::{UNITS_PER_METRE, gv, rv, to_r};
 use super::yard::{Around, ICE_FRICTION, Yard, is_icy};
 use super::{BodyId, GRAVITY};
@@ -248,6 +249,7 @@ impl Yard {
         let Some(mut d) = loose.driver.take() else {
             return;
         };
+        let rails = self.bodies.get_mut(&id).and_then(|b| b.rails.take());
         self.propel(h, &d, (&sea, around));
         self.jet(h, &d);
         let rides = (d.drive.cushion.as_mut()).is_some_and(|c| self.cushion(h, c, (&sea, around)));
@@ -266,14 +268,15 @@ impl Yard {
                 self.drift(h);
             }
             if !d.drive.wheels.is_empty() {
-                d.sticks = self.roll(h, &d, (&sea, around));
+                d.sticks = self.roll(h, &d, (&sea, around), rails.as_ref());
                 if d.sticks.iter().any(Option::is_some) {
                     self.brake(h, &d);
                 }
             }
         }
         self.coast(h, &d);
-        self.bodies.get_mut(&id).expect("just seen").driver = Some(d);
+        let loose = self.bodies.get_mut(&id).expect("just seen");
+        (loose.driver, loose.rails) = (Some(d), rails);
     }
 
     /// How far (units) over the water at it `p` is, if there's any there or
@@ -330,13 +333,14 @@ impl Yard {
     /// and, turned by a motor, along too, where it rolls to at its speed,
     /// held there by a stiff damped spring, until that would take more
     /// than its grip: then it slips, and sticks again where it's got to.
-    /// A wheel no motor turns rolls freely. Nothing keeps the body upright
-    /// but its wheels. Returns where each wheel sticks now.
+    /// A wheel no motor turns rolls freely, and one on rails is left to those
+    /// (`rails.rs`). Nothing keeps the body upright but its wheels. Returns where each wheel sticks now.
     fn roll(
         &mut self,
         h: RigidBodyHandle,
         d: &Driver,
         (sea, around): (&Sea, &Around),
+        rails: Option<&Railed>,
     ) -> Vec<Option<Vec3>> {
         let (pos, rot) = self.origin.pose_of(&self.rapier.bodies[h]);
         let b = &self.rapier.bodies[h];
@@ -370,6 +374,9 @@ impl Yard {
         let mut contacts = Vec::new();
         for (i, w) in wheels.iter().enumerate() {
             let r = w.radius;
+            if rails.is_some_and(|r| r.holds(w.at)) {
+                continue;
+            }
             // From the axle: the gap at which the spring starts to push.
             let reach = r + WHEEL_TRAVEL;
             let p = pos + rot * w.at;
@@ -422,6 +429,9 @@ impl Yard {
                 let film = (deep / FILM).clamp(0.0, 1.0) as f32;
                 let rides = film * ((speed - RIDES_UP.0) / RIDES_UP.1).clamp(0.0, MOST_UP);
                 foot.grip *= WHEEL_FRICTION * (1.0 - rides);
+                if r == brickstead_common::rail::WHEEL as f64 {
+                    foot.grip *= ASTRAY;
+                }
                 contacts.push((i, w, at, load, (foot, wades)));
             }
         }

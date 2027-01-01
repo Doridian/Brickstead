@@ -15,7 +15,7 @@ const TIMED: usize = 150;
 const PERIOD: std::time::Duration = std::time::Duration::from_millis(33);
 
 /// Run `server`, `before` each tick, and say what ticks took.
-fn time(
+pub fn time(
     name: &str,
     server: &mut Server,
     ends: &[ClientEnd],

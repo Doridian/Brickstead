@@ -23,6 +23,7 @@ pub mod gear;
 mod machines;
 mod plants;
 mod plumbing;
+pub mod rails;
 mod shapes;
 mod slides;
 #[cfg(test)]
@@ -163,6 +164,7 @@ pub fn all() -> Vec<BrickShape> {
     all.push(rifle(crate::protocol::RifleSkin::Superbrick, c::WHITE));
     all.push(rifle(crate::protocol::RifleSkin::BrickedUp, c::GOLD));
     all.extend(slides::all());
+    all.extend(rails::all());
     // (Newer ones go here.)
     all
 }

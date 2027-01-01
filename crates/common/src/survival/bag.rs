@@ -101,6 +101,8 @@ fn recipe(name: &str) -> Vec<(Colour, u32)> {
         (&["propeller", "rotor", "turntable"], &[(METAL, 8)]),
         (&["jet_engine"], &[(METAL, 24), (COPPER, 8), (GOLD, 2)]),
         (&["wheel", "small_wheels"], &[(METAL, 2), (BLACK, 8)]),
+        (&["rail_wheel", "coupler"], &[(METAL, 4)]),
+        (&["rail_"], &[(METAL, 4), (PLANKS, 4)]),
         (&["rope_spool", "belt"], &[(PLANKS, 2)]),
         (&["fishing_"], &[(PLANKS, 8), (METAL, 2)]),
         (
@@ -685,6 +687,8 @@ mod tests {
             .filter(|s| !crate::circuit::BREAKERS.contains(&s.name.as_str()))
             // (Nor what's caught, or caught with.)
             .filter(|s| !s.name.starts_with("fish"))
+            // (Nor what's for railways.)
+            .filter(|s| !s.name.starts_with("rail_") && s.name != "coupler")
             .collect();
         assert!(new.len() > 100);
         for s in new {

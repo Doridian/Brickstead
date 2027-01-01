@@ -1,12 +1,13 @@
 //! Doors that somebody opens or shuts. The server takes one door out and puts
 //! the other in; here it's seen to swing, and heard. While it does, its leaf
 //! is drawn on its own (`mesh/turning.rs`), and turned by the renderer. The
-//! same goes for a breaker's box, but that's only heard.
+//! same goes for a breaker's box and for points, but those are only heard.
 
 use std::time::Duration;
 
 use brickstead_common::circuit::BREAKERS;
 use brickstead_common::power::flipped;
+use brickstead_common::rail::POINTS;
 use brickstead_common::shape::BrickShape;
 use brickstead_common::world::Brick;
 
@@ -18,7 +19,7 @@ const SWINGS: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
 pub(super) struct Doors {
-    /// The door or breaker just taken out, if that's the last that was done.
+    /// The door, breaker or points just taken out, if that's the last that was done.
     gone: Option<Brick>,
     /// Those that swing, and since when.
     swinging: Vec<(Instant, I64Vec3)>,
@@ -29,7 +30,8 @@ impl Terrain {
     pub(super) fn door_moved(&mut self, op: EditOp, brick: &Option<Brick>) {
         let reg = &self.ctx.reg;
         let gone = self.doors.gone.take();
-        let moves = |s: &&BrickShape| s.is_door() || BREAKERS.contains(&&*s.name);
+        let lever = |n: &&str| BREAKERS.contains(n) || POINTS.as_flattened().contains(n);
+        let moves = |s: &&BrickShape| s.is_door() || lever(&&*s.name);
         let door = brick.and_then(|b| Some((b, reg.get(b.kind.shape).filter(moves)?)));
         let Some((b, shape)) = door else {
             return;
@@ -85,11 +87,13 @@ mod tests {
         assert_eq!(heard, [vec![true], vec![false]]);
     }
 
-    /// So is throwing a breaker.
+    /// So is throwing a breaker, or points.
     #[test]
-    fn a_breaker_that_is_thrown_is_heard_of() {
-        let heard = used(BREAKERS[0], |n| n.levers);
-        assert_eq!(heard.map(|h| h.len()), [1, 1]);
+    fn a_breaker_or_points_that_are_thrown_are_heard_of() {
+        for name in [BREAKERS[0], POINTS[0][0], POINTS[1][0]] {
+            let heard = used(name, |n| n.levers);
+            assert_eq!(heard.map(|h| h.len()), [1, 1], "{name}");
+        }
     }
 
     /// What's news when a piece that's called `name` is put into its other

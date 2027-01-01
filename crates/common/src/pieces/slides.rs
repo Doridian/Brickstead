@@ -171,7 +171,7 @@ fn walls(d: &mut Drawn, slide: Slide, parts: i32, sides: &[usize]) {
 
 /// The boxes of whatever `is` in, in studs and plates, up to `size`: as few
 /// as it goes.
-fn boxes(size: IVec3, is: impl Fn(DVec3) -> bool) -> Vec<UnitBox> {
+pub(super) fn boxes(size: IVec3, is: impl Fn(DVec3) -> bool) -> Vec<UnitBox> {
     let cell = IVec3::new(S, P, S);
     let n = size / cell;
     let at = |p: IVec3| ((p.y * n.z + p.z) * n.x + p.x) as usize;

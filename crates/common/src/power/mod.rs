@@ -220,14 +220,16 @@ impl Role {
 }
 
 /// The other state of a shape that has two: `switch_off` for `switch_on`
-/// and back, a door open or shut, a valve too, and a pump either way round.
+/// and back, a door open or shut, a valve too, a pump either way round, and
+/// points set straight on or off.
 pub fn toggled(reg: &ShapeRegistry, shape: ShapeId) -> Option<ShapeId> {
     let name = &reg.get(shape)?.name;
     match name.as_str() {
         "switch_off" => reg.by_name("switch_on"),
         "switch_on" => reg.by_name("switch_off"),
         name => {
-            for two in [plumb::PUMPS, plumb::VALVES, BREAKERS] {
+            let [left, right] = crate::rail::POINTS;
+            for two in [plumb::PUMPS, plumb::VALVES, BREAKERS, left, right] {
                 if let Some(k) = two.iter().position(|n| *n == name) {
                     return reg.by_name(two[1 - k]);
                 }

@@ -16,22 +16,35 @@ use crate::world::Brick;
 
 /// What each of [`vehicles`] is called, the shape that stands for it, and how
 /// it's driven.
-pub const NAMES: [&str; 6] = ["hovercraft", "buggy", "cart", "helicopter", "jet", "boat"];
-pub const SHOWN: [&str; 6] = [
+pub const NAMES: [&str; 8] = [
+    "hovercraft",
+    "buggy",
+    "cart",
+    "helicopter",
+    "jet",
+    "boat",
+    "minecart",
+    "wagon",
+];
+pub const SHOWN: [&str; 8] = [
     "propeller",
     "wheel",
     "solar_panel_2x2",
     "rotor",
     "jet_engine",
     "seat_2x2",
+    "rail_wheel",
+    "coupler",
 ];
-pub const HOW: [&str; 6] = [
+pub const HOW: [&str; 8] = [
     "W and S go, A and D turn, L turns its lamps on and off",
     "W and S go, A and D turn, L turns its lamps on and off",
     "W and S go, A and D turn, by the sun",
     "Space goes up, Shift down",
     "W and S go, A and D turn; when it's fast, Space takes off and Shift comes down and brakes",
     "W and S go, A and D turn, on the water",
+    "on rails: W and S go, Shift brakes",
+    "on rails: it rolls, and holds on to a minecart it meets end to end",
 ];
 
 /// A vehicle: its name, bricks, the fibres between them, and its
@@ -53,6 +66,8 @@ pub fn vehicles(reg: &ShapeRegistry, at: I64Vec3) -> Vec<Vehicle> {
         helicopter(&kit),
         jet(&kit),
         boat(&kit),
+        minecart(&kit),
+        wagon(&kit),
     ]
 }
 
@@ -816,6 +831,99 @@ fn boat(kit: &Kit) -> Vehicle {
         }
     }
     ("boat", b, cables, seat)
+}
+
+/// What both that go on rails stand on: a copper floor low between wheels as
+/// far apart as rails are, each pair on an axle at 20 or 100 along z, and a
+/// tub's sides over them, with a coupler at either end, whose plates lie on
+/// what's 38 up over the axles. The wheels' bottoms are at 0, and the floor
+/// just over the rails.
+fn on_rails(kit: &Kit, colour: Colour) -> Vec<Brick> {
+    let (level, across) = (Orientation::IDENTITY, facing(Dir::NegX));
+    let mut b = Vec::new();
+    let mut put = |name: &str, colour, orient, x, y, z| {
+        b.push(piece(kit.reg, name, colour, orient, kit.v(x, y, z)));
+    };
+    put("plate_6x12", c::COPPER, level, 0, 6, 0);
+    for z in [0, 80] {
+        for x in [-20, 60] {
+            put("rail_wheel", c::DARK_GREY, across, x, 0, z);
+        }
+    }
+    for x in [0, 50] {
+        put("brick_1x10", colour, level, x, 30, 10);
+        put("brick_1x8", colour, level, x, 42, 20);
+    }
+    for (turn, z, wall) in [(level, -30, 10), (facing(Dir::PosZ), 90, 100)] {
+        put("coupler", c::DARK_GREY, turn, 20, 38, z);
+        put("brick_1x6", colour, across, 0, 42, wall);
+    }
+    b
+}
+
+/// A minecart: two motors, both the same way round, each turning a wheel on
+/// the left; those on the right turn freely. So W and S are all there is to
+/// wire: before each motor is a key sensor for either. Over those is the
+/// seat, on copper that brings power to the connectors on the motors.
+fn minecart(kit: &Kit) -> Vehicle {
+    let level = Orientation::IDENTITY;
+    let mut b = on_rails(kit, c::RED);
+    let mut put = |name: &str, colour, orient, x, y, z| {
+        let p = piece(kit.reg, name, colour, orient, kit.v(x, y, z));
+        b.push(p);
+        p
+    };
+    let mut cables = Vec::new();
+    for (z, by, toward) in [(10, 40, Dir::NegZ), (90, 60, Dir::PosZ)] {
+        let motor = put("motor", c::DARK_GREY, facing(Dir::NegX), 0, 10, z);
+        put("bearing", c::LIGHT_GREY, facing(Dir::PosX), 40, 10, z);
+        put("wire_connector", c::DARK_GREY, level, 20, 30, z);
+        let back = Dir::from_vec(-toward.vec()).expect("a way");
+        // (Its two inputs, seen from either side, are the other way round.)
+        for (x, name, k) in [(0, "key_w", 0), (20, "key_s", 1)] {
+            let key = put(name, c::DARK_GREY, level, x, 10, by);
+            cables.push(fiber(
+                exit_of(kit.reg, &key, toward, 0),
+                exit_of(kit.reg, &motor, back, k),
+            ));
+        }
+    }
+    for z in [30, 70] {
+        put("battery_2x2", c::BLACK, level, 40, 10, z);
+        put("brick_1x2", c::COPPER, level, 40, 22, z);
+    }
+    put("plate_4x6", c::COPPER, level, 10, 34, 30);
+    let seat = put("seat_2x2", c::BLACK, level, 20, 38, 50);
+    // (Twice as fast as built: some 3 m/s, which any bend bears.)
+    let fast = MotorSetting {
+        speed: 12,
+        ..Default::default()
+    };
+    let motor = kit.reg.by_name("motor");
+    for m in b.iter_mut().filter(|b| Some(b.kind.shape) == motor) {
+        m.state = fast.state();
+    }
+    ("minecart", b, cables, seat)
+}
+
+/// A wagon to go behind it: the same without motors, so it rolls by itself.
+fn wagon(kit: &Kit) -> Vehicle {
+    let level = Orientation::IDENTITY;
+    let mut b = on_rails(kit, c::BROWN);
+    let mut put = |name: &str, colour, orient, x, y, z| {
+        let p = piece(kit.reg, name, colour, orient, kit.v(x, y, z));
+        b.push(p);
+        p
+    };
+    for z in [10, 90] {
+        put("bearing", c::LIGHT_GREY, facing(Dir::NegX), 0, 10, z);
+        put("bearing", c::LIGHT_GREY, facing(Dir::PosX), 40, 10, z);
+        put("brick_2x2", c::DARK_GREY, level, 20, 10, z);
+        put("brick_2x2", c::DARK_GREY, level, 20, 22, z);
+        put("plate_2x2", c::DARK_GREY, level, 20, 34, z);
+    }
+    let seat = put("seat_2x2", c::BLACK, level, 20, 10, 50);
+    ("wagon", b, Vec::new(), seat)
 }
 
 /// A piece turned by `orient` whose bounds start at `min`.

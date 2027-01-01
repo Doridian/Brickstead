@@ -12,6 +12,7 @@ mod layout;
 mod tests;
 
 use brickstead_common::plumb::{PUMPS, VALVES};
+use brickstead_common::rail::POINTS;
 use brickstead_common::shape::{DOORS, ShapeId, ShapeRegistry, TORCH, TORCH_ON_WALL};
 use brickstead_common::survival::bag::HEARTSTONE;
 use brickstead_common::survival::gear;
@@ -183,6 +184,8 @@ fn category(name: &str) -> usize {
         "skirt_",
         "jet_",
         "turntable",
+        "rail_",
+        "coupler",
         "water_",
         "hose_",
     ]) {
@@ -197,7 +200,15 @@ fn category(name: &str) -> usize {
 /// A torch is one piece, wherever it goes, and a door one, open or shut, as
 /// are a pump and a valve.
 fn is_left_out(name: &str) -> bool {
-    [TORCH_ON_WALL, DOORS[1], PUMPS[1], VALVES[1]].contains(&name) || gear::of(name).is_some()
+    let set = [
+        TORCH_ON_WALL,
+        DOORS[1],
+        PUMPS[1],
+        VALVES[1],
+        POINTS[0][1],
+        POINTS[1][1],
+    ];
+    set.contains(&name) || gear::of(name).is_some()
 }
 
 /// A shape's or colour's name as shown: words, not identifiers.

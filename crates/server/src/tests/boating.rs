@@ -31,7 +31,7 @@ fn afloat((_, bricks, cables, seat): Vehicle, full: f32) -> (Server, ClientEnd) 
 fn boat() -> Vehicle {
     let reg = ShapeRegistry::builtin();
     let at = I64Vec3::new(SEA.0, SEA_LEVEL - 35, SEA.1);
-    vehicles(&reg, at).pop().unwrap()
+    vehicles(&reg, at).swap_remove(5)
 }
 
 /// A raft with one propeller, over the water behind it.

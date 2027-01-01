@@ -284,7 +284,7 @@ fn the_showroom_vehicles_drive() {
         let want = match name {
             "hovercraft" | "helicopter" | "boat" => (0, 0),
             "buggy" => (4, 4),
-            "jet" => (4, 0),
+            "jet" | "wagon" => (4, 0),
             _ => (4, 2),
         };
         assert_eq!((wheels.len(), driven), want, "{name}: {wheels:?}");

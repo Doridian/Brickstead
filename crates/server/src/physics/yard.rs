@@ -21,10 +21,12 @@ use rapier3d::prelude::*;
 use super::afloat::Soaked;
 use super::blows::Blow;
 use super::cells::Part;
+use super::couplings::Hook;
 use super::drive::Driver;
 use super::ground::{self, Blocks, Ground, Missing, Solid, Wet};
 use super::limbs::Limb;
 use super::pools::Pools;
+use super::rails::Railed;
 use super::solid::{ICY, face};
 use super::units::{Origin, UNITS_PER_METRE, extents, gv, rv};
 use super::{BodyId, GRAVITY, SUBSTEPS};
@@ -218,6 +220,10 @@ pub struct Loose {
     pub shoves: Vec<Shove>,
     /// The water by it, this tick.
     pub felt: Option<Felt>,
+    /// Its wheels for rails, if it has any.
+    pub rails: Option<Railed>,
+    /// Its couplers.
+    pub hooks: Vec<Hook>,
 }
 
 pub struct Yard {
@@ -240,6 +246,8 @@ pub struct Yard {
     fresh: bool,
     /// How many ticks everything has been asleep.
     pub idle: u32,
+    /// Which couplers hold on to each other (`couplings.rs`).
+    pub coupled: Vec<((BodyId, usize), (BodyId, usize))>,
     /// The weather clock at this substep.
     pub now: f64,
     /// Whether blows are looked for, and those of this tick.
@@ -267,6 +275,7 @@ impl Yard {
             disturbed: false,
             fresh: false,
             idle: 0,
+            coupled: Vec::new(),
             now: 0.0,
             minds_blows: false,
             blows: Vec::new(),
@@ -500,6 +509,7 @@ impl Yard {
         }
         self.keep_held();
         self.weigh();
+        self.couple();
         let dt = self.rapier.integration_parameters.dt as f64;
         for n in 0..SUBSTEPS {
             self.now = around.sea.map_or(0.0, |s| s.now) + n as f64 * dt;
@@ -511,12 +521,14 @@ impl Yard {
                     b.reset_torques(false);
                 }
             }
+            self.run_on_rails();
             for id in self.ids(|b| b.driver.is_some()) {
                 self.push(id, around);
             }
             self.float(around, SUBSTEPS - 1 - n);
             self.pull();
             self.shove();
+            self.hold_together();
             let before = self.minds_blows.then(|| self.courses());
             self.rapier.step_with_events(&Seams, &());
             if let Some(before) = before {

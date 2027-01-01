@@ -106,7 +106,7 @@ To make a plan, press O and right click two corners of a box. Hold the right but
 
 P opens your plans, to search, rename, export and set down, and to see what each takes. Export saves a plan as an LDraw model. Drop an LDraw or Studio model, or a plan's file, on the window to import it.
 
-Vehicles in the inventory has some that are ready to go: a hovercraft, a buggy, a cart, a helicopter, a jet and a boat. The hovercraft and the buggy have headlamps: L turns them on and off.
+Vehicles in the inventory has some that are ready to go: a hovercraft, a buggy, a cart, a helicopter, a jet, a boat, and for rails a minecart and a wagon. The hovercraft and the buggy have headlamps: L turns them on and off.
 
 ## Survival
 
@@ -167,6 +167,8 @@ A vehicle moves only by its own wheels and propellers, turned by motors, or by j
 Mind the **ground and the weather**. Wheels hold best on a dry road, worse in the wet, and hardly at all on ice. Rain turns bare earth to mud that slows you down; dry sand and snow do too, while wet sand is firmer. Water slows wheels the deeper it is, and at speed they lose their hold on it. What the wheels throw up shows what you're on.
 
 A **jet engine** needs no motor: fibres go straight into it. With one and **wings** (anything flat, level and at most two plates thick) a vehicle flies. Once it's fast enough, hold Space to climb and Shift to come down. On the ground Shift brakes.
+
+A **railway** is built of the rail pieces, each snapping on to the end of the last: straight ones, two bends (turn one round for the other way), and a ramp, which takes a piece that leads on to it below and one off it above. Points go straight on or off to the side: E throws them, unless something stands on them. A **train** is anything with rail wheels, set 8 studs apart from middle to middle. Put the minecart down on the track and get in: W and S go, let go it rolls on, and Shift brakes. Left alone, one with a motor stands braked; a wagon rolls off down the slightest slope, and can be pushed. Couplers that meet face to face hold on to each other till they're pulled apart. What's too fast for a bend (some 600 units a second in the tight one), or comes to the end of the track, leaves it.
 
 A **boat** is anything that floats, with a seat, a battery, and a motor turning a propeller that lies along it. Under water a propeller pushes harder than above. With one on each side you steer by running them against each other.
 

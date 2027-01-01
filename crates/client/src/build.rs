@@ -6,6 +6,7 @@ use brickstead_common::lattice::UNITS_PER_STUD;
 use brickstead_common::orientation::{Dir, Orientation};
 use brickstead_common::plumb::{PUMPS, VALVES};
 use brickstead_common::protocol::{EditOp, Hotbar, WireBrick};
+use brickstead_common::rail::{self, POINTS};
 use brickstead_common::section::BrickFlags;
 use brickstead_common::shape::{
     BrickKind, BrickShape, Colour, ConnectorKind, DOORS, ShapeId, ShapeRegistry, TORCH,
@@ -455,7 +456,8 @@ impl Builder {
             .or_else(|| {
                 // (And one that's open a door, and so on.)
                 let name = &reg.get(brick.kind.shape)?.name;
-                let two = [DOORS, PUMPS, VALVES];
+                let [left, right] = POINTS;
+                let two = [DOORS, PUMPS, VALVES, left, right];
                 reg.by_name(two.iter().find(|t| *name == t[1])?[0])
             })
             .unwrap_or(brick.kind.shape);
@@ -581,6 +583,11 @@ impl Builder {
             flags: BrickFlags::default(),
             state: 0,
         };
+        // Track goes on from the end of other track, wherever on that one
+        // points.
+        if let Some(on) = rail::onto_end(reg, &target, &brick, hit) {
+            return Some(on);
+        }
         // Onto an axle end on that face (§5.5): put its own axle end there,
         // the nearest such end to the crosshair.
         let theirs = connect::connectors(reg, &target)

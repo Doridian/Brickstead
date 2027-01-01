@@ -30,6 +30,7 @@ pub mod plumb;
 pub mod power;
 pub mod protocol;
 pub mod quick;
+pub mod rail;
 pub mod region;
 pub mod rules;
 pub mod runoff;

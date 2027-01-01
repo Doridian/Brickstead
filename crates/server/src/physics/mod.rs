@@ -23,6 +23,7 @@ use brickstead_common::footing::Footing;
 use brickstead_common::lattice::{SectionPos, WorldBox};
 use brickstead_common::protocol::{Push, ServerMsg};
 use brickstead_common::quick::{Map, Set};
+use brickstead_common::rail::Rails;
 use brickstead_common::shape::ShapeRegistry;
 use brickstead_common::world::{Brick, World};
 use brickstead_worldgen::SEA_LEVEL;
@@ -36,6 +37,7 @@ mod afloat;
 mod blows;
 mod bodies;
 mod cells;
+mod couplings;
 mod cushion;
 mod drive;
 mod flight;
@@ -43,6 +45,7 @@ mod ground;
 mod gusts;
 mod limbs;
 mod pools;
+mod rails;
 mod rooms;
 mod solid;
 mod units;
@@ -95,6 +98,8 @@ pub struct Physics {
     around: Around,
     /// The disturbances of the water this tick, for clients' patches.
     pub pushes: Vec<Push>,
+    /// Which shapes are track (`rails.rs`).
+    rails: Rails,
     /// Whether blows are looked for (nobody else needs them), and those of
     /// the last tick.
     pub minds_blows: bool,
@@ -120,8 +125,10 @@ const ASTRAY: f64 = 30_000.0;
 
 impl Physics {
     pub fn new(tick_hz: u32) -> Self {
+        let reg = ShapeRegistry::builtin();
         Self {
-            reg: Arc::new(ShapeRegistry::builtin()),
+            rails: Rails::new(&reg),
+            reg: Arc::new(reg),
             crew: Crew::default(),
             coming: Vec::new(),
             dt: 1.0 / (tick_hz as usize * SUBSTEPS) as f32,
@@ -529,7 +536,11 @@ impl Physics {
     /// on its wings.
     pub fn steer(&mut self, h: BodyId, stick: f32) {
         if let Some(d) = &mut self.loose_mut(h).driver {
-            d.drive.stick = stick;
+            let was = std::mem::replace(&mut d.drive.stick, stick);
+            if was != stick {
+                // (Its brakes may have been all that held it.)
+                self.wake(h);
+            }
         }
     }
 
@@ -758,6 +769,7 @@ impl Physics {
 
     /// Advance one server tick, in `world` as it is now.
     pub fn step(&mut self, world: &World) {
+        self.lay_tracks(world);
         let changed = self.around.ground.catch_up(world);
         let mut awake = Vec::new();
         let mut missing = Set::default();

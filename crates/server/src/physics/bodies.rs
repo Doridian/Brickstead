@@ -6,8 +6,10 @@ use glam::{DQuat, DVec3, I64Vec3, IVec3};
 use rapier3d::prelude::*;
 
 use super::cells::Part;
+use super::couplings;
 use super::drive::{WHEEL, WHEEL_GIVE};
 use super::limbs;
+use super::rails::Railed;
 use super::solid::{boxes, merged, soft, world_boxes};
 use super::units::{Origin, UNITS_PER_METRE, extents, rv, to_r};
 use super::yard::{Loose, bounds_of};
@@ -120,5 +122,7 @@ pub fn make(
         ties: Vec::new(),
         shoves: Vec::new(),
         felt: None,
+        rails: Railed::of(reg, bricks, centre),
+        hooks: couplings::hooks(reg, bricks, centre),
     }
 }

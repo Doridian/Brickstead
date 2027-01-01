@@ -5,16 +5,20 @@ use std::collections::HashSet;
 
 use brickstead_common::cable::{self, Cable};
 use brickstead_common::connect;
-use brickstead_common::lattice::{MAX_BRICK_EXTENT, SectionPos, UNITS_PER_PLATE, WorldBox, split};
+use brickstead_common::lattice::{
+    MAX_BRICK_EXTENT, SectionPos, UNITS_PER_PLATE, UNITS_PER_STUD, WorldBox, split,
+};
 use brickstead_common::layer::slab;
 use brickstead_common::orientation::Dir;
 use brickstead_common::protocol::{EditOp, ServerMsg, WireBrick};
 use brickstead_common::quick::Map;
+use brickstead_common::rail::POINTS;
 use brickstead_common::section::BrickFlags;
 use brickstead_common::world::{Brick, PlaceError};
 use glam::{DVec3, I64Vec3, IVec3};
 
 use crate::Server;
+use crate::constructs::Construct;
 use crate::physics::Change;
 
 /// Sections that many bricks are going from or coming to at once, and which
@@ -240,7 +244,8 @@ impl Server {
 
     /// Swap the switch or door `w` for its other state, in place: it has the
     /// same studs, so nothing around it is freed. A door stays as it is if
-    /// something, or somebody, is in its way.
+    /// something, or somebody, is in its way, and points if something's on
+    /// them: half of it would go one way and half the other.
     /// False if it did.
     pub(crate) fn toggle(&mut self, w: WireBrick) -> bool {
         let Some(key) = w.key(&self.reg) else {
@@ -264,6 +269,17 @@ impl Server {
         let way = self.world.overlapping(&self.reg, &new);
         if way.iter().any(|b| *b != old) || self.somebody_in_the_way(&new, &old) {
             return false;
+        }
+        let name = self.reg.get(old.kind.shape).map(|s| s.name.as_str());
+        let points = name.is_some_and(|n| POINTS.as_flattened().contains(&n));
+        if points {
+            // (What stands on rails has its wheels a hair over them.)
+            let mut over = self.reach(&old);
+            over.max.y += UNITS_PER_STUD as i64;
+            let on = |c: &Construct| self.physics.bounds(c.body).intersects(over);
+            if self.constructs.iter().any(on) {
+                return false;
+            }
         }
         self.world.remove(&self.reg, r);
         self.breakers.note(&old, false);
