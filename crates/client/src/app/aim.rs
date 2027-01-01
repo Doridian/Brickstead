@@ -68,7 +68,7 @@ impl App {
         }
         if self.view == View::First {
             view.pos += self.fly.gear.swayed();
-            view.roll = self.fly.gear.roll();
+            view.roll = self.fly.gear.roll() + self.fly.lean();
             return view;
         }
         let back = self.session.riding().map_or(VIEW_BACK, |ride| {

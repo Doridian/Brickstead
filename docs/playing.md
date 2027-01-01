@@ -83,6 +83,8 @@ Bricks that lose their support fall, and stay loose where they come to rest. Aim
 
 Hold the right button and look along to pull out a row. A ghost shows it until you let go; the wheel adds layers, and left click calls it off. N has other ways: one by one, stairs, walls, floors, rooms, and brushes that paint or swap what's there.
 
+**Water slides** are under Round: pipes, slopes, bends and a funnel, with their water in them. Aim at the end of one to put the next on it, turned the same way (R). Begin and end with a chute, and leave room, or better a pool, where it runs out. Lean with A and D on the way down. Small loose things go down them as well.
+
 Some special pieces are found out in the world, such as flowers, palm leaves, crystals and coral. Middle click one to get it.
 
 ## Plans and copying
@@ -142,7 +144,7 @@ Shots can travel 300 m. They push loose builds and break bricks without giving y
 ## Far up and far down
 
 - **Space** is over the sky islands. Above them everything weighs less and less, until nothing weighs anything: W pushes you where you look, letting go lets you drift, and Space kicks you off from what you touch. On a touch screen the stick and Jump do the same. The rocks there are full of ore, metal and crystal. An aircraft or a staircase gets you up; to come back, push yourself down until you fall, and have a glider with you.
-- **The backrooms** are under hell. Small yellow houses there have stairs down to them, and there's always another way down, and one up. Stay where the lamps are lit: in the dark something comes for you, if the world has foes. The lights hang on breakers, in boxes in the walls that are seldom where their lights are: use one (E) to switch it, and don't hit one that's on. Bring a flashlight, and lamps to put up. The pools there have slides: step onto one at the top and it takes you down. `/find backrooms` tells you where the nearest way in is.
+- **The backrooms** are under hell. Small yellow houses there have stairs down to them, and there's always another way down, and one up. Stay where the lamps are lit: in the dark something comes for you, if the world has foes. The lights hang on breakers, in boxes in the walls that are seldom where their lights are: use one (E) to switch it, and don't hit one that's on. Bring a flashlight, and lamps to put up. The pools there have slides: step onto one at the top and it takes you down. Some are closed pipes that go down a floor, a few by way of a funnel: walk into the open end, and you lie down and go. Space gets you out where it's open above. `/find backrooms` tells you where the nearest way in is.
 
 ## Life in the water
 

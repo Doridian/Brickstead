@@ -7,6 +7,7 @@ What's new for those who play, or run a server. Versions with only small fixes a
 Players and servers have to update together: this version and older ones can't play with each other.
 
 - **What you build shows from afar**: towers, towns, bridges and pits are seen as far as the land is, in their own shape and colours, with their lamps at night. So is what storms and foes have left of them, and water let in or drained. Changes show within seconds while you look on from another hill, and worlds you already have show it all too.
+- **Closed water slides**: round pipes, slopes, bends and a funnel to build with, water running down them. Walk in and it takes you, up the walls in the bends and round and round the funnel till you drop through. The backrooms' pools have some that go down a floor.
 - **Mountains cast shadows**: valleys lie in the shade in the morning and evening, and a tall tower of yours shades the land behind it. By night the moon does, when there's enough of it.
 - **Mountains look worn by water**: spurs and ravines branch down their sides, and valleys lie open between them. In worlds you already have, mountains you haven't touched change too, with the roads, tunnels and rivers among them; what's round your builds stays as it was, so there may be a step where old land meets new.
 - **Eyes that adapt**: a cave is black for a moment when you come in from the sun, and daylight dazzles as you come out. How dark nights are stays the same.

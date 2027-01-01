@@ -629,6 +629,10 @@ pub const COLOURS: &[ColourDef] = &[
         name: "flat_earth",
         rgb: [150, 133, 106],
     },
+    ColourDef {
+        name: "slide_water",
+        rgb: [88, 172, 198],
+    },
 ];
 
 /// How the fluids besides water are drawn (`water::Fluid`). Not for
@@ -723,6 +727,9 @@ pub const POLYMER: Colour = Colour(126);
 pub const WORN_ANODISED: Colour = Colour(127);
 pub const SMOKED_LENS: Colour = Colour(128);
 pub const FLAT_EARTH: Colour = Colour(129);
+/// The water that runs down a slide's piece (`pieces/slides.rs`), which is
+/// drawn on it: no brick's of it. (`free.wgsl` knows it by its number.)
+pub const SLIDE_WATER: Colour = Colour(130);
 
 /// How a colour's bricks are moulded. Most are the plain shiny plastic;
 /// materials have a surface that suits them, like the grained and ribbed
@@ -788,7 +795,7 @@ pub fn finish(c: Colour) -> Finish {
         LEAF | LEAF_DARK | LEAF_LIGHT | LEAF_PINK | LEAF_WHITE | LEAF_ORANGE | LEAF_RED
         | LEAF_YELLOW | LEAF_CORAL | LEAF_PALE => Finish::Leaf,
         GOLD | COPPER | METAL => Finish::Metal,
-        OBSIDIAN | ICE | SMOKED_LENS => Finish::Polished,
+        OBSIDIAN | ICE | SMOKED_LENS | SLIDE_WATER => Finish::Polished,
         ANODISED | WORN_ANODISED => Finish::Anodised,
         POLYMER | FLAT_EARTH => Finish::Polymer,
         SNOW => Finish::Snow,
@@ -851,7 +858,7 @@ pub fn is_crystal(c: Colour) -> bool {
 
 /// Colours that can occur on a brick or cable, including old saves.
 pub fn is_world_colour(c: Colour) -> bool {
-    (c.0 as usize) < COLOURS.len() && !(ANODISED.0..=FLAT_EARTH.0).contains(&c.0)
+    (c.0 as usize) < COLOURS.len() && !(ANODISED.0..=SLIDE_WATER.0).contains(&c.0)
 }
 
 /// Whether players build with this colour (not just how something is
@@ -931,7 +938,7 @@ mod tests {
             assert_eq!(get(c).unwrap().name, name);
             assert!(is_buildable(c));
         }
-        assert_eq!(COLOURS.len(), FLAT_EARTH.0 as usize + 1);
+        assert_eq!(COLOURS.len(), SLIDE_WATER.0 as usize + 1);
         assert!(!is_buildable(LAVA) && !is_buildable(AETHER));
         assert_eq!(finish(RED), Finish::Gloss);
         assert_eq!(finish(BARK), Finish::Bark);

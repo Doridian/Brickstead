@@ -93,6 +93,7 @@ mod sections;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod seed;
 mod shots;
+mod sluice;
 mod staged;
 mod strain;
 mod streaming;

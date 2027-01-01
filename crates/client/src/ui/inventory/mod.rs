@@ -114,7 +114,9 @@ const EVERYTHING: usize = 13;
 fn category(name: &str) -> usize {
     let starts = |p: &[&str]| p.iter().any(|p| name.starts_with(p));
     let has = |p: &[&str]| p.iter().any(|p| name.contains(p));
-    if starts(&["round_", "cone_", "dome_", "dish_", "rebar"]) || has(&["_round_", "_quarter_"]) {
+    if starts(&["round_", "cone_", "dome_", "dish_", "slide_", "rebar"])
+        || has(&["_round_", "_quarter_"])
+    {
         5
     } else if starts(&["arch_", "plate_cut_", "plate_wing_"]) {
         4

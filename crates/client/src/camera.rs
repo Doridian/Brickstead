@@ -228,6 +228,8 @@ pub struct FlyController {
     pad_b: f32,
     /// How much of their weight is gone where they are, 0 to 1.
     light: f64,
+    /// The slide they're in, if they are.
+    ride: ride::Riding,
 }
 
 /// Walking into a construct that stops us (see `ClientMsg::Push`).
@@ -281,6 +283,7 @@ impl Default for FlyController {
             bend: 0.0,
             pad_b: 0.0,
             light: 0.0,
+            ride: Default::default(),
         }
     }
 }
@@ -353,6 +356,7 @@ impl FlyController {
             low: self.low,
             bend: self.bend,
             light: self.light,
+            ride: self.ride,
             ..Self::default()
         };
     }
@@ -547,7 +551,8 @@ impl FlyController {
             }
         }
         self.risen &= up;
-        up &= !self.risen && self.posture != Posture::Prone;
+        // (Lying in a slide, one jumps out of it.)
+        up &= !self.risen && (self.posture != Posture::Prone || self.ride.is_on());
         let fresh = up && !self.was_up;
         self.was_up = up;
         let sprint = self.running();
@@ -582,6 +587,10 @@ impl FlyController {
             }
         }
         if let (true, Some(t)) = (self.walking, terrain) {
+            if self.ride(camera, &held, dt as f64, t) {
+                self.unbend(camera, dt as f64, t);
+                return;
+            }
             self.pose(camera, t);
             self.walk(camera, &held, dt as f64, t);
             self.unbend(camera, dt as f64, t);
@@ -589,6 +598,7 @@ impl FlyController {
             return;
         }
         (self.lag, self.light) = (0.0, 0.0);
+        self.ride = Default::default();
         (self.on_ground, self.wet) = (false, false);
         let dir = flat + Vec3::Y * axis(up, down);
         let Some(dir) = dir.try_normalize() else {
@@ -1044,6 +1054,7 @@ fn ground_at(terrain: &Terrain, feet: DVec3) -> Ground {
 }
 
 mod drift;
+mod ride;
 mod slide;
 use drift::Drift;
 #[cfg(test)]

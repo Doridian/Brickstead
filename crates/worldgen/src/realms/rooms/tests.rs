@@ -3,6 +3,7 @@
 
 use super::*;
 use brickstead_common::circuit::Circuit;
+use brickstead_common::slide;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const SEED: u64 = 0x5eed;
@@ -36,18 +37,26 @@ impl Solid {
             let s = self.wg.generate(&self.reg, SectionPos(pos));
             let mut cells = vec![false; (N * N) as usize * HIGH];
             for (_, b) in s.iter() {
-                if self.reg.get(b.kind.shape).is_some_and(|s| s.name == "coin") {
+                let Some(shape) = self.reg.get(b.kind.shape).filter(|s| s.name != "coin") else {
                     continue;
-                }
-                let mut b = b.bounds(&self.reg);
-                // (What reaches out of it is a car's, in a bay.)
-                (b.max.x, b.max.z) = (b.max.x.min(SIZE as i32), b.max.z.min(SIZE as i32));
-                for (x, z) in (b.min.z / 10..(b.max.z + 9) / 10)
-                    .flat_map(|z| (b.min.x / 10..(b.max.x + 9) / 10).map(move |x| (x, z)))
-                {
-                    for y in b.min.y.max(0) / 4..(b.max.y + 3) / 4 {
-                        if (y as usize) < HIGH {
-                            cells[(x + z * 64) as usize * HIGH + y as usize] = true;
+                };
+                // (A slide's piece has room under it and in its bends.)
+                let whole = [shape.placed_bounds(b.orient)];
+                let parts: Vec<_> = if slide::Slide::of(&shape.name).is_some() {
+                    shape.placed_boxes(b.orient).collect()
+                } else {
+                    whole.to_vec()
+                };
+                for mut b in parts.into_iter().map(|p| p.translate(b.pos.get())) {
+                    // (What reaches out of it is a car's, in a bay.)
+                    (b.max.x, b.max.z) = (b.max.x.min(SIZE as i32), b.max.z.min(SIZE as i32));
+                    for (x, z) in (b.min.z / 10..(b.max.z + 9) / 10)
+                        .flat_map(|z| (b.min.x / 10..(b.max.x + 9) / 10).map(move |x| (x, z)))
+                    {
+                        for y in b.min.y.max(0) / 4..(b.max.y + 3) / 4 {
+                            if (y as usize) < HIGH {
+                                cells[(x + z * 64) as usize * HIGH + y as usize] = true;
+                            }
                         }
                     }
                 }

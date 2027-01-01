@@ -58,7 +58,7 @@ mod tests {
 
     use super::*;
 
-    /// The first floor of pools there is, 4 × 4 sections of it.
+    /// The first floor of pools there is, 8 × 8 sections of it.
     fn pools() -> (Terrain, WorldBox) {
         let seed = 55;
         let is = |f: &Floor| f.kind == Kind::Pools;
@@ -67,10 +67,10 @@ mod tests {
             .find(is)
             .expect("one");
         let at = SectionPos::containing(I64Vec3::new(0, floor.floor, 0)).0;
-        let near = (0..16).map(|k| SectionPos(at + IVec3::new(k % 4, 0, k / 4)));
+        let near = (0..64).map(|k| SectionPos(at + IVec3::new(k % 8, 0, k / 8)));
         let all = WorldBox {
             min: I64Vec3::new(0, floor.floor - 60, 0),
-            max: I64Vec3::new(4 * 640, floor.floor + 120, 4 * 640),
+            max: I64Vec3::new(8 * 640, floor.floor + 120, 8 * 640),
         };
         (Terrain::made(seed, near), all)
     }

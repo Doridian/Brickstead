@@ -391,6 +391,16 @@ impl Physics {
         self.body_mut(h).wake_up(true);
     }
 
+    /// How fast body `h` goes (units a second).
+    pub fn speed(&self, h: BodyId) -> f64 {
+        units::from_r(self.body(h).linvel()).length()
+    }
+
+    /// Have body `h` go at `v` (units a second), whatever it did.
+    pub fn send_off(&mut self, h: BodyId, v: DVec3) {
+        self.body_mut(h).set_linvel(units::to_r(v), true);
+    }
+
     /// Set body `h` moving at `v` (units a second) along x and z, as it
     /// is up and down.
     #[cfg(test)]

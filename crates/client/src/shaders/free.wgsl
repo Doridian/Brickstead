@@ -165,6 +165,45 @@ fn steel_sheen(at: vec3<f32>, refl: vec3<f32>, sky: f32, px: f32) -> vec3<f32> {
     return mix(grey, along, 0.22) * (shows_much * worn * sky * sky * g.sun.w);
 }
 
+// The water running down a slide's piece (`colour::SLIDE_WATER`).
+const SLIDE_WATER = 130u;
+// How far apart its streaks come (units). Each face is a whole number of
+// these long, so that they go on from one to the next.
+const STREAKS = 20.0;
+
+// The film of water on a wall: how much foam there is, and how it slopes
+// along the way it runs and across. It runs from corner 0 to corner 1
+// (`pieces/slides.rs`), faster where that's down.
+fn slide_film(in: VsOut, px: f32) -> vec3<f32> {
+    let way = in.c1 - in.c0;
+    let side = in.c3 - in.c0;
+    let long = max(length(way), 1.0);
+    let ahead = way / long;
+    // (Its sides aren't of a length where it goes round a bend.)
+    let up = normalize(side - ahead * dot(side, ahead));
+    let p = in.rel - in.c0;
+    let wide = max(dot(side, up), 1.0);
+    let across = clamp(dot(p, up) / wide, 0.0, 1.0);
+    let first = mix(0.0, dot(side, ahead), across);
+    let last = mix(long, dot(in.c2 - in.c0, ahead), across);
+    let along = (dot(p, ahead) - first) / max(last - first, 1.0);
+    let times = max(round(long / STREAKS), 1.0);
+    // (Whole turns to CLOCK, so it doesn't show where that wraps.)
+    let t = g.water.x * (4.0 + round(5.0 * max(-ahead.y, 0.0)));
+    var out = vec3(0.0);
+    for (var k = 0; k < 2; k++) {
+        let lanes = max(round(wide / (2.2 + 2.6 * f32(k))), 1.0);
+        let lane = across * lanes;
+        let n = floor(lane);
+        let off = fract(n * 0.618034 + f32(k) * 0.37 + round(in.normal.y * 4.0) * 0.271);
+        let f = fract(along * times - t * (1.0 + f32(k)) * 0.5 + off);
+        let x = 2.0 * (lane - n) - 1.0;
+        let streak = smoothstep(0.0, 0.5, f) * smoothstep(1.0, 0.8, f) * (1.0 - x * x);
+        out += vec3(streak, 0.0, -2.0 * x * streak);
+    }
+    return out * (1.0 - smoothstep(0.8, 3.0, px));
+}
+
 fn colour(in: VsOut) -> vec3<f32> {
     let px = max(length(fwidth(in.at)) * 0.7, 1e-3);
     let edges = in.colour_edges >> 16u;
@@ -181,6 +220,12 @@ fn colour(in: VsOut) -> vec3<f32> {
     // (Grass on the ground goes with the turf.)
     let kind = select(finish_of(base_a.a), TURF, (in.colour_edges & GROUND_PLANT) != 0u);
     var col = grown(base_a.rgb, kind, in.rel) * (1.0 - 0.25 * bevel * seam) * (1.0 - 0.6 * gap * seam);
+    let runs = (in.colour_edges & 0xffffu) == SLIDE_WATER;
+    var film = vec3(0.0);
+    if runs {
+        film = slide_film(in, px);
+        col = mix(col, vec3(0.9, 0.97, 1.0), 0.22 * film.x);
+    }
     // Lamps glow (see terrain.wgsl).
     if base_a.a > 1.5 {
         shaded = GLOW_SHADED;
@@ -191,6 +236,9 @@ fn colour(in: VsOut) -> vec3<f32> {
     let n = normalize(in.normal);
     var skin = skin_at(finish_of(base_a.a), in.at, unrotate(in.rot, n), grain, px);
     var tip = tipped(n, rotate(in.rot, skin.slope));
+    if runs {
+        tip = normalize(tip + normalize(in.c3 - in.c0) * film.z * 0.12);
+    }
     if d < ROUNDED && (in.colour_edges & SOFT) == 0u {
         let over = leaning(in.c0, in.c1, n, d0) + leaning(in.c1, in.c2, n, d1)
             + leaning(in.c2, in.c3, n, d2) + leaning(in.c3, in.c0, n, d3);
@@ -202,7 +250,9 @@ fn colour(in: VsOut) -> vec3<f32> {
         col = mix(col, colours[SNOW_COLOUR].rgb, lies);
         skin = snowed_skin(skin, lies);
     }
-    var lit = lit_surface(col, tip, n, in.rel, light, skin);
+    // (No floor that's damp: what's level of it is as the rest.)
+    let lies_as = select(n, normalize(n + 0.4 * normalize(in.c1 - in.c0)), runs);
+    var lit = lit_surface(col, tip, lies_as, in.rel, light, skin);
     if kind == ANODISED {
         lit += steel_sheen(in.at, reflect(normalize(in.rel), tip), light.x, px);
     }

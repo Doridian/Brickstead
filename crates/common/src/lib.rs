@@ -38,6 +38,7 @@ pub mod section;
 pub mod seed;
 pub mod shape;
 pub mod sky;
+pub mod slide;
 pub mod sunlight;
 pub mod survival;
 pub mod threads;

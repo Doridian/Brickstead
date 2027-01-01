@@ -1,0 +1,443 @@
+//! Closed slides in the pools: in by a chute upstairs, through the floor,
+//! round and round, and out into a pool on the floor under it, or into a
+//! funnel one goes round in till it drops one into the water. Each keeps to
+//! its own block, and only to one without stairs or canals.
+
+use brickstead_common::lattice::{UnitBox, WorldBox};
+use brickstead_common::slide::{FUNNEL, MID, Slide, TURN};
+
+use super::*;
+use crate::features::Piece;
+
+/// How many of a hundred blocks with room for one have one.
+const OFTEN: u64 = 85;
+/// How many places are tried.
+const TRIES: u64 = 12;
+/// How deep (plates) it is where one comes out, and where a funnel's foot is
+/// over the floor.
+const DEEP: i64 = 18;
+const FOOT: i64 = 48;
+/// A pillar's in the middle of what goes round so many quarters.
+const ROUND: usize = 4;
+
+/// The ways they go. All come down as far as it's from one floor of the
+/// pools to the next ([`they_reach_the_floor_below`]).
+const WAYS: [&[Slide]; 7] = {
+    use Slide::{Chute as C, Funnel as F, Left as L, Right as R, Slope as S, Tube as T};
+    [
+        &[C, L, L, L, L, L, L, L, L, L, L, L, L, L, T, C],
+        &[C, S, S, R, R, R, R, R, R, R, R, R, C],
+        &[C, S, L, S, R, R, R, R, R, R, R, R, C],
+        &[C, T, R, R, R, R, R, R, R, R, R, R, R, R, R, C],
+        &[C, L, L, L, L, L, L, L, L, F],
+        &[C, S, S, L, L, L, L, F],
+        &[C, R, R, R, R, L, L, L, L, F],
+    ]
+};
+/// From which on they're funnels: there's one now and then.
+const FUNNELS: usize = 4;
+
+/// Something level: from and to (studs, x and z).
+type Patch = ((i64, i64), (i64, i64));
+
+/// A slide through a block.
+pub(super) struct Ride {
+    /// Its pieces from the top down, where they are.
+    pieces: Vec<(Slide, Piece)>,
+    /// Where one gets in, and where one comes out.
+    door: Patch,
+    pool: Patch,
+}
+
+fn patch(b: WorldBox) -> Patch {
+    let of = |v: I64Vec3| (v.x.div_euclid(STUD), v.z.div_euclid(STUD));
+    (of(b.min), of(b.max))
+}
+
+/// Whether stud (x, z) is in `p` or no further than `by` from it.
+fn near((lo, hi): Patch, by: i64, (x, z): (i64, i64)) -> bool {
+    (lo.0 - by..hi.0 + by).contains(&x) && (lo.1 - by..hi.1 + by).contains(&z)
+}
+
+fn studs((lo, hi): Patch) -> impl Iterator<Item = (i64, i64)> {
+    (lo.1..hi.1).flat_map(move |z| (lo.0..hi.0).map(move |x| (x, z)))
+}
+
+/// Where a piece's own frame has its origin.
+fn origin_of(wg: &WorldGen, &(at, shape, orient, _): &Piece) -> I64Vec3 {
+    let size = wg.structures.size(shape, Orientation::yaw(0));
+    let corner = orient.apply_box(UnitBox::new(IVec3::ZERO, size)).min;
+    at - corner.as_i64vec3()
+}
+
+/// `b` of a piece's own frame in the world.
+fn of_piece(wg: &WorldGen, p: &Piece, b: UnitBox) -> WorldBox {
+    p.2.apply_box(b).to_world(origin_of(wg, p))
+}
+
+/// The pieces of `way`, the first with its corner about the origin and
+/// turned by `turn` quarters.
+fn lay(wg: &WorldGen, way: &[Slide], turn: u8, paint: Colour) -> Vec<(Slide, Piece)> {
+    let mut out: Vec<(Slide, Piece)> = Vec::new();
+    let mut at = I64Vec3::ZERO;
+    let mut q = turn;
+    for &slide in way {
+        let shape = wg.structures.get(slide.name());
+        let mut piece = (I64Vec3::ZERO, shape, Orientation::yaw(q), paint);
+        let (begin, end) = slide.ends();
+        let place = |piece: &Piece, p: DVec3| {
+            origin_of(wg, piece) + piece.2.apply(p.round().as_ivec3()).as_i64vec3()
+        };
+        piece.0 = at - place(&piece, begin.at);
+        if let Some(end) = end {
+            at = place(&piece, end.at);
+        }
+        // (A quarter turn by yaw is from +z to +x: to the left.)
+        q = (q as i32 + slide.turns() as i32).rem_euclid(4) as u8;
+        out.push((slide, piece));
+    }
+    out
+}
+
+impl Ride {
+    /// That of block `b`, from `upper` down to `lower`, if it has one.
+    /// `boxes` are in walls that have to stay.
+    pub fn of(
+        wg: &WorldGen,
+        (upper, lower): (&Floor, &Floor),
+        b: (i64, i64),
+        boxes: &[breakers::Breaker],
+    ) -> Option<Self> {
+        let h = cell(upper.seed ^ 0x51d3, b.0, b.1);
+        let free = |f: &Floor| {
+            f.has_stairs(wg.seed, b) == (false, false) && f.bath(wg.seed, b) != Bath::Canals
+        };
+        if upper.kind != Kind::Pools || rnd(h, 0) % 100 >= OFTEN || !free(upper) || !free(lower) {
+            return None;
+        }
+        let paints = [
+            colour::YELLOW,
+            colour::RED,
+            colour::MEDIUM_BLUE,
+            colour::ORANGE,
+            colour::TEAL_GLASS,
+            colour::BLUE_GLASS,
+            colour::LIME,
+        ];
+        let paint = paints[(rnd(h, 1) % paints.len() as u64) as usize];
+        let plans = [upper, lower].map(|f| Plan::of(wg.seed, *f, b));
+        (0..TRIES).find_map(|k| {
+            let h = rnd(h, 10 + k);
+            let funnel = rnd(h, 1) % 100 < 30;
+            let ways = if funnel {
+                &WAYS[FUNNELS..]
+            } else {
+                &WAYS[..FUNNELS]
+            };
+            let way = ways[(rnd(h, 2) % ways.len() as u64) as usize];
+            let pieces = lay(wg, way, (rnd(h, 3) % 4) as u8, paint);
+            Self::placed(wg, pieces, upper.floor, b, h)
+                .filter(|r| r.is_open(&plans) && !boxes.iter().any(|b| r.cuts(wg, b)))
+        })
+    }
+
+    /// Moved to somewhere in block `b`, if it has room there.
+    fn placed(
+        wg: &WorldGen,
+        mut pieces: Vec<(Slide, Piece)>,
+        floor: i64,
+        b: (i64, i64),
+        h: u64,
+    ) -> Option<Self> {
+        let s = STUD as i32;
+        let flat = |x0: i32, z0: i32, x1: i32, z1: i32| {
+            UnitBox::new(IVec3::new(x0, 0, z0) * s, IVec3::new(x1, 1, z1) * s)
+        };
+        let door = |p: &[(Slide, Piece)]| patch(of_piece(wg, &p[0].1, flat(-1, -6, 7, 8)));
+        let pool = |p: &[(Slide, Piece)]| {
+            let (slide, last) = p.last().expect("it has an end");
+            let b = match slide {
+                Slide::Funnel => flat(0, 0, FUNNEL / s, FUNNEL / s),
+                _ => flat(-3, 8, 9, 24),
+            };
+            patch(of_piece(wg, last, b))
+        };
+        let all = |p: &(Slide, Piece)| {
+            let size = wg.structures.size(p.1.1, p.1.2).as_i64vec3();
+            patch(WorldBox {
+                min: p.1.0,
+                max: p.1.0 + size,
+            })
+        };
+        let round = (pieces.iter().map(all))
+            .chain([door(&pieces), pool(&pieces)])
+            .reduce(|(a, b), (c, d)| {
+                let lo = (a.0.min(c.0), a.1.min(c.1));
+                (lo, (b.0.max(d.0), b.1.max(d.1)))
+            })?;
+        let (wide, long) = (round.1.0 - round.0.0, round.1.1 - round.0.1);
+        let spare = |size: i64| (BLOCK - 2 - size).try_into().ok().map(|s: u64| s + 1);
+        let (x, z) = (rnd(h, 4) % spare(wide)?, rnd(h, 5) % spare(long)?);
+        let off = I64Vec3::new(
+            (b.0 * BLOCK + 1 + x as i64 - round.0.0) * STUD,
+            floor - pieces[0].1.0.y,
+            (b.1 * BLOCK + 1 + z as i64 - round.0.1) * STUD,
+        );
+        for p in &mut pieces {
+            p.1.0 += off;
+        }
+        Some(Self {
+            door: door(&pieces),
+            pool: pool(&pieces),
+            pieces,
+        })
+    }
+
+    /// Whether one can get to where it begins, and away from where it ends.
+    fn is_open(&self, [upper, lower]: &[Plan; 2]) -> bool {
+        let mid = |(lo, hi): Patch| ((lo.0 + hi.0) / 2, (lo.1 + hi.1) / 2);
+        let room = |plan: &Plan, (x, z): (i64, i64)| !plan.modules[plan.at(x, z)].solid;
+        let out = self.pool;
+        room(upper, mid(self.door))
+            && room(lower, mid(out))
+            && (room(lower, out.0) || room(lower, (out.1.0 - 1, out.1.1 - 1)))
+    }
+
+    /// Whether any of it's where box `b` is.
+    fn cuts(&self, wg: &WorldGen, b: &breakers::Breaker) -> bool {
+        let (x, z) = (b.at.x.div_euclid(STUD), b.at.z.div_euclid(STUD));
+        let near = |p: Patch| near(p, 3, (x, z));
+        let has = |p: &(Slide, Piece)| {
+            let size = wg.structures.size(p.1.1, p.1.2).as_i64vec3();
+            near(patch(WorldBox {
+                min: p.1.0,
+                max: p.1.0 + size,
+            }))
+        };
+        near(self.door) || near(self.pool) || self.pieces.iter().any(has)
+    }
+
+    /// Put it there, in place of what of the floors is in its way.
+    pub fn draw(
+        &self,
+        c: &mut Canvas,
+        (wg, reg): (&WorldGen, &ShapeRegistry),
+        (upper, lower): (&Floor, &Floor),
+    ) {
+        let under = |f: &Floor| f.floor - (DEEPEST + 1) * PLATE;
+        let firm = |c: &mut Canvas, f: &Floor, (x, z): (i64, i64)| {
+            c.dry_between(x, z, under(f), f.floor);
+            c.column(x, z, under(f), f.floor, |_| colour::POOL_TILE);
+            c.smooth(x, z, f.floor - PLATE);
+        };
+        // Level ground to get in from, and none of the water next to where
+        // it goes through the floor.
+        for at in studs(self.door) {
+            firm(c, upper, at);
+            c.clear(at.0, at.1, upper.floor, upper.ceiling);
+        }
+        for (_, p) in &self.pieces {
+            for (x, z, lo, hi) in spans(reg, p) {
+                let round = (-1..=1).flat_map(|v| (-1..=1).map(move |u| (x + u, z + v)));
+                if lo < upper.floor && hi > under(upper) {
+                    round.for_each(|at| firm(c, upper, at));
+                }
+            }
+        }
+        // Where one comes out: shallower towards the sides, for getting out
+        // of it.
+        let (lo, hi) = self.pool;
+        let (last, foot) = self.pieces.last().expect("it has an end");
+        let is_funnel = *last == Slide::Funnel;
+        for (x, z) in studs(self.pool) {
+            let aside = (x - lo.0).min(hi.0 - 1 - x).min(z - lo.1).min(hi.1 - 1 - z);
+            let deep = DEEP.min(3 * (aside + 1));
+            c.clear(x, z, lower.floor - deep * PLATE, lower.ceiling);
+            c.dry_between(x, z, under(lower), lower.floor);
+            c.pour(x, z, under(lower), lower.floor - PLATE, Fluid::Water);
+        }
+        if is_funnel {
+            // (Its legs are the only thing of it that's down there.)
+            let legs = [(4, 4), (18, 4), (4, 18), (18, 18)].map(|(x, z)| {
+                let (lo, s) = (IVec3::new(x, 0, z), STUD as i32);
+                let b = UnitBox::new(lo * s, (lo + IVec3::new(2, 1, 2)) * s);
+                patch(of_piece(wg, foot, b))
+            });
+            for (x, z) in legs.into_iter().flat_map(studs) {
+                firm(c, lower, (x, z));
+                c.column(x, z, lower.floor, foot.0.y, |_| colour::POOL_TILE);
+            }
+        } else {
+            for (x, z, ..) in spans(reg, foot) {
+                firm(c, lower, (x, z));
+                c.clear(x, z, lower.floor, lower.floor + 2 * MID as i64);
+            }
+        }
+        for (x, z) in self
+            .middles(wg)
+            .into_iter()
+            // (Not in the bowl, or where one drops.)
+            .filter(|&(x, z)| !is_funnel || !near(self.pool, 2, (x, z)))
+            .flat_map(|(x, z)| studs(((x - 2, z - 2), (x + 2, z + 2))))
+        {
+            c.column(x, z, under(lower), lower.ceiling, |_| colour::POOL_TILE);
+        }
+        for (slide, p) in &self.pieces {
+            let mut all = spans(reg, p);
+            if *slide == Slide::Funnel {
+                // (Nothing's in its bowl.)
+                all.iter_mut().for_each(|s| s.3 = s.3.max(p.0.y + 2 * FOOT));
+            }
+            if *slide == Slide::Slope || slide.turns() != 0.0 {
+                // (It's rounder than its boxes, whose corners would show in
+                // it.)
+                for &(x, z, lo, hi) in &all {
+                    c.clear(x, z, lo - 2 * PLATE, hi + 2 * PLATE);
+                }
+            }
+            c.set_hollow(p, &all);
+        }
+    }
+
+    /// What it goes round often enough for a pillar to be there (studs).
+    fn middles(&self, wg: &WorldGen) -> Vec<(i64, i64)> {
+        let middle = |(slide, p): &(Slide, Piece)| {
+            let x = match slide {
+                Slide::Left => TURN as i32 + MID,
+                Slide::Right => 0,
+                _ => return None,
+            };
+            let at = origin_of(wg, p) + p.2.apply(IVec3::X * x).as_i64vec3();
+            Some((at.x.div_euclid(STUD), at.z.div_euclid(STUD)))
+        };
+        let all: Vec<_> = self.pieces.iter().filter_map(middle).collect();
+        let often = |at: &(i64, i64)| all.iter().filter(|o| *o == at).count() > ROUND;
+        let mut out: Vec<_> = all.iter().copied().filter(often).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+/// From how low to how high (units) a piece goes over each stud it's over:
+/// whatever's between is its own, or the room in it.
+fn spans(reg: &ShapeRegistry, &(at, shape, orient, _): &Piece) -> Vec<(i64, i64, i64, i64)> {
+    let Some(shape) = reg.get(shape) else {
+        return Vec::new();
+    };
+    let mut out: std::collections::BTreeMap<(i64, i64), (i64, i64)> = Default::default();
+    for b in shape.placed_boxes(orient) {
+        let b = b.to_world(at);
+        for at in studs(patch(b)) {
+            let s = out.entry(at).or_insert((b.min.y, b.max.y));
+            *s = (s.0.min(b.min.y), s.1.max(b.max.y));
+        }
+    }
+    let all = out.into_iter();
+    all.map(|((x, z), (lo, hi))| (x, z, lo, hi)).collect()
+}
+
+/// The slide in block `b` between the two floors of the pools, if there is
+/// one.
+pub(super) fn ride(wg: &WorldGen, floors: (&Floor, &Floor), b: (i64, i64)) -> Option<Ride> {
+    let here = I64Vec3::new(b.0 * SIZE, floors.1.floor, b.1 * SIZE);
+    let pos = SectionPos::containing(here);
+    let boxes: Vec<_> = breakers::near(wg.seed, pos)
+        .map(|(_, b)| b)
+        .filter(|b| SectionPos::containing(b.at) == pos)
+        .collect();
+    Ride::of(wg, floors, b, &boxes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brickstead_common::section::BrickFlags;
+    use brickstead_common::slide::{self, Placed};
+    use brickstead_common::world::{Brick, World};
+
+    const SEED: u64 = 55;
+
+    /// All of them are as long a way down as it's from floor to floor, none
+    /// runs into itself, and there's room for each in a block.
+    #[test]
+    fn they_reach_the_floor_below() {
+        let reg = ShapeRegistry::builtin();
+        let wg = WorldGen::new(SEED, &reg);
+        let floors: Vec<Floor> = Floor::all(SEED, 2).collect();
+        assert_eq!(floors[0].kind, Kind::Pools);
+        let down = floors[0].floor - floors[1].floor;
+        for (way, turn) in WAYS.iter().flat_map(|w| (0..4).map(move |q| (w, q))) {
+            let pieces = lay(&wg, way, turn, colour::RED);
+            let last = pieces.last().unwrap();
+            let foot = if last.0 == Slide::Funnel { FOOT } else { 0 };
+            assert_eq!(pieces[0].1.0.y - last.1.0.y, down - foot, "{way:?}");
+            let mut world = World::new();
+            let mut all = Vec::new();
+            for (_, p) in &pieces {
+                let brick = Brick {
+                    kind: BrickKind {
+                        shape: p.1,
+                        colour: p.3,
+                    },
+                    pos: p.0,
+                    orient: p.2,
+                    flags: BrickFlags::NATURAL,
+                    state: 0,
+                };
+                assert!(world.place(&reg, brick).is_ok(), "{way:?}");
+                all.push(Placed::of(&reg, &brick).unwrap());
+            }
+            for w in all.windows(2) {
+                let on = slide::next(&reg, &world, &w[0], false);
+                assert_eq!(on, Some((w[1], true)), "{way:?}");
+            }
+            let fits = Ride::placed(&wg, pieces, floors[0].floor, (0, 0), 1);
+            assert!(fits.is_some(), "{way:?} turned {turn}");
+        }
+    }
+
+    #[test]
+    fn some_blocks_of_the_pools_have_one_and_some_of_those_a_funnel() {
+        let reg = ShapeRegistry::builtin();
+        let wg = WorldGen::new(SEED, &reg);
+        let floors: Vec<Floor> = Floor::all(SEED, 2).collect();
+        let all: Vec<Ride> = (0..400)
+            .filter_map(|k| ride(&wg, (&floors[0], &floors[1]), (k % 20, k / 20)))
+            .collect();
+        let is_funnel = |r: &&Ride| r.pieces.last().unwrap().0 == Slide::Funnel;
+        let funnels = all.iter().filter(is_funnel).count();
+        println!("{} of 400 blocks, {funnels} with a funnel", all.len());
+        assert!((40..140).contains(&all.len()), "{}", all.len());
+        assert!((8..50).contains(&funnels), "{funnels}");
+    }
+
+    /// How long a section of the pools takes with a slide and without one, and
+    /// how much of it is looking for where one goes.
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_a_slide_costs() {
+        use std::time::{Duration, Instant};
+        let reg = ShapeRegistry::builtin();
+        let wg = WorldGen::new(SEED, &reg);
+        let floors: Vec<Floor> = Floor::all(SEED, 2).collect();
+        let y = section_of(2) as i32;
+        let mut all = [(Duration::ZERO, 0u32); 2];
+        let mut looking = Duration::ZERO;
+        for b in (0..400).map(|k| (k % 20, k / 20)) {
+            let from = Instant::now();
+            let has = ride(&wg, (&floors[0], &floors[1]), b).is_some();
+            looking += from.elapsed();
+            let from = Instant::now();
+            let at = SectionPos(IVec3::new(b.0 as i32, y, b.1 as i32));
+            std::hint::black_box(wg.generate(&reg, at));
+            let of = &mut all[has as usize];
+            *of = (of.0 + from.elapsed(), of.1 + 1);
+        }
+        let [without, with] = all.map(|(t, n)| t / n.max(1));
+        println!(
+            "{without:?} without, {with:?} with; looking {:?}",
+            looking / 400
+        );
+    }
+}

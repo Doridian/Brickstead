@@ -151,8 +151,13 @@ pub(in super::super) fn rooms(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec
     }
     let mut wells = Vec::new();
     let mut last = None;
-    for floor in Floor::all(seed, depth(origin.y)) {
-        floor_at(&mut c, wg, floor, block);
+    let floors: Vec<Floor> = Floor::all(seed, depth(origin.y)).collect();
+    let ride = match &floors[..] {
+        [upper, lower] => rides::ride(wg, (upper, lower), block).map(|r| (r, upper, lower)),
+        _ => None,
+    };
+    for &floor in &floors {
+        floor_at(&mut c, wg, floor, block, ride.is_some());
         if corner(seed, block.0, block.1) == floor.stairs() {
             wells.push(Well::of(seed, &floor, block));
         }
@@ -175,6 +180,9 @@ pub(in super::super) fn rooms(wg: &WorldGen, reg: &ShapeRegistry, origin: I64Vec
     {
         w.draw(&mut c);
     }
+    if let Some((ride, upper, lower)) = ride {
+        ride.draw(&mut c, (wg, reg), (upper, lower));
+    }
     breakers::put_breakers(&mut c, wg, origin);
     c.build(wg, reg)
 }
@@ -194,8 +202,9 @@ fn crust(c: &mut Canvas, wg: &WorldGen, origin: I64Vec3) {
     }
 }
 
-/// Hollow a floor out of what's there, and put in all that's on it.
-fn floor_at(c: &mut Canvas, wg: &WorldGen, floor: Floor, block: (i64, i64)) {
+/// Hollow a floor out of what's there, and put in all that's on it. `ridden`
+/// if there's to be a closed slide.
+fn floor_at(c: &mut Canvas, wg: &WorldGen, floor: Floor, block: (i64, i64), ridden: bool) {
     let plan = Plan::of(wg.seed, floor, block);
     let (x0, z0) = (block.0 * BLOCK, block.1 * BLOCK);
     let (lo, hi) = (floor.floor, floor.ceiling);
@@ -261,6 +270,8 @@ fn floor_at(c: &mut Canvas, wg: &WorldGen, floor: Floor, block: (i64, i64)) {
         }
     }
     match kind {
+        // (One kind of slide's enough, and they'd be in each other's way.)
+        Kind::Pools if ridden => {}
         Kind::Pools => {
             let stairs = floor.has_stairs(wg.seed, block) != (false, false);
             put_slides(c, wg, &floor, block, stairs);

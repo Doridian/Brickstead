@@ -146,6 +146,25 @@ impl Canvas {
         }
     }
 
+    /// Set a piece in it that's all in this section, in place of what's in
+    /// its own `spans`: columns (x and z in studs), and from how low to how
+    /// high. What's round it stays, however far its box reaches.
+    pub(super) fn set_hollow(&mut self, p: &Piece, spans: &[(i64, i64, i64, i64)]) {
+        let &(at, shape, orient, colour) = p;
+        for &(x, z, lo, hi) in spans {
+            self.clear(x, z, lo, hi);
+            let corner = |x: i64, y: i64, z: i64| I64Vec3::new(x * STUD, y, z * STUD);
+            self.block(corner(x, lo, z), corner(x + 1, hi, z + 1));
+        }
+        self.set.push(SectionBrick {
+            kind: BrickKind { shape, colour },
+            pos: LocalPos::new((at - self.origin).as_ivec3()),
+            orient,
+            flags: BrickFlags::NATURAL,
+            state: 0,
+        });
+    }
+
     /// Mark what's in column (x, z) from `lo` to `hi` as built: it falls when
     /// what holds it goes.
     pub(super) fn built(&mut self, x: i64, z: i64, lo: i64, hi: i64) {
@@ -241,6 +260,20 @@ impl Canvas {
         if (0..N).contains(&i) && (0..N).contains(&j) {
             self.water.set(i as usize, j as usize, Vec::new());
         }
+    }
+
+    /// Take what's poured out of column (x, z) between two heights. (It's in
+    /// spans of a plate each, as poured.)
+    pub(super) fn dry_between(&mut self, x: i64, z: i64, lo: i64, hi: i64) {
+        let (i, j) = (x - self.origin.x / STUD, z - self.origin.z / STUD);
+        if !(0..N).contains(&i) || !(0..N).contains(&j) {
+            return;
+        }
+        let of = |y: i64| (y - self.origin.y) * Q;
+        let (lo, hi) = (of(lo), of(hi));
+        let mut spans = self.water.column(i as usize, j as usize).to_vec();
+        spans.retain(|s| (s.hi as i64) <= lo || (s.lo as i64) >= hi);
+        self.water.set(i as usize, j as usize, spans);
     }
 
     /// Fill what of column (x, z) from `lo` to `hi` is empty with `fluid`.

@@ -24,6 +24,7 @@ mod machines;
 mod plants;
 mod plumbing;
 mod shapes;
+mod slides;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -161,6 +162,7 @@ pub fn all() -> Vec<BrickShape> {
     all.extend([breaker(BREAKERS[0], true), breaker(BREAKERS[1], false)]);
     all.push(rifle(crate::protocol::RifleSkin::Superbrick, c::WHITE));
     all.push(rifle(crate::protocol::RifleSkin::BrickedUp, c::GOLD));
+    all.extend(slides::all());
     // (Newer ones go here.)
     all
 }

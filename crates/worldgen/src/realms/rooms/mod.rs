@@ -25,6 +25,7 @@ mod furnish;
 mod lobby;
 mod pipes;
 mod pools;
+mod rides;
 #[cfg(test)]
 mod tests;
 mod things;

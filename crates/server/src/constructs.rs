@@ -530,6 +530,7 @@ impl Server {
         }
         self.let_go_near(waiting);
         self.blow();
+        self.sluice();
         self.times.done("wind");
         self.physics.set_sea(Weathered {
             seed: self.seed,
