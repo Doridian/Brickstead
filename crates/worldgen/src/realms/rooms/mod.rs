@@ -51,6 +51,15 @@ const WELL: (i64, i64) = (24, 40);
 /// How deep (plates) the deepest pools are.
 const DEEPEST: i64 = 24;
 
+/// Some halls have a shaft in their pool, sheer down through the floor under
+/// them, so deep that no light gets to its bottom: how deep (plates), and
+/// from where to where it is in its block (studs, both ways). There the rooms
+/// under it are ones nobody has to go through ([`Floor::in_shaft`]).
+const SHAFT: i64 = 102;
+const SHAFT_AT: std::ops::Range<i64> = 42..62;
+/// How many of a hundred halls have one.
+const SHAFTS: u64 = 85;
+
 /// Where all of it begins (units): the top of the first storey.
 pub const TOP: i64 = (ROOMS_TO as i64 + 1 - CRUST as i64) * SIZE;
 
@@ -256,6 +265,34 @@ impl Floor {
         }
     }
 
+    /// Whether the pool in block `b` has a shaft in it.
+    fn has_shaft(&self, seed: u64, b: (i64, i64)) -> bool {
+        self.kind == Kind::Pools
+            && self.nth == 0
+            && rnd(cell(self.seed ^ 0x5aa7, b.0, b.1), 0) % 100 < SHAFTS
+            && self.bath(seed, b) == Bath::Hall
+            // (Where a closed slide may be, that has the room.)
+            && !rides::is_for(seed, self, &self.under(seed), b)
+    }
+
+    /// Whether stud (x, z) is in such a shaft, or no further than `by` from
+    /// it: one of its own, or one that comes down through it.
+    fn in_shaft(&self, seed: u64, (x, z): (i64, i64), by: i64) -> bool {
+        let near = |v: i64| {
+            let v = v.rem_euclid(BLOCK);
+            (SHAFT_AT.start - by..SHAFT_AT.end + by).contains(&v)
+        };
+        near(x) && near(z) && {
+            let b = (x.div_euclid(BLOCK), z.div_euclid(BLOCK));
+            self.has_shaft(seed, b) || self.is_under_shaft(seed, b)
+        }
+    }
+
+    /// Whether one comes down through it in block `b`.
+    fn is_under_shaft(&self, seed: u64, b: (i64, i64)) -> bool {
+        self.kind == Kind::Pools && self.above(seed).is_some_and(|f| f.has_shaft(seed, b))
+    }
+
     /// How far (plates) its floor goes down.
     fn sunk(&self) -> i64 {
         match self.kind {
@@ -372,6 +409,8 @@ struct Module {
     /// What it is of the papered rooms.
     space: Space,
     solid: bool,
+    /// Its block has a shaft in its pool.
+    shaft: bool,
     /// Towards -x and towards -z.
     west: Way,
     north: Way,
@@ -499,7 +538,11 @@ fn module(
     };
     let hall = is_hall(block);
     let is_solid = |here: (i64, i64)| {
-        floor.is_solid(here) && !is_hall((here.0.div_euclid(4), here.1.div_euclid(4)))
+        let of = (here.0.div_euclid(4), here.1.div_euclid(4));
+        // (The four rooms a shaft comes down through: no others have their
+        // way on through those.)
+        let by_shaft = here.0.rem_euclid(4) >= 2 && here.1.rem_euclid(4) >= 2;
+        (by_shaft && floor.is_under_shaft(seed, of)) || (floor.is_solid(here) && !is_hall(of))
     };
     let solid = is_solid(here);
     let way = |west: bool| {
@@ -577,6 +620,7 @@ fn module(
         bath,
         space: Space::of(seed, floor, block),
         solid,
+        shaft: floor.has_shaft(seed, block),
         west: way(true),
         north: way(false),
         by_stairs,

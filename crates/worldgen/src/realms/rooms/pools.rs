@@ -186,6 +186,13 @@ pub(super) fn pools(plan: &Plan, k: usize, at: In) -> Spot {
         let mid = (2 * c + 1 - wide).abs() < 2;
         s.glows = mid && along.rem_euclid(9) < 3 && lit(m, along.div_euclid(9));
     }
+    if m.shaft
+        && SHAFT_AT.contains(&at.x.rem_euclid(BLOCK))
+        && SHAFT_AT.contains(&at.z.rem_euclid(BLOCK))
+    {
+        s.sunk = SHAFT;
+        return s;
+    }
     if s.sunk == 0 {
         return s;
     }

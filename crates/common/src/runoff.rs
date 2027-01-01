@@ -30,27 +30,55 @@ const LEVEL: f64 = 0.012;
 const SPEED: f64 = 180.0;
 const FASTEST: f64 = 120.0;
 
-/// The top of the water in column (x, z) that's nearest to `y` (units), from
-/// `down` under it to `up` over it, in units, and whether it's loose.
-fn top(world: &World, (x, z): (i64, i64), y: f64, down: i64, up: i64) -> Option<(f64, bool)> {
+/// The water in column (x, z) whose top is nearest to `y` (units), from `down`
+/// under it to `up` over it: its top and how deep it is, in units, and whether
+/// it's loose.
+fn top(world: &World, (x, z): (i64, i64), y: f64, down: i64, up: i64) -> Option<(f64, f64, bool)> {
     let y0 = y.floor() as i64;
+    let units = |v: i64| v as f64 / Q as f64;
     (world
         .fluid_spans(x, z, (y0 - down) * Q, (y0 + up) * Q)
         .iter())
     .filter(|s| s.3 == Fluid::Water)
-    .map(|s| (s.1 as f64 / Q as f64, !s.2))
+    .map(|s| (units(s.1), units(s.1 - s.0), !s.2))
     .min_by(|a, b| (a.0 - y).abs().total_cmp(&(b.0 - y).abs()))
 }
 
-/// How the loose water nearest over or under `at` runs, if there's any.
-pub fn run(world: &World, at: DVec3) -> Option<Run> {
+/// How much of the foam there is on water `deep` units deep that runs at
+/// `speed` is for its being shallow. A thin sheet running fast froths where a
+/// river as fast is smooth: it's how fast it is beside its own waves, which
+/// are slow where it's shallow (its Froude number).
+fn froth(speed: f64, deep: f64) -> f64 {
+    const SHALLOW: f64 = 16.0;
+    ((speed - 20.0) / 50.0).clamp(0.0, 1.0) * (1.0 - deep / SHALLOW).max(0.0)
+}
+
+/// The water nearest over or under a point.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Nearest {
+    /// There's none within reach.
+    #[default]
+    None,
+    /// The land's own. (A river knows its current.)
+    Lands,
+    /// Loose, and how it runs.
+    Loose(Run),
+}
+
+/// The water nearest over or under `at`.
+pub fn nearest(world: &World, at: DVec3) -> Nearest {
     let column = column(at);
-    let (here, true) = top(world, column, at.y, NEAR, NEAR)? else {
-        return None;
+    let Some((here, deep, loose)) = top(world, column, at.y, NEAR, NEAR) else {
+        return Nearest::None;
     };
-    Some(sloping(column, here, |c, y, down, up| {
+    if !loose {
+        return Nearest::Lands;
+    }
+    let [x, z, foam] = sloping(column, here, |c, y, down, up| {
         top(world, c, y, down, up).map(|t| t.0)
-    }))
+    });
+    let froth = froth(x.hypot(z) as f64, deep) as f32;
+    Nearest::Loose([x, z, foam.max(froth)])
 }
 
 /// The stud column `at` is in.
@@ -143,6 +171,13 @@ mod tests {
         world
     }
 
+    fn run(world: &World, at: DVec3) -> Option<Run> {
+        match nearest(world, at) {
+            Nearest::Loose(run) => Some(run),
+            _ => None,
+        }
+    }
+
     #[test]
     fn water_runs_down_its_slope_and_a_pool_is_still() {
         let at = DVec3::new(105.0, 120.0, 25.0);
@@ -161,9 +196,27 @@ mod tests {
     }
 
     #[test]
-    fn the_lands_own_water_and_dry_land_have_no_runoff() {
+    fn a_thin_sheet_froths_where_deep_water_is_smooth() {
         let at = DVec3::new(105.0, 120.0, 25.0);
-        assert_eq!(run(&channel(|x| 100 - x, true), at), None);
-        assert_eq!(run(&World::new(), at), None);
+        // (A unit down a stud.)
+        let foam = |deep: i64| {
+            let mut world = World::new();
+            for (x, z) in (0..20).flat_map(|x| (0..4).map(move |z| (x, z))) {
+                let t = 100 - x;
+                let all = [((t - deep) * Q, t * Q, false)];
+                world.set_water(x, z, 0, 400 * Q, &all);
+            }
+            run(&world, at).unwrap()[2]
+        };
+        assert!(foam(2) > 0.5, "{}", foam(2));
+        assert_eq!(foam(40), 0.0);
+    }
+
+    #[test]
+    fn the_lands_own_water_is_told_from_loose() {
+        let at = DVec3::new(105.0, 120.0, 25.0);
+        let lands = nearest(&channel(|x| 100 - x, true), at);
+        assert_eq!(lands, Nearest::Lands);
+        assert_eq!(nearest(&World::new(), at), Nearest::None);
     }
 }

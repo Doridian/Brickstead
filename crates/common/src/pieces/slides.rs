@@ -1,7 +1,6 @@
 //! Pieces of water slides: round pipes, sloping and bent, an open chute and
-//! a funnel. The way through them is in `slide.rs`. The water in them is a
-//! film on the wall, drawn as running from the first corner of each of its
-//! faces to the second (`slide_film` in `free.wgsl`).
+//! a funnel. The way through them is in `slide.rs`. What runs down them is
+//! the world's own water (`water.rs`): their boxes hold it in.
 
 use glam::DVec3;
 
@@ -13,15 +12,19 @@ use crate::slide::{
 
 /// A pipe from behind, twelve-sided, a side flat on the ground: its corners
 /// outside and inside, from the one right of the bottom on round to the
-/// left. (Across, +x being to the left, and up.)
-const OUT: [(i32, i32); 12] = ring(30, 22, 8);
+/// left. (Across, +x being to the left, and up. Outside it's a little squarer
+/// than round, for the studs of water in it to fit in its wall.)
+const OUT: [(i32, i32); 12] = ring(30, 24, 10);
 const IN: [(i32, i32); 12] = ring(25, 18, 7);
-/// The sides that are wet, the lowest in the middle.
-const WET: [usize; 5] = [10, 11, 0, 1, 2];
+/// The sides a chute has, the lowest in the middle.
+const LOWER: [usize; 5] = [10, 11, 0, 1, 2];
 /// How high a chute's sides are.
 const CHUTE: i32 = 6 * P;
-/// How thick a funnel is, and where its legs are, out from its middle.
+/// How thick a funnel is at its rim, how deep it goes under its bowl (so that
+/// the water in that doesn't show from below), and where its legs are, out
+/// from its middle.
 const THICK: i32 = 4;
+const DEEP: i32 = 14;
 const LEG: i32 = 70;
 
 const fn ring(a: i32, b: i32, c: i32) -> [(i32, i32); 12] {
@@ -54,27 +57,13 @@ pub(super) fn all() -> Vec<BrickShape> {
     all
 }
 
-/// Faces, and which of them are water.
+/// Its faces.
 #[derive(Default)]
-struct Drawn {
-    faces: Vec<ShapeFace>,
-    wet: Vec<Option<Colour>>,
-}
+struct Drawn(Vec<ShapeFace>);
 
 impl Drawn {
     fn face(&mut self, corners: [IVec3; 4], edges: u8, out: IVec3) {
-        self.faces.push(ShapeFace::facing(corners, edges, out));
-        self.wet.push(None);
-    }
-
-    /// Water on a wall from `a` to `b` along one edge of it and from `c` to
-    /// `d` along the other.
-    fn water(&mut self, [a, b, c, d]: [IVec3; 4], out: IVec3) {
-        // (Either way round it has to begin with an edge along the way.)
-        let turned = (b - a).cross(d - a).dot(out) >= 0;
-        let corners = if turned { [a, b, d, c] } else { [c, d, b, a] };
-        self.faces.push(ShapeFace { corners, edges: 0 });
-        self.wet.push(Some(c::SLIDE_WATER));
+        self.0.push(ShapeFace::facing(corners, edges, out));
     }
 
     fn block(&mut self, b: UnitBox) {
@@ -120,10 +109,32 @@ impl Drawn {
         solid: Vec<UnitBox>,
         holds: Vec<Connector>,
     ) -> BrickShape {
-        let mut s = special(name, boxes, solid, self.faces, holds);
-        s.face_own = self.wet;
-        s
+        special(name, boxes, solid, self.0, holds)
     }
+}
+
+/// Whether `p` (of a piece's own frame) is in the wall of a pipe along
+/// `slide`.
+fn in_wall(slide: Slide, p: DVec3) -> bool {
+    let s = slide.beside(p);
+    if !(0.0..=slide.long()).contains(&s) {
+        return false;
+    }
+    let off = p - slide.way(s).at;
+    let (flat, up) = (off.x.hypot(off.z), off.y);
+    let r = flat.hypot(up);
+    // (A stud's corner may be nearer than its middle: what's beside it mustn't
+    // come through the wall. Nor may water, which goes from stud to stud, so
+    // where that stands it's a stud thick in a bend; and a slope goes down
+    // more than a plate a stud.)
+    let (bore, mid) = (BORE, MID as f64);
+    let thick = match slide {
+        Slide::Left | Slide::Right if up < 0.0 => bore - 0.4..bore + 9.7,
+        Slide::Left | Slide::Right => bore - 0.4..mid + 2.2,
+        Slide::Slope => bore + 0.1..mid + 6.0,
+        _ => bore + 0.1..mid + 2.2,
+    };
+    thick.contains(&r)
 }
 
 /// The point (`across`, `up`) from the middle of the way after `s`.
@@ -149,13 +160,15 @@ fn walls(d: &mut Drawn, slide: Slide, parts: i32, sides: &[usize]) {
             let mid = off(slide, (from + to) / 2.0, (0, 0));
             let [a, b, c, e] = quad(&OUT);
             d.face([a, b, e, c], 0, (a + b + c + e) / 4 - mid);
-            let inner = quad(&IN);
-            let [a, b, c, e] = inner;
-            let to_mid = mid - (a + b + c + e) / 4;
-            if WET.contains(&i) {
-                d.water(inner, to_mid);
-            } else {
-                d.face([a, b, e, c], 0, to_mid);
+            let [a, b, c, e] = quad(&IN);
+            d.face([a, b, e, c], 0, mid - (a + b + c + e) / 4);
+        }
+        // What's open above has an edge along either side.
+        if sides.len() < 12 {
+            for i in [sides[0], (sides[sides.len() - 1] + 1) % 12] {
+                let p = |r: &[(i32, i32); 12], s: f64| off(slide, s, r[i]);
+                let rim = [p(&OUT, from), p(&OUT, to), p(&IN, to), p(&IN, from)];
+                d.face(rim, 0b0101, IVec3::Y);
             }
         }
     }
@@ -204,21 +217,6 @@ pub(super) fn boxes(size: IVec3, is: impl Fn(DVec3) -> bool) -> Vec<UnitBox> {
     out
 }
 
-/// Whether `p` is in the wall of a pipe along `slide`.
-fn in_wall(slide: Slide, p: DVec3) -> bool {
-    let s = slide.beside(p);
-    if !(0.0..=slide.long()).contains(&s) {
-        return false;
-    }
-    let off = p - slide.way(s).at;
-    let (flat, up) = (off.x.hypot(off.z), off.y);
-    let r = flat.hypot(up);
-    // (In a bend a stud's corner may be nearer than its middle: what's beside
-    // it mustn't come through the wall.)
-    let out = if slide.turns() == 0.0 { 0.5 } else { 2.2 };
-    (BORE - 0.4..MID as f64 + out).contains(&r)
-}
-
 /// What an end of a slide holds on to that of the next with.
 fn joint(at: IVec3, along: DVec3) -> Connector {
     Connector {
@@ -239,7 +237,7 @@ fn foot(x: i32, z: i32) -> [Connector; 2] {
 fn pipe(slide: Slide) -> BrickShape {
     let every: Vec<usize> = (0..12).collect();
     let (sides, parts) = match slide {
-        Slide::Chute => (&WET[..], 1),
+        Slide::Chute => (&LOWER[..], 1),
         Slide::Slope => (&every[..], 4),
         Slide::Left | Slide::Right => (&every[..], 8),
         _ => (&every[..], 1),
@@ -330,13 +328,16 @@ fn funnel() -> BrickShape {
     // Underneath, from the hole out to the rim.
     let rim = BOWL[BOWL.len() - 1];
     let mut under = vec![(BOWL[0].0, 0)];
-    under.extend(BOWL[1..].iter().map(|&(r, y)| (r + THICK, y - THICK)));
+    under.extend(
+        BOWL[1..]
+            .iter()
+            .map(|&(r, y)| (r + THICK, (y - DEEP).max(0))),
+    );
     for i in 0..n {
         for w in BOWL.windows(2) {
-            // (It runs round the way one comes in, and a little inwards.)
-            let quad = [p(w[1], i + 1), p(w[1], i), p(w[0], i + 1), p(w[0], i)];
-            let m = (quad[0] + quad[3]) / 2;
-            d.water(quad, IVec3::new(mid - m.x, 100, mid - m.z));
+            let quad = [p(w[0], i), p(w[0], i + 1), p(w[1], i + 1), p(w[1], i)];
+            let m = (quad[0] + quad[2]) / 2;
+            d.face(quad, 0, IVec3::new(mid - m.x, 100, mid - m.z));
         }
         for w in under.windows(2) {
             let quad = [p(w[0], i), p(w[0], i + 1), p(w[1], i + 1), p(w[1], i)];
@@ -346,7 +347,7 @@ fn funnel() -> BrickShape {
         let edge = (rim.0 + THICK, rim.1);
         let brim = [p(rim, i), p(rim, i + 1), p(edge, i + 1), p(edge, i)];
         d.face(brim, 0b0101, IVec3::Y);
-        let low = (edge.0, rim.1 - THICK);
+        let low = (edge.0, rim.1 - DEEP);
         let side = [p(low, i), p(low, i + 1), p(edge, i + 1), p(edge, i)];
         let m = (side[0] + side[2]) / 2;
         d.face(side, 0b0101, IVec3::new(m.x - mid, 0, m.z - mid));
@@ -359,10 +360,17 @@ fn funnel() -> BrickShape {
         if q.z < FUNNEL_PIPE as f64 && in_wall(Slide::Funnel, q) {
             return true;
         }
-        // (Two studs to a step: a box for each would be hundreds.)
-        let two = 2.0 * S as f64;
-        let wide = |v: f64| ((v / two).floor() + 0.5) * two - FUNNEL_MID;
+        // (Two studs to a step, as a box for each would be hundreds; but one
+        // where what comes out of the pipe runs down, for that to be smooth.)
+        let pours = q.x < FUNNEL_MID && q.z < FUNNEL_MID;
+        let step = if pours { 1.0 } else { 2.0 } * S as f64;
+        let wide = |v: f64| ((v / step).floor() + 0.5) * step - FUNNEL_MID;
         let r = wide(q.x).hypot(wide(q.z));
+        // (The pipe's corners end short of the bowl. Nothing gets out there.)
+        let beside = (q.x - FUNNEL_SIDE as f64).abs() < 45.0 && q.z < 80.0;
+        if beside && q.z > FUNNEL_PIPE as f64 && (112.0..140.0).contains(&r) {
+            return (BOWL[5].1 as f64 - 20.0..FUNNEL_IN as f64 - 14.0).contains(&q.y);
+        }
         let (top, _) = bowl(r);
         let out = (rim.0 + THICK) as f64;
         (BOWL[0].0 as f64..out).contains(&r) && (top - 20.0..top).contains(&q.y)

@@ -99,6 +99,22 @@ fn lay(wg: &WorldGen, way: &[Slide], turn: u8, paint: Colour) -> Vec<(Slide, Pie
     out
 }
 
+/// A block's own number, for its slide.
+fn number(upper: &Floor, b: (i64, i64)) -> u64 {
+    cell(upper.seed ^ 0x51d3, b.0, b.1)
+}
+
+/// Whether block `b` has a slide from `upper` down to `lower`, if it has room
+/// for one.
+pub(super) fn is_for(seed: u64, upper: &Floor, lower: &Floor, b: (i64, i64)) -> bool {
+    let free =
+        |f: &Floor| f.has_stairs(seed, b) == (false, false) && f.bath(seed, b) != Bath::Canals;
+    upper.kind == Kind::Pools
+        && rnd(number(upper, b), 0) % 100 < OFTEN
+        && free(upper)
+        && free(lower)
+}
+
 impl Ride {
     /// That of block `b`, from `upper` down to `lower`, if it has one.
     /// `boxes` are in walls that have to stay.
@@ -108,13 +124,10 @@ impl Ride {
         b: (i64, i64),
         boxes: &[breakers::Breaker],
     ) -> Option<Self> {
-        let h = cell(upper.seed ^ 0x51d3, b.0, b.1);
-        let free = |f: &Floor| {
-            f.has_stairs(wg.seed, b) == (false, false) && f.bath(wg.seed, b) != Bath::Canals
-        };
-        if upper.kind != Kind::Pools || rnd(h, 0) % 100 >= OFTEN || !free(upper) || !free(lower) {
+        if !is_for(wg.seed, upper, lower, b) {
             return None;
         }
+        let h = number(upper, b);
         let paints = [
             colour::YELLOW,
             colour::RED,
@@ -296,6 +309,35 @@ impl Ride {
                 }
             }
             c.set_hollow(p, &all);
+        }
+        self.feed(c, wg);
+    }
+
+    /// What gives it its water: four springs in a basin behind where one gets
+    /// in, as anybody could build. From there on it's water like any other.
+    fn feed(&self, c: &mut Canvas, wg: &WorldGen) {
+        let (s, p) = (STUD as i32, PLATE as i32);
+        let top = &self.pieces[0].1;
+        let (from, to) = (MID / s - 2, MID / s + 2);
+        let part = |x: (i32, i32), y: (i32, i32), z: (i32, i32)| {
+            let (lo, hi) = (IVec3::new(x.0, 0, z.0), IVec3::new(x.1, 0, z.1));
+            let (lo, hi) = ((lo * s).with_y(y.0 * p), (hi * s).with_y(y.1 * p));
+            of_piece(wg, top, UnitBox::new(lo, hi))
+        };
+        for b in [
+            part((from - 1, to + 1), (0, 4), (-2, -1)),
+            part((from - 1, from), (0, 4), (-1, 0)),
+            part((to, to + 1), (0, 4), (-1, 0)),
+            part((from, to), (0, 2), (-1, 0)),
+        ] {
+            for (x, z) in studs(patch(b)) {
+                c.column(x, z, b.min.y, b.max.y, |_| colour::POOL_TILE);
+            }
+        }
+        let spring = wg.structures.get("spring");
+        for x in from..to {
+            let at = part((x, x + 1), (2, 3), (-1, 0)).min;
+            c.set(wg, (at, spring, Orientation::yaw(0), colour::POOL_TILE));
         }
     }
 

@@ -54,9 +54,10 @@ use brickstead_common::lattice::{
 use brickstead_common::power::Tap;
 use brickstead_common::protocol::{ServerMsg, WaterColumn};
 use brickstead_common::quick::{Map, Set};
+use brickstead_common::section::BrickFlags;
 use brickstead_common::water::{CELL, COLS, Fluid, Q, RISE};
 use brickstead_common::world::Brick;
-use glam::{I64Vec3, IVec3};
+use glam::{DVec3, I64Vec3, IVec3};
 
 use crate::Server;
 use crate::physics::{Change, soft, world_boxes};
@@ -79,6 +80,16 @@ const TELL: u32 = 2;
 const SPREADS: i64 = 51;
 const RUNS: i64 = 180;
 const FILM: i64 = 12;
+/// Water no deeper than this (steps) that has come to rest and that nothing
+/// feeds dries up after so many ticks, and from there on down. Running off anything leaves a film, as
+/// what's less than two steps higher doesn't run: a slide or a stair would
+/// look wet for ever.
+const DRIES: i64 = 11;
+const DRYING: u32 = 60;
+/// How near (units) somebody has to be for the land's own springs to run. In
+/// the pools there's a slide in every tenth block, and each takes 0.6 ms of a
+/// tick.
+const WITHIN: f64 = 1600.0;
 /// Most cells waiting: a breach into a huge dry space floods it bit by bit.
 const MAX_WAITING: usize = 200_000;
 
@@ -103,6 +114,11 @@ pub struct Flow {
     /// Those others woke since the last tick.
     woken: Set<Cell>,
     cells: Cells,
+    /// Thin water at rest, and when each is looked at to see if it dries.
+    films: VecDeque<(u32, Cell)>,
+    filmed: Set<Cell>,
+    /// Beside and under what has dried up: that may be next.
+    drier: Vec<Cell>,
     /// Sections whose bricks others changed since the last tick.
     doubtful: Set<SectionPos>,
     /// Columns whose water others changed since the last tick.
@@ -404,6 +420,9 @@ impl Server {
             .collect();
         let mut solid = std::mem::take(&mut self.flow.solid);
         for (t, c) in taps {
+            if self.rests(c) {
+                continue;
+            }
             let (a, natural, fluid) = self.held(c);
             if natural {
                 continue;
@@ -421,6 +440,26 @@ impl Server {
             }
         }
         self.flow.solid = solid;
+    }
+
+    /// Whether the spring under cell `c` is the land's own and nobody's near.
+    /// (Those that people put up always run: others may see that from afar,
+    /// or wait for what it fills.)
+    fn rests(&self, c: Cell) -> bool {
+        let at = cell_box(c);
+        let near = |p: DVec3| (p - at.min.as_dvec3()).abs().max_element() < WITHIN;
+        if self.clients.iter().filter_map(|c| c.pos).any(near) {
+            return false;
+        }
+        let under = WorldBox {
+            min: at.min - I64Vec3::Y,
+            max: at.max.with_y(at.min.y),
+        };
+        let mut lands = false;
+        self.world.query(&self.reg, under, |_, b| {
+            lands |= b.flags.contains(BrickFlags::NATURAL);
+        });
+        lands
     }
 
     /// Work through the cells that are waiting, then tell players what
@@ -458,6 +497,25 @@ impl Server {
             woken.append(&mut flow.slow);
         }
         woken.into_iter().for_each(|c| run.wake(c));
+        while let Some(&(at, c)) = flow.films.front() {
+            if flow.tick.wrapping_sub(at) < DRYING {
+                break;
+            }
+            flow.films.pop_front();
+            flow.filmed.remove(&c);
+            flow.drier.push(c);
+        }
+        for c in std::mem::take(&mut flow.drier) {
+            if run.is_left(c) {
+                run.hold(c, 0, Fluid::Water);
+                run.wake_round(c);
+                let (x, y, z) = c;
+                for (dx, dz) in BESIDE {
+                    flow.drier.push((x + dx, y, z + dz));
+                    flow.drier.push((x + dx, y - 1, z + dz));
+                }
+            }
+        }
         let mut budget = BUDGET;
         for _ in 0..ROUNDS {
             for _ in 0..run.next.len().min(budget) {
@@ -470,6 +528,9 @@ impl Server {
                     flow.slow.push(c);
                 } else if run.step(c) {
                     run.wake_round(c);
+                } else if flow.films.len() < MAX_WAITING && run.is_left(c) && flow.filmed.insert(c)
+                {
+                    flow.films.push_back((flow.tick, c));
                 }
             }
         }
@@ -483,6 +544,10 @@ impl Server {
                 moved.push((pos, col));
             }
         });
+        if flow.queue.is_empty() {
+            // (Others may change the world before it's asked again.)
+            flow.cells.clear();
+        }
         self.flow = flow;
         if hot {
             let cells = (moved.into_iter()).flat_map(|(pos, col)| self.lava_in(pos, col));
@@ -580,6 +645,22 @@ impl Running<'_> {
 
     fn hold(&mut self, c: Cell, amount: i64, fluid: Fluid) {
         self.cells.hold(self.land, c, amount, fluid);
+    }
+
+    /// Whether what's in cell `c` is only a film of water that nothing feeds:
+    /// there's no more of it beside it, and none over that. (So it's gone
+    /// from its highest on, and what a spring keeps wet stays.)
+    fn is_left(&mut self, c: Cell) -> bool {
+        let (x, y, z) = c;
+        let (a, natural, fluid) = self.held(c);
+        if !(1..=DRIES).contains(&a) || natural || fluid != Fluid::Water {
+            return false;
+        }
+        self.held((x, y + 1, z)).0 == 0
+            && BESIDE.into_iter().all(|(dx, dz)| {
+                let (x, z) = (x + dx, z + dz);
+                self.held((x, y, z)).0 <= a && self.held((x, y + 1, z)).0 == 0
+            })
     }
 
     /// Whether what's in cell `c`, `mine`, can't go into `n`: it's blocked,

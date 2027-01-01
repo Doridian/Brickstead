@@ -42,7 +42,6 @@ fn shaders_agree_on_constants() {
         (terrain, "ICE_COLOUR", colour::ICE.0 as f64),
         (shaders::STUDS, "SEGMENTS", STUD_SIDES as f64),
         (clouds, "CLOUD_BASE", CLOUD_BASE),
-        (shaders::FREE, "SLIDE_WATER", colour::SLIDE_WATER.0 as f64),
     ] {
         assert_eq!(shader_const(source, name), ours, "{name}");
     }

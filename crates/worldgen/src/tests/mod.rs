@@ -135,7 +135,7 @@ fn golden() {
     }
     assert_eq!(GEN_VERSION, 7);
     assert_eq!(
-        hash, 0x1d9b_ebb8_628a_f068,
+        hash, 0x6637_61b9_d7ce_e9bd,
         "worldgen output changed: {hash:#x}"
     );
 }

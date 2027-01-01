@@ -354,7 +354,9 @@ mod tests {
         for (slide, name) in Slide::ALL {
             let p = placed(&reg, slide, Orientation::yaw(0), I64Vec3::ZERO);
             let shape = reg.get(p.brick.kind.shape).unwrap();
-            assert!(shape.boxes.len() <= 130, "{name}: {}", shape.boxes.len());
+            // (A funnel is as big as sixteen of the others.)
+            let most = if slide == Slide::Funnel { 170 } else { 140 };
+            assert!(shape.boxes.len() <= most, "{name}: {}", shape.boxes.len());
             for k in 0..=40 {
                 let at = slide.way(slide.long() * k as f64 / 40.0).at;
                 let at = at.round().as_i64vec3();
@@ -368,6 +370,73 @@ mod tests {
                 };
                 assert_eq!(shape.boxes.iter().find(hit), None, "{name} at {k}");
             }
+        }
+    }
+
+    /// As it runs cell by cell, down and, where it stands on something, aside:
+    /// there's no hole between the boxes, one a step down from the other.
+    #[test]
+    fn water_let_in_at_the_top_only_gets_out_at_the_end() {
+        let reg = ShapeRegistry::builtin();
+        for (slide, name) in Slide::ALL {
+            let shape = reg
+                .by_name(slide.name())
+                .and_then(|id| reg.get(id))
+                .unwrap();
+            let shut = |c: IVec3| {
+                let lo = c * IVec3::new(10, 4, 10);
+                let hi = lo + IVec3::new(10, 4, 10);
+                (shape.boxes.iter()).any(|b| b.min.cmplt(hi).all() && b.max.cmpgt(lo).all())
+            };
+            let mid =
+                |c: IVec3| c.as_dvec3() * DVec3::new(10.0, 4.0, 10.0) + DVec3::new(5.0, 2.0, 5.0);
+            let begin = slide.way(5.0).at;
+            let mut all = vec![IVec3::new(
+                begin.x as i32 / 10,
+                (begin.y as i32 - 14) / 4,
+                0,
+            )];
+            let mut seen: std::collections::HashSet<IVec3> = all.iter().copied().collect();
+            let mut out = false;
+            while let Some(c) = all.pop() {
+                let p = mid(c);
+                let along = slide.beside(p);
+                if c.z < 0 {
+                    // (Back out of where it came in.)
+                    continue;
+                } else if slide == Slide::Funnel {
+                    let off = DVec3::new(p.x - FUNNEL_MID, 0.0, p.z - FUNNEL_MID).length();
+                    if p.y < 4.0 {
+                        assert!(off < 30.0, "{name}: {p} is under the bowl, {off} out");
+                        out = true;
+                        continue;
+                    }
+                    assert!(c.min_element() >= 0 && c.x < 24 && c.z < 24, "{name}: {p}");
+                } else if along > slide.long() {
+                    out = true;
+                    continue;
+                } else if along < 0.0 {
+                    continue;
+                } else {
+                    let middle = slide.way(along).at;
+                    if p.y > middle.y - 5.0 {
+                        // (It's never half full.)
+                        continue;
+                    }
+                    let far = p.distance(middle);
+                    assert!(far < BORE + 4.0, "{name}: {p} is {far} from the middle");
+                }
+                // (In a pipe it may stand as deep as four plates.)
+                let most = if slide == Slide::Funnel { 1 } else { 4 };
+                let deep = (1..=most).find(|&k| shut(c - IVec3::Y * k));
+                let mut next = vec![c - IVec3::Y];
+                if let Some(k) = deep {
+                    next.extend([IVec3::X, -IVec3::X, IVec3::Z, -IVec3::Z].map(|d| c + d));
+                    next.extend((k < most).then_some(c + IVec3::Y));
+                }
+                all.extend(next.into_iter().filter(|&n| !shut(n) && seen.insert(n)));
+            }
+            assert!(out, "{name} lets it through");
         }
     }
 

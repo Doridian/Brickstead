@@ -83,7 +83,7 @@ Bricks that lose their support fall, and stay loose where they come to rest. Aim
 
 Hold the right button and look along to pull out a row. A ghost shows it until you let go; the wheel adds layers, and left click calls it off. N has other ways: one by one, stairs, walls, floors, rooms, and brushes that paint or swap what's there.
 
-**Water slides** are under Round: pipes, slopes, bends and a funnel, with their water in them. Aim at the end of one to put the next on it, turned the same way (R). Begin and end with a chute, and leave room, or better a pool, where it runs out. Lean with A and D on the way down. Small loose things go down them as well.
+**Water slides** are under Round: pipes, slopes, bends and a funnel. For water in them put a spring at the top, behind where you get in: it runs down to the end, and dries up once you shut it off. It does in a chute you build of ordinary bricks, too. Aim at the end of one to put the next on it, turned the same way (R). Begin and end with a chute, and leave room, or better a pool, where it runs out. Lean with A and D on the way down. Small loose things go down them as well.
 
 Some special pieces are found out in the world, such as flowers, palm leaves, crystals and coral. Middle click one to get it.
 

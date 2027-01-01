@@ -5,7 +5,8 @@
 //! Light lives in cells of 20 units (2 studs), 32 to a section side. A
 //! cell is *opaque* when the solid boxes of the bricks in it cover it seen
 //! along some axis (at stud × plate resolution), so a wall one stud thick
-//! or a floor of plates stops light, a fence or a lamp post doesn't. Each
+//! or a floor of plates stops light, a fence or a lamp post doesn't; through
+//! what's open of such a cell light goes on as well (`flood.rs`). Each
 //! of three channels runs 0..=15: sky light, straight down from an open
 //! sky without fading (dimmed by water it passes), then one step less per
 //! cell sideways or around corners; and lamp and crystal light, 15 at the
@@ -34,6 +35,7 @@ use brickstead_common::water::Fluid;
 use brickstead_common::world::World;
 use glam::IVec3;
 
+use crate::flood::{Buckets, Slots, flood, opaque, queue_edges};
 use crate::gi::{self, Paint};
 
 /// Cell size in units.
@@ -69,8 +71,8 @@ pub type Roof = [u64; 16];
 pub type Roofs = [Roof; 9];
 
 /// Sub-cells occupied, bit `sx + 2 sz + 4 sy` (2 studs × 5 plates × 2 studs).
-const SOLID: u32 = (1 << 20) - 1;
-const WATER: u32 = 1 << 20;
+pub const SOLID: u32 = (1 << 20) - 1;
+pub const WATER: u32 = 1 << 20;
 const LAMP: u32 = 1 << 21;
 const CRYSTAL: u32 = 1 << 22;
 const LAVA: u32 = 1 << 23;
@@ -78,31 +80,6 @@ const LAVA: u32 = 1 << 23;
 const GLASS: u32 = 1 << 24;
 /// A brick of the section itself, not one next to it.
 const OWN: u32 = 1 << 25;
-
-/// Whether the solid sub-cells `m` cover the cell seen along some axis.
-fn opaque(m: u32) -> bool {
-    let m = m & SOLID;
-    let down = (m | m >> 4 | m >> 8 | m >> 12 | m >> 16) & 0xf == 0xf;
-    let along_x = (m | m >> 1) & 0x55555 == 0x55555;
-    let along_z = (m | m >> 2) & 0x33333 == 0x33333;
-    down || along_x || along_z
-}
-
-/// Whether the solid sub-cells `m` seal the cell's face towards `dir`
-/// (-x, +x, -y, +y, -z, +z): the layer of sub-cells along it is full. Light
-/// can't cross that face, even out of a cell it lights itself (a lamp on
-/// a floor plate sharing its cell).
-fn sealed(m: u32, dir: usize) -> bool {
-    let m = m & SOLID;
-    match dir {
-        0 => m & 0x55555 == 0x55555,
-        1 => (m >> 1) & 0x55555 == 0x55555,
-        2 => m & 0xf == 0xf,
-        3 => (m >> 16) & 0xf == 0xf,
-        4 => m & 0x33333 == 0x33333,
-        _ => (m >> 2) & 0x33333 == 0x33333,
-    }
-}
 
 /// The sky light of a texel, marked as an opaque cell's or not.
 fn marked(sky: u8, solid: bool) -> u8 {
@@ -395,13 +372,13 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
         }
     }
     queue_edges(&sky, &mut queue, size);
-    flood(&mut sky, cells, &mut queue, size);
+    let sky_in = flood(&mut sky, cells, &mut queue, size);
 
     let kinds = cells.iter().fold(0, |all, m| all | m);
     let mut glow = |flag: u32, max: u8| {
         let mut levels = vec![0u8; len];
         if kinds & flag == 0 {
-            return levels;
+            return (levels, Slots::default());
         }
         for (idx, &m) in cells.iter().enumerate() {
             if m & flag != 0 {
@@ -409,12 +386,12 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
                 queue.push(max, idx);
             }
         }
-        flood(&mut levels, cells, &mut queue, size);
-        levels
+        let slots = flood(&mut levels, cells, &mut queue, size);
+        (levels, slots)
     };
-    let lamp = glow(LAMP, MAX);
-    let crystal = glow(CRYSTAL, MAX);
-    let lava = glow(LAVA, LAVA_MAX);
+    let (lamp, lamp_in) = glow(LAMP, MAX);
+    let (crystal, crystal_in) = glow(CRYSTAL, MAX);
+    let (lava, lava_in) = glow(LAVA, LAVA_MAX);
 
     // The section, a border of one cell and what's past it.
     let mut out = vec![0u8; DIM * DIM * DIM * 4];
@@ -426,12 +403,12 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
                 let idx = grid.index(c);
                 let solid = opaque(cells[idx]);
                 let channels = [
-                    (&sky, MAX),
-                    (&lamp, MAX),
-                    (&crystal, MAX),
-                    (&lava, LAVA_MAX),
+                    (&sky, &sky_in, MAX),
+                    (&lamp, &lamp_in, MAX),
+                    (&crystal, &crystal_in, MAX),
+                    (&lava, &lava_in, LAVA_MAX),
                 ];
-                for (ch, (levels, max)) in channels.into_iter().enumerate() {
+                for (ch, (levels, slots, max)) in channels.into_iter().enumerate() {
                     let mut v = levels[idx];
                     if solid {
                         let near = [
@@ -448,7 +425,8 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
                             .map(|&n| levels[n])
                             .max()
                             .unwrap_or(0)
-                            .saturating_sub(1);
+                            .saturating_sub(1)
+                            .max(slots.level(idx));
                     }
                     out[texel + ch] = (v as u32 * 255 / max as u32) as u8;
                 }
@@ -475,82 +453,6 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
     };
     gi::look_round(&lit, &mut out);
     out
-}
-
-/// Cells waiting to spread their light, by level.
-#[derive(Default)]
-struct Buckets([Vec<usize>; LAVA_MAX as usize + 1]);
-
-impl Buckets {
-    fn push(&mut self, level: u8, idx: usize) {
-        self.0[level as usize].push(idx);
-    }
-}
-
-/// Queue the lit cells that can brighten another: those beside something
-/// darker. Out in the open that's next to none of them.
-fn queue_edges(levels: &[u8], queue: &mut Buckets, size: IVec3) {
-    let size = size.as_usizevec3().to_array();
-    let steps = [1, size[0], size[0] * size[1]];
-    let mut idx = 0;
-    for k in 0..size[2] {
-        for j in 0..size[1] {
-            for i in 0..size[0] {
-                let level = levels[idx];
-                let at = [i, j, k];
-                let edge = level >= 2
-                    && (0..3).any(|a| {
-                        (at[a] > 0 && levels[idx - steps[a]] < level - 1)
-                            || (at[a] + 1 < size[a] && levels[idx + steps[a]] < level - 1)
-                    });
-                if edge {
-                    queue.push(level, idx);
-                }
-                idx += 1;
-            }
-        }
-    }
-}
-
-/// Spread light from brightest to dimmest: one level less per cell into
-/// every open neighbour (two through water) across a face neither seals,
-/// keeping the brightest.
-fn flood(levels: &mut [u8], cells: &[u32], queue: &mut Buckets, size: IVec3) {
-    let (sx, sy, sz) = (size.x as usize, size.y as usize, size.z as usize);
-    for level in (2..=LAVA_MAX).rev() {
-        let list = std::mem::take(&mut queue.0[level as usize]);
-        for &idx in &list {
-            if levels[idx] != level {
-                continue; // brightened since
-            }
-            let (x, y, z) = (idx % sx, idx / sx % sy, idx / (sx * sy));
-            let near = [
-                (x > 0).then(|| idx - 1),
-                (x + 1 < sx).then(|| idx + 1),
-                (y > 0).then(|| idx - sx),
-                (y + 1 < sy).then(|| idx + sx),
-                (z > 0).then(|| idx - sx * sy),
-                (z + 1 < sz).then(|| idx + sx * sy),
-            ];
-            for (dir, n) in near.into_iter().enumerate() {
-                let Some(n) = n else { continue };
-                let m = cells[n];
-                if opaque(m) || sealed(cells[idx], dir) || sealed(m, dir ^ 1) {
-                    continue;
-                }
-                let to = (level - 1).saturating_sub((m & WATER != 0) as u8);
-                if to > levels[n] {
-                    levels[n] = to;
-                    queue.push(to, n);
-                }
-            }
-        }
-        queue.0[level as usize] = list;
-        queue.0[level as usize].clear();
-    }
-    for b in &mut queue.0 {
-        b.clear();
-    }
 }
 
 #[cfg(test)]
@@ -714,6 +616,41 @@ mod tests {
             let l = light(&reg, &world, SectionPos::default(), &[[0; 16]; 9]);
             let lamp = |x: usize| l[4 * (x / 20 + 1 + DIM * (16 + DIM * 16)) + 1];
             assert!(lamp(305) > 200 && lamp(365) < lamp(305), "{name}");
+        }
+    }
+
+    /// A wall with a slot in it a brick high, lower than a cell: one sees
+    /// through it, so what's behind it is lit too. With only a plate's gap
+    /// there's less, and with none there's nothing.
+    #[test]
+    fn light_gets_through_a_slot_lower_than_a_cell() {
+        let reg = ShapeRegistry::builtin();
+        // How much is behind a wall two studs thick with that much left open,
+        // wherever that is in a cell.
+        let behind = |from: i64, high: i64| {
+            let mut world = World::new();
+            hollow_box(&mut world, &reg, [200, 200, 200], 160);
+            place(&mut world, &reg, "brick_1x1", [240, 204, 280], colour::LAMP);
+            for y in (204..356)
+                .step_by(4)
+                .filter(|y| !(from..from + high).contains(y))
+            {
+                for (x, z) in (210..350).step_by(10).flat_map(|z| [(280, z), (290, z)]) {
+                    place(&mut world, &reg, "plate_1x1", [x, y, z], colour::LIGHT_GREY);
+                }
+            }
+            at(
+                &light(&reg, &world, SectionPos::default(), &[[0; 16]; 9]),
+                15,
+                12,
+                14,
+            )[1]
+        };
+        for from in (220..244).step_by(4) {
+            let (slot, crack, none) = (behind(from, 12), behind(from, 4), behind(from, 0));
+            assert!(slot > 100, "{from}: {slot}");
+            assert!(crack < slot, "{from}: {crack} of {slot}");
+            assert_eq!(none, 0, "{from}");
         }
     }
 

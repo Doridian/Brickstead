@@ -6,7 +6,7 @@
 //! server says boats and falling things stir it, and by our own splashes.
 
 use brickstead_common::lattice::UNITS_PER_STUD;
-use brickstead_common::runoff::{self, Run};
+use brickstead_common::runoff::{self, Nearest};
 use brickstead_common::water::Fluid;
 use brickstead_worldgen::realms;
 use glam::{DVec3, IVec3};
@@ -166,8 +166,9 @@ const CURRENT_BUDGET: usize = 4096;
 const SHORE_ROUND: f64 = 0.25;
 const SHORE_BUDGET: usize = 2048;
 /// Points looked at a frame for water that has run somewhere (`runoff.rs`):
-/// all of them in about a second. (2 µs a frame where there's none, 0.3 ms if
-/// all there is within sight is running water; Ryzen 9950X3D.)
+/// all of them in about a second. (Some 0.06 ms a frame where there's little,
+/// as each looks in four columns, and 0.3 ms if all there is within sight is
+/// running water; Ryzen 9950X3D.)
 const RUNOFF_BUDGET: usize = 256;
 /// How far (units a second) its current changes to be sent again.
 const RUNOFF_SHIFT: f32 = 4.0;
@@ -267,11 +268,13 @@ pub struct Currents {
     changed: bool,
     /// Whether what's looked at a few points at a time has changed.
     stale: bool,
+    /// The rivers' own currents, as texels, to go back to.
+    rivers: Vec<[f32; 4]>,
     /// Per point off the rivers, how water runs that got there by itself, as
     /// last looked; the next point to look at; whether any has changed since
     /// it was last put in the texels, and whether those have since they were
     /// taken.
-    runoff: Vec<Option<Run>>,
+    runoff: Vec<Nearest>,
     runoff_next: usize,
     /// The feet of the falls it makes, and those of this round so far.
     poured: Vec<DVec3>,
@@ -297,6 +300,7 @@ impl Default for Currents {
             texels: Vec::new(),
             changed: false,
             stale: false,
+            rivers: Vec::new(),
             runoff: Vec::new(),
             runoff_next: 0,
             poured: Vec::new(),
@@ -409,7 +413,7 @@ impl Currents {
                 ice: vec![None; CURRENT_SIDE * CURRENT_SIDE],
                 lava: vec![false; CURRENT_SIDE * CURRENT_SIDE],
                 rock: vec![false; CURRENT_SIDE * CURRENT_SIDE],
-                runoff: vec![None; CURRENT_SIDE * CURRENT_SIDE],
+                runoff: vec![Nearest::None; CURRENT_SIDE * CURRENT_SIDE],
                 ..Self::default()
             };
         }
@@ -421,7 +425,7 @@ impl Currents {
             let mut ice = vec![None; CURRENT_SIDE * CURRENT_SIDE];
             let mut lava = vec![false; CURRENT_SIDE * CURRENT_SIDE];
             let mut rock = vec![false; CURRENT_SIDE * CURRENT_SIDE];
-            let mut runoff = vec![None; CURRENT_SIDE * CURRENT_SIDE];
+            let mut runoff = vec![Nearest::None; CURRENT_SIDE * CURRENT_SIDE];
             for j in 0..N {
                 for i in 0..N {
                     let (oi, oj) = (i + want.0 - self.corner.0, j + want.1 - self.corner.1);
@@ -581,6 +585,7 @@ impl Currents {
                         .push([sea as u8 as f32, ice, lava as u8 as f32, off]);
                 }
             }
+            self.rivers = self.texels[..self.points.len()].to_vec();
             self.put_runoff();
         }
     }
@@ -596,18 +601,30 @@ impl Currents {
                 y,
                 ((self.corner.1 + j) as f64 + 0.5) * CURRENT_CELL,
             );
-            let now = runoff::run(world, at);
-            // (Most falls are at least two studs wide.)
+            // (Streams and most falls are at least two studs wide, and the
+            // points four apart.)
+            let round = [(0, 0), (-2, 0), (0, -2), (-2, -2)];
+            let river = !matches!(self.points[k], Some((i64::MIN, ..)) | None);
+            let mut now = runoff::nearest(world, at);
+            if now == Nearest::None || now == Nearest::Lands && !river {
+                let beside = round[1..].iter().map(|&(dx, dz)| {
+                    let by = DVec3::new(dx as f64, 0.0, dz as f64) * UNITS_PER_STUD as f64;
+                    runoff::nearest(world, at + by)
+                });
+                now = (beside.into_iter())
+                    .find(|n| matches!(n, Nearest::Loose(_)))
+                    .unwrap_or(now);
+            }
             let (x, z) = runoff::column(at);
-            let mut round = [(0, 0), (-2, 0), (0, -2), (-2, -2)].into_iter();
-            let foot = round.find_map(|(dx, dz)| runoff::falls(world, (x + dx, z + dz), at));
+            let foot =
+                (round.into_iter()).find_map(|(dx, dz)| runoff::falls(world, (x + dx, z + dz), at));
             self.pouring.extend(foot);
             let shifted = match (now, self.runoff[k]) {
-                (Some(a), Some(b)) => {
+                (Nearest::Loose(a), Nearest::Loose(b)) => {
                     (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) > RUNOFF_SHIFT
                         || (a[2] - b[2]).abs() > 0.1
                 }
-                (a, b) => a.is_some() != b.is_some(),
+                (a, b) => a != b,
             };
             if shifted {
                 self.runoff[k] = now;
@@ -622,31 +639,39 @@ impl Currents {
         false
     }
 
-    /// Put it in the texels of the points no river is by. Beside it, where
-    /// there's none, it's as it is there: a stream is often narrower than
-    /// the points are apart, and would stand still between them.
+    /// Put it in the texels of the points where it's what one sees: where no
+    /// river is by, and in a cave under one. Beside it, where there's none,
+    /// it's as it is there: a stream is often narrower than the points are
+    /// apart, and would stand still between them.
     fn put_runoff(&mut self) {
         const N: i64 = CURRENT_SIDE as i64;
         for k in 0..self.runoff.len() {
-            if !matches!(self.points[k], Some((i64::MIN, ..))) {
-                continue;
-            }
-            let run = self.runoff[k].unwrap_or_else(|| {
-                let (i, j) = (k as i64 % N, k as i64 / N);
-                let (mut sum, mut of) = ([0.0; 3], 0.0);
-                for (di, dj) in (-1..=1).flat_map(|dj| (-1..=1).map(move |di| (di, dj))) {
-                    let (ni, nj) = (i + di, j + dj);
-                    if (0..N).contains(&ni)
-                        && (0..N).contains(&nj)
-                        && let Some(r) = self.runoff[(nj * N + ni) as usize]
-                    {
-                        sum = std::array::from_fn(|a| sum[a] + r[a]);
-                        of += 1.0;
+            let river = !matches!(self.points[k], Some((i64::MIN, ..)) | None);
+            let run = match self.runoff[k] {
+                Nearest::Loose(run) => Some(run),
+                Nearest::Lands if river => None,
+                _ => {
+                    let (i, j) = (k as i64 % N, k as i64 / N);
+                    let (mut sum, mut of, mut lands) = ([0.0; 3], 0.0, false);
+                    for (di, dj) in (-1..=1).flat_map(|dj| (-1..=1).map(move |di| (di, dj))) {
+                        let (ni, nj) = (i + di, j + dj);
+                        if !(0..N).contains(&ni) || !(0..N).contains(&nj) {
+                            continue;
+                        }
+                        match self.runoff[(nj * N + ni) as usize] {
+                            Nearest::Lands => lands = true,
+                            Nearest::Loose(r) => {
+                                sum = std::array::from_fn(|a| sum[a] + r[a]);
+                                of += 1.0;
+                            }
+                            Nearest::None => {}
+                        }
                     }
+                    // (By a river's bank it's the river's.)
+                    (of > 0.0 && !(river && lands)).then(|| sum.map(|v: f32| v / of))
                 }
-                sum.map(|v: f32| v / f32::max(of, 1.0))
-            });
-            self.texels[k] = [run[0], run[1], run[2], 0.0];
+            };
+            self.texels[k] = run.map_or(self.rivers[k], |r| [r[0], r[1], r[2], 0.0]);
         }
         self.runoff_stale = false;
         self.fresh = true;
@@ -725,6 +750,60 @@ mod tests {
         assert_eq!(far[5 * N + 10], 1.0);
         assert_eq!(far[5 * N + 14], 5.0);
         assert!(distances(&vec![false; N * N]).iter().all(|&d| d > 1e9));
+    }
+
+    /// A stream let loose in a cave runs its own way, whatever the river
+    /// does that passes over it; seen from up there, the river does.
+    #[test]
+    fn a_stream_under_a_river_runs_its_own_way() {
+        use brickstead_common::water::Q;
+        const SEED: u64 = 1;
+        let river = |(x, z): (f64, f64)| {
+            brickstead_worldgen::rivers::at(SEED, x, z).filter(|r| r.wet() && r.speed > 20.0)
+        };
+        let (x, z) = (0..100 * 100)
+            .map(|i| {
+                (
+                    (i % 100) as f64 * 200.0 - 1e4,
+                    (i / 100) as f64 * 200.0 - 1e4,
+                )
+            })
+            .find(|&at| river(at).is_some())
+            .expect("a river");
+        // Far down under it, running against it along x.
+        let way = -river((x, z)).unwrap().dir.x.signum() as i64;
+        let (level, deep) = (
+            river((x, z)).unwrap().level,
+            river((x, z)).unwrap().level - 3000,
+        );
+        let (cx, cz) = ((x / 10.0) as i64, (z / 10.0) as i64);
+        let mut world = brickstead_common::world::World::new();
+        for dx in -30..=30 {
+            for dz in -30..=30 {
+                let top = deep - dx * way;
+                let spans = [((top - 6) * Q, top * Q, false)];
+                world.set_water(cx + dx, cz + dz, (deep - 200) * Q, (deep + 200) * Q, &spans);
+            }
+        }
+        let current = |y: i64| {
+            let at = DVec3::new(x, y as f64, z);
+            let mut c = Currents::default();
+            while c.points.is_empty() || c.points.iter().any(|p| p.is_none()) {
+                c.update(SEED, &world, at, 0.02);
+            }
+            for _ in 0..2 * c.runoff.len() / RUNOFF_BUDGET + 2 {
+                c.update(SEED, &world, at, 0.02);
+            }
+            let to = |v: f64, corner: i64| (v / CURRENT_CELL).floor() as i64 - corner;
+            let k = to(z, c.corner.1) * CURRENT_SIDE as i64 + to(x, c.corner.0);
+            c.texels[k as usize]
+        };
+        assert!(current(deep)[0] * way as f32 > 30.0, "{:?}", current(deep));
+        assert!(
+            current(level)[0] * (way as f32) < 0.0,
+            "{:?}",
+            current(level)
+        );
     }
 
     #[test]

@@ -368,6 +368,78 @@ fn pools_are_big_ones() {
     assert!(in_big * 2 > all, "{in_big} of {all}");
 }
 
+/// Some pools have a shaft no light gets to the bottom of: water all the way
+/// down through the floor under them, where it's shut in by walls. One still
+/// gets everywhere on that floor.
+#[test]
+fn some_pools_go_down_out_of_sight() {
+    const SIDE: i64 = 20;
+    let upper = (1..=6).find_map(|d| Floor::all(SEED, d).find(|f| f.kind == Kind::Pools));
+    let upper = upper.unwrap();
+    let lower = upper.under(SEED);
+    let blocks = (0..SIDE * SIDE).map(|k| (k % SIDE, k / SIDE));
+    let all: Vec<_> = blocks.filter(|&b| upper.has_shaft(SEED, b)).collect();
+    assert!((12..80).contains(&all.len()), "{} of 400", all.len());
+    let mut solid = Solid::new(SEED);
+    for &b in &all[..3] {
+        let (x, z) = (b.0 * N, b.1 * N);
+        let pos = IVec3::new(b.0 as i32, section_of(upper.depth) as i32, b.1 as i32);
+        let section = solid.wg.generate(&solid.reg, SectionPos(pos));
+        let top = (upper.floor / PLATE - 1).rem_euclid(HIGH as i64) * PLATE * Q;
+        // (But for posts, that stand in it all the way down.)
+        let deep = (SHAFT_AT.flat_map(|i| SHAFT_AT.map(move |j| (i, j))))
+            .filter(|&(i, j)| {
+                let spans = section.water().column(i as usize, j as usize);
+                spans
+                    .iter()
+                    .any(|s| s.hi as i64 == top && (s.hi - s.lo) as i64 >= 90 * PLATE * Q)
+            })
+            .count();
+        assert!(deep > 380, "{b:?}: {deep}");
+        for y in lower.floor / PLATE..upper.floor / PLATE {
+            for k in SHAFT_AT.start - 1..=SHAFT_AT.end {
+                for (i, j) in [
+                    (k, SHAFT_AT.start - 1),
+                    (k, SHAFT_AT.end),
+                    (SHAFT_AT.start - 1, k),
+                    (SHAFT_AT.end, k),
+                ] {
+                    // (The pool it's in is over it.)
+                    let shut = y >= upper.floor / PLATE - DEEPEST || solid.at(x + i, y, z + j);
+                    assert!(shut, "{b:?} at {i} {y} {j}");
+                }
+            }
+        }
+        // From one of the ways through past it to all four.
+        let plan = Plan::of(SEED, lower, b);
+        let way = |at| {
+            plan.modules
+                .iter()
+                .find(|m| m.at == at && m.lo.0 >= x && m.lo.1 >= z)
+        };
+        let m = way((2, 0)).expect("a way through");
+        let (u, v) = (m.lo.0 + 3, m.lo.1 + 3);
+        let y = solid.step(u, lower.floor / PLATE, v).expect("a floor");
+        let (low, high) = (lower.floor / PLATE - DEEPEST, lower.ceiling / PLATE);
+        let seen = solid.walk((u, y, v), b, 1, (low, high));
+        let gets = |m: &&Module| {
+            seen.iter()
+                .any(|p| (m.lo.0 + 1..m.hi.0).contains(&p.0) && (m.lo.1 + 1..m.hi.1).contains(&p.2))
+        };
+        let rooms = plan
+            .modules
+            .iter()
+            .filter(|m| !m.solid && m.lo.0 >= x && m.lo.1 >= z);
+        let (got, missed): (Vec<&Module>, Vec<&Module>) = rooms.partition(gets);
+        assert!(
+            missed.is_empty(),
+            "{b:?}: {:?} of {}",
+            missed[0].at,
+            got.len()
+        );
+    }
+}
+
 #[test]
 fn hell_has_ways_in() {
     for seed in [SEED, 7, 12345] {

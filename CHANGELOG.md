@@ -12,6 +12,11 @@ Players and servers have to update together: this version and older ones can't p
 - **Worlds' folders are named after them**: "My Castle" is kept in `my-castle`, and in the downloaded game renaming a world renames its folder. Those you have stay where they are till you rename them. A server started with `--seed` but no `--world` keeps its world in `worlds/world`, or `world-2` and so on for other seeds. One it has in `worlds/seed-…` is still found there.
 - **Volcanoes erupt** now and then. Five minutes before, one rumbles and smokes more; then it throws up fountains of lava and glowing rocks, ash falls round it and down the wind, and lava runs down its sides and goes cold as rock that stays. It's seen from far away. `/find volcano` leads to the nearest and says when it erupts next, and there's a goal for having seen it. Lava keeps away from what you've built, in the worlds you have too; with the rule `eruptions` at `damage` it burns what isn't stone, metal or glass, and rocks break builds and hurt. At `off` volcanoes only smoke. Ops can wake one with `/weather eruption`.
 - **Brooks and waterfalls hold still**: water running thin down steps or off a ledge no longer flickers, breaks up into dry patches or stands up in spikes, and has no black edges in caves.
+- **Real water in slides**: what runs down them is water like any other, and no longer painted on. Those in the backrooms' pools are fed by springs at the top; give your own one too, as they're dry without. Dam it and the slide runs dry. The pipes have the slide's colour all over, and no faces missing at their ends. Where you've changed something round a slide in a world you have, there's no spring, and it's dry.
+- **Water dries up** where it has run off: stairs, slides and floors no longer stay wet for ever once nothing feeds them. Puddles stay.
+- **Pools without a bottom**: some in the backrooms go down further than you can see.
+- **Light comes through gaps**: behind a slot a brick high it's no longer pitch black.
+- **Fixed: streams in caves seemed to run the wrong way**, that of the river over them.
 
 ## 0.5.4 (2026-12-31)
 

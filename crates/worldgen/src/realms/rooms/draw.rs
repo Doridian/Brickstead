@@ -222,9 +222,14 @@ fn floor_at(c: &mut Canvas, wg: &WorldGen, floor: Floor, block: (i64, i64), ridd
         let along = if x == m.lo.0 { z } else { x };
         let paint = |y: i64| wall(kind, (y - lo) / PLATE, along, m.dark);
         let mut s = spot(&plan, k, x, z);
+        let by_shaft = pools && floor.in_shaft(wg.seed, (x, z), 1);
+        if by_shaft && above.is_some() {
+            continue;
+        }
         if pools {
             // (The sides of the pools, and what stands in them.)
-            c.column(x, z, lo - (DEEPEST + 1) * PLATE, lo, |_| colour::POOL_TILE);
+            let deep = if by_shaft { SHAFT } else { DEEPEST };
+            c.column(x, z, lo - (deep + 1) * PLATE, lo, |_| colour::POOL_TILE);
         }
         match plan.stud(x, z, k) {
             Stud::Solid => continue,

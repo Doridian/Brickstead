@@ -7,7 +7,7 @@ use brickstead_common::colour::is_clear;
 use brickstead_common::lattice::{SectionPos, UNITS_PER_STUD};
 use brickstead_common::shape::ShapeRegistry;
 use brickstead_common::water::{CELL, COLS, FILM, Fluid, HEIGHT, Q, Water};
-use brickstead_common::world::World;
+use brickstead_common::world::{Brick, World};
 use brickstead_worldgen::{SEA_LEVEL, swell};
 use glam::I64Vec3;
 
@@ -27,10 +27,12 @@ const SLOPE: i64 = 160;
 const LEAP: i64 = 60;
 /// The same for what has run there: as it falls over an edge the cells under
 /// that are wet too, so there's no more of a gap than a step or two.
-const STEP: i64 = 12;
+const STEP: i64 = 24;
 /// Water with air in it (`Piece::falls`) for more than this far (units) is a
 /// fall, standing on the pool at its foot; less, and it's one with that.
-const FREE: i64 = 12;
+const FREE: i64 = 24;
+/// Water no deeper than this (units) is a sheet.
+const THIN: i64 = 8;
 /// How far it goes down there for it to be white.
 const FALLS: i64 = 16;
 /// How far up and down (units) the water meeting at a corner is looked at.
@@ -501,6 +503,12 @@ impl WaterFaces<'_> {
 
     /// Whether a brick lies on the water's top at `y` in column (x, z).
     fn covered(&self, x: i64, z: i64, y: i64) -> bool {
+        self.solid(x, z, y, |_| true)
+    }
+
+    /// Whether there's something of a brick in column (x, z) at `y`, of those
+    /// that are `of`. (By its boxes: water runs in what's hollow, too.)
+    fn solid(&self, x: i64, z: i64, y: i64, of: impl Fn(&Brick) -> bool) -> bool {
         let stud = UNITS_PER_STUD;
         let (wx, wz) = ((self.sx + x) * stud as i64, (self.sz + z) * stud as i64);
         let y = self.origin.y + y;
@@ -510,7 +518,10 @@ impl WaterFaces<'_> {
         };
         let mut found = false;
         self.world.query(self.reg, over, |_, b| {
-            found |= self.reg.get(b.kind.shape).is_some_and(|s| !s.is_soft());
+            found |= self.reg.get(b.kind.shape).is_some_and(|s| {
+                let boxes = || s.placed_boxes(b.orient).map(|x| x.to_world(b.pos));
+                !s.is_soft() && of(&b) && boxes().any(|x| x.intersects(over))
+            });
         });
         found
     }
@@ -778,6 +789,13 @@ impl WaterFaces<'_> {
             }
             for (a, b) in open {
                 let (mut ua, mut ub) = (unit(a), unit(b));
+                // (A thin sheet's edge isn't seen against what holds it in,
+                // rounder than its boxes as that may be.)
+                let thin = fluid == Fluid::Water && hi - lo <= THIN * Q;
+                let mid = (ua as i64 + ub as i64) / 2;
+                if thin && self.solid(x + dx, z + dz, mid, |b| !is_clear(b.kind.colour)) {
+                    continue;
+                }
                 let mut bits = bits;
                 let ends = match face {
                     0 => [(x + 1, z), (x + 1, z + 1)],

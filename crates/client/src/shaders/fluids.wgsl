@@ -690,7 +690,8 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // swash draws its own up the beach, `swash`).
     let foam = max((1.0 - smoothstep(0.0, 1.5, thick))
         * (0.35 + 0.25 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x)), churn);
-    let foam_colour = vec3(0.9) * ((g.sun.w + 0.3) * open_here + glow);
+    // (As white as what's round it: by lamps most of that is off the walls.)
+    let foam_colour = vec3(0.9) * ((g.sun.w + 0.3) * open_here + glow + BOUNCE * round_glow);
 
     if g.refract.x > 0.5 {
         // What's behind, bent, absorbed and filled in by the water's own
