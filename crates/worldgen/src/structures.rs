@@ -56,6 +56,8 @@ pub struct Shapes {
     /// Every built-in shape by name, and each one's bounds, for features.
     by_name: std::collections::HashMap<String, ShapeId>,
     bounds: Vec<brickstead_common::lattice::UnitBox>,
+    /// For each shape the plate as large as it, if it's a tile.
+    studded: Vec<ShapeId>,
 }
 
 impl Shapes {
@@ -73,6 +75,17 @@ impl Shapes {
             bounds: (0..reg.len() as u16)
                 .filter_map(|i| Some(reg.get(ShapeId(i))?.bounds))
                 .collect(),
+            studded: (0..reg.len() as u16)
+                .map(|i| {
+                    let name = reg.get(ShapeId(i)).map_or("", |s| &s.name);
+                    let plate = match name.strip_prefix("tile_") {
+                        Some("round_2x2") => "round_plate_2x2".into(),
+                        Some(size) => format!("plate_{size}"),
+                        None => String::new(),
+                    };
+                    reg.by_name(&plate).unwrap_or(ShapeId(i))
+                })
+                .collect(),
         }
     }
 
@@ -81,6 +94,11 @@ impl Shapes {
             .by_name
             .get(name)
             .unwrap_or_else(|| panic!("no built-in shape {name}"))
+    }
+
+    /// What takes `shape`'s place where something's to stand on it.
+    pub(crate) fn studded(&self, shape: ShapeId) -> ShapeId {
+        self.studded[shape.0 as usize]
     }
 
     /// The size of a shape turned by `o`, in units.

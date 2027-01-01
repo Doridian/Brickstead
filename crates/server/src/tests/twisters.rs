@@ -74,7 +74,9 @@ fn over_the_city(rules: Rules, saves: Option<Box<dyn Saves>>) -> [(usize, usize)
 fn a_tornado_tears_a_city_nobody_has_touched_apart_where_storms_damage() {
     let [(land, built), after] = over_the_city(rules(Storms::Damage, Crashes::Nothing), None);
     assert!(built > 2000);
-    assert!(after.1 * 10 < built * 9, "{} of {built} left", after.1);
+    // (It tears for so long, however much stands there, and large roofs give
+    // it less to begin at: at 8 places in this city 180 to 940 bricks went.)
+    assert!(after.1 + 400 < built, "{} of {built} left", after.1);
     assert_eq!(after.0, land, "the land is spared");
 }
 

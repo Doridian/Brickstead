@@ -126,8 +126,9 @@ pub fn car(b: &mut Build, (x, y, z): (i64, i64, i64), h: u64, c: Colour) {
     }
 }
 
-/// Every piece of what's on `lot`, where it stands in the world.
-pub fn build(wg: &WorldGen, lot: &Lot) -> Vec<Piece> {
+/// Every piece of what's on `lot`, where it stands in the world. It's the `k`th
+/// of its block's, which has these `bridges`.
+pub fn build(wg: &WorldGen, (k, lot): (usize, &Lot), bridges: &[Bridge]) -> Vec<Piece> {
     let mut b = Build::new(&wg.structures);
     let (w, d) = lot.size();
     let h = lot.hash;
@@ -242,8 +243,14 @@ pub fn build(wg: &WorldGen, lot: &Lot) -> Vec<Piece> {
         towns::bank(wg, &mut b, at.y, at.x, at.z);
         return b.out;
     }
+    let inside = Inside {
+        wg,
+        lot,
+        core: if lot.below { None } else { Core::of(&bodies) },
+        gaps: bridges.iter().filter_map(|b| b.gap(k, lot)).collect(),
+    };
     for body in &bodies {
-        raise(&mut b, lot.y, body);
+        raise(&mut b, lot.y, body, &inside);
     }
     if let (What::Tower | What::Offices, Some(top)) = (lot.what, bodies.last()) {
         roof(&mut b, lot.y, top, lot.what == What::Tower, h);

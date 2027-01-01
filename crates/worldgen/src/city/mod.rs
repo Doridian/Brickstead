@@ -443,6 +443,24 @@ pub fn top_in(seed: u64, x: (i64, i64), z: (i64, i64)) -> Option<i64> {
         .max()
 }
 
+/// The skybridges in an area, in boxes: from, to (units) and the colour.
+/// (Apart from `masses`, which go down to the ground.)
+pub fn bridges(
+    seed: u64,
+    x: (i64, i64),
+    z: (i64, i64),
+    mut f: impl FnMut((I64Vec3, I64Vec3, Colour)),
+) {
+    let (xs, zs) = around(x, z, 0);
+    for d in districts_in(Site::above(seed), xs, zs) {
+        for b in d.blocks.iter().filter(|b| b.at.meets(xs, zs)) {
+            for b in lots::bridges(&b.lots) {
+                b.boxes().into_iter().for_each(&mut f);
+            }
+        }
+    }
+}
+
 /// Every building and the like in an area, as seen from afar.
 pub fn masses(seed: u64, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(Mass)) {
     let (xs, zs) = around(x, z, 0);
@@ -696,7 +714,15 @@ fn build(wg: &WorldGen, b: &Block) -> Vec<Piece> {
     match b.used {
         Use::Wild => Vec::new(),
         Use::Harbour => docks(wg.seed, b).map_or(Vec::new(), |d| d.docks(wg.seed).build(wg)),
-        Use::Lots => b.lots.iter().flat_map(|l| lots::build(wg, l)).collect(),
+        Use::Lots => {
+            let bridges = lots::bridges(&b.lots);
+            let mut out = Build::new(&wg.structures);
+            bridges.iter().for_each(|b| b.build(&mut out));
+            for lot in b.lots.iter().enumerate() {
+                out.out.append(&mut lots::build(wg, lot, &bridges));
+            }
+            out.out
+        }
         Use::Square(y) => lots::square(wg, b.at, y, b.hash),
         Use::Green | Use::Park(_) => {
             let mut out = Build::new(&wg.structures);

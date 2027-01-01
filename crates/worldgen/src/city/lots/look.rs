@@ -100,29 +100,29 @@ pub fn divide(
             (26, 45),
         )
     } else if core > 0.5 {
-        (&[What::Tower], (24, 38))
+        (&[What::Tower], (28, 46))
     } else if core > 0.3 {
         match rnd(h, 31) % 10 {
-            0..3 => (&[What::Tower, What::Offices], (22, 30)),
-            _ => (&[What::Offices], (14, 28)),
+            0..3 => (&[What::Tower, What::Offices], (26, 38)),
+            _ => (&[What::Offices], (20, 34)),
         }
     } else if u > 0.075 {
         match rnd(h, 31) % 100 {
             0..12 => (&[What::Flats], (36, 53)),
-            12..45 => (&[What::Offices, What::Offices, What::Shop], (12, 24)),
-            45..70 => (&[What::Shop, What::Shop, What::Offices], (10, 17)),
-            70..92 => (&[What::Terrace], (8, 11)),
+            12..45 => (&[What::Offices, What::Offices, What::Shop], (18, 30)),
+            45..70 => (&[What::Shop, What::Shop, What::Offices], (14, 24)),
+            70..92 => (&[What::Terrace], (10, 14)),
             _ => (&[What::Church, What::Parking, What::Offices], (22, 30)),
         }
     } else if u > 0.045 {
         match rnd(h, 31) % 100 {
-            0..45 => (&[What::Terrace], (8, 11)),
-            45..60 => (&[What::Shop, What::Shop, What::Parking], (12, 20)),
+            0..45 => (&[What::Terrace], (10, 14)),
+            45..60 => (&[What::Shop, What::Shop, What::Parking], (16, 24)),
             60..68 => (&[What::Flats], (36, 53)),
-            _ => (&[What::House], (16, 23)),
+            _ => (&[What::House], (20, 27)),
         }
     } else {
-        (&[What::House], (17, 27))
+        (&[What::House], (21, 31))
     };
     let mut out = Vec::new();
     // Rows along the longer sides, or one if it's not deep enough for two.
@@ -191,6 +191,7 @@ pub fn divide(
                     storeys(what, core, u, hl)
                 },
                 look: look(seed, rect, what, hl),
+                below: site.below,
                 hash: hl,
             });
         }
@@ -207,7 +208,7 @@ fn fit(what: What, w: i64, d: i64, side: usize) -> What {
         What::Yard if w < 12 => What::Shop,
         What::House if w < 14 || d < 18 => What::Terrace,
         What::Church if w < 22 || d < 22 || side == 3 => What::Shop,
-        What::Terrace if w > 14 => What::Shop,
+        What::Terrace if w > 18 => What::Shop,
         w => w,
     }
 }
@@ -399,7 +400,7 @@ impl Lot {
         match self.what {
             What::Tower => self.tower(plain),
             What::Offices => {
-                let deep = (d - range(h, 10, 2, 7)).clamp(10, 22);
+                let deep = (d - range(h, 10, 2, 7)).clamp(10, 28);
                 let shop = self.storeys > 1 && chance(h, 11, 45);
                 let mut front = Body { d: deep, ..plain };
                 if shop {
@@ -426,19 +427,19 @@ impl Lot {
             }
             What::Shop => vec![Body {
                 z: 2,
-                d: (d - 2 - range(h, 10, 1, 6)).clamp(8, 16),
+                d: (d - 2 - range(h, 10, 1, 6)).clamp(8, 20),
                 door: Door::Shop(pick(h, 12, LOUD)),
                 ..plain
             }],
             What::Terrace => vec![Body {
                 z: 3,
-                d: (d - 8).clamp(8, 12) / 2 * 2,
+                d: (d - 8).clamp(8, 14) / 2 * 2,
                 gable: Some(pick(h, 14, ROOFS)),
                 ..plain
             }],
             What::House => {
-                let bw = pick(h, 10, &[10, 12, 12]).min(w - 4);
-                let bd = pick(h, 11, &[8, 10]);
+                let bw = pick(h, 10, &[12, 14, 16]).min(w - 4);
+                let bd = pick(h, 11, &[10, 12]);
                 let free = w - bw;
                 vec![Body {
                     // To one side, if there's room for a drive by it.
@@ -459,7 +460,7 @@ impl Lot {
                 x: 3,
                 z: 5,
                 w: (w - 6) / 2 * 2,
-                d: 12,
+                d: (d - 8).clamp(12, 16),
                 door: Door::Balconies,
                 ..plain
             }],
@@ -531,13 +532,13 @@ impl Lot {
             // Straight up from a paved forecourt.
             0 => vec![Body {
                 door: Door::Plain,
-                ..slim(inset(plain, 2, 0, n), 24)
+                ..slim(inset(plain, 2, 0, n), 30)
             }],
             // Stepping in as it goes up.
             1 | 2 if n >= 6 && w.min(d) >= 22 => {
                 let foot = Body {
                     door: Door::Plain,
-                    ..slim(inset(plain, 1, 0, 0), 28)
+                    ..slim(inset(plain, 1, 0, 0), 36)
                 };
                 let (a, b) = ((n * 2 / 5).max(1), (n * 7 / 10).max(2));
                 let mut out = vec![Body {
@@ -563,7 +564,7 @@ impl Lot {
                     },
                     ..plain
                 };
-                let mut shaft = slim(inset(foot, 2, 2 * STOREY, (n - 2).max(2)), 22);
+                let mut shaft = slim(inset(foot, 2, 2 * STOREY, (n - 2).max(2)), 28);
                 shaft.look = plain.look;
                 vec![foot, shaft]
             }

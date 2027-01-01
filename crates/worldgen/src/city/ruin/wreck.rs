@@ -54,7 +54,7 @@ fn lot(wg: &WorldGen, reg: &ShapeRegistry, l: &Lot) -> Vec<Piece> {
     let fate = Fate::of(wg.seed, l);
     let gut = lots::gut(wg, l, fate.burning);
     let mut b = Build::new(&wg.structures);
-    let mut whole: Vec<Piece> = lots::build(wg, l);
+    let mut whole: Vec<Piece> = lots::build(wg, (0, l), &[]);
     while let Some(piece) = whole.pop() {
         let (p, shape, o, c) = piece;
         let Some(own) = rid(reg, shape, c) else {

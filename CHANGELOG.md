@@ -18,6 +18,7 @@ Players and servers have to update together: this version and older ones can't p
 - **Trees keep their shape from afar**: they're made of their real tiers, birches with pale trunks and firs with snow on them, so a wood no longer changes as you walk towards it.
 - **Bricks have rounded edges** that catch the light.
 - **Tornadoes throw up what they stand on**: spray over water, snow and ice where that lies, and dust in the colour of the ground.
+- **City buildings are for going into**: stairs lead to every storey, offices, shops and homes are furnished, and most buildings are larger. Here and there a skybridge joins two towers. In worlds you have, cities change too, but not right where you've built or broken something, so an old house may meet a new one there.
 - **Softer, truer shade** in corners and round studs: thin things such as railings and grass no longer darken what's behind them.
 
 ## 0.5.3 (2026-12-31)

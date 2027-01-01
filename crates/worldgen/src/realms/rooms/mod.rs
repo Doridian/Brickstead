@@ -35,6 +35,7 @@ use pools::Bath;
 
 pub use breakers::{Breaker, breaker, circuit, wired_to};
 pub(super) use draw::rooms;
+pub(crate) use furnish::{Thing, thing};
 pub(super) use well::hut;
 pub use well::{Well, entries, entry, entry_near};
 

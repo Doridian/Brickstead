@@ -13,7 +13,7 @@ use crate::harbour::Frame;
 /// Something to put against a wall: what it's called in here, and how wide
 /// and deep it is (studs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Thing {
+pub(crate) enum Thing {
     Desk,
     Cabinets,
     Sofa,
@@ -35,7 +35,7 @@ enum Thing {
 }
 
 impl Thing {
-    fn size(self) -> (i64, i64) {
+    pub(crate) fn size(self) -> (i64, i64) {
         match self {
             Self::Desk => (6, 6),
             Self::Cabinets => (6, 2),
@@ -50,6 +50,24 @@ impl Thing {
             Self::Shelves | Self::Switchgear => (4, 1),
             Self::Boiler => (4, 4),
             Self::Pump => (6, 3),
+        }
+    }
+}
+
+/// Build a thing by itself, its back to -z, on a floor at `floor`.
+pub(crate) fn thing(b: &mut Build, t: Thing, (floor, h, lit): (i64, u64, bool)) {
+    Bench { b, floor, h, lit }.build(t);
+    // What something stands on has studs to hold it by.
+    let boxes: Vec<(I64Vec3, I64Vec3)> = (b.out.iter())
+        .map(|&(p, shape, o, _)| (p, p + b.s.size(shape, o).as_i64vec3()))
+        .collect();
+    for (k, (lo, hi)) in boxes.iter().enumerate() {
+        let on = |(l, h): &(I64Vec3, I64Vec3)| {
+            l.y == hi.y && l.x < hi.x && h.x > lo.x && l.z < hi.z && h.z > lo.z
+        };
+        if boxes.iter().any(on) {
+            let p = &mut b.out[k];
+            p.1 = b.s.studded(p.1);
         }
     }
 }
@@ -122,7 +140,9 @@ impl Bench<'_, '_> {
         }
         self.put("plate_2x6", (0, 6, 0), true, wood);
         self.put("tile_1x6", (0, 6, 2), true, wood);
-        self.put("plate_1x2", (0, 5, 2), true, colour::LIGHT_GREY);
+        for up in [0, 3] {
+            self.put("brick_1x1", (0, up, 2), false, colour::LIGHT_GREY);
+        }
         if self.chance(2, 75) {
             self.put("brick_1x2", (2, 7, 0), true, colour::CREAM);
             self.put("brick_1x2", (2, 7, 1), true, colour::BLACK);

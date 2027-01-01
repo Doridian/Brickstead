@@ -202,7 +202,7 @@ fn buildings_are_as_tall_from_afar() {
             if !seen.insert(format!("{:?}", l.what)) {
                 continue;
             }
-            let pieces = lots::build(&wg, l);
+            let pieces = lots::build(&wg, (0, l), &[]);
             let mut any = false;
             l.masses(|m| {
                 any = true;
@@ -404,4 +404,133 @@ fn a_clock_towers_door_can_be_walked_through() {
         }
     }
     assert!(towers > 20, "{towers}");
+}
+
+/// Stairs, furniture and skybridges stand in all sorts of buildings, not
+/// only in the first of each.
+#[test]
+fn whats_in_buildings_stands() {
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let mut count: HashMap<String, usize> = HashMap::new();
+    let mut places = Vec::new();
+    let around = around_big();
+    for b in around.iter().flat_map(|d| &d.blocks) {
+        for bridge in lots::bridges(&b.lots) {
+            let (lo, hi, _) = bridge.boxes()[0];
+            places.push(("bridge".to_string(), (lo.x + hi.x) / 2, (lo.z + hi.z) / 2));
+        }
+        for l in &b.lots {
+            let (x, z) = l.at.middle();
+            places.push((format!("{:?}", l.what), x * STUD, z * STUD));
+        }
+    }
+    places.retain(|(what, ..)| {
+        let n = count.entry(what.clone()).or_default();
+        *n += 1;
+        // (Here and there, not all in one street.)
+        *n % 5 == 2 && *n < 17
+    });
+    assert!(places.iter().any(|p| p.0 == "bridge"), "{count:?}");
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| {
+                while let Some((what, x, z)) =
+                    places.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    hangs_together(&reg, &wg, what, *x, *z);
+                }
+            });
+        }
+    });
+}
+
+/// Somebody two studs wide and 56 units tall, who steps up a course at most,
+/// walks from the ground floor to every storey, and onto skybridges.
+#[test]
+fn stairs_lead_to_every_storey() {
+    const TALL: i64 = 56;
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(SEED, &reg);
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut without = Vec::new();
+    for d in around_big() {
+        for block in &d.blocks {
+            let bridges = lots::bridges(&block.lots);
+            for (k, l) in block.lots.iter().enumerate() {
+                let n = seen.entry(format!("{:?}", l.what)).or_default();
+                let joined = bridges.iter().any(|b| b.joins(k));
+                if l.storeys < 2 || l.what == What::Bank || (*n >= 40 && !joined) {
+                    continue;
+                }
+                *n += 1;
+                // What's solid over each stud, from and to.
+                let mut solid: HashMap<(i64, i64), Vec<(i64, i64)>> = HashMap::new();
+                let mut all = crate::features::Build::new(&wg.structures);
+                all.out = lots::build(&wg, (k, l), &bridges);
+                for b in bridges.iter().filter(|b| b.joins(k)) {
+                    b.build(&mut all);
+                }
+                for &(p, shape, o, _) in &all.out {
+                    let to = p + all.s.size(shape, o).as_i64vec3();
+                    for z in p.z.div_euclid(STUD)..(to.z + STUD - 1).div_euclid(STUD) {
+                        for x in p.x.div_euclid(STUD)..(to.x + STUD - 1).div_euclid(STUD) {
+                            solid.entry((x, z)).or_default().push((p.y, to.y));
+                        }
+                    }
+                }
+                // Where one's feet are, at most a course over `y`, if there's
+                // room to stand.
+                let stand = |x: i64, z: i64, y: i64| {
+                    let under = [(x - 1, z - 1), (x, z - 1), (x - 1, z), (x, z)];
+                    let over = under.iter().filter_map(|c| solid.get(c)).flatten();
+                    let feet = over
+                        .clone()
+                        .map(|s| s.1)
+                        .filter(|&t| t <= y + COURSE)
+                        .max()?;
+                    let free = over.clone().all(|s| s.1 <= feet || s.0 >= feet + TALL);
+                    (free && feet >= l.y - COURSE).then_some(feet)
+                };
+                let (x, z) = l.at.middle();
+                let mut next: Vec<(i64, i64, i64)> = (l.at.x..l.at.x + l.at.w)
+                    .flat_map(|x| (l.at.z..l.at.z + l.at.d).map(move |z| (x, z)))
+                    .filter_map(|(x, z)| Some((x, z, stand(x, z, l.y)?)))
+                    .collect();
+                let mut been: HashSet<(i64, i64, i64)> = next.iter().copied().collect();
+                while let Some((x, z, y)) = next.pop() {
+                    for (x, z) in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+                        if let Some(y) = stand(x, z, y)
+                            && been.insert((x, z, y))
+                        {
+                            next.push((x, z, y));
+                        }
+                    }
+                }
+                let highest = been.iter().map(|p| p.2).max().unwrap_or(l.y);
+                // (The topmost floor, with its studs.)
+                let top = l.y + (l.storeys - 1) * 80;
+                if highest < top {
+                    without.push(format!("{:?} at {x},{z}: {highest} of {top}", l.what));
+                }
+                for b in bridges.iter().filter(|b| b.joins(k)) {
+                    let (lo, hi, _) = b.boxes()[0];
+                    let mid = ((lo.x + hi.x) / 2 / STUD, (lo.z + hi.z) / 2 / STUD);
+                    let on = been
+                        .iter()
+                        .any(|p| (p.0, p.1) == mid && p.2 > lo.y && p.2 < hi.y + 12);
+                    if !on {
+                        without.push(format!("bridge at {mid:?} from {:?}", l.what));
+                    }
+                }
+            }
+        }
+    }
+    let high = |what: &str| seen.get(what).is_some_and(|&n| n > 5);
+    assert!(
+        ["Tower", "House", "Terrace"].into_iter().all(high),
+        "{seen:?}"
+    );
+    assert!(without.is_empty(), "{}: {without:#?}", without.len());
 }

@@ -4,6 +4,7 @@
 use brickstead_common::shape::TORCH;
 
 use super::*;
+use crate::features::FILL;
 
 /// A ground plan: what covers each stud cell of a town's square.
 pub(super) struct Plan {
@@ -51,14 +52,78 @@ impl Plan {
 /// A two-plate deck over `w` × `d` studs, its layers' joints staggered so
 /// every piece is held by the ones it overlaps.
 pub(crate) fn deck(b: &mut Build, x: i64, y: i64, z: i64, w: i64, d: i64, c: Colour) {
-    b.fill((x, y, z), (w, d), true, c);
-    let (sx, sz) = (4.min(w), 4.min(d));
-    let y = y + PLATE;
-    let (ox, oz) = (sx * STUD, sz * STUD);
-    b.fill((x, y, z), (sx, sz), true, c);
-    b.fill((x + ox, y, z), (w - sx, sz), true, c);
-    b.fill((x, y, z + oz), (sx, d - sz), true, c);
-    b.fill((x + ox, y, z + oz), (w - sx, d - sz), true, c);
+    deck_round(b, (x, y, z), (w, d), c, &|_, _| true);
+}
+
+/// Where the joints of a deck's upper layer begin, over the lower's: the first
+/// of these that holds all of it round its holes.
+const JOINTS: [(i64, i64); 9] = [
+    (4, 4),
+    (2, 4),
+    (4, 2),
+    (6, 4),
+    (4, 6),
+    (3, 3),
+    (5, 5),
+    (3, 5),
+    (1, 2),
+];
+
+/// Such a deck only where it's `solid`, by studs from its corner. Its edge
+/// is, all round, and lies on walls.
+pub(crate) fn deck_round(
+    b: &mut Build,
+    (x, y, z): (i64, i64, i64),
+    (w, d): (i64, i64),
+    c: Colour,
+    solid: &dyn Fn(i64, i64) -> bool,
+) {
+    let part = |b: &mut Build, up: i64, (i, j): (i64, i64), (w, d): (i64, i64)| {
+        if w <= 0 || d <= 0 {
+            return;
+        }
+        let studs = (0..d).flat_map(|q| (0..w).map(move |p| (p, q)));
+        let mut open: Vec<bool> = studs.map(|(p, q)| solid(i + p, j + q)).collect();
+        let at = (x + i * STUD, y + up, z + j * STUD);
+        b.cover(at, (w, d), &mut open, ("plate", FILL), c);
+    };
+    let from = b.out.len();
+    part(b, 0, (0, 0), (w, d));
+    let upper = b.out.len();
+    for (k, joint) in JOINTS.into_iter().enumerate() {
+        let (sx, sz) = (joint.0.min(w), joint.1.min(d));
+        part(b, PLATE, (0, 0), (sx, sz));
+        part(b, PLATE, (sx, 0), (w - sx, sz));
+        part(b, PLATE, (0, sz), (sx, d - sz));
+        part(b, PLATE, (sx, sz), (w - sx, d - sz));
+        if k + 1 == JOINTS.len() || is_held(b, from, (x, y, z), (w, d)) {
+            return;
+        }
+        b.out.truncate(upper);
+    }
+}
+
+/// Whether all the pieces of a deck, those `from` there on, hold on to its edge.
+fn is_held(b: &Build, from: usize, (x, y, z): (i64, i64, i64), (w, d): (i64, i64)) -> bool {
+    let boxes: Vec<(I64Vec3, I64Vec3)> = (b.out[from..].iter())
+        .map(|&(p, shape, o, _)| (p, p + b.s.size(shape, o).as_i64vec3()))
+        .collect();
+    let (hx, hz) = (x + w * STUD, z + d * STUD);
+    let mut held: Vec<bool> = (boxes.iter())
+        .map(|(lo, hi)| lo.y == y && (lo.x == x || lo.z == z || hi.x == hx || hi.z == hz))
+        .collect();
+    let mut next: Vec<usize> = (0..held.len()).filter(|&k| held[k]).collect();
+    while let Some(k) = next.pop() {
+        let (lo, hi) = boxes[k];
+        for (j, (l, h)) in boxes.iter().enumerate() {
+            let over = l.x < hi.x && h.x > lo.x && l.z < hi.z && h.z > lo.z;
+            if !held[j] && l.y != lo.y && over {
+                held[j] = true;
+                next.push(j);
+            }
+        }
+    }
+    held.into_iter().all(|h| h)
 }
 
 /// The floor in a doorway `gate` studs wide, in the middle of a front `w`

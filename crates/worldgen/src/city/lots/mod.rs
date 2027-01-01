@@ -12,8 +12,8 @@ use super::plan::Rect;
 use super::{Site, below, region};
 use crate::features::{Build, Piece};
 use crate::harbour::Frame;
-use crate::noise::hash2;
 use crate::noise::{chance, pick, range, rnd};
+use crate::noise::{hash2, mix};
 use crate::towns::{self, STOREY, TILES};
 use crate::{COURSE, PLATE, STUD, WorldGen};
 use brickstead_common::colour;
@@ -22,11 +22,14 @@ use brickstead_common::shape::Colour;
 mod build;
 mod gut;
 mod look;
+mod rooms;
 mod walls;
 
 pub use build::*;
 pub use gut::*;
 pub use look::*;
+pub use rooms::{Bridge, bridges};
+use rooms::{Core, Inside, tiles};
 use walls::*;
 
 const LOOK_SALT: u64 = 0xc171_0000_0000_0096;
@@ -81,7 +84,9 @@ pub struct Lot {
     /// The ground, all of it level.
     pub y: i64,
     pub what: What,
-    storeys: i64,
+    pub storeys: i64,
     look: Look,
+    /// In a ruined city of the depths: with nothing left in it.
+    below: bool,
     pub hash: u64,
 }

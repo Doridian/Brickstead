@@ -88,7 +88,7 @@ fn ledge(
 }
 
 /// Build a part of a building, standing on `ground`.
-pub(super) fn raise(b: &mut Build, ground: i64, body: &Body) {
+pub(super) fn raise(b: &mut Build, ground: i64, body: &Body, inside: &Inside) {
     let (x, y, z) = (body.x * STUD, ground + body.up, body.z * STUD);
     let (w, d) = (body.w, body.d);
     let look = body.look;
@@ -98,14 +98,9 @@ pub(super) fn raise(b: &mut Build, ground: i64, body: &Body) {
         } else {
             colour::LIGHT_GREY
         };
-        let mut mask = vec![true; ((w - 2) * (d - 2)) as usize];
-        b.cover(
-            (x + STUD, y, z + STUD),
-            (w - 2, d - 2),
-            &mut mask,
-            ("tile", TILES),
-            floor,
-        );
+        let mut things = inside.furnish(body, 0, y);
+        tiles(b, body, y, &things, floor);
+        b.out.append(&mut things);
         let gate = match body.make {
             Make::Hall(_) if body.gable.is_none() => 6,
             Make::Storeys(_) if body.door == Door::None => 0,
@@ -176,13 +171,33 @@ pub(super) fn raise(b: &mut Build, ground: i64, body: &Body) {
         return;
     };
     let shop = matches!(body.door, Door::Shop(_));
-    let storey = |b: &mut Build, y: i64, wall: &Wall, over: Colour| {
+    let first = body.up / STOREY;
+    let walls = |b: &mut Build, s: i64, wall: &Wall| {
         for c in 0..6 {
-            towns::wall_ring(b, (x, y + c * COURSE, z), (w, d), &|side, i, len| {
-                wall.course(c, side, i, len)
+            let y = y + s * STOREY + c * COURSE;
+            towns::wall_ring(b, (x, y, z), (w, d), &|side, i, len| {
+                let (i, j) = match side {
+                    0 => (i, 0),
+                    1 => (i, d - 1),
+                    2 => (0, i + 1),
+                    _ => (w - 1, i + 1),
+                };
+                let open = c < 5 && inside.is_open(first + s, body.x + i, body.z + j);
+                if open {
+                    None
+                } else {
+                    wall.course(c, side, [i, i, j - 1, j - 1][side], len)
+                }
             });
         }
-        towns::deck(b, x, y + 6 * COURSE, z, w, d, over);
+    };
+    // What's over storey `s`, open where the stairs come up.
+    let deck = |b: &mut Build, s: i64, c: Colour| {
+        let last = s + 1 == n && inside.lot.bodies().last().is_some_and(|t| t.up == body.up);
+        let hole = inside.core.filter(|_| !last).map(|c| c.hole(first + s));
+        let solid = |i: i64, j: i64| !hole.is_some_and(|h| h.holds(body.x + i, body.z + j));
+        let at = (x, y + s * STOREY + 6 * COURSE, z);
+        towns::deck_round(b, at, (w, d), c, &solid);
     };
     let wall = |ground: bool| Wall {
         look,
@@ -191,7 +206,11 @@ pub(super) fn raise(b: &mut Build, ground: i64, body: &Body) {
         balconies: !ground && body.door == Door::Balconies,
     };
     let over = |s: i64| if s + 1 == n { look.trim } else { look.wall };
-    storey(b, y, &wall(true), over(0));
+    walls(b, 0, &wall(true));
+    deck(b, 0, over(0));
+    if body.up > 0 {
+        b.out.append(&mut inside.furnish(body, first, y));
+    }
     if let Door::Shop(c) = body.door {
         let at = (x + STUD, y + 5 * COURSE, z);
         // (High, for people to walk under.)
@@ -205,28 +224,28 @@ pub(super) fn raise(b: &mut Build, ground: i64, body: &Body) {
             true,
         );
     }
-    // The storeys over it are all alike but for the last one's roof.
-    if n > 1 {
-        let from = b.out.len();
+    for s in 1..n {
         let wall = wall(false);
-        storey(b, y + STOREY, &wall, over(1));
+        walls(b, s, &wall);
         if wall.balconies {
+            let y = y + s * STOREY;
             for i in (0..w).filter(|&i| balcony(i, w) && (i - 2) % 8 == 0) {
-                let at = (x + i * STUD, y + STOREY, z);
-                ledge(b, at, 4, 2, [look.trim; 2], look.wall, false);
-                let (fx, fy) = (x + i * STUD, y + STOREY + PLATE);
+                ledge(
+                    b,
+                    (x + i * STUD, y, z),
+                    4,
+                    2,
+                    [look.trim; 2],
+                    look.wall,
+                    false,
+                );
+                let (fx, fy) = (x + i * STUD, y + PLATE);
                 b.put("fence_1x4", fx, fy, z - 2 * STUD, 0, look.trim);
             }
         }
-        let same: Vec<Piece> = b.out[from..].to_vec();
-        // (The one built has its deck in the colour of the second's.)
-        for s in 2..n {
-            let deck = STOREY + 6 * COURSE + y;
-            b.out.extend(same.iter().map(|&(p, shape, o, c)| {
-                let c = if p.y >= deck { over(s) } else { c };
-                (p + I64Vec3::Y * ((s - 1) * STOREY), shape, o, c)
-            }));
-        }
+        deck(b, s, over(s));
+        b.out
+            .append(&mut inside.furnish(body, first + s, y + s * STOREY));
     }
     let top = y + n * STOREY;
     match body.gable {

@@ -364,6 +364,12 @@ fn woods(wg: &WorldGen, key: LodKey) -> Vec<Block> {
         let from = I64Vec3::new(r.x, r.ground, r.z);
         out.push((from, from + I64Vec3::new(w, up, d), ROCK));
     });
+    city::bridges(wg.seed(), xs, zs, |b| {
+        // (Each in the node it begins in.)
+        if (xs.0..xs.1).contains(&b.0.x) && (zs.0..zs.1).contains(&b.0.z) {
+            out.push(b);
+        }
+    });
     if key.level <= TIER_LEVEL {
         tree_boxes_in(wg, xs, zs, |lo, hi, c| out.push((lo, hi, c)));
         return out;

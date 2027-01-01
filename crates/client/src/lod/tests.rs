@@ -411,3 +411,37 @@ fn trees_have_their_tiers_from_afar() {
         assert!(off.abs() <= 24, "{off} too high: {t:?}");
     }
 }
+
+#[test]
+fn a_skybridge_is_seen_from_afar_until_somebody_breaks_it() {
+    let wg = WorldGen::new(1, &ShapeRegistry::builtin());
+    let (x, z) = ((-41_000, -19_000), (-63_000, -41_000));
+    let mut all = Vec::new();
+    brickstead_worldgen::city::bridges(1, x, z, |b| all.push(b));
+    // (One that's in a single section, all three boxes of it.)
+    let one = all.chunks(3).find(|b| {
+        let (lo, hi) = (b[0].0, b[2].1 - 1);
+        SectionPos::containing(lo) == SectionPos::containing(hi)
+    });
+    let &[floor, _, roof] = one.expect("there are some") else {
+        panic!("they're of three boxes");
+    };
+    let pos = SectionPos::containing(floor.0);
+    let key = LodKey::new(Layer::Ground, 1, pos.0.x, pos.0.z);
+    // How many tops there are right over the bridge's middle, at its roof.
+    let roofs = |m: &LodMesh| {
+        let unit = m.scale as i64;
+        let o = m.origin.as_i64vec3();
+        let p = ((floor.0 + roof.1) / 2 - o) / unit;
+        let over = |q: &&Quad| {
+            let [x, y, z] = [q.pos, q.pos >> 10, q.pos >> 20].map(|v| (v & 1023) as i64);
+            let [d, w] = [q.size & 1023, q.size >> 10 & 1023].map(|v| v as i64);
+            let y = o.y + y * unit;
+            let inside = (x..x + w).contains(&p.x) && (z..z + d).contains(&p.z);
+            q.face() == 2 && inside && (y - roof.1.y).abs() <= 2 * unit
+        };
+        m.mesh.quads.iter().filter(over).count()
+    };
+    assert!(roofs(&mesh(&wg, key, &[])) > 0);
+    assert_eq!(roofs(&with_built(&wg, key, &[pos], |_| None)), 0);
+}
