@@ -11,6 +11,8 @@ Players and servers have to update together: this version and older ones can't p
 - **Eyes that adapt**: a cave is black for a moment when you come in from the sun, and daylight dazzles as you come out. How dark nights are stays the same.
 - **Brightness** is a new setting, for bright rooms and dark ones.
 - **Smooth edges**: bricks, trees and the skyline have no more stair steps. And if you have the world drawn smaller than your window to be faster, it looks sharper. Menus and text stay as crisp as they were; there's a setting to turn it off.
+- **What's very bright glows**: lava, lamps and the sun light up the air round them. They were meant to all along.
+- **Softer, truer shade** in corners and round studs: thin things such as railings and grass no longer darken what's behind them.
 
 ## 0.5.3 (2026-12-31)
 

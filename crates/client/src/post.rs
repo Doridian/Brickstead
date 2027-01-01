@@ -127,6 +127,8 @@ struct AtSize {
     sizes: Vec<wgpu::TextureView>,
     /// Reading the scene, each size, and the toned scene.
     scene: wgpu::BindGroup,
+    /// The scene with its bloom.
+    glowing: wgpu::BindGroup,
     from: Vec<wgpu::BindGroup>,
     shown: wgpu::BindGroup,
     toned: wgpu::TextureView,
@@ -315,7 +317,7 @@ impl Post {
         for i in (0..last).rev() {
             draw("bloom", &s.sizes[i], &self.up, &s.from[i + 1], true);
         }
-        draw("tone", &s.toned, &self.tone, &s.scene, false);
+        draw("tone", &s.toned, &self.tone, &s.glowing, false);
         for (name, step, to, from) in &s.on.steps {
             draw(name, to, self.smooth.pipeline(*step), from, false);
         }
@@ -427,10 +429,11 @@ impl AtSize {
         let on = crate::smooth::AtSize::new(device, bind, pictures);
         let [scene, toned, shown] =
             [scene, pictures.toned, pictures.shown].map(|t| t.create_view(&Default::default()));
-        // (A pass can't have what it draws to bound, so those that don't
-        // read the finished bloom have something else in its place.)
+        // (A pass can't have what it draws to bound, so those that make the
+        // bloom have something else in its place.)
         Self {
             scene: bind(&scene, &scene),
+            glowing: bind(&scene, &sizes[0]),
             from: sizes.iter().map(|s| bind(s, s)).collect(),
             shown: bind(&shown, &shown),
             sizes,

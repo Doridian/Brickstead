@@ -1,10 +1,11 @@
-// Ambient occlusion from the depth buffer, after the opaque scene: each
-// pixel's point (rebuilt from depth) tests points in the hemisphere above
-// its surface against the depth buffer, and the share that lands inside
-// something darkens it. That goes to a texture (`fs_main`), and is then
-// smoothed and multiplied into what's drawn (`fs_blend`). Inner corners,
-// brick bases and the ground around studs go a little darker. (Its parts:
-// shaders.rs.)
+// Ambient occlusion from the depth buffer, after the opaque scene, with
+// visibility bitmasks (Therrien et al. 2023): the half circle over each
+// pixel's point is cut into sectors, in a few planes through the eye, and
+// what the depth buffer shows round it closes those it's in. Each thing is
+// taken to be so thick and no thicker, so light comes in behind a railing or
+// a plate. That goes to a texture (`fs_main`), and is then smoothed and
+// multiplied into what's drawn (`fs_blend`). Inner corners, brick bases and
+// the ground around studs go a little darker. (Its parts: shaders.rs.)
 
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
 @group(2) @binding(0) var ao_tex: texture_2d<f32>;
@@ -15,12 +16,17 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4(uv * 2.0 - 1.0, 0.0, 1.0);
 }
 
-// Sample count, reach (units), and the distance (units) over which it
-// fades out: too small to see from further.
-const AO_SAMPLES = 16;
+// How many planes, steps to either side in each, and sectors.
+const AO_PLANES = 2;
+const AO_STEPS = 4;
+const AO_SECTORS = 32.0;
+// How far it looks, how thick things are taken to be, and over which
+// distance it fades out (units): too small to see from further.
 const AO_RADIUS = 20.0;
+const AO_THICK = 6.0;
 const AO_FADE = vec2(600.0, 1500.0);
 const AO_STRENGTH = 1.4;
+const PI = 3.14159265;
 
 fn depth_at(px: vec2<i32>) -> f32 {
     let size = vec2<i32>(g.screen.xy);
@@ -59,33 +65,60 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if dot(n, p) > 0.0 {
         n = -n;
     }
-    // A frame about the normal, turned per pixel, sixteen ways over every
-    // four by four of them: `fs_blend` takes them together.
+    // Turned per pixel, sixteen ways over every four by four of them, and as
+    // many ways further out: `fs_blend` takes them together.
     let c = vec2<u32>(px) & vec2(3u);
     let e = c.x ^ c.y;
     let turn = ((e & 1u) << 3u) | ((c.y & 1u) << 2u) | (e & 2u) | (c.y >> 1u);
     let noise = (f32(turn) + 0.5) / 16.0;
-    let up = select(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), abs(n.y) > 0.9);
-    let t = normalize(cross(up, n));
-    let b = cross(n, t);
-    var occluded = 0.0;
-    for (var k = 0; k < AO_SAMPLES; k++) {
-        let f = (f32(k) + 0.5) / f32(AO_SAMPLES);
-        let h = fract(f32(k) * 0.618034 + noise);
-        let phi = (f32(k) * 2.399963 + noise) * 6.283185;
-        let r = sqrt(1.0 - h);
-        let dir = (t * cos(phi) + b * sin(phi)) * r + n * (sqrt(h) + 0.05);
-        let s = p + dir * AO_RADIUS * mix(0.2, 1.0, f * f);
-        let c = g.view_proj * vec4(s, 1.0);
-        let ndc = c.xy / c.w;
-        let spx = vec2<i32>((vec2(ndc.x, -ndc.y) * 0.5 + 0.5) * g.screen.xy);
-        let scene = point_at(spx, depth_at(spx));
-        // How far the surface seen there is in front of the sample.
-        let ahead = length(s) - length(scene);
-        occluded += smoothstep(0.3, 1.5, ahead) * (1.0 - smoothstep(AO_RADIUS, AO_RADIUS * 3.0, ahead));
+    let out = (f32((turn * 7u + 3u) & 15u) + 0.5) / 16.0;
+    let eye = -p / dist;
+    // (Off its own surface a little, or that would close some.)
+    let from_here = p + n * (0.05 + dist * 2e-4);
+    // How many pixels off its reach ends.
+    let reach = AO_RADIUS / length(point_at(px + vec2(1, 0), d) - p);
+    var closed = 0u;
+    for (var k = 0; k < AO_PLANES; k++) {
+        let phi = (f32(k) + noise) * PI / f32(AO_PLANES);
+        let way = vec2(cos(phi), sin(phi));
+        // The plane through the eye and that way, and the normal in it.
+        let along = point_at(px + vec2<i32>(round(way * 64.0)), d) - p;
+        let side = normalize(along - eye * dot(along, eye));
+        let up = vec2(dot(n, side), dot(n, eye));
+        let tilt = atan2(up.x, up.y);
+        var mask = 0u;
+        for (var j = 0; j < 2 * AO_STEPS; j++) {
+            let t = (f32(j >> 1u) + out) / f32(AO_STEPS);
+            let off = way * (1.0 + reach * t * t) * f32(1 - 2 * (j & 1));
+            let q = px + vec2<i32>(round(off));
+            let there = depth_at(q);
+            if there <= 0.0 {
+                continue;
+            }
+            let v = point_at(q, there) - from_here;
+            let front = vec2(dot(v, side), dot(v, eye));
+            // From the one side of the half circle (0) to the other (1).
+            let a = atan2(front.x, front.y);
+            let b = atan2(front.x, front.y - AO_THICK);
+            let ends = clamp((vec2(a, b) - tilt) / PI + 0.5, vec2(0.0), vec2(1.0));
+            mask |= sectors(min(ends.x, ends.y), max(ends.x, ends.y), noise);
+        }
+        closed += countOneBits(mask);
     }
-    let ao = max(1.0 - AO_STRENGTH * occluded / f32(AO_SAMPLES), 0.25);
+    let occluded = f32(closed) / (AO_SECTORS * f32(AO_PLANES));
+    let ao = max(1.0 - AO_STRENGTH * occluded, 0.25);
     return vec4(vec3(mix(ao, 1.0, smoothstep(AO_FADE.x, AO_FADE.y, dist))), 1.0);
+}
+
+// The sectors from `a` to `b` (of 0 to 1), a bit each. Which way those only
+// partly within are rounded is by `noise`.
+fn sectors(a: f32, b: f32, noise: f32) -> u32 {
+    let lo = u32(a * (AO_SECTORS - 1.0) + noise);
+    let hi = u32(b * (AO_SECTORS - 1.0) + noise);
+    if hi <= lo {
+        return 0u;
+    }
+    return (0xffffffffu >> (32u - (hi - lo))) << lo;
 }
 
 // How far (units) in front of or behind a pixel's own surface another may

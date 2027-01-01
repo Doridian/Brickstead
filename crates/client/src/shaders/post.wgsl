@@ -131,11 +131,15 @@ fn in_the_dark(c: vec3<f32>) -> vec3<f32> {
     return mix(c, seen * vec3(0.55, 0.88, 1.9), faded);
 }
 
+// How bright the scene's shown for what it's drawn as: what sun, moon and
+// lamps give was chosen by how it looks with this.
+const SHOWN = 1.14;
+
 // The scene with what glows round it, for the display.
 fn finished(uv: vec2<f32>) -> vec3<f32> {
     // (Smoothly, as it may be drawn smaller than it's shown.)
     let bloom = textureSampleLevel(bloom_tex, smooth_sampler, uv, 0.0).rgb;
-    return toned(as_set(post.seen * in_the_dark(max(look(uv), vec3(0.0)) + bloom * post.bloom)));
+    return toned(as_set(post.seen * in_the_dark(max(look(uv), vec3(0.0)) * SHOWN + bloom * post.bloom)));
 }
 
 // `c` as bright as the player has it: what's dark changes most, and white
