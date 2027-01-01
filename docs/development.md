@@ -17,10 +17,13 @@ A Rust workspace, drawn with [wgpu](https://wgpu.rs): Vulkan natively (Metal on 
 ```sh
 cargo run -p brickstead-client   # the game (WGPU_BACKEND=... picks another backend)
 cargo run -p brickstead-server   # a dedicated server
+cargo run --profile fast -p brickstead-client   # to play what you're working on
 
 ./web/build.sh                   # the browser build, into web/pkg (`dev` for a debug one)
 python3 web/serve.py             # then open http://localhost:8000/play
 ```
+
+The plain build is slow to play. `--profile fast` is optimised as a release is, but for what takes that minutes each time (`Cargo.toml`), and lands in `target/fast`. Releases and measurements are made with `--release`.
 
 `nix build .#brickstead-web` makes the browser build too. Without Nix, the `wasm-bindgen` program has to be the version of the crate in `Cargo.lock`.
 

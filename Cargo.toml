@@ -40,3 +40,13 @@ opt-level = 1
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+# For trying things out: nearly as fast as a release, and built again in 4 to 9 s
+# after a change rather than in minutes (from nothing in one rather than four).
+# Meshing and lighting a section take a third longer, making land a tenth. Not
+# for measuring.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
