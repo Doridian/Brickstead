@@ -76,6 +76,8 @@ pub struct SectionMesh {
     /// Which of the opaque quads face each way (see [`by_face`]), if they're
     /// in order of that.
     pub faces: Option<Faces>,
+    /// What can be seen through of the section (`hidden.rs`).
+    pub sight: crate::hidden::Sight,
 }
 
 /// Where the quads facing each way start, in the order of [`FACE_ORDER`],

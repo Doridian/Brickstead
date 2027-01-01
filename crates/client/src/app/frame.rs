@@ -1029,7 +1029,7 @@ fn both(pad: Input, touch: Input) -> Input {
 fn show_terrain(renderer: &mut Renderer, event: TerrainEvent) {
     match event {
         TerrainEvent::Upload(pos, mesh) => renderer.upload_section(pos, &mesh),
-        TerrainEvent::Remove(pos) => renderer.remove_section(pos),
+        TerrainEvent::Remove(pos, sight) => renderer.remove_section(pos, sight),
         TerrainEvent::Recolour(pos, mesh) => renderer.recolour_section(pos, &mesh),
         TerrainEvent::Relight(pos, lights) => renderer.relight_section(pos, &lights),
         TerrainEvent::Turners(pos, turners) => renderer.set_turners(pos, turners),

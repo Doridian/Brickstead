@@ -46,6 +46,8 @@ pub(super) type Turner = (I64Vec3, DVec3, DVec3, By, GpuSection);
 #[derive(Default)]
 pub(super) struct World {
     pub(super) sections: Map<SectionPos, GpuSection>,
+    /// Which of them others are before.
+    pub(super) hiding: crate::hidden::Hiding,
     pub(super) lods: Map<LodKey, Far>,
     /// The layers drawn in full detail (`Terrain::detail`).
     pub(super) detail: crate::terrain::Detail,
@@ -119,6 +121,7 @@ impl World {
     /// Forget all of it, but for what's the same in any world.
     pub(super) fn clear(&mut self) {
         self.sections.clear();
+        self.hiding.clear();
         self.lods.clear();
         self.turners.clear();
         self.turned.clear();
@@ -141,6 +144,7 @@ impl Renderer {
     pub fn upload_section(&mut self, pos: SectionPos, mesh: &SectionMesh) {
         self.shadow.far.touch();
         let section = self.meshes.take(mesh);
+        self.world.hiding.show(pos, mesh.sight);
         self.world.sections.insert(pos, section);
     }
 
@@ -162,7 +166,18 @@ impl Renderer {
         }
     }
 
-    pub fn remove_section(&mut self, pos: SectionPos) {
+    /// Which sections needn't be drawn, seen from somewhere in `eye`
+    /// (`Hiding::look`).
+    pub fn hide(&mut self, eye: Option<SectionPos>, solid: impl Fn(SectionPos) -> bool) {
+        let World {
+            hiding, sections, ..
+        } = &mut self.world;
+        hiding.look(eye, sections.keys(), solid);
+    }
+
+    pub fn remove_section(&mut self, pos: SectionPos, sight: crate::hidden::Sight) {
+        self.shadow.far.touch();
+        self.world.hiding.show(pos, sight);
         self.world.sections.remove(&pos);
         self.world.turners.remove(&pos);
     }

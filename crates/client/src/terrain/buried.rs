@@ -51,7 +51,7 @@ impl Terrain {
         }
     }
 
-    pub(super) fn is_buried(&self, pos: SectionPos) -> bool {
+    pub(crate) fn is_buried(&self, pos: SectionPos) -> bool {
         storey(pos.0.y).is_some_and(|(_, bit)| {
             (self.buried.get(&column(pos))).is_some_and(|buried| buried & bit != 0)
         })

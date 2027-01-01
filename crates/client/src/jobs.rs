@@ -184,6 +184,7 @@ impl Context {
             }
             levels = lights.levels;
         }
+        m.sight = crate::hidden::sight(&self.reg, world, pos);
         (m, turners, Arc::new(extents), levels)
     }
 }

@@ -222,7 +222,7 @@ fn refusals_are_counted_by_why() {
     let all: f64 = all
         .map(|l| l.rsplit_once(' ').unwrap().1.parse::<f64>().unwrap())
         .sum();
-    assert_eq!(all, 5.0);
+    assert_eq!(all, 5.0, "{text}");
 }
 
 #[test]

@@ -334,7 +334,7 @@ mod tests {
                 TerrainEvent::Turners(p, turners) if self.sections.contains_key(&p) => {
                     self.sections.get_mut(&p).unwrap().1 = turners;
                 }
-                TerrainEvent::Remove(p) => {
+                TerrainEvent::Remove(p, _) => {
                     self.sections.remove(&p);
                 }
                 TerrainEvent::Recolour(p, mut mesh) => {
@@ -576,7 +576,7 @@ mod tests {
         let shown = std::cell::RefCell::new(Vec::new());
         let mut emit = |e: TerrainEvent| {
             shown.borrow_mut().push(match e {
-                TerrainEvent::Remove(p) => (p, "mesh"),
+                TerrainEvent::Remove(p, _) => (p, "mesh"),
                 TerrainEvent::Relight(p, _) => (p, "light"),
                 _ => return,
             })

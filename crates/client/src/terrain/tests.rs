@@ -181,7 +181,7 @@ fn bricks_are_never_drawn_twice_or_not_at_all() {
         while idle < 5 || more(frames) {
             let mut shown = Vec::new();
             let mut on = |e: TerrainEvent| match e {
-                TerrainEvent::Upload(p, _) | TerrainEvent::Remove(p) => {
+                TerrainEvent::Upload(p, _) | TerrainEvent::Remove(p, _) => {
                     shown.push(Shown::Section(p))
                 }
                 TerrainEvent::Construct(id, ..) => shown.push(Shown::Construct(id)),
@@ -310,7 +310,7 @@ fn streams_from_server_to_idle() {
             shown.borrow_mut().insert(p);
         }
         // Empty meshes were never uploaded but are removed too.
-        TerrainEvent::Remove(p) => {
+        TerrainEvent::Remove(p, _) => {
             shown.borrow_mut().remove(&p);
         }
         _ => {}
@@ -390,7 +390,7 @@ fn flying_keeps_meshes_consistent() {
         TerrainEvent::Upload(p, _) => {
             shown.borrow_mut().insert(p);
         }
-        TerrainEvent::Remove(p) => {
+        TerrainEvent::Remove(p, _) => {
             shown.borrow_mut().remove(&p);
         }
         _ => {}
@@ -460,7 +460,7 @@ fn changes_waiting_for_one_section_are_shown_together() {
     let mut emit = |e: TerrainEvent| {
         shown.push(match e {
             TerrainEvent::ConstructGone(id) => id,
-            TerrainEvent::Upload(..) | TerrainEvent::Remove(_) => 0,
+            TerrainEvent::Upload(..) | TerrainEvent::Remove(..) => 0,
             _ => return,
         })
     };

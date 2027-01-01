@@ -195,7 +195,8 @@ impl World {
             let min = Vec3::from_array(places[i].origin);
             frustum.sees(min - waves, min + size + waves)
         };
-        let seen = (0..sections.len()).filter(|&i| sees(i, size));
+        let seen =
+            (0..sections.len()).filter(|&i| sees(i, size) && self.hiding.shows(*sections[i].0));
         let seen = seen.map(|i| i as u32).collect();
         let moving_seen = (moving_at..moving_end)
             .filter(|&i| {
@@ -205,6 +206,10 @@ impl World {
             .collect();
         let mut far_seen: Vec<u32> = (0..lods.len() as u32)
             .filter(|&i| sees((lods_at + i) as usize, lods[i as usize].1.extent.as_vec3()))
+            .filter(|&i| {
+                let far = lods[i as usize].1;
+                (self.hiding).shows_far(far.origin, far.origin + far.extent)
+            })
             .collect();
         far_seen.sort_by_cached_key(|&i| {
             let far = lods[i as usize].1;

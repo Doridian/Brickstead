@@ -70,7 +70,9 @@ pub enum TerrainEvent {
     /// A section's turning parts, drawn on their own (§5.5); with every
     /// upload or removal of it.
     Turners(SectionPos, Vec<crate::mesh::Turner>),
-    Remove(SectionPos),
+    /// There's nothing to draw of a section (any more), and what can be seen
+    /// through it.
+    Remove(SectionPos, crate::hidden::Sight),
     /// A section only looks different: its mesh, to be lit as it is.
     Recolour(SectionPos, SectionMesh),
     /// Or it's only lit differently.
@@ -118,7 +120,7 @@ impl TerrainEvent {
             | TerrainEvent::Turners(pos, _)
             | TerrainEvent::Recolour(pos, _)
             | TerrainEvent::Relight(pos, _)
-            | TerrainEvent::Remove(pos) => Some(*pos),
+            | TerrainEvent::Remove(pos, _) => Some(*pos),
             _ => None,
         }
     }
@@ -610,7 +612,7 @@ impl Terrain {
         }
         self.meshed.retain(|&p| {
             if here(&p) {
-                emit(TerrainEvent::Remove(p));
+                emit(TerrainEvent::Remove(p, Default::default()));
             }
             !here(&p)
         });
@@ -825,7 +827,7 @@ impl Terrain {
             // Even an outdated mesh beats the one shown.
             let events = [
                 if mesh.is_empty() {
-                    TerrainEvent::Remove(pos)
+                    TerrainEvent::Remove(pos, mesh.sight)
                 } else {
                     TerrainEvent::Upload(pos, mesh)
                 },
