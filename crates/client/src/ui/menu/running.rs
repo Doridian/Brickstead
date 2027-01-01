@@ -187,8 +187,15 @@ pub(super) const RULES: &[About] = &[
     About {
         name: "toughness",
         label: "Toughness",
-        about: "How much the joints of vehicles and machines hold: 1 is usual, 4 the most.",
+        about: "How much the joints of vehicles, machines and builds hold: 1 is usual, 4 the most.",
         control: Control::Steps(&["0.25", "0.5", "0.75", "1", "1.5", "2", "3", "4"]),
+    },
+    About {
+        name: "collapse",
+        label: "Builds collapse",
+        about: "Whether what's built breaks under its own weight, where it juts out too \
+                far with nothing under it. Toughness says how far that is.",
+        control: SWITCH,
     },
     About {
         name: "crashes",

@@ -78,8 +78,11 @@ pub struct Rules {
     pub mode: Mode,
     /// Whether machines come apart when hit hard.
     pub breaking: bool,
-    /// How much more than usual their joints hold.
+    /// How much more than usual their joints hold, and builds'.
     pub toughness: f32,
+    /// Whether builds break under their own weight, where they jut out too
+    /// far; `toughness` says how far that is.
+    pub collapse: bool,
     pub crashes: Crashes,
     pub storms: Storms,
     pub death: Death,
@@ -112,6 +115,7 @@ impl Default for Rules {
             mode: Mode::Creative,
             breaking: false,
             toughness: 1.0,
+            collapse: false,
             crashes: Crashes::Nothing,
             storms: Storms::Push,
             death: Death::Keep,
@@ -139,10 +143,11 @@ fn switch(on: bool) -> &'static str {
 pub const TOLD_MAX: usize = 80;
 
 impl Rules {
-    pub const NAMES: [&str; 13] = [
+    pub const NAMES: [&str; 14] = [
         "mode",
         "breaking",
         "toughness",
+        "collapse",
         "crashes",
         "storms",
         "death",
@@ -160,6 +165,7 @@ impl Rules {
         Self {
             mode,
             breaking: true,
+            collapse: mode == Mode::Survival,
             hostiles: mode == Mode::Survival,
             danger: mode == Mode::Survival,
             ..Self::default()
@@ -225,6 +231,7 @@ impl Rules {
             "mode" => self.mode.name().into(),
             "breaking" => switch(self.breaking).into(),
             "toughness" => self.toughness.to_string(),
+            "collapse" => switch(self.collapse).into(),
             "crashes" => self.crashes.name().into(),
             "storms" => self.storms.name().into(),
             "death" => self.death.name().into(),
@@ -271,6 +278,7 @@ impl Rules {
                 self.toughness = v.ok_or("it can be from 0.25 to 4")?;
                 Ok(())
             }
+            "collapse" => flip(&mut self.collapse, value),
             "crashes" => pick(
                 &mut self.crashes,
                 Crashes::by_name(value),
@@ -331,6 +339,7 @@ mod tests {
         let mut rules = Rules::new(Mode::Survival);
         for (name, value) in [
             ("toughness", "2.5"),
+            ("collapse", "off"),
             ("crashes", "everything"),
             ("storms", "damage"),
             ("death", "drop"),
@@ -353,7 +362,9 @@ mod tests {
     fn a_world_without_rules_is_creative_and_safe() {
         let old = Rules::from_text("name=Home\nseed=7\n");
         assert_eq!(old, Rules::default());
-        assert!(!old.survival() && !old.breaking && old.crashes == Crashes::Nothing);
+        assert!(
+            !old.collapse && !old.survival() && !old.breaking && old.crashes == Crashes::Nothing
+        );
         // Nor does one that's survival get foes it never said it wanted.
         let old = Rules::from_text("mode=survival\nfighting=on\n");
         assert!(!old.foes() && old.ravages == Crashes::Nothing);

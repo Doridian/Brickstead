@@ -92,6 +92,7 @@ impl Server {
                 self.dry(&brick);
                 let r = self.world.place(&self.reg, brick).ok()?;
                 self.breakers.note(&brick, true);
+                self.strain(&[brick]);
                 r
             }
             EditOp::Remove(w) => {
@@ -109,6 +110,7 @@ impl Server {
                 self.breakers.note(&brick, false);
                 self.flow_into(&brick);
                 self.unrest_above(&brick, freed);
+                self.strain(freed);
                 r
             }
             EditOp::Cable(c) => {

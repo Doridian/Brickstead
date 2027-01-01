@@ -412,6 +412,13 @@ pub(crate) struct Shared {
     looking: Duration,
 }
 
+impl Works {
+    /// There's no job going on.
+    pub fn is_idle(&self) -> bool {
+        self.queue.is_empty()
+    }
+}
+
 impl Shared {
     pub fn is_idle(&self) -> bool {
         self.loose.is_empty()
@@ -694,6 +701,7 @@ impl Server {
     /// Have what `run` took the hold from looked at.
     fn loosen(&mut self, run: &mut Run, cutter: Option<DVec3>) {
         let freed: Vec<Brick> = std::mem::take(&mut run.freed).into_values().collect();
+        self.strain(&freed);
         for part in freed.chunks(LOOSE) {
             self.works.loose.push_back((part.to_vec(), cutter));
         }

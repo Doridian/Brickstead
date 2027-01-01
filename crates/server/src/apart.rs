@@ -543,6 +543,7 @@ impl Server {
     /// `gone` are broken: what they held falls.
     pub(crate) fn break_bricks(&mut self, gone: &[Brick]) {
         let freed = self.break_off(gone);
+        self.strain(&freed);
         self.detach_unsupported(freed, None);
     }
 

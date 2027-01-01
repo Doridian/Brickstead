@@ -4,8 +4,9 @@
 //! the sections round players, as they come near, so that building there
 //! needn't wait; what's built on others, for its lamps and wires
 //! (`grid.rs`), and what's over its solar panels; the boats tied up there
-//! (`berths.rs`); the lie of the land for animals (`ground.rs`); and how
-//! what's changed looks from afar (`far.rs`).
+//! (`berths.rs`); the lie of the land for animals (`ground.rs`); how what's
+//! changed looks from afar (`far.rs`); and what bears too much
+//! (`strain.rs`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, channel};
@@ -18,6 +19,7 @@ use brickstead_common::section::Section;
 use brickstead_common::shape::ShapeRegistry;
 use brickstead_common::sunlight::Point;
 use brickstead_common::threads::{self, Mutex};
+use brickstead_common::world::Brick;
 use brickstead_worldgen::lighthouses::Lighthouse;
 use brickstead_worldgen::{Berth, WorldGen};
 use glam::IVec2;
@@ -25,6 +27,7 @@ use glam::IVec2;
 use crate::far::cubes;
 use crate::grid;
 use crate::ground::{self, Changed, Tile};
+use crate::strain;
 
 /// What to work out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -46,6 +49,8 @@ pub enum Job {
     Lights(IVec2),
     /// How some changed sections look from afar (`far.rs`): which lot.
     Far(u32),
+    /// What of a build breaks under its own weight (`strain.rs`).
+    Strain,
 }
 
 /// Whose panels: a section's in the world, or a construct's (its id).
@@ -75,6 +80,7 @@ pub enum Done {
     Sun(Panels, Vec<Point>),
     Lights(IVec2, Vec<Lighthouse>),
     Far(u32, Vec<cubes::Found>),
+    Strain(Vec<Vec<Brick>>),
 }
 
 /// Most sections being made at once: what's asked for by someone who has
@@ -91,6 +97,8 @@ struct Queue {
     rest: VecDeque<Job>,
     /// Lots of `Job::Far`, once there's nothing else to do.
     far: VecDeque<(u32, cubes::Task)>,
+    /// The build of `Job::Strain`, of which there's one at a time.
+    strain: Option<strain::Task>,
     /// What's changed by the columns to look at (`Job::Ground`).
     changed: HashMap<Slab, Changed>,
     /// The panels to look up from (`Job::Sun`).
@@ -154,6 +162,7 @@ impl Ahead {
                         Job::Far(lot) => {
                             Done::Far(lot, cubes::look(&wg, &reg, &pieces, given.task))
                         }
+                        Job::Strain => Done::Strain(strain::solve(&reg, given.strain)),
                         Job::Sun(of) => {
                             let mut up = given.up;
                             wg.shade(&reg, &mut up.points, &up.skip);
@@ -198,7 +207,7 @@ impl Ahead {
                     queue.rest.push_back(job)
                 }
                 // (With what's to be done: `ask_far`.)
-                Job::Far(_) => {}
+                Job::Far(_) | Job::Strain => {}
             }
             wake.notify_one();
         }
@@ -249,6 +258,14 @@ impl Ahead {
         wake.notify_one();
     }
 
+    /// Have it worked out what of `task` doesn't hold.
+    pub fn ask_strain(&mut self, task: strain::Task) {
+        self.asked.insert(Job::Strain);
+        let (queue, wake) = &*self.queue;
+        queue.lock().expect("not poisoned").strain = Some(task);
+        wake.notify_one();
+    }
+
     /// Have `waste` freed.
     pub fn discard(&self, waste: Vec<Arc<Section>>) {
         let (queue, wake) = &*self.queue;
@@ -273,6 +290,8 @@ struct With {
     up: Skywards,
     /// The sections, for a `Far`.
     task: cubes::Task,
+    /// The build, for `Strain`.
+    strain: strain::Task,
 }
 
 /// The next job, once there is one; none when it's over.
@@ -301,6 +320,10 @@ fn next_job(queue: &Shared) -> Option<(Job, With)> {
                 _ => {}
             }
             return Some((job, with));
+        }
+        if let Some(task) = queue.strain.take() {
+            with.strain = task;
+            return Some((Job::Strain, with));
         }
         if let Some((lot, task)) = queue.far.pop_front() {
             with.task = task;

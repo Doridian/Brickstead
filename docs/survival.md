@@ -11,6 +11,7 @@ Each world has its rules (`common/src/rules.rs`): saved with it, sent to players
 | `mode` | `creative`, `survival` | asked | survival | survival |
 | `breaking` (machines come apart) | `off`, `on` | on | on | on |
 | `toughness` (of joints) | 0.25 to 4 | 1 | 1 | 1 |
+| `collapse` (builds break under their own weight, §7a) | `off`, `on` | on in survival | off | its owner's to turn on |
 | `crashes` (what they damage in the world) | `nothing`, `builds`, `everything` | nothing | nothing | everything |
 | `storms` (tornadoes, hurricanes) | `off`, `push`, `damage` | push | push | damage |
 | `seasons` (`common/src/season.rs`) | `off`, `on` | on | on | on |
@@ -98,6 +99,17 @@ The showroom's vehicles, dropped: all whole from 10 m, a wheel or two off from 1
 The wind pulls by how wide a brick is, and joints hold by their studs. A brick held by all of its studs stays in any hurricane, one held by half of them goes at 18 m/s. Right by a tornado it's sucked at 1.8 times as hard, which takes well held ones too (from 20 m/s), unless `toughness` is 1.8 or more. Loose earth, sand and plants hold less than half as well. So it pays to build well, but not to stand in a tornado's way. The bits are cleared away after 40 seconds. (What moves at once is limited, or the server couldn't keep up: with 60 things about, what's torn off is just gone, and with 80 nothing more is.)
 
 Storms and hurricanes also raise waves as high as real ones on the open sea: 8 and 16 m by a figure's size, which is over 2 and 4 m of the game's. They run up beaches and turn small boats over; behind a headland, in harbours, on lakes and rivers it stays as calm as by the other settings (`worldgen/src/swell.rs`). Their rain gathers in hollows under the open sky, up to three plates deep, and dries up again when it's warm and dry (`server/src/rain.rs`), as does any other water that shallow on bare land that isn't part of a sea, lake or river. Floors, roofs and streets get no puddles, and shallow pools on a laid floor stay.
+
+## 7a. Weight
+
+With `collapse` on, what's built breaks where it bears more than its studs hold (`server/src/strain.rs`). A second after somebody has built or broken something, what hangs together there is looked at: each brick weighs by its size, each stud gives a little as a spring does, and from that follows how hard each is pulled at. One stud holds what 100 bricks of 2 × 4 weigh, times `toughness`. Bricks that each hang on half of the last then reach 32 studs (11 m) out, a bridge held at both ends more than twice that, and with two layers of bricks across each other much more. Pressing breaks nothing, so towers and walls stand however high. Studs that bear too much give way, the worst first, till the rest holds; what they held falls in one piece, and can be lifted back.
+
+- It isn't looked at again when something falls onto a build, or lands: only when somebody, a foe, a crash or a storm changes it. Nor when the rule is turned on, so what's there stays till it's touched.
+- While jobs (plans, fills) run, it waits for them, a minute at most: what's half done may not hold.
+- What bricks beside each other press against each other isn't counted, so an arch holds less than a real one.
+- Of a build of more than 4096 bricks, the nearest so many count, and those further off are taken to stand.
+- Generated land and towns stand by themselves, as ever.
+- It costs the tick up to 0.6 ms while a build is gathered (300 bricks of 2 µs). Solving is done on a thread of its own, in 40 to 650 ms for 4000 bricks, and 3 s for an arm of 1000, the worst there is (`what_strain_costs`).
 
 ## 8. Foes
 

@@ -58,6 +58,7 @@ mod shots;
 mod showroom;
 mod spectators;
 mod stopped;
+mod strain;
 mod streaming;
 mod survival;
 mod town;

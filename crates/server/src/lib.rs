@@ -94,6 +94,7 @@ mod sections;
 pub mod seed;
 mod shots;
 mod staged;
+mod strain;
 mod streaming;
 mod sun;
 mod survival;
@@ -247,6 +248,7 @@ pub struct Server {
     staged: Option<staged::Staged>,
     /// How what's changed looks from afar.
     far: far::Far,
+    strains: strain::Strains,
     /// The boats at jetties.
     berths: berths::Berths,
     /// The thread that sends to players elsewhere, once there are any.
@@ -362,6 +364,7 @@ impl Server {
             changes: Map::default(),
             staged: staged::asked(),
             far: Default::default(),
+            strains: Default::default(),
             berths: berths::Berths::new(constructs.taken),
             post: None,
         };
@@ -454,6 +457,7 @@ impl Server {
         self.times.done("constructs");
         // (What's just come loose starts to move in the next tick: it takes
         // as long to find the ground for it as it did to take it out.)
+        self.bear();
         self.let_fall();
         self.times.done("falls");
         self.plumb();

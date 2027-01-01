@@ -11,6 +11,7 @@ Players and servers have to update together: this version and older ones can't p
 - **Eyes that adapt**: a cave is black for a moment when you come in from the sun, and daylight dazzles as you come out. How dark nights are stays the same.
 - **Brightness** is a new setting, for bright rooms and dark ones.
 - **Smooth edges**: bricks, trees and the skyline have no more stair steps. And if you have the world drawn smaller than your window to be faster, it looks sharper. Menus and text stay as crisp as they were; there's a setting to turn it off.
+- **Builds can collapse**: in new survival worlds, what juts out too far with nothing under it breaks off a second later. A single row of bricks reaches some 30 studs, a bridge held at both ends more than twice that, and towers stand however high. It's the rule `collapse` (World rules, or `/rule collapse on`): off in creative and in the worlds you have, and `toughness` says how much is too much.
 - **What's very bright glows**: lava, lamps and the sun light up the air round them. They were meant to all along.
 - **Softer, truer shade** in corners and round studs: thin things such as railings and grass no longer darken what's behind them.
 

@@ -59,12 +59,14 @@ struct Looking {
 #[derive(Default)]
 pub(crate) struct Falls {
     waiting: VecDeque<Loosened>,
+    /// What's known to have broken off, each piece together.
+    broken: VecDeque<Vec<Brick>>,
     now: Option<Looking>,
 }
 
 impl Falls {
     pub fn is_empty(&self) -> bool {
-        self.waiting.is_empty() && self.now.is_none()
+        self.waiting.is_empty() && self.broken.is_empty() && self.now.is_none()
     }
 }
 
@@ -88,7 +90,11 @@ impl Server {
     }
 
     /// What `b` is connected to, all it could be loaded and noted in `seen`.
-    fn held_by(&mut self, b: &Brick, seen: &mut Map<SectionPos, Option<u64>>) -> Vec<Brick> {
+    pub(crate) fn held_by(
+        &mut self,
+        b: &Brick,
+        seen: &mut Map<SectionPos, Option<u64>>,
+    ) -> Vec<Brick> {
         for pos in sections_round(self.reach(b)) {
             if let Entry::Vacant(new) = seen.entry(pos) {
                 self.load(pos);
@@ -100,12 +106,12 @@ impl Server {
             .collect()
     }
 
-    fn version(&self, pos: SectionPos) -> Option<u64> {
+    pub(crate) fn version(&self, pos: SectionPos) -> Option<u64> {
         self.world.section(pos).map(|s| s.version())
     }
 
     /// `b`, without `RESTING` if it lies on nothing.
-    fn as_it_lies(&mut self, b: Brick) -> Brick {
+    pub(crate) fn as_it_lies(&mut self, b: Brick) -> Brick {
         if !b.flags.contains(BrickFlags::RESTING) {
             return b;
         }
@@ -125,7 +131,35 @@ impl Server {
 
     /// The same for what a storm tore loose.
     pub(crate) fn blow_loose(&mut self, freed: Vec<Brick>) {
+        self.strain(&freed);
         self.look_for(freed, None, true);
+    }
+
+    /// Have `bricks` fall, though they're still joined to others: those
+    /// studs have given way.
+    pub(crate) fn have_fall(&mut self, bricks: Vec<Brick>) {
+        self.falls.broken.push_back(bricks);
+    }
+
+    /// The next of those, as it is, to be taken out.
+    fn next_broken(&mut self) -> Option<Looking> {
+        let bricks = self.falls.broken.pop_front()?;
+        let bricks = self.as_they_are(&bricks);
+        let seen = (bricks.iter().map(|b| SectionPos::containing(b.pos)))
+            .map(|pos| (pos, self.version(pos)))
+            .collect();
+        Some(Looking {
+            of: Loosened {
+                freed: bricks.clone(),
+                cutter: None,
+                blown: false,
+                tries: 0,
+            },
+            search: Search::new(Vec::new()),
+            seen,
+            found: (!bricks.is_empty()).then_some(bricks),
+            waited: 0,
+        })
     }
 
     fn look_for(&mut self, freed: Vec<Brick>, cutter: Option<DVec3>, blown: bool) {
@@ -195,7 +229,8 @@ impl Server {
             self.falls.waiting.push_front(Loosened { tries, ..l.of });
         }
         loop {
-            let mut now = match self.falls.now.take() {
+            let now = self.falls.now.take().or_else(|| self.next_broken());
+            let mut now = match now {
                 Some(now) => now,
                 None => {
                     let Some(of) = self.falls.waiting.pop_front() else {

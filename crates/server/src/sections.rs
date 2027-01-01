@@ -51,6 +51,7 @@ impl Server {
                 Done::Ground(col, tile) => self.fauna.learn(col, tile),
                 Done::Sun(of, points) => self.seen(of, &points),
                 Done::Lights(at, list) => self.learn_lights(at, list),
+                Done::Strain(parts) => self.give_way(parts),
                 Done::Far(lot, found) => self.far.learn(lot, found, self.ticks),
             }
         }

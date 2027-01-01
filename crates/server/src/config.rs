@@ -101,6 +101,7 @@ password = ""
 # mode = "creative"       # or "survival"
 # breaking = false        # whether machines come apart when hit hard
 # toughness = 1.0         # how much their joints hold: 0.25 to 4
+# collapse = false        # whether builds break under their own weight
 # crashes = "nothing"     # what those damage: or "builds", "everything"
 # storms = "push"         # tornadoes and hurricanes: or "off", "damage"
 # death = "keep"          # the bag of whoever dies: or "drop"

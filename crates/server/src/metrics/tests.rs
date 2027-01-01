@@ -216,13 +216,13 @@ fn refusals_are_counted_by_why() {
     assert_eq!(refused(&h, "password"), 1.0);
     let text = h.scrape();
     assert_eq!(value(&text, "brickstead_joins_total"), 1.0);
-    let all = text
+    let all: Vec<_> = text
         .lines()
-        .filter(|l| l.starts_with("brickstead_refusals_total{"));
-    let all: f64 = all
-        .map(|l| l.rsplit_once(' ').unwrap().1.parse::<f64>().unwrap())
-        .sum();
-    assert_eq!(all, 5.0, "{text}");
+        .filter_map(|l| l.strip_prefix("brickstead_refusals_total{reason="))
+        .filter(|l| !l.ends_with(" 0"))
+        .collect();
+    assert_eq!(all.len(), 5, "{all:?}");
+    assert!(all.iter().all(|l| l.ends_with(" 1")), "{all:?}");
 }
 
 #[test]

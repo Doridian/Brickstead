@@ -193,6 +193,67 @@ pub fn joints(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<(usize, usize, u32)>
     held
 }
 
+/// A place where brick `a` holds brick `b`, by their numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stud {
+    pub a: usize,
+    pub b: usize,
+    pub at: I64Vec3,
+    /// From `a` into `b`.
+    pub way: Dir,
+    /// How many studs it's as good as.
+    pub good: u32,
+}
+
+/// Each stud by which two of `bricks` hold each other: [`joints`], with where
+/// they are.
+pub fn studs(reg: &ShapeRegistry, bricks: &[Brick]) -> Vec<Stud> {
+    let mut at: Map<I64Vec3, Vec<(usize, WorldConnector)>> = Map::default();
+    let mut out = Vec::new();
+    for (b, brick) in bricks.iter().enumerate() {
+        for c in connectors(reg, brick) {
+            let there = at.entry(c.pos).or_default();
+            out.extend(
+                there
+                    .iter()
+                    .filter(|(_, o)| o.mates(&c))
+                    .map(|&(a, o)| Stud {
+                        a,
+                        b,
+                        at: c.pos,
+                        way: o.dir,
+                        good: if c.kind == ConnectorKind::Axle {
+                            AXLE
+                        } else {
+                            1
+                        },
+                    }),
+            );
+            there.push((b, c));
+        }
+    }
+    // (As in `joints`: few have clips.)
+    let clips = |b: &Brick| reg.get(b.kind.shape).is_some_and(|s| s.clips());
+    for (a, brick) in bricks.iter().enumerate().filter(|(_, b)| clips(b)) {
+        let Some(c) = connectors(reg, brick).first().copied() else {
+            continue;
+        };
+        let near = |o: &Brick| {
+            (o.pos - brick.pos).abs().max_element() <= 2 * crate::lattice::MAX_BRICK_EXTENT as i64
+        };
+        let walls = bricks.iter().enumerate();
+        let walls = walls.filter(|(b, o)| *b != a && near(o) && clipped(reg, brick, o));
+        out.extend(walls.map(|(b, _)| Stud {
+            a,
+            b,
+            at: c.pos,
+            way: c.dir,
+            good: 1,
+        }));
+    }
+    out
+}
+
 /// How many studs an axle in its hole holds as well as.
 const AXLE: u32 = 8;
 

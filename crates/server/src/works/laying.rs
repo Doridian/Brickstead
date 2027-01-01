@@ -298,6 +298,7 @@ impl Server {
             return false;
         }
         self.grid.built(b);
+        self.strain(&[*b]);
         self.changed_by(b, site, sections);
         true
     }
