@@ -28,6 +28,9 @@ struct VsOut {
     @location(6) at: vec3<f32>,
     @location(7) @interpolate(flat) face: u32,
     @location(8) @interpolate(flat) part: vec2<u32>,
+    // From its middle outwards, 1 long at its side; and how far up that is,
+    // 1 at its rim. On its top: 2.
+    @location(9) out: vec4<f32>,
 };
 
 @vertex
@@ -86,6 +89,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     out.origin = origin_of(d);
     out.part = part_of(d);
     out.normal = normal;
+    out.out = vec4(radial, f32(k));
     out.rot = d.rot;
     out.at = unpack_pos(s.pos) + unrotate(d.rot, p) / w;
     out.face = face;
@@ -99,6 +103,15 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
 // behind the wall.
 fn light_by(in: VsOut) -> vec4<f32> {
     return light_at(in.rel, rotate(in.rot, face_normal(in.face)), in.origin, in.part);
+}
+
+// Its rim's rounded off, as bricks' edges are: how the face leans there.
+fn leaning(in: VsOut) -> vec3<f32> {
+    if in.out.w > 1.5 {
+        let far = length(in.out.xyz);
+        return in.out.xyz / max(far, 1e-3) * rounded((1.0 - far) * RADIUS);
+    }
+    return rotate(in.rot, face_normal(in.face)) * rounded((1.0 - in.out.w) * HEIGHT);
 }
 
 fn colour(in: VsOut) -> vec3<f32> {
@@ -132,7 +145,8 @@ fn colour(in: VsOut) -> vec3<f32> {
         base = mix(base, colours[SNOW_COLOUR].rgb, lies);
         skin = snowed_skin(skin, lies);
     }
-    let lit = lapped(lit_surface(base, tipped(n, rotate(in.rot, skin.slope)), n, in.rel, light, skin), in.rel, in.side, footprint);
+    let tip = normalize(tipped(n, rotate(in.rot, skin.slope)) + leaning(in) * edges_show(px));
+    let lit = lapped(lit_surface(base, tip, n, in.rel, light, skin), in.rel, in.side, footprint);
     return fogged(swash(lit, in.rel, n, in.side, footprint), in.rel);
 }
 

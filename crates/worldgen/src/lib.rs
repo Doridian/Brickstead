@@ -48,7 +48,7 @@ pub mod weather;
 
 pub use biome::Biome;
 pub use brickstead_common::layer::FLOOR;
-pub use structures::{Rock, Tree, rocks_in, trees_in};
+pub use structures::{Rock, Tree, rocks_in, tree_boxes_in, trees_in};
 
 use glam::I64Vec3;
 

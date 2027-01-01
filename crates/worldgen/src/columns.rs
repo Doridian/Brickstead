@@ -25,14 +25,16 @@ impl WorldGen {
         let land = towns::flatten(self.seed, xf, zf, natural.height).floor() as i64;
         let mut height = roads::adjust(self.seed, x, z, land);
         // Towns and roads fill and level the land: nothing hangs over them,
-        // and rivers stop at them (but run under bridges, where the land's
-        // its own, and beside roads).
+        // and rivers stop at them (but run under bridges, also where the land's
+        // cut away to fit under one, and beside roads).
         let mut untouched = height == natural.height.floor() as i64;
         let mut water = SEA_LEVEL;
         let city = city::spot(self.seed, x, z);
         let settled = city.filter(|s| s.height.is_some());
         if settled.is_none()
-            && (untouched || !roads::covers(self.seed, (x, x + 1), (z, z + 1)))
+            && (untouched
+                || !roads::covers(self.seed, (x, x + 1), (z, z + 1))
+                || roads::bridged(self.seed, x, z))
             && let Some((shaped, level)) = rivers::shape(self.seed, xf, zf, height)
             && !volcano::covers(self.seed, (x, x + 1), (z, z + 1), 300)
             && !towns::at(self.seed, x, z, true).is_some_and(|t| t.is_some())

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use brickstead_common::colour::{BARK, LEAF, LEAF_DARK, LEAF_LIGHT, ROCK, SOIL};
+use brickstead_common::colour::{BARK, BARK_DARK, BIRCH, LEAF, LEAF_DARK, LEAF_LIGHT, ROCK, SOIL};
 use brickstead_common::shape::ShapeRegistry;
 
 use super::ground::raise_towns;
@@ -79,13 +79,15 @@ fn a_node_has_tops_everywhere() {
             // Trees and rocks are drawn too up to `TREE_LEVEL`.
             .filter(|q| {
                 level > TREE_LEVEL
-                    || ![LEAF_DARK, LEAF_LIGHT, LEAF, BARK, ROCK]
+                    || ![LEAF_DARK, LEAF_LIGHT, LEAF, BARK, BARK_DARK, BIRCH, ROCK]
                         .iter()
                         .any(|c| q.colour == c.0 as u32)
             })
             .map(|q| q.area())
             .sum();
-        assert_eq!(top_area, (CELLS * CELLS) as i64, "level {level}");
+        let steps = (20 << (level - 1)) / m.scale as i64;
+        let cells = (CELLS * CELLS) as i64;
+        assert_eq!(top_area, cells * steps * steps, "level {level}");
         assert!(
             m.mesh.quads.len() < CELLS * CELLS * 2,
             "level {level}: poorly merged"
@@ -326,4 +328,86 @@ fn open_sea_stays_as_it_was_beside_whats_built_in_it() {
     let m = with_built(&wg, key, &[pos], pier);
     assert_eq!(sea(&m), 600 * 640);
     assert!(m.water_quads() > 0);
+}
+
+/// How many faces of land in node `key` a lamp at `at` lights that weren't
+/// lit without it, `over` it a roof or not.
+fn newly_lit(wg: &WorldGen, key: LodKey, at: I64Vec3, over: bool) -> usize {
+    use brickstead_common::far::{Grid, Light, Shown, side};
+    let pos = SectionPos::containing(at);
+    let (n, cube) = (side(key.level), key.cell() / 2);
+    let sent = |lights: Vec<Light>| {
+        let mut grid = Grid::new(key.level);
+        for k in 0..n * n * n {
+            let (x, y, z) = (k % n, k / n % n, k / n / n);
+            let c = I64Vec3::new(x as i64, y as i64, z as i64);
+            let roof = over && (c * cube).y > (at - pos.origin()).y + 3 * cube;
+            grid.set(x, y, z, roof.then_some(ROCK));
+        }
+        vec![(pos, Shown { grid, lights }.pack().into())]
+    };
+    let lit = |m: &LodMesh| {
+        let quads = m.mesh.quads.iter().filter(|q| !is_water(q));
+        quads.filter(|q| q.colour >> 16 != 0).count()
+    };
+    let lamp = Light {
+        at: (at - pos.origin()).to_array().map(|v| v as i16),
+        lamps: 1,
+        fire: false,
+    };
+    let with = lit(&mesh(wg, key, &sent(vec![lamp])));
+    with.saturating_sub(lit(&mesh(wg, key, &sent(vec![]))))
+}
+
+fn is_water(q: &Quad) -> bool {
+    use brickstead_common::colour::{AETHER, ICE, LAVA, WATER};
+    [WATER, ICE, LAVA, AETHER].contains(&Colour(q.colour as u16))
+}
+
+#[test]
+fn a_lamp_somebody_built_lights_the_land_round_it_from_afar() {
+    let wg = WorldGen::new(1, &ShapeRegistry::builtin());
+    // On dry land, low in its section, by the border of two nodes.
+    let dry = (0..4000)
+        .map(|k| (k * 10_240 + 10_200, 300))
+        .find(|&(x, z)| {
+            let h = wg.surface_height(x, z);
+            h > SEA_LEVEL + 60 && h.rem_euclid(640) < 200
+        });
+    let (x, z) = dry.expect("dry land");
+    let at = I64Vec3::new(x, wg.surface_height(x, z) + 40, z);
+    for level in 1..=MAX_LEVEL {
+        let key = LodKey::of(SectionPos::containing(at), level);
+        let beside = LodKey::new(Layer::Ground, level, key.x + 1, key.z);
+        for key in [key, beside] {
+            let n = newly_lit(&wg, key, at, false);
+            assert_eq!(n > 0, level <= GLOW_LEVEL, "{key:?}: {n} faces");
+        }
+    }
+    let key = LodKey::of(SectionPos::containing(at), 1);
+    assert_eq!(newly_lit(&wg, key, at, true), 0, "through its roof");
+}
+
+/// What a tree is from afar stands where the real one does.
+#[test]
+fn trees_have_their_tiers_from_afar() {
+    use brickstead_worldgen::{Tree, tree_boxes_in, trees_in};
+    let wg = WorldGen::new(1, &ShapeRegistry::builtin());
+    let (mut trees, mut boxes): (Vec<Tree>, Vec<_>) = Default::default();
+    let area = (-12_800, 12_800);
+    trees_in(&wg, area, area, |t| trees.push(t));
+    tree_boxes_in(&wg, area, area, |lo, hi, c| boxes.push((lo, hi, c)));
+    assert!(trees.len() > 50, "{} trees", trees.len());
+    for t in &trees {
+        let mid = (t.x + t.width / 2, t.z + t.width / 2);
+        let here = boxes
+            .iter()
+            .filter(|(lo, hi, _)| (lo.x..hi.x).contains(&mid.0) && (lo.z..hi.z).contains(&mid.1));
+        let here: Vec<_> = here.collect();
+        assert!(here.iter().any(|b| b.2 == t.bark), "no trunk: {t:?}");
+        assert!(here.iter().any(|b| b.2 == t.leaves), "no leaves: {t:?}");
+        let top = here.iter().map(|b| b.1.y).max().expect("some");
+        let off = top - (t.ground + t.trunk + t.crown);
+        assert!(off.abs() <= 24, "{off} too high: {t:?}");
+    }
 }

@@ -1,7 +1,9 @@
 //! The land from afar: a height field, with towns, trees and rocks on it.
 
-use brickstead_common::colour::{BARK, ROCK, SOIL, WATER};
-use brickstead_worldgen::{Tree, biome, city, rocks_in, towns, trees_in};
+use brickstead_common::colour::{ROCK, SOIL, WATER};
+use brickstead_common::far::Shown;
+use brickstead_common::quick::Map;
+use brickstead_worldgen::{Tree, biome, city, rocks_in, towns, tree_boxes_in, trees_in};
 
 use super::built::Seeded;
 use super::*;
@@ -122,7 +124,7 @@ impl Land {
 pub(super) fn mesh(
     wg: &WorldGen,
     key: LodKey,
-    changed: impl Fn(SectionPos) -> bool,
+    changed: &Map<SectionPos, Shown>,
 ) -> (LodMesh, Seeded) {
     let cell = key.cell();
     let (ox, oz) = key.origin();
@@ -138,17 +140,34 @@ pub(super) fn mesh(
         _ => CELLS as i64,
     };
     let mut quads = Vec::new();
-    let sea_tops = tops(&land, patch, &mut quads);
+    let mut sea_tops = tops(&land, patch, &mut quads);
     sides(&land, &mut quads);
+    let mut unit = cell;
     if key.level <= TREE_LEVEL {
-        woods(wg, key, base, &mut quads);
+        let boxes = woods(wg, key);
+        if !boxes.is_empty() {
+            let top = boxes.iter().map(|b| b.1.y).max().unwrap_or(0);
+            let top = top.max((land.heights.iter().max().unwrap_or(&0) + 1) * cell);
+            // Steps that bricks fit in, if they go all the way up; and what's
+            // built may be far under or over all this.
+            let fits = (top - base * cell) / BRICKS < 1000;
+            let fine = key.level <= TIER_LEVEL && fits && changed.is_empty();
+            unit = if fine { BRICKS } else { STUDS };
+            for q in quads.iter_mut().chain(&mut sea_tops) {
+                super::built::moved(q, (cell / unit) as i32, 0);
+            }
+            let o = I64Vec3::new(ox, base * cell, oz);
+            boxes.iter().for_each(|b| stand(&mut quads, o, unit, b));
+        }
     }
 
     let mut lights = Vec::new();
     let size = key.span() as i64 * SECTION_SIZE as i64;
     wg.beacons((ox, ox + size), (oz, oz + size), |b| {
         // (A lighthouse may have been changed since: `terrain/beams.rs`.)
-        if b.strength == brickstead_worldgen::LIGHTHOUSE || changed(SectionPos::containing(b.at)) {
+        if b.strength == brickstead_worldgen::LIGHTHOUSE
+            || changed.contains_key(&SectionPos::containing(b.at))
+        {
             return;
         }
         // Over the land as it's drawn, which is coarser than it is.
@@ -168,7 +187,7 @@ pub(super) fn mesh(
     let faces = Some(crate::mesh::by_face(&mut quads));
     let lod = LodMesh {
         origin: DVec3::new(ox as f64, (base * cell) as f64, oz as f64),
-        scale: cell as f32,
+        scale: unit as f32,
         mesh: SectionMesh {
             quads,
             faces,
@@ -325,47 +344,73 @@ fn sides(land: &Land, quads: &mut Vec<Quad>) {
     }
 }
 
+/// The steps trees are drawn in, in units: plates' and studs' both, or only
+/// studs'.
+const BRICKS: i64 = 2;
+const STUDS: i64 = 10;
+
+/// From, to (units) and the colour.
+type Block = (I64Vec3, I64Vec3, Colour);
+
 /// Trees and rocks as boxes, near enough to still be seen.
-fn woods(wg: &WorldGen, key: LodKey, base: i64, quads: &mut Vec<Quad>) {
-    let cell = key.cell();
+fn woods(wg: &WorldGen, key: LodKey) -> Vec<Block> {
     let (ox, oz) = key.origin();
     let size = key.span() as i64 * SECTION_SIZE as i64;
-    // A box in units, relative to the node origin, rounded to cells.
-    let mut cuboid = |min: [i64; 3], max: [i64; 3], colour: u16| {
-        let c = |v: i64| v.div_euclid(cell);
-        let r = |v: i64| (v + cell / 2).div_euclid(cell);
-        // (A tree's leaves may reach over the node's edge.)
-        let (x0, z0) = (r(min[0]).max(0), r(min[2]).max(0));
-        let (x1, z1) = (r(max[0]).max(x0 + 1), r(max[2]).max(z0 + 1));
-        let y0 = (r(min[1]) - base).clamp(0, 1022);
-        let y1 = (c(max[1] + cell - 1) - base).clamp(y0 + 1, 1023);
-        let [x0, x1, y0, y1, z0, z1] = [x0, x1, y0, y1, z0, z1].map(|v| v as i32);
-        let (w, h, d) = (x1 - x0, y1 - y0, z1 - z0);
-        put(quads, [x0, y1, z0], d, w, 2, colour);
-        put(quads, [x1, y0, z0], h, d, 0, colour);
-        put(quads, [x0, y0, z0], h, d, 1, colour);
-        put(quads, [x0, y0, z1], w, h, 4, colour);
-        put(quads, [x0, y0, z0], w, h, 5, colour);
-    };
     let (xs, zs) = ((ox, ox + size), (oz, oz + size));
+    let mut out = Vec::new();
     rocks_in(wg, xs, zs, |r| {
         let (w, d) = r.footprint();
-        let (x, z) = (r.x - ox, r.z - oz);
-        let top = r.ground + if r.big { 2 * 12 } else { 12 };
-        cuboid([x, r.ground, z], [x + w, top, z + d], ROCK.0);
+        let up = if r.big { 2 * 12 } else { 12 };
+        let from = I64Vec3::new(r.x, r.ground, r.z);
+        out.push((from, from + I64Vec3::new(w, up, d), ROCK));
     });
+    if key.level <= TIER_LEVEL {
+        tree_boxes_in(wg, xs, zs, |lo, hi, c| out.push((lo, hi, c)));
+        return out;
+    }
     trees_in(wg, xs, zs, |t: Tree| {
-        let (x, z) = (t.x - ox, t.z - oz);
-        let top = t.ground + t.trunk;
-        let w = t.width;
-        cuboid([x, t.ground, z], [x + w, top, z + w], BARK.0);
-        let inset = (t.canopy - w) / 2;
-        cuboid(
-            [x - inset, top, z - inset],
-            [x + w + inset, top + t.crown, z + w + inset],
-            t.leaves.0,
-        );
+        let from = I64Vec3::new(t.x, t.ground, t.z);
+        let top = from + I64Vec3::Y * t.trunk;
+        out.push((from, top + I64Vec3::new(t.width, 0, t.width), t.bark));
+        // As wide as its tiers are, taken together.
+        let wide = (t.canopy * 7 / 10).max(t.width + 2 * STUDS);
+        let out_by = I64Vec3::new(1, 0, 1) * ((wide - t.width) / 2);
+        let round = |lo: i64, hi: i64, c: Colour| {
+            let (lo, hi) = (
+                top + I64Vec3::Y * lo,
+                top + I64Vec3::new(t.width, hi, t.width),
+            );
+            (lo - out_by, hi + out_by, c)
+        };
+        let mid = if t.over == t.leaves {
+            t.crown
+        } else {
+            t.crown / 2
+        };
+        out.push(round(0, mid, t.leaves));
+        if mid < t.crown {
+            out.push(round(mid, t.crown, t.over));
+        }
     });
+    out
+}
+
+/// Put box `b` into a node of `unit`-sized steps from `o`.
+fn stand(quads: &mut Vec<Quad>, o: I64Vec3, unit: i64, &(lo, hi, c): &Block) {
+    let r = |v: I64Vec3| {
+        (v - o + unit / 2)
+            .div_euclid(I64Vec3::splat(unit))
+            .as_ivec3()
+    };
+    // (A tree's leaves may reach over the node's edge.)
+    let lo = r(lo).clamp(IVec3::ZERO, IVec3::splat(1022));
+    let hi = r(hi).max(lo + 1).min(IVec3::splat(1023));
+    let (p, s) = (lo, hi - lo);
+    put(quads, [p.x, hi.y, p.z], s.z, s.x, 2, c.0);
+    put(quads, [hi.x, p.y, p.z], s.y, s.z, 0, c.0);
+    put(quads, [p.x, p.y, p.z], s.y, s.z, 1, c.0);
+    put(quads, [p.x, p.y, hi.z], s.x, s.y, 4, c.0);
+    put(quads, [p.x, p.y, p.z], s.x, s.y, 5, c.0);
 }
 
 /// Raise the cells (with a one-cell border, as in `mesh`) that towns and

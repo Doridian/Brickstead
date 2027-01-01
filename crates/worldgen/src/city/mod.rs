@@ -558,6 +558,13 @@ pub fn trees(wg: &WorldGen, x: (i64, i64), z: (i64, i64), mut f: impl FnMut(Tree
     }
 }
 
+/// The same trees' bricks.
+pub fn tree_pieces(wg: &WorldGen, x: (i64, i64), z: (i64, i64), out: &mut Vec<Piece>) {
+    let mut b = Build::new(&wg.structures);
+    trees(wg, x, z, |t| plant(wg, &mut b, &t));
+    out.append(&mut b.out);
+}
+
 /// The trees of a park or a green.
 fn each_tree(wg: &WorldGen, b: &Block, mut f: impl FnMut(Tree)) {
     let often = match b.used {
@@ -593,6 +600,7 @@ fn each_tree(wg: &WorldGen, b: &Block, mut f: impl FnMut(Tree)) {
             if tops().any(|t| t < ground - footing::DROP) {
                 continue;
             }
+            let leaves = pick(h, 5, &[colour::LEAF, colour::LEAF_DARK, colour::LEAF_LIGHT]);
             f(Tree {
                 x: tx * STUD,
                 z: tz * STUD,
@@ -601,7 +609,9 @@ fn each_tree(wg: &WorldGen, b: &Block, mut f: impl FnMut(Tree)) {
                 width: 2 * STUD,
                 canopy: wide * STUD,
                 crown: if big { 3 } else { 2 } * COURSE,
-                leaves: pick(h, 5, &[colour::LEAF, colour::LEAF_DARK, colour::LEAF_LIGHT]),
+                leaves,
+                over: leaves,
+                bark: colour::BARK,
             });
         }
     }

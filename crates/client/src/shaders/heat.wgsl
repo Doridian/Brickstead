@@ -21,6 +21,51 @@ const HEAT_TAPS = 12;
 // How far aside things are seen at most (pixels at 1080 lines).
 const HEAT_BEND = 3.4;
 
+// Smoke hangs in sheets across the view, so far apart (units): they stay where
+// they are in the world as one walks by. So many are looked through at most.
+// (Whole numbers of them to WAVE_PERIOD, which is where the camera wraps.)
+const SHEETS = 800.0;
+const SHEET_COUNT = 9;
+
+// How much smoke there is before what's `far` off along `dir`, over lava at
+// camera-relative height `level`, in the sheets square to x, or to z.
+fn sheets(dir: vec3<f32>, far: f32, level: f32, across_x: bool) -> f32 {
+    let d = select(dir.zyx, dir, across_x);
+    let cam = select(g.water.zy, g.water.yz, across_x);
+    let way = select(-1.0, 1.0, d.x > 0.0);
+    let first = select(floor(cam.x / SHEETS), ceil(cam.x / SHEETS), d.x > 0.0);
+    let last = SHEETS * f32(SHEET_COUNT);
+    var clear = 1.0;
+    for (var i = 0; i < SHEET_COUNT; i++) {
+        let sheet = first + way * f32(i);
+        let off = abs(sheet * SHEETS - cam.x);
+        let t = off / max(abs(d.x), 1e-3);
+        if t > far {
+            break;
+        }
+        let up = d.y * t - level;
+        if up < 0.0 || up > 3.5 * SMOKE_UP {
+            continue;
+        }
+        // (None springs up as the first's walked through, nor as the last
+        // comes near.)
+        let shown = smoothstep(60.0, 500.0, off) * smoothstep(last, last - 2.0 * SHEETS, off)
+            * (1.0 - smoothstep(0.6 * SHEETS, 0.0, far - t) * 0.5);
+        // Wisps: drawn out upwards, torn and curling as they go.
+        let own = sheet - 8.0 * floor(sheet / 8.0);
+        let along = cam.y + d.z * t + own * 1730.0 + select(0.0, 870.0, across_x);
+        let high = g.cloud_cam.y + d.y * t;
+        // (Whole periods up by the time the clock's round.)
+        let up_by = WAVE_PERIOD / CLOCK * g.water.x;
+        let curl = 190.0 * tiled_noise(vec2(along, high * 0.7 - 7.0 * up_by), 32.0);
+        let wisp = 0.6 * tiled_noise(vec2(along + curl, high * 0.4 - 6.0 * up_by), 50.0)
+            + 0.4 * tiled_noise(vec2(along - curl, high * 0.5 - 13.0 * up_by), 125.0);
+        let thick = exp(-up / SMOKE_UP) * smoothstep(0.0, 90.0, up) * smoothstep(0.43, 0.72, wisp);
+        clear *= 1.0 - 0.75 * shown * thick;
+    }
+    return 1.0 - clear;
+}
+
 // Camera-relative place of pixel `px` at depth `d`.
 fn place(px: vec2<f32>, d: f32) -> vec3<f32> {
     let uv = px / g.screen.xy;
@@ -57,6 +102,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Heat goes straight up: the lava it's from is further down the screen.
     var heat = here.y;
     var smoke = 0.0;
+    var level = 0.0;
     for (var k = 1; k <= HEAT_TAPS; k++) {
         let f = f32(k) / f32(HEAT_TAPS);
         let down = f * f * HEAT_LOOK * g.screen.y;
@@ -67,10 +113,14 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let there = lava_at(q);
         // (Not of what's in front of it.)
         if there.y > 0.0 && there.x < here.x * 1.02 + 20.0 {
-            let up = there.x * max(dir.y - normalize(place(vec2<f32>(q) + 0.5, 0.5)).y, 0.0);
+            let down_there = normalize(place(vec2<f32>(q) + 0.5, 0.5)).y;
+            let up = there.x * max(dir.y - down_there, 0.0);
             heat = max(heat, exp(-up / HOT_AIR));
-            // (None right on the surface, which glows through it.)
-            smoke = max(smoke, exp(-up / SMOKE_UP) * smoothstep(0.0, 90.0, up));
+            let much = exp(-up / (2.0 * SMOKE_UP)) * smoothstep(0.0, 30.0, up);
+            if much > smoke {
+                smoke = much;
+                level = there.x * down_there;
+            }
         }
     }
     // The more hot air is looked through, the more: little of it from
@@ -105,11 +155,19 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
     let seen = min(heat * 3.0, 1.0);
-    // Wisps: drawn out upwards, torn and curling as they go.
-    let curl = big.x * 1.6;
-    let wisp = foam_noise(vec2(at.x * 0.42 + curl, at.y * 0.2 - 0.33 * t)) * 0.6
-        + foam_noise(vec2(at.x * 1.1 - curl, at.y * 0.5 - 0.7 * t)) * 0.4;
-    let thick = 0.62 * smoke * smoothstep(0.42, 0.78, wisp);
+    var thick = 0.0;
+    if smoke > 0.02 {
+        // Of both ways sheets lie, those one looks at more squarely.
+        let flat = dir.xz * dir.xz / max(dot(dir.xz, dir.xz), 1e-6);
+        let by_x = smoothstep(0.3, 0.7, flat.x);
+        if by_x > 0.0 {
+            thick += by_x * sheets(dir, here.x, level, true);
+        }
+        if by_x < 1.0 {
+            thick += (1.0 - by_x) * sheets(dir, here.x, level, false);
+        }
+        thick *= smoothstep(0.0, 0.35, smoke);
+    }
     // Dark, lit red from under.
     let grey = mix(vec3(0.05, 0.042, 0.04), vec3(0.2, 0.06, 0.025), 0.6 * smoke) * (0.5 + g.sun.w);
     // (Blended over what's there.)

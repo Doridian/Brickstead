@@ -31,7 +31,7 @@ fn roofs_are_found() {
     let cam = DVec3::new(15.0, 100.0, 15.0);
     // There are two sections, and each update does one at least.
     let (origin, h) = (0..2)
-        .find_map(|_| w.update(0.1, cam, None, Some((&reg, &world))).0.roofs)
+        .find_map(|_| w.update(0.1, cam, None, Some((&reg, &world)), None).0.roofs)
         .expect("built by the second update");
     let at = |h: &[f32], x: f64, z: f64| {
         let i = ((x - origin.x) / ROOF_CELL as f64) as usize;
@@ -42,14 +42,14 @@ fn roofs_are_found() {
     assert_eq!(at(&h, -15.0, 15.0), f32::MIN);
     // Not again straight away.
     assert!(
-        w.update(0.1, cam, None, Some((&reg, &world)))
+        w.update(0.1, cam, None, Some((&reg, &world)), None)
             .0
             .roofs
             .is_none()
     );
     // Nor later on, but for what's built or taken away.
     let mut later = |world: &World| {
-        let (view, _) = w.update(1.0, cam, None, Some((&reg, world)));
+        let (view, _) = w.update(1.0, cam, None, Some((&reg, world)), None);
         view.roofs.map(|(_, h)| at(&h, 15.0, 15.0))
     };
     assert_eq!(later(&world), None);
@@ -78,7 +78,7 @@ fn storms_strike_and_thunder() {
     let storm = Some((0.0, Some(Weather::Storm.into())));
     let (mut flashes, mut thunder) = (0, 0);
     for _ in 0..(60 * 30) {
-        let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, storm, None);
+        let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, storm, None, None);
         flashes += (!view.lightning.flashes.is_empty()) as u32;
         thunder += sounds
             .iter()
@@ -92,7 +92,7 @@ fn storms_strike_and_thunder() {
     let mut w = WeatherState::new(3);
     let clear = Some((0.0, Some(Weather::Clear.into())));
     for _ in 0..(60 * 30) {
-        let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, clear, None);
+        let (view, sounds) = w.update(1.0 / 30.0, DVec3::ZERO, clear, None, None);
         assert_eq!(view.lightning.light, 0.0);
         assert!(
             !sounds
@@ -140,10 +140,10 @@ fn realms_have_no_weather() {
         let mut w = WeatherState::new(3);
         // Thunder and rain on their way as we leave the world.
         for _ in 0..(20 * 30) {
-            w.update(1.0 / 30.0, DVec3::ZERO, storm, None);
+            w.update(1.0 / 30.0, DVec3::ZERO, storm, None, None);
         }
         for _ in 0..(60 * 30) {
-            let (view, sounds) = w.update(1.0 / 30.0, DVec3::Y * y, storm, None);
+            let (view, sounds) = w.update(1.0 / 30.0, DVec3::Y * y, storm, None, None);
             assert_eq!(view.here, [0.0; 4], "at {y}");
             assert!(
                 view.lightning.light == 0.0 && view.lightning.flashes.is_empty(),

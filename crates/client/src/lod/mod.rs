@@ -9,6 +9,7 @@
 
 mod built;
 mod city;
+mod glow;
 mod ground;
 mod hell;
 mod sky;
@@ -34,8 +35,10 @@ const CELLS: usize = 32;
 const CELL: i64 = 20;
 pub use brickstead_common::far::LEVELS as MAX_LEVEL;
 /// Trees and rocks are drawn up to this level; beyond it they'd be under
-/// a pixel.
+/// a pixel. And up to the other tier by tier, as they're built, or one sees them
+/// change.
 const TREE_LEVEL: u8 = 3;
+const TIER_LEVEL: u8 = 2;
 /// How many columns off there's full detail: as the server sends them, or
 /// fewer if that's asked for (`Graphics::distance`).
 static REACH: AtomicI32 = AtomicI32::new(brickstead_server::STREAM_RADIUS);
@@ -247,11 +250,15 @@ const HELL_VIEW: f64 = 52_000.0;
 const SPACE_VIEW: f64 = 24_000.0;
 
 pub use built::Sent;
+pub use glow::GLOW_LEVEL;
 
 /// Build a node: what's seen of `key` from afar, where it isn't as the seed
-/// has it as `sent`.
+/// has it as `sent`. (Which may have sections beside it too, for what their
+/// lamps light in it.)
 pub fn mesh(wg: &WorldGen, key: LodKey, sent: &Sent) -> LodMesh {
-    let changed = built::read(sent, key.level);
+    let mut changed = built::read(sent, key.level);
+    let glow = glow::Glow::new(wg, key, &changed);
+    changed.retain(|&pos, _| LodKey::of(pos, key.level) == key);
     let (mut lod, seeded) = match key.layer {
         Layer::Sky => sky::mesh(wg, key),
         Layer::Hell => hell::mesh(wg, key),
@@ -267,9 +274,10 @@ pub fn mesh(wg: &WorldGen, key: LodKey, sent: &Sent) -> LodMesh {
             };
             (nothing, Default::default())
         }
-        _ => ground::mesh(wg, key, |at| changed.contains_key(&at)),
+        _ => ground::mesh(wg, key, &changed),
     };
     built::add(&mut lod, key, &changed, &seeded);
+    glow.shine(&mut lod);
     lod
 }
 

@@ -368,6 +368,21 @@ pub fn adjust(seed: u64, x: i64, z: i64, land: i64) -> i64 {
     (h as f64 + (land - h) as f64 * k).floor() as i64
 }
 
+/// Whether the road nearest (x, z) is on a bridge there, with the land
+/// under it left to itself: what flows under it may.
+pub fn bridged(seed: u64, x: i64, z: i64) -> bool {
+    let all = roads_at(seed, x, z);
+    (all.iter())
+        .filter_map(|r| {
+            let road = r.as_ref().as_ref().expect("only roads");
+            let n = road.near(x, z)?;
+            let over = road.tunnel(n.s).is_none();
+            over.then(|| (n.out, road.bridge(n.s).is_some()))
+        })
+        .min_by_key(|&(out, bridge)| (out, bridge))
+        .is_some_and(|(_, bridge)| bridge)
+}
+
 /// Whether a road (with a little room either side) crosses x0..x1, z0..z1.
 pub fn covers(seed: u64, x: (i64, i64), z: (i64, i64)) -> bool {
     roads_in(seed, x, z).iter().any(|r| {

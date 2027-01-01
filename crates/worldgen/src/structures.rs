@@ -221,7 +221,10 @@ pub struct Tree {
     pub width: i64,
     pub canopy: i64,
     pub crown: i64,
+    /// Every other tier is one of these, from the lowest up.
     pub leaves: Colour,
+    pub over: Colour,
+    pub bark: Colour,
 }
 
 impl Tree {
@@ -254,6 +257,43 @@ pub fn trees_in(
                     .for_each(&mut f);
             }
         }
+    }
+}
+
+/// The same trees brick by brick, for drawing them as they are from not so
+/// far: from, to (units) and the colour. Without what's too small to see
+/// there, and a trunk's bricks are one.
+pub fn tree_boxes_in(
+    wg: &WorldGen,
+    (x0, x1): (i64, i64),
+    (z0, z1): (i64, i64),
+    mut f: impl FnMut(I64Vec3, I64Vec3, Colour),
+) {
+    let mut pieces: Vec<Piece> = Vec::new();
+    super::city::tree_pieces(wg, (x0, x1), (z0, z1), &mut pieces);
+    for cz in z0.div_euclid(CELL)..=(z1 - 1).div_euclid(CELL) {
+        for cx in x0.div_euclid(CELL)..=(x1 - 1).div_euclid(CELL) {
+            if let Some(t) = plan(wg, cx, cz) {
+                pieces.extend(tree(wg, &t));
+            }
+            if super::groves::wooded(wg, cx, cz).is_some() {
+                pieces.extend(&super::groves::grove(wg, cx, cz).pieces);
+            }
+        }
+    }
+    let boxes = pieces.iter().map(|&(p, shape, o, c)| {
+        let to = p + wg.structures.size(shape, o).as_i64vec3();
+        (p, to, c)
+    });
+    let small = |s: I64Vec3| s.x.min(s.z) < 2 * STUD || s.y < COURSE;
+    let mut boxes: Vec<_> = boxes.filter(|b| !small(b.1 - b.0)).collect();
+    boxes.sort_unstable_by_key(|(a, b, c)| (a.x, a.z, b.x, b.z, a.y, c.0));
+    let on = |a: &(I64Vec3, I64Vec3, Colour), b: &(I64Vec3, I64Vec3, Colour)| {
+        let sides = |p: I64Vec3| (p.x, p.z);
+        (sides(a.0), sides(a.1), a.2) == (sides(b.0), sides(b.1), b.2) && a.1.y == b.0.y
+    };
+    for run in boxes.chunk_by(on) {
+        f(run[0].0, run[run.len() - 1].1, run[0].2);
     }
 }
 
@@ -316,6 +356,8 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Option<Tree> {
         canopy: Tree::CANOPY_WIDTH,
         crown: Tree::CANOPY_HEIGHT,
         leaves: colour::LEAF_DARK,
+        over: colour::LEAF,
+        bark: colour::BARK,
     })
 }
 

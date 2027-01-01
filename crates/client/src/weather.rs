@@ -12,6 +12,7 @@ use std::sync::Arc;
 use brickstead_common::shape::ShapeRegistry;
 use brickstead_common::weather::{Forced, Weather};
 use brickstead_common::world::World;
+use brickstead_worldgen::WorldGen;
 use brickstead_worldgen::noise::smoothstep;
 use brickstead_worldgen::realms;
 use brickstead_worldgen::weather::whirl::{self, Twister};
@@ -23,9 +24,12 @@ use crate::peaks::Plume;
 use crate::sound::{Ambience, Mix, Sound};
 use crate::storm::{Heard, Seen as Lightning, Storm};
 
+mod foot;
 mod roofs;
 mod sky;
 
+use foot::Feet;
+pub use foot::Foot;
 use roofs::Roofs;
 pub use roofs::{ROOF_CELL, ROOF_CELLS};
 pub use sky::{firelight, realm_sky, sky, wind};
@@ -66,9 +70,8 @@ pub struct View {
     /// carried the clouds.
     pub way: (f64, f64),
     pub gone: (f64, f64),
-    /// Tornadoes near, how high the ground is at each one's foot, and
-    /// whether that's water.
-    pub twisters: Vec<(Twister, f64, bool)>,
+    /// Tornadoes near, and what each stands on.
+    pub twisters: Vec<(Twister, Foot)>,
     /// Seconds on the weather's clock, for the clouds to drift by.
     pub clock: f64,
     pub lightning: Lightning,
@@ -144,6 +147,7 @@ pub struct WeatherState {
     /// How hard sand, and embers, blow and how much ash falls, eased.
     grits: Option<[f32; 3]>,
     peaks: crate::peaks::Peaks,
+    feet: Feet,
 }
 
 /// The weather `here` with `much` grit in it, blowing as `hard`: as snow, or
@@ -279,6 +283,7 @@ impl WeatherState {
             wet: None,
             grits: None,
             peaks: Default::default(),
+            feet: Feet::default(),
         }
     }
 
@@ -356,6 +361,7 @@ impl WeatherState {
         cam: DVec3,
         clock: Option<Clock>,
         world: Option<(&ShapeRegistry, &World)>,
+        made: Option<&WorldGen>,
     ) -> (View, Vec<Heard>) {
         let mut sounds = Vec::new();
         self.secs += dt;
@@ -385,12 +391,10 @@ impl WeatherState {
         self.roar = twisters.iter().map(loud).fold(0.0, f32::max) * realms::weather(cam.y);
         let twisters = (twisters.into_iter())
             .filter(|t| t.down > 0.0)
-            .map(|t| {
-                let ground = brickstead_worldgen::biome::natural_height(self.seed, t.x, t.z);
-                let sea = brickstead_worldgen::SEA_LEVEL as f64;
-                (t, ground.max(sea), ground < sea)
-            })
             .collect::<Vec<_>>();
+        let twisters = (self.feet).under(dt, twisters, |x, z| {
+            foot::land(x, z, made?, world, &self.year)
+        });
         // None of it in the realms, to see or to hear.
         let left = realms::weather(cam.y);
         self.left = left;

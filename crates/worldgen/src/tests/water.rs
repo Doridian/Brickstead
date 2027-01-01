@@ -271,3 +271,22 @@ fn trees_dont_grow_in_rivers() {
         &wet[..wet.len().min(5)]
     );
 }
+
+/// Where the land's cut away to fit under a bridge, the river still runs.
+#[test]
+fn a_river_runs_on_under_a_bridge() {
+    let seed = 154415763;
+    let wg = WorldGen::new(seed, &ShapeRegistry::builtin());
+    let (mut wet, mut under) = (0, 0);
+    for j in -40..40 {
+        for i in -40..40 {
+            let (x, z) = (102715 + i * STUD, 32477 + j * STUD);
+            if crate::roads::bridged(seed, x, z) && wg.by_river_any(x, z, 1) {
+                under += 1;
+                wet += wg.far(x, z).water.is_some() as i32;
+            }
+        }
+    }
+    // (Some of it is banks: with the cuts left dry it'd be two thirds.)
+    assert!(under > 50 && wet * 5 > under * 4, "{wet} of {under}");
+}

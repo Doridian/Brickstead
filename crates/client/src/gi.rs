@@ -135,7 +135,7 @@ pub fn lamp_light(pos: SectionPos) -> Vec3 {
 }
 
 /// The palette, in linear light.
-fn palette() -> &'static [Vec3] {
+pub fn palette() -> &'static [Vec3] {
     static PALETTE: OnceLock<Vec<Vec3>> = OnceLock::new();
     PALETTE.get_or_init(|| {
         let linear = |c: u8| {

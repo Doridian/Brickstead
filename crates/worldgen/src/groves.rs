@@ -168,6 +168,7 @@ fn plan(wg: &WorldGen, cx: i64, cz: i64) -> Grove {
                 p.3 = dressed(biome, hp, p.3);
             }
             tree.leaves = dressed(biome, hp, tree.leaves);
+            tree.over = dressed(biome, hp, tree.over);
             grove.trees.push(tree);
             for (x, z, w, d) in used {
                 taken.take(x, z, w, d);
@@ -269,6 +270,8 @@ fn tree(
             canopy: 8 * STUD,
             crown: COURSE,
             leaves: colour::LEAF,
+            over: colour::LEAF,
+            bark: colour::BARK,
         };
         return Some((tree, b.out, vec![(tx - 3 * STUD, tz - 3 * STUD, 8, 8)]));
     }
@@ -363,6 +366,16 @@ fn tree(
         canopy: cw * STUD,
         crown,
         leaves,
+        over: if kind == Kind::Birch {
+            leaves
+        } else {
+            colour::LEAF
+        },
+        bark: match kind {
+            Kind::Birch => colour::BIRCH,
+            Kind::Oak | Kind::Jungle | Kind::Palm => colour::BARK,
+            Kind::Spruce | Kind::Understorey | Kind::Giant => colour::BARK_DARK,
+        },
     };
     Some((tree, b.out, used))
 }

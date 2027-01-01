@@ -85,17 +85,22 @@ impl Builds {
             .collect()
     }
 
-    /// What's changed in node `key`.
+    /// What's changed in node `key`, and right beside it if lamps there may
+    /// light some of it.
     pub fn of(&self, key: LodKey) -> Vec<(SectionPos, Arc<[u8]>)> {
         let span = key.span();
         let from = IVec2::new(key.x, key.z) * span;
         let plot = |at: IVec2| at.div_euclid(IVec2::splat(PLOT));
-        let (lo, hi) = (plot(from), plot(from + span - 1));
+        let beside = (key.level <= lod::GLOW_LEVEL) as i32;
+        let (lo, hi) = (from - beside, from + span - 1 + beside);
+        let near =
+            |p: &SectionPos| (lo.x..=hi.x).contains(&p.0.x) && (lo.y..=hi.y).contains(&p.0.z);
+        let (lo, hi) = (plot(lo), plot(hi));
         let plots = (lo.y..=hi.y).flat_map(|z| (lo.x..=hi.x).map(move |x| IVec2::new(x, z)));
         plots
             .filter_map(|at| self.all.get(&(key.layer, at)))
             .flatten()
-            .filter(|(p, _)| LodKey::of(**p, key.level) == key)
+            .filter(|(p, _)| LodKey::of(**p, key.level) == key || beside > 0 && near(p))
             .map(|(p, data)| (*p, data.clone()))
             .collect()
     }

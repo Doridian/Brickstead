@@ -33,6 +33,7 @@ struct VsOut {
     // big the wind's waves are on it: all of them on the open sea, little
     // on ponds, lakes and rivers and by the shore. zw: how it slopes where
     // it's running down (d height / dx and dz).
+    // Far terrain's faces: x: how much lamps light them (0 to 1).
     @location(11) waters: vec4<f32>,
     // Where in the section, for its finish. Water has none: x is whether it
     // falls here, y how far waves raise its top.
@@ -205,6 +206,13 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.origin = origin_of(d);
     out.part = part_of(d);
     out.waters = vec4(swell, calm, slope);
+    if d.origin.w > 1.0 && !fluid && kind != ICE_COLOUR {
+        // (`Glow::shine` in lod/glow.rs.)
+        let k = u32(c.x + 2.0 * c.y);
+        let corner = select(k, 5u - k, k >= 2u);
+        out.waters.x = f32((top >> (4u * corner)) & 15u) / 15.0;
+        out.under = 0u;
+    }
     return out;
 }
 
@@ -461,12 +469,19 @@ fn colour(in: VsOut) -> vec3<f32> {
         skin = skin_at(finish_of(base_a.a), in.at, own, grain, px);
         let axis = face / 2u;
         tip = tipped(n, in.tu * skin.slope[(axis + 1u) % 3u] + in.tv * skin.slope[(axis + 2u) % 3u]);
+        if (in.under & 1u) == 0u {
+            let over = in.tu * (rounded(du1) - rounded(du0)) + in.tv * (rounded(dv1) - rounded(dv0));
+            tip = normalize(tip + over * (seam * edges_show(px)));
+        }
     }
     // A bevelled edge catches the light; a hollow underside doesn't.
     if (in.under & 1u) != 0u {
         skin.gloss = 0.0;
     }
-    let light = light_at(in.rel, n, in.origin, in.part);
+    var light = light_at(in.rel, n, in.origin, in.part);
+    if in.scale > 1.0 {
+        light.y = max(light.y, in.waters.x);
+    }
     let lies = snow_lying(in.rel, n, light.x, in.side);
     if lies > 0.0 {
         // (Seams show through it a little.)

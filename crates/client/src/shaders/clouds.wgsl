@@ -32,6 +32,8 @@ const PUFF_TILE = 8000.0;
 const CLOUD_FAR = 110000.0;
 const CLOUD_STEPS = 72;
 const FEW_STEPS = 44;
+// Halvings to find a cloud's edge in.
+const EDGE_LOOKS = 5;
 // Extinction per unit at density 1.
 const CLOUD_SIGMA = 0.0045;
 // Units over which a heap thickens inwards from its edge.
@@ -259,6 +261,8 @@ fn heaps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
     var seen = 0.0;
     // How far the last step went through the open.
     var leapt = 0.0;
+    // Steps since it came into this cloud.
+    var within = 0.0;
     let steps = select(CLOUD_STEPS, FEW_STEPS, layers.field.w > 0.5);
     for (var i = 0; i < steps; i++) {
         if t >= t1 {
@@ -273,13 +277,27 @@ fn heaps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             t += leapt;
             continue;
         }
-        // Come upon from the open: go back to nearer its edge.
+        // Come upon from the open: go back to its very edge, so that the steps
+        // go along with the cloud. From wherever it was met, how bright it is would
+        // hang on where the first step fell, and jump as it drifts.
         if leapt > 0.0 {
-            t -= leapt * 0.6;
+            var open = t - leapt;
+            for (var k = 0; k < EDGE_LOOKS; k++) {
+                let mid = 0.5 * (open + t);
+                let at = dir * mid;
+                let q = vec3(layers.field.x + at.x, cam_y + at.y, layers.field.z + at.z);
+                if heap(q, look_at(at.xz)).x > 0.0 {
+                    t = mid;
+                } else {
+                    open = mid;
+                }
+            }
+            t += jitter * fine;
             leapt = 0.0;
+            within = 0.0;
             continue;
         }
-        let step = fine * (1.0 + 0.02 * f32(i));
+        let step = fine * (1.0 + 0.02 * within);
         // Thin round the eye: flying through one there are wisps going by,
         // and things near enough to steer by, not a grey wall.
         let d = density(p, inside.x, trans > 0.3) * mix(0.1, 1.0, smoothstep(150.0, 4000.0, t));
@@ -313,6 +331,7 @@ fn heaps(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             }
         }
         t += step;
+        within += 1.0;
     }
     if seen > 0.0 {
         let far = gone / seen;
@@ -592,10 +611,8 @@ fn funnels(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
         if t1 <= t0 {
             continue;
         }
-        let water = twist.w < -10.0;
-        let turned = select(twist.w, twist.w + 100.0, water);
-        // (Dust is what the land's made of; spray's white.)
-        let dirt = select(vec3(0.46, 0.36, 0.26), vec3(0.75, 0.8, 0.84), water);
+        let turned = twist.w;
+        let dirt = layers.dusts[i].rgb;
         let step = (t1 - t0) / f32(FUNNEL_STEPS);
         var laid = Laid(vec3(0.0), 1.0);
         var gone = 0.0;
@@ -637,7 +654,9 @@ fn funnels(dir: vec3<f32>, scene: f32, jitter: f32, light: Light) -> Laid {
             let cut = 1.0 - exp(-d * step * mix(0.013, 0.0065, dust / d));
             let side = dot(vec3(off.x, 0.2 * r, off.y) / max(r, 1.0), light.to);
             let lit = light.colour * (0.32 + 0.3 * side) + light.sky * (0.62 + 0.9 * n);
-            let own = mix(vec3(0.34, 0.35, 0.37), dirt, dust / (dust + core));
+            // (It carries some of that up inside it.)
+            let carried = 0.6 * exp(-3.0 * u);
+            let own = mix(mix(vec3(0.34, 0.35, 0.37), dirt, carried), dirt, dust / (dust + core));
             laid.col += laid.trans * cut * (own * lit + 0.6 * lit_up(dir * t));
             gone += laid.trans * cut * t;
             laid.trans *= 1.0 - cut;

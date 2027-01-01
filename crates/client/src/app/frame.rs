@@ -746,9 +746,10 @@ impl App {
             .set(self.weather.seed(), year, self.camera.pos);
         let terrain = self.session.terrain();
         let world = terrain.map(|t| (t.registry(), t.world()));
+        let made = terrain.map(|t| t.generated());
         self.weather.year = year;
         self.weather.still = self.session.rules().storms == Storms::Off;
-        let (view, sounds) = self.weather.update(dt, self.camera.pos, clock, world);
+        let (view, sounds) = (self.weather).update(dt, self.camera.pos, clock, world, made);
         for (sound, volume, at) in sounds {
             self.audio.play_towards(sound, volume, at);
         }

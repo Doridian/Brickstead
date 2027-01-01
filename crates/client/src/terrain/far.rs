@@ -180,8 +180,18 @@ impl Terrain {
     /// it.
     pub(super) fn seen_afar(&mut self, pos: SectionPos, shown: Option<Vec<u8>>) {
         self.builds.told(pos, shown);
-        for level in 1..=lod::MAX_LEVEL {
-            let key = LodKey::of(pos, level);
+        // (And what its lamps may light beside it.)
+        let round = |far: i32| (-far..=far).flat_map(move |z| (-far..=far).map(move |x| (x, z)));
+        let mut keys: Vec<LodKey> = (1..=lod::MAX_LEVEL)
+            .flat_map(|level| {
+                let far = (level <= lod::GLOW_LEVEL) as i32;
+                round(far)
+                    .map(move |(x, z)| LodKey::of(SectionPos(pos.0 + IVec3::new(x, 0, z)), level))
+            })
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for key in keys {
             if self.lod_shown.contains(&key)
                 || self.lod_meshing.contains(&key)
                 || self.lod_ready.contains_key(&key)

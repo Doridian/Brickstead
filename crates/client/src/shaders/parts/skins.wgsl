@@ -49,6 +49,21 @@ fn finish_of(alpha: f32) -> u32 {
     return select(0u, u32(-alpha + 0.5), alpha < -0.5);
 }
 
+// Bricks' edges are rounded off a little, over so many units: not in shape,
+// but in how they take the light.
+const ROUNDED = 1.3;
+
+// How far over an edge `d` units away a face leans there.
+fn rounded(d: f32) -> f32 {
+    let k = clamp(1.0 - d / ROUNDED, 0.0, 1.0);
+    return 1.6 * k * k * (1.5 - 0.5 * k);
+}
+
+// How much of that shows where a pixel is `px` units.
+fn edges_show(px: f32) -> f32 {
+    return 1.0 - smoothstep(0.5, 1.4, px);
+}
+
 // How much of relief `size` units across shows where a pixel is `px`.
 fn shows(size: f32, px: f32) -> f32 {
     // (Without fine detail only up close.)

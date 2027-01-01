@@ -138,6 +138,15 @@ fn edge_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, real: bool) -> f32 {
     return length(cross(p - a, e)) / sqrt(len2);
 }
 
+// How a face `n` leans over the edge through `a` and `b`, `d` from it.
+fn leaning(a: vec3<f32>, b: vec3<f32>, n: vec3<f32>, d: f32) -> vec3<f32> {
+    if d >= ROUNDED {
+        return vec3(0.0);
+    }
+    // (They go round it anticlockwise.)
+    return normalize(cross(b - a, n)) * rounded(d);
+}
+
 // As in terrain.wgsl.
 const BEVEL = 0.6;
 const GAP = 0.15;
@@ -159,10 +168,11 @@ fn steel_sheen(at: vec3<f32>, refl: vec3<f32>, sky: f32, px: f32) -> vec3<f32> {
 fn colour(in: VsOut) -> vec3<f32> {
     let px = max(length(fwidth(in.at)) * 0.7, 1e-3);
     let edges = in.colour_edges >> 16u;
-    let d = min(
-        min(edge_distance(in.rel, in.c0, in.c1, (edges & 1u) != 0u), edge_distance(in.rel, in.c1, in.c2, (edges & 2u) != 0u)),
-        min(edge_distance(in.rel, in.c2, in.c3, (edges & 4u) != 0u), edge_distance(in.rel, in.c3, in.c0, (edges & 8u) != 0u)),
-    );
+    let d0 = edge_distance(in.rel, in.c0, in.c1, (edges & 1u) != 0u);
+    let d1 = edge_distance(in.rel, in.c1, in.c2, (edges & 2u) != 0u);
+    let d2 = edge_distance(in.rel, in.c2, in.c3, (edges & 4u) != 0u);
+    let d3 = edge_distance(in.rel, in.c3, in.c0, (edges & 8u) != 0u);
+    let d = min(min(d0, d1), min(d2, d3));
     let aa = fwidth(d);
     let base_a = colours[in.colour_edges & 0xffffu];
     let gap = 1.0 - smoothstep(GAP - aa, GAP + aa, d);
@@ -180,7 +190,12 @@ fn colour(in: VsOut) -> vec3<f32> {
     let grain = (in.colour_edges >> 20u) & 3u;
     let n = normalize(in.normal);
     var skin = skin_at(finish_of(base_a.a), in.at, unrotate(in.rot, n), grain, px);
-    let tip = tipped(n, rotate(in.rot, skin.slope));
+    var tip = tipped(n, rotate(in.rot, skin.slope));
+    if d < ROUNDED && (in.colour_edges & SOFT) == 0u {
+        let over = leaning(in.c0, in.c1, n, d0) + leaning(in.c1, in.c2, n, d1)
+            + leaning(in.c2, in.c3, n, d2) + leaning(in.c3, in.c0, n, d3);
+        tip = normalize(tip + over * (seam * edges_show(px)));
+    }
     let light = light_at(in.rel, n, in.origin, in.part);
     let lies = snow_lying(in.rel, n, light.x, in.side);
     if lies > 0.0 {

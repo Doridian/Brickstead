@@ -40,8 +40,10 @@ struct Layers {
     // is there.
     twisters: array<vec4<f32>, 2>,
     // How far (x, z) their tops lean, how far down they've come (0 to 1),
-    // and how far they've turned (radians); less than 0 over water, by 100.
+    // and how far they've turned (radians).
     twists: array<vec4<f32>, 2>,
+    // The colour of what they throw up.
+    dusts: array<vec4<f32>, 2>,
 };
 @group(2) @binding(3) var<uniform> layers: Layers;
 

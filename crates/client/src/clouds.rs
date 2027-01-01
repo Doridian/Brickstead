@@ -48,6 +48,7 @@ struct Layers {
     map: [f32; 4],
     twisters: [[f32; 4]; TWISTERS],
     twists: [[f32; 4]; TWISTERS],
+    dusts: [[f32; 4]; TWISTERS],
 }
 
 /// Most tornadoes drawn at once.
@@ -677,13 +678,14 @@ impl Clouds {
             ],
             twisters: [[0.0; 4]; TWISTERS],
             twists: [[0.0; 4]; TWISTERS],
+            dusts: [[0.0; 4]; TWISTERS],
         };
-        for (i, (t, ground, water)) in view.twisters.iter().enumerate().take(TWISTERS) {
-            let at = (DVec3::new(t.x, *ground, t.z) - cam).as_vec3();
+        for (i, (t, foot)) in view.twisters.iter().enumerate().take(TWISTERS) {
+            let at = (DVec3::new(t.x, foot.ground, t.z) - cam).as_vec3();
             out.twisters[i] = [at.x, at.y, at.z, t.wide as f32];
             let turned = lap(view.secs * 3.1);
-            let turned = if *water { turned - 100.0 } else { turned };
             out.twists[i] = [t.lean.0 as f32, t.lean.1 as f32, t.down as f32, turned];
+            out.dusts[i] = foot.dust.extend(0.0).to_array();
         }
         // Overcast swallows them, and rain.
         let clear = (1.0 - smoothstep(0.75, 0.92, view.here[0])) * (1.0 - view.here[1]);

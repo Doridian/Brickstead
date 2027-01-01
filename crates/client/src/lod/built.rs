@@ -120,7 +120,7 @@ pub(super) fn add(lod: &mut LodMesh, key: LodKey, built: &Map<SectionPos, Shown>
 }
 
 /// Have `q` in steps `finer` times as fine, and `up` of those further up.
-fn moved(q: &mut Quad, finer: i32, up: i32) {
+pub(super) fn moved(q: &mut Quad, finer: i32, up: i32) {
     let p = corner(q) * finer + IVec3::Y * up;
     q.pos = pack_pos(p.min(IVec3::splat(1023)).to_array());
     let (u, v) = (q.size & 1023, q.size >> 10 & 1023);
