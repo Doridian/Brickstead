@@ -554,3 +554,34 @@ fn a_raft_is_thrown_about_but_not_away_by_a_damaging_hurricanes_waves() {
     assert!(sea > 250.0 && raft > 0.6 * sea, "{sea} {raft}");
     assert!(off < 350.0 && mean < 80.0, "{off} {mean}");
 }
+
+/// Water let into a channel carries off what lies in its way, as a river does.
+#[test]
+fn a_plate_is_swept_along_by_water_let_out() {
+    use brickstead_common::colour as c;
+    use brickstead_common::orientation::Orientation;
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 4000, -400);
+    let _a = join(&mut server, at.as_dvec3() + DVec3::new(300.0, 200.0, 200.0));
+    super::flowing::channel(&mut server, at, 4, 60);
+    for _ in 0..TICK_HZ {
+        server.tick();
+    }
+    let p = at + I64Vec3::new(60, 8, 10);
+    let blue = piece(
+        &server.reg,
+        "plate_2x2",
+        c::MEDIUM_BLUE,
+        Orientation::IDENTITY,
+        p,
+    );
+    let k = server.lift_out(vec![blue], None);
+    let body = server.constructs[k].body;
+    let (start, _) = server.physics.pose(body);
+    for _ in 0..TICK_HZ * 4 {
+        server.tick();
+    }
+    let (end, _) = server.physics.pose(body);
+    eprintln!("from {start} to {end}");
+    assert!(end.x - start.x > 60.0, "from {start} to {end}");
+}

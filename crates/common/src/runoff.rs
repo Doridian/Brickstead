@@ -1,12 +1,14 @@
 //! Which way water runs that has run somewhere: a river let into a cave, a
 //! spill, what a spring gives. The server only says how high it stands
-//! (`flow.rs` there), so it's by how its surface slopes. (The land's own
+//! (`flow.rs` there), so it's by how its surface slopes: for how it's drawn, and for what it
+//! carries along, players on the client and the rest on the server. (The land's own
 //! rivers know their current: `rivers.rs` in worldgen.)
 
-use brickstead_common::lattice::UNITS_PER_STUD;
-use brickstead_common::water::{Fluid, Q};
-use brickstead_common::world::World;
 use glam::DVec3;
+
+use crate::lattice::UNITS_PER_STUD;
+use crate::water::{CELL, Fluid, Q};
+use crate::world::World;
 
 /// Which way it runs and how fast (x and z, units a second), and how much
 /// foam there is on it, 0 to 1.
@@ -42,20 +44,70 @@ fn top(world: &World, (x, z): (i64, i64), y: f64, down: i64, up: i64) -> Option<
 
 /// How the loose water nearest over or under `at` runs, if there's any.
 pub fn run(world: &World, at: DVec3) -> Option<Run> {
-    let stud = UNITS_PER_STUD as f64;
-    let (cx, cz) = ((at.x / stud).floor() as i64, (at.z / stud).floor() as i64);
-    let (here, true) = top(world, (cx, cz), at.y, NEAR, NEAR)? else {
+    let column = column(at);
+    let (here, true) = top(world, column, at.y, NEAR, NEAR)? else {
         return None;
     };
+    Some(sloping(column, here, |c, y, down, up| {
+        top(world, c, y, down, up).map(|t| t.0)
+    }))
+}
+
+/// The stud column `at` is in.
+pub fn column(at: DVec3) -> (i64, i64) {
+    let stud = UNITS_PER_STUD as f64;
+    ((at.x / stud).floor() as i64, (at.z / stud).floor() as i64)
+}
+
+/// Whether loose water falls through column (x, z) near `at`'s height, and
+/// where it lands: it's only thin there, each cell of it with air over it.
+pub fn falls(world: &World, (x, z): (i64, i64), at: DVec3) -> Option<DVec3> {
+    /// Less than this (units) is only a step.
+    const TALL: i64 = 40;
+    let y = at.y.floor() as i64;
+    let spans = world.fluid_spans(x, z, (y - 2 * NEAR) * Q, (y + NEAR) * Q);
+    // (Its bottom, its top and how much is in it, so far.)
+    let mut one: Option<(i64, i64, i64)> = None;
+    let mut best = None;
+    let fell = |one: Option<(i64, i64, i64)>| {
+        one.filter(|(lo, hi, held)| hi - lo >= TALL * Q && held * 4 < (hi - lo) * 3)
+    };
+    for s in spans.iter().filter(|s| s.3 == Fluid::Water && !s.2) {
+        one = match one {
+            Some((lo, hi, held)) if s.0 - hi < CELL => Some((lo, s.1, held + s.1 - s.0)),
+            _ => {
+                best = best.or(fell(one));
+                Some((s.0, s.1, s.1 - s.0))
+            }
+        };
+    }
+    let (lo, ..) = best.or(fell(one))?;
+    let stud = UNITS_PER_STUD as f64;
+    Some(DVec3::new(
+        (x as f64 + 0.5) * stud,
+        lo as f64 / Q as f64,
+        (z as f64 + 0.5) * stud,
+    ))
+}
+
+/// How water runs whose top is at `here` (units) in column (cx, cz), by
+/// `top`: that of the water in a column nearest to a height, from so far
+/// under it to so far over it, if there's any.
+pub fn sloping(
+    (cx, cz): (i64, i64),
+    here: f64,
+    top: impl Fn((i64, i64), f64, i64, i64) -> Option<f64>,
+) -> Run {
+    let stud = UNITS_PER_STUD as f64;
     // How high it stands as far as it goes that way, and how far that is.
     let end = |dx: i64, dz: i64| {
         let mut last = (here, 0.0);
         for k in 1..=REACH {
             let c = (cx + dx * k, cz + dz * k);
-            if let Some((h, _)) = top(world, c, last.0, STEP, STEP) {
+            if let Some(h) = top(c, last.0, STEP, STEP) {
                 last = (h, k as f64 * stud);
             } else {
-                if top(world, c, last.0, DROP, 0).is_some() {
+                if top(c, last.0, DROP, 0).is_some() {
                     // Over an edge.
                     last = (last.0 - STEP as f64, k as f64 * stud);
                 }
@@ -68,11 +120,11 @@ pub fn run(world: &World, at: DVec3) -> Option<Run> {
     let down = glam::DVec2::new(slope(end(-1, 0), end(1, 0)), slope(end(0, -1), end(0, 1)));
     let steep = down.length();
     if steep <= LEVEL {
-        return Some([0.0; 3]);
+        return [0.0; 3];
     }
     let v = down / steep * (SPEED * (steep - LEVEL).sqrt()).min(FASTEST);
     let foam = ((steep - 0.3) / 0.6).clamp(0.0, 1.0);
-    Some([v.x as f32, v.y as f32, foam as f32])
+    [v.x as f32, v.y as f32, foam as f32]
 }
 
 #[cfg(test)]

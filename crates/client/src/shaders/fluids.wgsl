@@ -523,7 +523,10 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
         let streaks = mix(falling(xz.x, down), falling(xz.y, down), along);
         churn = max(churn, fall * streaks);
         // (Too broken up to shine: the studs it's made of would show.)
-        s = s * (1.0 - 0.7 * fall) + in.waters.zw * min(1.0, 0.6 / max(steep, 0.1)) * (1.0 - 0.7 * fall);
+        // (Levels are whole units: one of them down a stud is next to none, and
+        // mustn't shine like a facet.)
+        let tilt = smoothstep(0.05, 0.3, steep) * min(1.0, 0.6 / max(steep, 0.1));
+        s = s * (1.0 - 0.7 * fall) + in.waters.zw * tilt * (1.0 - 0.7 * fall);
     }
     let n = normalize(vec3(-s.x, 1.0, -s.y));
     // Going white towards the lip of a fall (a top's open edges are
@@ -542,6 +545,8 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
         }
         churn = max(churn, lip * lip * froth);
     }
+    // Where it has just come: white at its front, breaking up into lace.
+    churn = max(churn, lace(xz, in.at.z * (2.0 - in.at.z), footprint));
     return Ruffled(n, churn, fall);
 }
 

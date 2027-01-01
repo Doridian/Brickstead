@@ -360,6 +360,16 @@ fn streams_from_server_to_idle() {
             }
         }
     }
+    // What's meshed again (all the time, where water runs) is shown as it was
+    // meanwhile.
+    let (meshed, unmeshed) = (t.meshed.clone(), t.unmeshed.clone());
+    t.whole.clear();
+    for p in &meshed {
+        t.relight(*p);
+    }
+    t.update_whole();
+    assert!(t.whole().contains(&(Layer::Ground, centre)));
+    (t.meshed, t.unmeshed) = (meshed, unmeshed);
 
     end.send(ClientMsg::Position(DVec3::new(1e7, 0.0, 0.0)))
         .unwrap();

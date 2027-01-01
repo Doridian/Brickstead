@@ -463,7 +463,12 @@ mod tests {
                 let mut anew = Screen::default();
                 let world = t.world.sections().map(|(p, _)| p).collect::<Vec<_>>();
                 for p in world {
-                    let job = Job::Mesh(p, t.snapshot(p), Box::new(t.roofs_over(p)));
+                    let job = Job::Mesh(
+                        p,
+                        t.snapshot(p),
+                        Box::new(t.roofs_over(p)),
+                        Default::default(),
+                    );
                     t.jobs.submit(job);
                     let done = loop {
                         match t.jobs.poll() {

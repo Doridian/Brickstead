@@ -587,6 +587,26 @@ impl Particles {
         }
     }
 
+    /// Drops thrown up where water has just come.
+    pub fn rushes(&mut self, cam: DVec3, fronts: &[crate::glide::Front]) {
+        for f in fronts {
+            if f.at.distance(cam) > SPRAY_REACH || self.list.len() >= MAX {
+                continue;
+            }
+            for _ in 0..f.wide.div_ceil(3).min(4) {
+                let off = DVec3::new(self.next() - 0.5, 0.0, self.next() - 0.5);
+                let up = DVec3::Y * (40.0 + 70.0 * self.next());
+                self.list.push(Particle {
+                    pos: f.at + 12.0 * off + DVec3::Y * 3.0,
+                    vel: 90.0 * off + up,
+                    age: 0.0,
+                    colour: colour::WHITE.0,
+                    kind: Kind::Spray,
+                });
+            }
+        }
+    }
+
     /// Fire out of the running jets near the camera at `cam` for `dt`
     /// seconds: from each nozzle, the way it blows, and a little smoke.
     pub fn jets(&mut self, cam: DVec3, jets: impl Iterator<Item = (DVec3, DVec3)>, dt: f64) {

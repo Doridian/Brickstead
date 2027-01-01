@@ -38,13 +38,14 @@ mod side;
 mod turning;
 mod water;
 
+use crate::glide::Gliding;
 pub use key::key_glyph;
 use key::label_strips;
 use side::{Emitter, Planes, Rect, Scratch, faces, mesh_side};
 pub use turning::{By, SWINGING, Turner, turning};
 pub use water::RIVER_SEED;
 pub(crate) use water::cell_share;
-use water::{Shares, top_bits, washed, water_faces};
+use water::{Shares, move_walls, top_bits, washed, water_faces};
 
 /// A section's renderable geometry. The last `clear_quads` quads and
 /// `clear_studs` studs are see-through and drawn blended after everything
@@ -423,6 +424,17 @@ pub fn mesh_section_with(
     pos: SectionPos,
     still_only: bool,
 ) -> SectionMesh {
+    mesh_gliding(reg, world, pos, still_only, &Gliding::default())
+}
+
+/// The same with its water on its way to where it is, as `glide` has it.
+pub fn mesh_gliding(
+    reg: &ShapeRegistry,
+    world: &World,
+    pos: SectionPos,
+    still_only: bool,
+    glide: &Gliding,
+) -> SectionMesh {
     let Some(section) = world.section(pos) else {
         return SectionMesh::default();
     };
@@ -445,7 +457,7 @@ pub fn mesh_section_with(
     } = faces;
     let mut slopes = Vec::new();
     if !section.water().is_empty() {
-        slopes = water_faces(reg, world, pos, &mut layers[1]);
+        slopes = water_faces(reg, world, pos, &mut layers[1], glide);
         let all = UnitBox::new(
             IVec3::ZERO,
             IVec3::splat(brickstead_common::lattice::SECTION_SIZE),
@@ -509,6 +521,9 @@ pub fn mesh_section_with(
                 mesh_side(face, plane, side, &mut scratch, out, None, None);
             }
         }
+    }
+    if !glide.is_empty() {
+        move_walls(&mut clear.quads, glide.stamp());
     }
     clear.quads.append(&mut slopes);
     // Glass and crystal ones last.
@@ -622,11 +637,13 @@ fn falls_past(planes: &Planes, plane: i32, bit: u8, edge: i32, lo: i32, hi: i32)
             r.u0 < plane && plane <= r.u1 && 2 * r.v0 <= mid2 && mid2 <= 2 * r.v1
         }
     };
+    // (A unit or two is only its level, to the nearest one.)
+    let tall = |r: &Rect| 3 <= if wall >= 4 { r.v1 - r.v0 } else { r.u1 - r.u0 };
     // Not where something stands against it (ice on the
     // sea: the water under it is lower, but doesn't drop).
     side.emit
         .iter()
-        .any(|e| is_fluid(Colour(e.colour)) && at(&e.rect))
+        .any(|e| is_fluid(Colour(e.colour)) && at(&e.rect) && tall(&e.rect))
         && !side.hide.iter().chain(&side.glazed).any(at)
 }
 

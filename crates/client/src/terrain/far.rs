@@ -56,7 +56,9 @@ impl Terrain {
         if new.is_empty() {
             return;
         }
-        let shown = |p: &SectionPos| self.meshed.contains(p);
+        // (One that's being meshed again has its old mesh up: where water
+        // runs, that's all the time.)
+        let shown = |p: &SectionPos| self.meshed.contains(p) || self.extents.contains_key(p);
         let held = (self.holds.iter()).flat_map(|h| h.stash.iter().filter_map(|e| e.section()));
         for p in (self.meshing.iter().copied().filter(|p| !shown(p))).chain(held) {
             new.remove(&column(p));

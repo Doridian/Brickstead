@@ -63,6 +63,8 @@ pub struct Soundscape {
     look: f64,
     /// `Around::warm`, eased: it's seen as haze as well.
     warm: f32,
+    /// How much water is coming where there was none, 0 to 1.
+    rushing: f32,
     /// Seconds, for what's alive to grow louder and softer by.
     secs: f64,
     now: Mix,
@@ -431,6 +433,22 @@ impl Around {
 }
 
 impl Soundscape {
+    /// Water comes where there was none, at `fronts`, heard at `at`: it's
+    /// loud as long as it does, `dt` seconds on.
+    pub fn rush(&mut self, dt: f64, at: DVec3, fronts: &[crate::glide::Front]) {
+        let much: f32 = (fronts.iter())
+            .map(|f| f.wide as f32 / 40.0 * near(f.at.distance(at), 250.0))
+            .sum();
+        // (Up at once; it's told of a few times a second.)
+        let fades = (-dt / 0.9).exp() as f32;
+        self.rushing = (self.rushing * fades).max(much.min(1.0));
+    }
+
+    /// How loud that is, 0 to 1.
+    pub fn rushing(&self) -> f32 {
+        self.rushing
+    }
+
     /// How near a chimney of the deep is, 0 to 1.
     pub fn warm(&self) -> f32 {
         self.warm

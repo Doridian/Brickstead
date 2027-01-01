@@ -8,8 +8,10 @@ use std::sync::Arc;
 
 use brickstead_common::lattice::WorldBox;
 use brickstead_common::quick::{Map, Set};
+use brickstead_common::runoff;
 use brickstead_common::water::Fluid;
 use brickstead_common::weather::Forced;
+use brickstead_worldgen::SEA_LEVEL;
 use brickstead_worldgen::swell::Sea;
 use brickstead_worldgen::waves::{self, Patch};
 use brickstead_worldgen::weather;
@@ -68,6 +70,9 @@ pub struct Weathered {
     pub wild: bool,
 }
 
+/// Water off the rivers that runs slower than this (units a second) is still.
+const STILL: f64 = 14.0;
+
 /// What's the same for every yard for a tick.
 #[derive(Default)]
 pub struct Around {
@@ -117,7 +122,7 @@ impl Around {
     }
 
     /// The current at `at` (units a second, x and z): a river's, where the
-    /// water there stands at its level (`rivers.rs`), else none.
+    /// water there stands at its level (`rivers.rs`), else by how it slopes.
     fn current_at(&self, pools: &Pools, at: DVec3) -> DVec2 {
         let Some(Weathered { seed, .. }) = self.sea else {
             return DVec2::ZERO;
@@ -127,7 +132,20 @@ impl Around {
         };
         match brickstead_worldgen::rivers::at(seed, at.x, at.z) {
             Some(r) if r.stands_at(pool.top) => r.dir * r.speed,
-            _ => DVec2::ZERO,
+            _ if pool.top == SEA_LEVEL => DVec2::ZERO,
+            _ => {
+                let top = |(x, z): (i64, i64), y: f64, down: i64, up: i64| {
+                    let all = pools.at(x, z).iter().filter(|p| p.fluid == Fluid::Water);
+                    (all.map(|p| p.top as f64))
+                        .filter(|t| (y - down as f64..=y + up as f64).contains(t))
+                        .min_by(|a, b| (a - y).abs().total_cmp(&(b - y).abs()))
+                };
+                let [x, z, _] = runoff::sloping(runoff::column(at), pool.top as f64, top);
+                // (Tops are whole units here: what lies level may differ by
+                // one, and mustn't keep what floats there awake.)
+                let v = DVec2::new(x as f64, z as f64);
+                if v.length() < STILL { DVec2::ZERO } else { v }
+            }
         }
     }
 }

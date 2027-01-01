@@ -6,13 +6,13 @@
 //! server says boats and falling things stir it, and by our own splashes.
 
 use brickstead_common::lattice::UNITS_PER_STUD;
+use brickstead_common::runoff::{self, Run};
 use brickstead_common::water::Fluid;
 use brickstead_worldgen::realms;
 use glam::{DVec3, IVec3};
 
 use crate::physics::{self, Aabb};
 use crate::renderer::MAX_RIPPLES;
-use crate::runoff::Run;
 use crate::terrain::Terrain;
 
 /// How long a ripple lasts, in seconds.
@@ -273,6 +273,9 @@ pub struct Currents {
     /// taken.
     runoff: Vec<Option<Run>>,
     runoff_next: usize,
+    /// The feet of the falls it makes, and those of this round so far.
+    poured: Vec<DVec3>,
+    pouring: Vec<DVec3>,
     runoff_stale: bool,
     fresh: bool,
     /// The feet of falls: about where water lands from a step above.
@@ -296,6 +299,8 @@ impl Default for Currents {
             stale: false,
             runoff: Vec::new(),
             runoff_next: 0,
+            poured: Vec::new(),
+            pouring: Vec::new(),
             runoff_stale: false,
             fresh: false,
             falls: Vec::new(),
@@ -591,7 +596,12 @@ impl Currents {
                 y,
                 ((self.corner.1 + j) as f64 + 0.5) * CURRENT_CELL,
             );
-            let now = crate::runoff::run(world, at);
+            let now = runoff::run(world, at);
+            // (Most falls are at least two studs wide.)
+            let (x, z) = runoff::column(at);
+            let mut round = [(0, 0), (-2, 0), (0, -2), (-2, -2)].into_iter();
+            let foot = round.find_map(|(dx, dz)| runoff::falls(world, (x + dx, z + dz), at));
+            self.pouring.extend(foot);
             let shifted = match (now, self.runoff[k]) {
                 (Some(a), Some(b)) => {
                     (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) > RUNOFF_SHIFT
@@ -605,6 +615,7 @@ impl Currents {
             }
             self.runoff_next = (k + 1) % self.runoff.len();
             if self.runoff_next == 0 {
+                self.poured = std::mem::take(&mut self.pouring);
                 return true;
             }
         }
@@ -641,9 +652,10 @@ impl Currents {
         self.fresh = true;
     }
 
-    /// The feet of falls on the grid (`falls`).
-    pub fn falls(&self) -> &[DVec3] {
-        &self.falls
+    /// The feet of falls on the grid: the rivers', and those of water that
+    /// has run somewhere.
+    pub fn falls(&self) -> Vec<DVec3> {
+        [&self.falls[..], &self.poured].concat()
     }
 
     /// The grid's first point (world x and z), and its texels if they

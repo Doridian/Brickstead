@@ -353,6 +353,17 @@ impl Renderer {
         Some(glide.place(glide.centre + local))
     }
 
+    /// Whether `p` is in the dry room of a boat, as it's drawn now.
+    pub fn in_hull(&self, p: DVec3) -> bool {
+        self.world.constructs.values().any(|c| {
+            let (Some(hull), centre) = (&c.hull, c.glide.centre) else {
+                return false;
+            };
+            let (offset, rot) = c.glide.now();
+            hull.holds(centre + rot.inverse() * (p - centre - offset))
+        })
+    }
+
     /// Tell the water where the boats near `eye` are dry inside, as they're
     /// drawn now.
     pub(super) fn show_hulls(&mut self, eye: DVec3) {

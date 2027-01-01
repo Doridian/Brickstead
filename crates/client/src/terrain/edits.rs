@@ -1,6 +1,12 @@
 //! Changes to the world: the server's, and our own ahead of its answer.
 
 use super::*;
+use crate::glide::Front;
+
+/// Most places where water has come that are kept till they're drawn.
+const FRONTS: usize = 64;
+/// And of one message, so many.
+const A_MESSAGE: usize = 6;
 
 /// A change the server sent to a section: an edit, or water that moved.
 #[derive(Clone, Debug)]
@@ -311,6 +317,7 @@ impl Terrain {
         let q = brickstead_common::water::Q as i32;
         let stud = brickstead_common::lattice::UNITS_PER_STUD as i64;
         let base = section.origin().y * q as i64;
+        let mut came = Vec::new();
         for (x, z, spans) in cols {
             // Held steady against what we have (`water::steady`): if it's
             // the same, there's nothing to do.
@@ -322,6 +329,17 @@ impl Terrain {
             let spans = brickstead_common::water::steady(&old, &spans);
             if spans == old {
                 continue;
+            }
+            if self
+                .glides
+                .note(section, (x, z), (&old, &spans), self.clock)
+            {
+                let low = spans.last().map_or(0, |s| s.lo) as f64 / q as f64;
+                came.push(DVec3::new(
+                    (x as f64 + 0.5) * 10.0,
+                    low,
+                    (z as f64 + 0.5) * 10.0,
+                ));
             }
             // Spread the water's new spans over whole sections: what this
             // section holds of each.
@@ -342,6 +360,12 @@ impl Terrain {
         }
         let version = self.world.section(section).map_or(0, |s| s.version());
         self.world.set_version(section, version + 1);
+        let every = came.len().div_ceil(A_MESSAGE).max(1);
+        let room = FRONTS.saturating_sub(self.news.fronts.len());
+        (self.news.fronts).extend(came.iter().step_by(every).take(room).map(|&at| Front {
+            at: origin.as_dvec3() + at,
+            wide: every,
+        }));
         if lo.x <= hi.x {
             self.relight_near(lo, hi);
         }

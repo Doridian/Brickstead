@@ -772,7 +772,11 @@ impl App {
                 winter,
             };
             let falls = self.currents.falls();
-            mix = self.soundscape.update(dt, self.camera.pos, &out, falls, t);
+            mix = self.soundscape.update(dt, self.camera.pos, &out, &falls, t);
+            for (sound, share) in [(Ambience::Stream, 1.0), (Ambience::Waterfall, 0.5)] {
+                let heard = &mut mix[sound as usize];
+                *heard = heard.max(share * self.soundscape.rushing());
+            }
             for (sound, volume, way) in self.soundscape.take_calls() {
                 let (z, x) = (way as f64).sin_cos();
                 let at = eye + 10_000.0 * DVec3::new(x, 0.0, z);
@@ -825,6 +829,8 @@ impl App {
                 self.particles.blows_up(at);
             }
             self.particles.quenched(news.steam, self.camera.pos, dt);
+            self.particles.rushes(self.camera.pos, &news.fronts);
+            (self.soundscape).rush(dt, self.camera.pos, &news.fronts);
             for (at, open) in news.doors {
                 let sound = if open {
                     Sound::DoorOpen
@@ -857,7 +863,7 @@ impl App {
                 (vents.iter().filter(|v| !v.underwater)).min_by(|a, b| far(a).total_cmp(&far(b)));
             renderer.set_crater(crater.map(|v| (v.at, v.radius as f32)));
             self.particles
-                .spray(self.camera.pos, self.currents.falls(), dt);
+                .spray(self.camera.pos, &self.currents.falls(), dt);
             if let Some(t) = self.session.terrain() {
                 self.particles.lava(self.camera.pos, t, &vents, dt);
                 self.particles.jets(self.camera.pos, t.jets(), dt);
@@ -900,6 +906,14 @@ impl App {
         let Some(renderer) = &mut self.renderer else {
             return;
         };
+        let body = self.fly.body(&self.camera);
+        if let Some(land) = self.session.terrain_mut() {
+            land.clock = t;
+            // (Standing in a boat's hold under the sea's level is being dry.)
+            let mid = body.map(|b| (b.min + b.max) / 2.0);
+            let low = body.map(|b| ((b.min + b.max) / 2.0).with_y(b.min.y + 6.0));
+            land.in_hold = mid.filter(|_| low.is_some_and(|p| renderer.in_hull(p)));
+        }
         let terrain = self.session.terrain();
         let underwater = terrain.and_then(|terrain| crate::water::under(terrain, view.pos));
         renderer.set_water(t, self.ripples.live(t), underwater);

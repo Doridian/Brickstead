@@ -801,9 +801,9 @@ impl FlyController {
         };
         let speed = WALK_SPEED * slower * if wet { SWIM_SLOWDOWN * thick } else { 1.0 };
         let speed = drift.speed(speed, held.sprint);
-        // Afloat, the sea's waves carry us along; standing, we hold.
+        // Afloat, the sea's waves and currents carry us along; standing, we hold.
         let waves = if fluid == Some(Fluid::Water) && !self.on_ground {
-            physics::carried(t, camera.pos)
+            physics::carried(t, camera.pos) + physics::current(t, camera.pos)
         } else {
             DVec3::ZERO
         };

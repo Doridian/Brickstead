@@ -2,7 +2,8 @@
 //! bricks' occupancy boxes. Used for walking.
 
 use brickstead_common::lattice::WorldBox;
-use brickstead_common::water::Fluid;
+use brickstead_common::runoff;
+use brickstead_common::water::{Fluid, Q};
 use brickstead_worldgen::SEA_LEVEL;
 use brickstead_worldgen::swell::{self, Sea, Sizes};
 use glam::{DVec3, I64Vec3};
@@ -78,10 +79,17 @@ impl Surface {
     }
 }
 
+/// How far (units) the player may have gone since they were seen to be in a
+/// boat's hold.
+const IN_HOLD: f64 = 20.0;
+
 /// The fluid `b` is in, if it is in one: in the sea, as high as its waves
 /// stand there now.
 pub fn fluid(terrain: &Terrain, b: Aabb) -> Option<Fluid> {
     let mid = (b.min + b.max) / 2.0;
+    if terrain.in_hold.is_some_and(|p| p.distance(mid) < IN_HOLD) {
+        return None;
+    }
     let level = SEA_LEVEL as f64;
     // (Only near its surface do they matter.)
     let sea = terrain
@@ -132,6 +140,36 @@ pub fn carried(terrain: &Terrain, p: DVec3) -> DVec3 {
     let deep = top - p.y;
     let sea = s.sea.there(p.x, p.z, s.secs);
     Surface::part(&s.sea, terrain, p.x, p.z) * (sea.motion(deep) + sea.roller(deep))
+}
+
+/// How the water at `p` runs (units a second): a river's current, or how what
+/// has run somewhere slopes (`runoff.rs`).
+pub fn current(terrain: &Terrain, p: DVec3) -> DVec3 {
+    let column = runoff::column(p);
+    let top = |c: (i64, i64), y: f64, down: i64, up: i64| {
+        let y = y.floor() as i64;
+        (terrain
+            .world()
+            .water_spans(c.0, c.1, (y - down) * Q, (y + up) * Q)
+            .iter())
+        .map(|s| s.1 as f64 / Q as f64)
+        .min_by(|a, b| (a - y as f64).abs().total_cmp(&(b - y as f64).abs()))
+    };
+    let Some(here) = top(column, p.y, 60, 60) else {
+        return DVec3::ZERO;
+    };
+    if (here - SEA_LEVEL as f64).abs() < 1.0 {
+        return DVec3::ZERO;
+    }
+    match brickstead_worldgen::rivers::at(terrain.seed(), p.x, p.z) {
+        Some(r) if r.stands_at(here.round() as i64) => {
+            DVec3::new(r.dir.x * r.speed, 0.0, r.dir.y * r.speed)
+        }
+        _ => {
+            let [x, z, _] = runoff::sloping(column, here, top);
+            DVec3::new(x as f64, 0.0, z as f64)
+        }
+    }
 }
 
 /// Move `b` by up to `delta`: vertically first, then along x and z, each
@@ -292,6 +330,20 @@ mod tests {
     use glam::I64Vec3;
 
     use super::*;
+
+    #[test]
+    fn running_water_carries_swimmers_down_its_slope() {
+        let mut t = Terrain::new(1);
+        for (x, z) in (0..20).flat_map(|x| (0..6).map(move |z| (x, z))) {
+            let top = 40_000 - 2 * x;
+            let water = [((top - 30) * Q, top * Q, false)];
+            t.world.set_water(x, z, 39_000 * Q, 41_000 * Q, &water);
+        }
+        let way = current(&t, DVec3::new(95.0, 39_980.0, 35.0));
+        assert!(way.x > 30.0 && way.z.abs() < 1.0, "{way}");
+        let over = current(&t, DVec3::new(95.0, 40_400.0, 35.0));
+        assert_eq!(over, DVec3::ZERO, "not who's high over it");
+    }
 
     /// A loose 2 × 2 brick stops a box walked into it, and says which
     /// construct it was; turned a quarter round, it still does, where it

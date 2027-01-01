@@ -36,7 +36,8 @@ struct VsOut {
     // Far terrain's faces: x: how much lamps light them (0 to 1).
     @location(11) waters: vec4<f32>,
     // Where in the section, for its finish. Water has none: x is whether it
-    // falls here, y how far waves raise its top.
+    // falls here, y how far waves raise its top, z how much it foams as it
+    // comes.
     @location(13) at: vec3<f32>,
     @location(12) @interpolate(flat) part: vec2<u32>,
 };
@@ -46,11 +47,36 @@ const SMALL_WATER = 0.3;
 
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
 
+// The face of a quad that isn't drawn, but says how the water of the one
+// before it moves (`Quad::moves` in mesh/water.rs).
+const MOVES = 7u;
+// Seconds in which that dies down (glide.rs).
+const LIFT_FADES = 0.13;
+const FOAM_FADES = 1.1;
+
+// How long ago (seconds) what `moves` says was so: its clock goes round after
+// 1000 seconds, as ours does.
+fn moved_ago(moves: Quad) -> f32 {
+    let age = g.water.x - f32(moves.colour >> 16u) / 64.0;
+    return max(select(age, age + 1000.0, age < -500.0), 0.0);
+}
+
+// How far over where it is the corner (0 to 3) of water is drawn by that.
+fn lift_of(moves: Quad, corner: u32) -> f32 {
+    return (f32((moves.pos >> (8u * corner)) & 255u) - 128.0) / 4.0;
+}
+
 // (Four vertices a face, see `Corners` in renderer/meshes.rs.)
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> VsOut {
     let q = quads[vi / 4u];
     let face = (q.size >> 20u) & 7u;
+    if face == MOVES {
+        // (All its corners in one place, out of sight.)
+        var none: VsOut;
+        none.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return none;
+    }
     let axis = face / 2u;
     let negative = (face & 1u) == 1u;
     // Counter-clockwise seen from the front: the other way round for
@@ -82,6 +108,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     // Water's top rides the swell, by as much of it as the mesher found
     // the water here has (its corners' shares, three bits each); or on a
     // river (bit 31), runs with its current (`top_bits` in mesh.rs).
+    var foam = 0.0;
     var swell = 0.0;
     var share = 0.0;
     var swell_rise = 0.0;
@@ -137,6 +164,21 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         // A hair further in than the bricks it's flush with, or the two
         // would flicker.
         rel -= AXES[axis] * select(0.2, -0.2, negative);
+    }
+    // On its way to where it is.
+    if water && d.origin.w == 1.0 {
+        let moves = quads[vi / 4u + 1u];
+        if ((moves.size >> 20u) & 7u) == MOVES {
+            let ago = moved_ago(moves);
+            let k = u32(c.x + 2.0 * c.y);
+            let corner = select(k, 5u - k, k >= 2u);
+            let lift = vec4(lift_of(moves, 0u), lift_of(moves, 1u), lift_of(moves, 2u), lift_of(moves, 3u)) * exp(-ago / LIFT_FADES);
+            rel.y += lift[corner];
+            foam = f32((moves.size >> (4u * corner)) & 15u) / 15.0 * exp(-ago / FOAM_FADES);
+            if runs {
+                slope += vec2(mix(lift.w - lift.x, lift.z - lift.y, c.x), mix(lift.y - lift.x, lift.z - lift.w, c.y)) / 10.0;
+            }
+        }
     }
     // The sea far off (`SEA_TOP` in lod.rs), on the same waves. (Its level,
     // to the nearest cell in the mesh, set right.)
@@ -197,7 +239,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     if runs {
         // (Water has no finish; this is whether it falls here.)
         let k = u32(c.x + 2.0 * c.y);
-        out.at = vec3(f32((q.size >> (28u + select(k, 5u - k, k >= 2u))) & 1u), 0.0, 0.0);
+        out.at = vec3(f32((q.size >> (28u + select(k, 5u - k, k >= 2u))) & 1u), 0.0, foam);
     } else if water {
         // (How far the sea's waves raise it.)
         out.at = vec3(0.0, swell_rise, 0.0);

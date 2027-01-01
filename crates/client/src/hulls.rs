@@ -33,6 +33,18 @@ pub struct Hull {
     columns: Vec<(u16, u16)>,
 }
 
+impl Hull {
+    /// Whether `p`, in its own frame, is in there.
+    pub fn holds(&self, p: DVec3) -> bool {
+        let at = (p - self.corner.as_dvec3()) / DVec3::new(STUD as f64, PLATE as f64, STUD as f64);
+        if at.min_element() < 0.0 || at.x >= self.size.0 as f64 || at.z >= self.size.1 as f64 {
+            return false;
+        }
+        let (from, to) = self.columns[at.z as usize * self.size.0 + at.x as usize];
+        (from as f64..to as f64).contains(&at.y)
+    }
+}
+
 /// The dry room in `world`, a construct's bricks; none if water gets
 /// everywhere. Water is let in from all sides and climbs over the lowest rim
 /// it finds: a cell it only gets into from higher up is dry until then.
@@ -260,6 +272,15 @@ mod tests {
             // (As high as its walls, its floor with it.)
             assert_eq!(c, if inside { (0, 4) } else { (0, 0) }, "column {k}");
         }
+    }
+
+    #[test]
+    fn who_stands_in_a_boat_is_in_its_hold_and_who_swims_beside_it_is_not() {
+        let hull = of(&ShapeRegistry::builtin(), &boat(None)).unwrap();
+        let low = hull.corner.as_dvec3();
+        assert!(hull.holds(low + DVec3::new(25.0, 10.0, 15.0)));
+        assert!(!hull.holds(low + DVec3::new(25.0, 10.0, -5.0)), "beside");
+        assert!(!hull.holds(low + DVec3::new(25.0, 20.0, 15.0)), "over it");
     }
 
     #[test]

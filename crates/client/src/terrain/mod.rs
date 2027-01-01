@@ -136,6 +136,12 @@ pub struct Terrain {
     /// The beams lamps throw, near and far.
     beams: beams::Beams,
     news: circuits::News,
+    /// Water that's drawn on its way, and the time that goes by: the one
+    /// it's drawn at (seconds).
+    glides: crate::glide::Glides,
+    pub clock: f64,
+    /// The middle of the player's body, if that's in the dry room of a boat.
+    pub in_hold: Option<DVec3>,
     doors: doors::Doors,
     pub(crate) world: World,
     /// Top section of each column the server has announced.
@@ -248,6 +254,9 @@ impl Terrain {
             sights: Sights::default(),
             beams: Default::default(),
             news: Default::default(),
+            glides: Default::default(),
+            clock: 0.0,
+            in_hold: None,
             doors: Default::default(),
             power: Power::new(&ctx.reg, ctx.wg.seed()),
             spins: Map::default(),
@@ -589,6 +598,7 @@ impl Terrain {
         self.partly.retain(|p, _| !here(p));
         self.extents.retain(|p, _| !here(p));
         self.blinking.forget(|p| here(&p));
+        self.glides.forget(|p| here(&p));
         self.turns.forget(here);
         self.pending_edits.retain(|p, _| !here(p));
         // (What's held back of it would be left standing there.)
@@ -665,6 +675,9 @@ impl Terrain {
     pub fn update(&mut self, cam: DVec3, mut emit: impl FnMut(TerrainEvent)) {
         self.forget_going(&mut emit);
         self.doors_rest();
+        for p in self.glides.rested(self.clock) {
+            self.relight(p);
+        }
         let start = Instant::now();
         while !self.loaded || start.elapsed() < SHOW_BUDGET {
             let Some(done) = self.jobs.poll() else {
@@ -802,7 +815,10 @@ impl Terrain {
             self.show(pos, Default::default(), Vec::new(), emit);
         }
         for pos in ready {
-            if let Some(why) = self.partly.remove(&pos) {
+            // (Water that moves is drawn anew with it.)
+            if let Some(why) = self.partly.remove(&pos)
+                && !self.glides.has(pos)
+            {
                 self.draw_again(pos, why, emit);
                 continue;
             }
@@ -810,7 +826,8 @@ impl Terrain {
             self.unmeshed.remove(&pos);
             self.meshing.insert(pos);
             let roofs = Box::new(self.roofs_over(pos));
-            self.jobs.submit(Job::Mesh(pos, snapshot, roofs));
+            let glide = self.glides.by(pos, self.clock);
+            self.jobs.submit(Job::Mesh(pos, snapshot, roofs, glide));
         }
     }
 

@@ -24,6 +24,8 @@ pub struct News {
     pub doors: Vec<(DVec3, bool)>,
     /// Where fluids met, and something hardened (`steam.rs`): its top.
     pub steam: Vec<DVec3>,
+    /// Where water came that wasn't there (`glide.rs`).
+    pub fronts: Vec<crate::glide::Front>,
 }
 
 impl Terrain {

@@ -13,6 +13,7 @@ use glam::I64Vec3;
 
 use super::side::{Emitter, Planes, Rect};
 use super::{Quad, pack_pos};
+use crate::glide::{Gliding, MOST};
 
 /// The world's seed, for the rivers' currents (`rivers.rs`); `u64::MAX`
 /// until a world is open.
@@ -31,9 +32,35 @@ const SLOPE_SEEN: i64 = 3 * SLOPE;
 /// In the upper bits of a top that isn't the sea's: it has a current
 /// (`top_bits`).
 const RUNS: u16 = 1 << 15;
+/// In those of a wall: its top moves, by half units in six bits (signed) at
+/// each end (`move_walls`).
+const MOVING: u16 = 1 << 13;
+/// The face of a quad that isn't one, but says how the one before it moves
+/// (`MOVES` in terrain.wgsl).
+pub(crate) const MOVES: u32 = 7;
 const SECTION_TOP: i32 = brickstead_common::lattice::SECTION_SIZE;
 
 impl Quad {
+    /// What goes after a quad of water that moves: how far (units) its
+    /// corners are drawn over where they are, in the shader's order, quarter
+    /// units in eight bits each where other quads have their place; how much
+    /// they foam, in sixteenths; and when that is (`Gliding::stamp`).
+    fn moves(lift: [f32; 4], foam: [f32; 4], stamp: u32) -> Self {
+        let bits = |v: f32| ((v.clamp(-MOST, MOST) * 4.0).round() as i32 + 128) as u32;
+        let much = |v: f32| (v.clamp(0.0, 1.0) * 15.0).round() as u32;
+        let pack = |f: &dyn Fn(usize) -> u32, by: usize| (0..4).map(|k| f(k) << (by * k)).sum();
+        Quad {
+            pos: pack(&|k| bits(lift[k]), 8),
+            size: pack(&|k| much(foam[k]), 4) | MOVES << 20,
+            colour: brickstead_common::colour::WATER.0 as u32 | stamp << 16,
+        }
+    }
+
+    /// Whether it's only there to say how another moves.
+    pub(crate) fn is_moves(&self) -> bool {
+        self.size >> 20 & 7 == MOVES
+    }
+
     /// A stud of water's top with its corner at `p`, each of its corners
     /// (in the shader's order) as far over `p` as `corners` has it: eight bits
     /// each, in the bits other quads have their sides and `top_bits` in.
@@ -67,6 +94,7 @@ pub(super) fn water_faces(
     world: &World,
     pos: SectionPos,
     planes: &mut Planes,
+    glide: &Gliding,
 ) -> Vec<Quad> {
     let Some(section) = world.section(pos) else {
         return Vec::new();
@@ -85,6 +113,7 @@ pub(super) fn water_faces(
         seen: HashMap::new(),
         near: HashMap::new(),
         planes,
+        glide,
         slopes: Vec::new(),
     };
     let columns = section.water().columns().flat_map(|(x, z, spans)| {
@@ -133,6 +162,49 @@ struct Corner {
     height: Option<i64>,
     /// Whether it goes down there by so much that it's white.
     falls: bool,
+    /// How far over that it's drawn, and how much it foams (`glide.rs`).
+    lift: f32,
+    foam: f32,
+}
+
+impl Corner {
+    /// Whether that's to be seen.
+    fn moves(&self) -> bool {
+        self.lift.abs() >= 0.25 || self.foam > 0.0
+    }
+}
+
+/// Have the walls among `quads` whose tops move do so (`MOVING`).
+pub(super) fn move_walls(quads: &mut Vec<Quad>, stamp: u32) {
+    let water = brickstead_common::colour::WATER.0;
+    let moves = |q: &Quad| {
+        let (face, bits) = (q.size >> 20 & 7, (q.colour >> 16) as u16);
+        let side = q.colour as u16 == water && q.size >> 27 & 1 == 0 && face / 2 != 1;
+        (side && bits & (MOVING | 0x4000) == MOVING).then_some((face, bits))
+    };
+    if !quads.iter().any(|q| moves(q).is_some()) {
+        return;
+    }
+    let mut out = Vec::with_capacity(quads.len() + quads.len() / 4);
+    for mut q in std::mem::take(quads) {
+        let Some((face, bits)) = moves(&q) else {
+            out.push(q);
+            continue;
+        };
+        q.colour &= 0xffff;
+        out.push(q);
+        // (Six bits, signed.)
+        let half = |v: u16| ((v as i16) << 10 >> 10) as f32 / 2.0;
+        let (a, b) = (half(bits & 63), half(bits >> 6 & 63));
+        // Its upper corners: across x faces u is up, across z ones v.
+        let lift = if face < 2 {
+            [0.0, a, b, 0.0]
+        } else {
+            [0.0, 0.0, b, a]
+        };
+        out.push(Quad::moves(lift, [0.0; 4], stamp));
+    }
+    *quads = out;
 }
 
 /// Aether from the first to the second (steps), and whether it rises free.
@@ -155,6 +227,7 @@ struct WaterFaces<'a> {
     seen: HashMap<(i64, i64), Vec<AetherRun>>,
     near: HashMap<(i64, i64, i64), Vec<(i64, i64)>>,
     planes: &'a mut Planes,
+    glide: &'a Gliding,
     slopes: Vec<Quad>,
 }
 
@@ -310,9 +383,29 @@ impl WaterFaces<'_> {
             (tops().min().unwrap_or(y), tops().max().unwrap_or(y))
         };
         let (lo, hi) = ends(&one);
-        let apart = |lo: i64, hi: i64| Corner {
-            height: None,
-            falls: hi - lo > FALLS,
+        let at = |k: usize| [(gx - 1, gz - 1), (gx, gz - 1), (gx - 1, gz), (gx, gz)][k];
+        // How those move, all together.
+        let moving = |one: &[(usize, i64, i64)]| {
+            if self.glide.is_empty() {
+                return (0.0, 0.0);
+            }
+            let (mut lift, mut foam) = (0.0, 0.0f32);
+            for r in one {
+                let (x, z) = at(r.0);
+                let (l, f) = (self.glide).at(self.sx + x, self.sz + z, self.origin.y + r.2);
+                lift += l;
+                foam += f;
+            }
+            (lift / one.len() as f32, foam / one.len() as f32)
+        };
+        let apart = |lo: i64, hi: i64| {
+            let (lift, foam) = moving(&[own]);
+            Corner {
+                height: None,
+                falls: hi - lo > FALLS,
+                lift,
+                foam,
+            }
         };
         // What's further down in a column, under a ledge, isn't what meets
         // the others at the surface.
@@ -320,6 +413,15 @@ impl WaterFaces<'_> {
         one.retain(|r| !all.iter().any(|o| o.0 == r.0 && o.2 > r.2));
         if !one.contains(&own) {
             return apart(lo, hi);
+        }
+        let (lo, hi) = ends(&one);
+        // Nor is what comes down on it from high up: that falls into it, and
+        // the rest go together without. (By the lowest, so that they agree.)
+        if hi - lo > SLOPE {
+            one.retain(|r| r.2 <= lo + SLOPE);
+            if !one.contains(&own) {
+                return apart(lo, hi);
+            }
         }
         let (lo, hi) = ends(&one);
         // (One going up past what's looked at would look different from the
@@ -332,19 +434,22 @@ impl WaterFaces<'_> {
             return Corner {
                 height: Some(sea),
                 falls: hi - lo > FALLS,
+                ..Corner::default()
             };
         }
         let n = one.len() as i64;
-        let at = |k: usize| [(gx - 1, gz - 1), (gx, gz - 1), (gx - 1, gz), (gx, gz)][k];
         if hi > lo && one.iter().any(|r| self.covered(at(r.0).0, at(r.0).1, r.2)) {
             return apart(lo, hi);
         }
         // (Clear of what it runs over.)
         let bed = one.iter().map(|r| r.1).max().unwrap_or(lo);
         let mean = (one.iter().map(|r| r.2).sum::<i64>() + n / 2).div_euclid(n);
+        let (lift, foam) = moving(&one);
         Corner {
             height: Some(mean.max((bed + 3).min(hi))),
             falls: hi - lo > FALLS,
+            lift,
+            foam,
         }
     }
 
@@ -388,7 +493,7 @@ impl WaterFaces<'_> {
             let c = [(x, z), (x, z + 1), (x + 1, z + 1), (x + 1, z)]
                 .map(|(gx, gz)| self.corner(gx, gz, own));
             if c.iter()
-                .any(|c| c.height.is_some_and(|h| h != own || c.falls))
+                .any(|c| c.height.is_some_and(|h| h != own || c.falls) || c.moves())
             {
                 slope = Some(c);
             }
@@ -409,6 +514,11 @@ impl WaterFaces<'_> {
                 c.map(|c| ((c.height.unwrap_or(own) - own) as i32, c.falls)),
                 river,
             ));
+            if c.iter().any(Corner::moves) {
+                let stamp = self.glide.stamp();
+                let moves = Quad::moves(c.map(|c| c.lift), c.map(|c| c.foam), stamp);
+                self.slopes.push(moves);
+            }
         } else if open_top {
             let runs = loose && own != self.sea;
             self.push(2, uh, flat, fluid, bits | if runs { RUNS } else { 0 });
@@ -468,6 +578,21 @@ impl WaterFaces<'_> {
             }
             for (a, b) in open {
                 let (mut ua, mut ub) = (unit(a), unit(b));
+                let mut bits = bits;
+                let ends = match face {
+                    0 => [(x + 1, z), (x + 1, z + 1)],
+                    1 => [(x, z), (x, z + 1)],
+                    4 => [(x, z + 1), (x + 1, z + 1)],
+                    _ => [(x, z), (x + 1, z)],
+                };
+                if fluid == Fluid::Water && a > lo {
+                    // Down to where the water beside it has its edge, which
+                    // may slope down from its top.
+                    let top = ua as i64;
+                    let edges = ends.map(|(gx, gz)| self.corner(gx, gz, top).height);
+                    let under = edges.iter().flatten().min().copied().unwrap_or(top);
+                    ua = ua.min(under as i32).max(unit(lo));
+                }
                 if b == hi
                     && let Some(c) = slope
                 {
@@ -478,6 +603,10 @@ impl WaterFaces<'_> {
                         4 => ([c[1], c[2]], [(x, z + 1), (x + 1, z + 1)]),
                         _ => ([c[0], c[3]], [(x, z), (x + 1, z)]),
                     };
+                    if ends.iter().any(|c| c.lift.abs() >= 0.5) {
+                        let half = |v: f32| (v * 2.0).round().clamp(-31.0, 31.0) as i32 as u16 & 63;
+                        bits = MOVING | half(ends[0].lift) | half(ends[1].lift) << 6;
+                    }
                     if let [Some(c0), Some(c1)] = ends.map(|c: Corner| c.height) {
                         // One sheet with the water beside it, if that comes
                         // to the same edge. (Under a ledge it may not.)
@@ -525,7 +654,6 @@ impl WaterFaces<'_> {
                 // Where a wall of it ends at its surface, or at that of
                 // what's beside it, it follows it: the shares of its
                 // lower corners, then its upper ones.
-                let mut bits = bits;
                 if waves && bits == 0 {
                     let ends = match face {
                         0 => [(x + 1, z), (x + 1, z + 1)],

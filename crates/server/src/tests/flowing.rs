@@ -1429,3 +1429,31 @@ fn a_river_let_out_runs_far_however_wide_it_is() {
         assert!(far > 80, "{wide} wide: {far} studs in 5 s");
     }
 }
+
+/// A world to look at water coming in (`BRICKSTEAD_DEMO`: where to save it):
+/// a river behind a dam, at the head of a channel that ends in a cliff. Break
+/// the dam (`B`) from the camera it says.
+#[test]
+#[ignore]
+fn dam_demo() {
+    use brickstead_common::colour as c;
+    let dir = std::path::PathBuf::from(std::env::var("BRICKSTEAD_DEMO").unwrap()).join("seed-1");
+    let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
+    let mut server = Server::new(1, Some(saves));
+    let spawn = server.spawn().floor().as_i64vec3();
+    let at =
+        (spawn + I64Vec3::Y * 600).div_euclid(I64Vec3::new(10, 4, 10)) * I64Vec3::new(10, 4, 10);
+    let _a = join(&mut server, at.as_dvec3());
+    let id = brickstead_common::orientation::Orientation::IDENTITY;
+    for up in 0..3 {
+        let p = at + I64Vec3::new(0, up * 12, 0);
+        put_piece(&mut server, "brick_1x8", c::RED, id, p, true);
+    }
+    channel(&mut server, at, 8, 60);
+    for _ in 0..30 {
+        server.tick();
+    }
+    server.save();
+    std::fs::write(dir.join("world.txt"), "name=Dam\nseed=1\n").unwrap();
+    eprintln!("the dam's corner: {at:?}");
+}

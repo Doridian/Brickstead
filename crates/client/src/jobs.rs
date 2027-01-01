@@ -18,6 +18,7 @@ use brickstead_worldgen::WorldGen;
 use brickstead_worldgen::lighthouses::{self, Lighthouse};
 use glam::IVec2;
 
+use crate::glide::Gliding;
 use crate::light::{self, Roof, Roofs};
 use crate::lit::{Extents, Lights};
 use crate::lit_air::Levels;
@@ -38,8 +39,8 @@ pub enum Job {
     /// Decompress and decode a section blob from the server.
     Decode(SectionPos, Vec<u8>),
     /// Mesh and light a section; the world holds it and its 26
-    /// neighbours, the roofs what's above them.
-    Mesh(SectionPos, World, Box<Roofs>),
+    /// neighbours, the roofs what's above them, and how its water moves.
+    Mesh(SectionPos, World, Box<Roofs>, Gliding),
     /// The same for one that's been meshed, of which only some is new.
     /// Its colours (if so) without lighting it, and its light.
     Again(SectionPos, World, bool, Relit),
@@ -128,8 +129,8 @@ impl Context {
                     }
                 }
             }
-            Job::Mesh(pos, world, roofs) => {
-                let (mesh, turners, extents, levels) = self.mesh(&world, pos, &roofs);
+            Job::Mesh(pos, world, roofs, glide) => {
+                let (mesh, turners, extents, levels) = self.mesh(&world, pos, &roofs, &glide);
                 Done::Meshed(pos, mesh, turners, extents, levels)
             }
             Job::Again(pos, world, looks, light) => {
@@ -170,10 +171,11 @@ impl Context {
         world: &World,
         pos: SectionPos,
         roofs: &Roofs,
+        glide: &Gliding,
     ) -> (SectionMesh, Vec<Turner>, Arc<Extents>, Option<Arc<Levels>>) {
         let mut levels = None;
         let mut turners = crate::mesh::turning(&self.reg, world, pos);
-        let mut m = crate::mesh::mesh_section_with(&self.reg, world, pos, true);
+        let mut m = crate::mesh::mesh_gliding(&self.reg, world, pos, true, glide);
         let extents = Extents::of(&m, &turners, pos);
         if !m.is_empty() {
             let lights = extents.lit(&self.light(world, pos, roofs));

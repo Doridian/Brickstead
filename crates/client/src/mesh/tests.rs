@@ -644,3 +644,30 @@ fn quads_are_told_apart_by_the_way_they_face() {
     }
     assert_eq!((faces[0], faces[6]), (0, 7));
 }
+
+/// Water that rises is drawn on its way, and each quad that is has beside it
+/// what says so.
+#[test]
+fn water_that_came_is_drawn_growing() {
+    use crate::glide::Glides;
+    use brickstead_common::water::Q;
+    let reg = ShapeRegistry::builtin();
+    let mut world = World::new();
+    for (x, z) in (4..8).flat_map(|x| (4..8).map(move |z| (x, z))) {
+        world.set_water(x, z, 0, 400 * Q, &[(100 * Q, 106 * Q, false)]);
+    }
+    let pos = SectionPos(IVec3::ZERO);
+    let mut glides = Glides::default();
+    for (x, z) in (4..8).flat_map(|x| (4..8).map(move |z| (x, z))) {
+        let new = world.section(pos).unwrap().water().column(x, z).to_vec();
+        assert!(glides.note(pos, (x, z), (&[], &new), 5.0));
+    }
+    let still = mesh_gliding(&reg, &world, pos, true, &glides.by(pos, 5.0 + 60.0));
+    let m = mesh_gliding(&reg, &world, pos, true, &glides.by(pos, 5.0));
+    let moves = |m: &SectionMesh| m.quads.iter().filter(|q| q.is_moves()).count();
+    assert_eq!(moves(&still), 0);
+    // Its sixteen studs, and a wall on each side.
+    assert!(moves(&m) >= 16 + 4, "{}", moves(&m));
+    let first = m.quads.iter().position(|q| q.is_moves()).unwrap();
+    assert!(first > 0 && !m.quads[first - 1].is_moves());
+}

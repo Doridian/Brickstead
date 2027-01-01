@@ -172,7 +172,7 @@ pub fn bounds(mesh: &SectionMesh) -> Bounds {
     let at = |p: u32| Vec3::from([p, p >> 10, p >> 20].map(|v| (v & 1023) as f32));
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     let mut take = |a: Vec3, b: Vec3| (lo, hi) = (lo.min(a), hi.max(b));
-    for q in &mesh.quads {
+    for q in mesh.quads.iter().filter(|q| !q.is_moves()) {
         let min = at(q.pos);
         let axis = (q.size >> 20 & 7) as usize / 2;
         let mut max = min;
