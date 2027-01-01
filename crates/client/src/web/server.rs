@@ -79,6 +79,13 @@ pub async fn server_main() {
 async fn serve(world: World) {
     let _unsaved = world.unsaved;
     let files = crate::web::save::load(&world.id).await;
+    let is_named = |f: &SharedFiles| {
+        let f = f.lock().expect("lock poisoned");
+        f.files.contains_key(crate::worlds::META)
+    };
+    if files.as_ref().is_some_and(|f| !is_named(f)) {
+        crate::worlds::keep_meta(&world.id, world.seed, world.mode).await;
+    }
     let mut server = Server::new(world.seed, files.clone().map(saves));
     if let Some(mode) = world.mode {
         server.made_with(Rules::new(mode));

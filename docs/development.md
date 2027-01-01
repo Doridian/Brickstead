@@ -71,7 +71,8 @@ Those that name something with a `?` can be given in the page's address there. `
 
 | Variable | In the browser | What it does |
 |---|---|---|
-| `BRICKSTEAD_SEED=<n>` | `?seed=<n>` | Skip the menu and play the world in the folder `seed-<n>` |
+| `BRICKSTEAD_SEED=<n>` | `?seed=<n>` | Skip the menu and play the world "Seed n", in the folder `seed-<n>`. (If a world of another seed is in that, `seed-<n>-2` and so on) |
+| `BRICKSTEAD_WORLD=<folder>` | | Skip the menu and play the world in that folder of the saves, whatever its seed. If it's new, `BRICKSTEAD_SEED` is its seed |
 | `BRICKSTEAD_MODE=survival` | `?mode=` | The mode, if that world is new |
 | `BRICKSTEAD_CONNECT=https://HOST:PORT` | `?connect=` | Join a server |
 | `BRICKSTEAD_KEY=<key>` | `?key=` | The [key](servers.md#keys) it has to have |

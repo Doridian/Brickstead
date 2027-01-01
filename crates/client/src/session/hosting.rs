@@ -86,10 +86,11 @@ fn run(mut server: Server) -> (std::thread::JoinHandle<()>, mpsc::Sender<Guests>
     (thread, open)
 }
 
-/// Where singleplayer world `id` is saved: `saves/<id>` in the working
-/// directory, or `$BRICKSTEAD_SAVES/<id>`. (In the browser see `web/save.rs`.)
-fn saves(id: &str) -> std::io::Result<Box<dyn brickstead_server::Saves>> {
-    let dir = crate::worlds::root().join(id);
+/// Where singleplayer world `world` is saved: in its folder in `saves` in the
+/// working directory, or in `$BRICKSTEAD_SAVES`. (In the browser see `web/save.rs`.)
+fn saves(world: &crate::worlds::WorldInfo) -> std::io::Result<Box<dyn brickstead_server::Saves>> {
+    let dir = crate::worlds::root().join(&world.id);
+    crate::worlds::keep_meta(world)?;
     let saves = brickstead_server::behind::Behind::open(&dir)?;
     log::info!("saving to {}", dir.display());
     Ok(Box::new(saves))
@@ -240,7 +241,7 @@ impl Session {
     /// Play `world`, its server on a thread here.
     pub(super) fn hosting(world: &crate::worlds::WorldInfo) -> Self {
         let seed = world.seed;
-        let saves = match saves(&world.id) {
+        let saves = match saves(world) {
             Ok(saves) => saves,
             Err(err) => return Self::unopened(world, &err),
         };

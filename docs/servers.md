@@ -15,7 +15,7 @@ nix run .#brickstead-server -- --world worlds/home --name "Our town"
 
 | Argument | What it does |
 |---|---|
-| `--world DIR` | The world's folder (`worlds/world` if you name neither this nor a seed) |
+| `--world DIR` | The world's folder. Without it that's `worlds/world`, or with a `--seed` other than that one's the first of `worlds/world-2` and so on that's free or has that seed |
 | `--seed SEED` | A number or any word, for a new world; random if left out, and kept in `world.txt` |
 | `--port 4433` | The port, **UDP**, which has to be reachable from outside your network |
 | `--name NAME` | What it's called in lists |

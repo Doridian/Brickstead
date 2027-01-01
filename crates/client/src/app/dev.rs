@@ -174,24 +174,28 @@ pub(super) fn inventory() -> crate::ui::inventory::Inventory {
 }
 
 /// The world a dev run asks for at once (a seed, or any scripted
-/// screenshot), skipping the menu: the folder `seed-<n>`.
+/// screenshot), skipping the menu: the one of that seed, or the one in
+/// folder `$BRICKSTEAD_WORLD`, which is made from the seed if it's new.
 pub(super) fn world() -> Option<WorldInfo> {
     // A menu asked for is shown alone, but those of a game are over a world.
     let of_game = |m: &str| matches!(m, "pause" | "mode" | "rules" | "players");
     let menu = asked("menu").filter(|m| !of_game(m) && cfg!(not(target_arch = "wasm32")));
     let picture = std::env::var_os("BRICKSTEAD_SCREENSHOT").is_some();
-    if (asked("seed").is_none() && !picture) || menu.is_some() {
+    let folder = std::env::var("BRICKSTEAD_WORLD").ok();
+    if (asked("seed").is_none() && folder.is_none() && !picture) || menu.is_some() {
         return None;
     }
-    let seed = seed();
-    let id = format!("seed-{seed}");
+    let (seed, mode) = (seed(), asked("mode").and_then(|m| Mode::of_world(&m)));
     #[cfg(not(target_arch = "wasm32"))]
-    let meta = std::fs::read_to_string(worlds::root().join(&id).join(worlds::META)).ok();
+    let meta_of = worlds::meta_of;
+    // (Not to be read without waiting. No other world is kept there.)
     #[cfg(target_arch = "wasm32")]
-    let meta: Option<String> = None;
-    // (One that isn't saved yet has no name.)
-    let new = worlds::meta("", seed, asked("mode").and_then(|m| Mode::of_world(&m)));
-    worlds::parse(&id, Some(meta.as_deref().unwrap_or(&new)))
+    let meta_of = |_: &str| None;
+    let Some(id) = folder else {
+        return Some(worlds::of_seed(seed, mode, meta_of));
+    };
+    let meta = meta_of(&id).unwrap_or_else(|| worlds::meta(&id, seed, mode));
+    worlds::parse(&id, Some(&meta))
 }
 
 /// The seed a dev run asks for.

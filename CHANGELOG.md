@@ -2,6 +2,10 @@
 
 What's new for those who play, or run a server. Versions with only small fixes aren't listed.
 
+## Next
+
+- **Worlds' folders are named after them**: "My Castle" is kept in `my-castle`, and in the downloaded game renaming a world renames its folder. Those you have stay where they are till you rename them. A server started with `--seed` but no `--world` keeps its world in `worlds/world`, or `world-2` and so on for other seeds. One it has in `worlds/seed-…` is still found there.
+
 ## 0.5.4 (2026-12-31)
 
 Players and servers have to update together: this version and older ones can't play with each other.

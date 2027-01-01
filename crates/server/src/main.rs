@@ -105,10 +105,8 @@ fn args() -> anyhow::Result<Args> {
             other => bail!("unknown argument {other:?}\n{USAGE}"),
         }
     }
-    let world: PathBuf = world.unwrap_or_else(|| match seed {
-        Some(seed) => format!("worlds/seed-{seed}").into(),
-        None => "worlds/world".into(),
-    });
+    let world: PathBuf =
+        world.unwrap_or_else(|| brickstead_server::seed::folder("worlds".as_ref(), seed));
     std::fs::create_dir_all(&world).with_context(|| format!("making {}", world.display()))?;
     let mut config = Config::load(&world)?;
     for change in overrides {

@@ -1,8 +1,10 @@
 //! Singleplayer worlds (§7.1): each a folder of its own in the saves
 //! (natively `saves/` or `$BRICKSTEAD_SAVES`; in the browser the
 //! origin-private file system), holding the world's files and a small
-//! `world.txt` with its name and seed. Renaming a world only
-//! rewrites its `world.txt`; the folder keeps its name.
+//! `world.txt` with its name and seed. The folder is named after the world
+//! when it's made or renamed, for people to find it by; the game goes by
+//! `world.txt` alone. (In the browser, where nobody sees folders and they
+//! can't be moved, it keeps the name it was made with.)
 //!
 //! In the browser the file system is only reached asynchronously, so the
 //! list is kept here and refreshed after every change; natively changes
@@ -66,41 +68,69 @@ pub fn parse(id: &str, meta: Option<&str>) -> Option<WorldInfo> {
         id: id.to_string(),
         name: name
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| format!("Seed {seed}")),
+            .unwrap_or_else(|| seed_name(seed)),
         seed,
         played: None,
         mode,
     })
 }
 
-/// A folder name for a new world called `name`, not among `taken`.
-pub fn new_id(name: &str, taken: &[WorldInfo]) -> String {
-    let slug: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let slug = slug.trim_matches('-');
-    let base = if slug.is_empty() || slug.starts_with("seed-") {
-        "world".to_string()
-    } else {
-        format!("world-{slug}")
+/// A folder name for a world called `name` that isn't `taken`: the name in
+/// small letters, with `-` for what file systems may not take, and a number
+/// if there's one already.
+pub fn new_id(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let small = name.to_lowercase();
+    let words = small.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+    let base = match words.is_empty() {
+        true => "world".to_string(),
+        false => words.join("-"),
     };
     (1..)
-        .map(|k| {
-            if k == 1 {
-                base.clone()
-            } else {
-                format!("{base}-{k}")
-            }
+        .map(|k| match k {
+            1 => base.clone(),
+            k => format!("{base}-{k}"),
         })
-        .find(|id| taken.iter().all(|w| &w.id != id))
+        .find(|id| !is_kept_free(id) && !taken(id))
         .expect("some id is free")
+}
+
+/// Whether no world made in the menu may have folder `id`: others of ours
+/// (plans, in the browser) or what's opened by its seed ([`of_seed`]) go
+/// there, or Windows has it for a device.
+fn is_kept_free(id: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let device = |s: &str| s.len() == 1 && number(s);
+    matches!(id, "plans" | "models" | "con" | "prn" | "aux" | "nul")
+        || id.strip_prefix("seed-").is_some_and(number)
+        || id.strip_prefix("com").is_some_and(device)
+        || id.strip_prefix("lpt").is_some_and(device)
+}
+
+/// The world asked for by its seed alone, called "Seed 54": in the first
+/// folder of that name with none of another seed in it. `meta` reads a
+/// folder's [`META`].
+pub fn of_seed(
+    seed: u64,
+    mode: Option<Mode>,
+    meta_of: impl Fn(&str) -> Option<String>,
+) -> WorldInfo {
+    let new = meta(&seed_name(seed), seed, mode);
+    (1..)
+        .map(|k| match k {
+            1 => format!("seed-{seed}"),
+            k => format!("seed-{seed}-{k}"),
+        })
+        .find_map(|id| {
+            let found = meta_of(&id);
+            parse(&id, Some(found.as_deref().unwrap_or(&new))).filter(|w| w.seed == seed)
+        })
+        .expect("some id is free")
+}
+
+/// What a world nobody named is called.
+fn seed_name(seed: u64) -> String {
+    format!("Seed {seed}")
 }
 
 /// Tidy a name typed in: trimmed, short enough, one line.
@@ -211,7 +241,7 @@ mod store {
             seed: u64,
             mode: Option<Mode>,
         ) -> std::io::Result<WorldInfo> {
-            let id = new_id(name, &self.list);
+            let id = new_id(name, is_there);
             let dir = root().join(&id);
             std::fs::create_dir_all(&dir)?;
             std::fs::write(dir.join(META), meta(name, seed, mode))?;
@@ -227,7 +257,7 @@ mod store {
 
         /// Copy world `from` as a new world called `name`.
         pub fn copy(&mut self, from: &WorldInfo, name: &str) -> std::io::Result<()> {
-            let id = new_id(name, &self.list);
+            let id = new_id(name, is_there);
             let dst = root().join(&id);
             copy_dir(&root().join(&from.id), &dst)?;
             std::fs::write(dst.join(META), meta(name, from.seed, from.mode))?;
@@ -235,19 +265,47 @@ mod store {
             Ok(())
         }
 
-        pub fn rename(&mut self, world: &WorldInfo, name: &str) -> std::io::Result<()> {
-            std::fs::write(
-                root().join(&world.id).join(META),
-                meta(name, world.seed, world.mode),
-            )?;
+        /// Call `world` `name`. Returns the folder it's in from here on.
+        pub fn rename(&mut self, world: &WorldInfo, name: &str) -> std::io::Result<String> {
+            let dir = root().join(&world.id);
+            std::fs::write(dir.join(META), meta(name, world.seed, world.mode))?;
+            let mut id = new_id(name, |id| id != world.id && is_there(id));
+            if let Err(err) = std::fs::rename(&dir, root().join(&id)) {
+                // (It has its new name all the same.)
+                log::warn!("{} stays where it is: {err}", dir.display());
+                id = world.id.clone();
+            }
             self.refresh();
-            Ok(())
+            Ok(id)
         }
 
         pub fn delete(&mut self, world: &WorldInfo) -> std::io::Result<()> {
             std::fs::remove_dir_all(root().join(&world.id))?;
             self.refresh();
             Ok(())
+        }
+    }
+
+    /// Whether there's anything called `id` in the saves, a world or not.
+    fn is_there(id: &str) -> bool {
+        root().join(id).symlink_metadata().is_ok()
+    }
+
+    /// What's in `world.txt` of folder `id`.
+    pub fn meta_of(id: &str) -> Option<String> {
+        std::fs::read_to_string(root().join(id).join(META)).ok()
+    }
+
+    /// See to it that `world`, about to be played, has its `world.txt`, as
+    /// one asked for by its seed may not.
+    pub fn keep_meta(world: &WorldInfo) -> std::io::Result<()> {
+        let dir = root().join(&world.id);
+        std::fs::create_dir_all(&dir)?;
+        let text = meta(&world.name, world.seed, world.mode);
+        match std::fs::File::create_new(dir.join(META)) {
+            Ok(mut file) => std::io::Write::write_all(&mut file, text.as_bytes()),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(err) => Err(err),
         }
     }
 
@@ -369,6 +427,8 @@ export async function worlds_delete(id) {
     #[derive(Default)]
     struct Shared {
         list: Vec<WorldInfo>,
+        /// The folders there are, worlds or not.
+        folders: Vec<String>,
         /// Changes under way.
         busy: usize,
     }
@@ -379,19 +439,38 @@ export async function worlds_delete(id) {
         shared: Rc<RefCell<Shared>>,
     }
 
-    async fn read() -> Vec<WorldInfo> {
+    impl Shared {
+        /// A folder for a new world called `name`, which has it from here on.
+        fn new_folder(&mut self, name: &str) -> String {
+            let id = new_id(name, |id| self.folders.iter().any(|f| f == id));
+            self.folders.push(id.clone());
+            id
+        }
+    }
+
+    /// The worlds and the folders there are.
+    async fn read() -> (Vec<WorldInfo>, Vec<String>) {
         let Ok(v) = worlds_list(META).await else {
-            return Vec::new();
+            return Default::default();
         };
-        let list = Array::from(&v)
-            .iter()
-            .filter_map(|e| {
-                let e = Array::from(&e);
-                let id = e.get(0).as_string()?;
-                parse(&id, e.get(1).as_string().as_deref())
-            })
-            .collect();
-        sorted(list)
+        let (mut list, mut folders) = (Vec::new(), Vec::new());
+        for e in Array::from(&v).iter() {
+            let e = Array::from(&e);
+            let Some(id) = e.get(0).as_string() else {
+                continue;
+            };
+            list.extend(parse(&id, e.get(1).as_string().as_deref()));
+            folders.push(id);
+        }
+        (sorted(list), folders)
+    }
+
+    /// Give a world asked for by its seed, in folder `id`, its `world.txt`.
+    pub async fn keep_meta(id: &str, seed: u64, mode: Option<Mode>) {
+        let text = meta(&seed_name(seed), seed, mode);
+        if let Err(err) = worlds_write(id, META, &text).await {
+            log::error!("naming the world: {err:?}");
+        }
     }
 
     impl Worlds {
@@ -403,10 +482,14 @@ export async function worlds_delete(id) {
                 let unsaved = crate::web::save::Unsaved::new();
                 work.await;
                 drop(unsaved);
-                let list = read().await;
+                let (list, folders) = read().await;
                 let mut s = shared.borrow_mut();
-                s.list = list;
                 s.busy -= 1;
+                s.list = list;
+                // (Others may be about to be made.)
+                if s.busy == 0 {
+                    s.folders = folders;
+                }
             });
         }
 
@@ -428,7 +511,7 @@ export async function worlds_delete(id) {
             seed: u64,
             mode: Option<Mode>,
         ) -> std::io::Result<WorldInfo> {
-            let id = new_id(name, &self.shared.borrow().list);
+            let id = self.shared.borrow_mut().new_folder(name);
             let world = WorldInfo {
                 id: id.clone(),
                 name: name.to_string(),
@@ -451,7 +534,7 @@ export async function worlds_delete(id) {
         }
 
         pub fn copy(&mut self, from: &WorldInfo, name: &str) -> std::io::Result<()> {
-            let id = new_id(name, &self.shared.borrow().list);
+            let id = self.shared.borrow_mut().new_folder(name);
             let (src, text) = (from.id.clone(), meta(name, from.seed, from.mode));
             self.then_refresh(async move {
                 if let Err(err) = worlds_copy(&src, &id).await {
@@ -464,14 +547,15 @@ export async function worlds_delete(id) {
             Ok(())
         }
 
-        pub fn rename(&mut self, world: &WorldInfo, name: &str) -> std::io::Result<()> {
+        /// Call `world` `name`. Returns the folder it's in from here on.
+        pub fn rename(&mut self, world: &WorldInfo, name: &str) -> std::io::Result<String> {
             let (id, text) = (world.id.clone(), meta(name, world.seed, world.mode));
             self.then_refresh(async move {
                 if let Err(err) = worlds_write(&id, META, &text).await {
                     log::error!("renaming the world: {err:?}");
                 }
             });
-            Ok(())
+            Ok(world.id.clone())
         }
 
         pub fn delete(&mut self, world: &WorldInfo) -> std::io::Result<()> {
@@ -563,6 +647,37 @@ mod tests {
 
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_world_renamed_moves_with_all_that_is_in_it() {
+        let name = |what: &str| format!("{what} {}", std::process::id());
+        let folder = |what: &str| format!("{what}-{}", std::process::id());
+        let mut worlds = Worlds::default();
+        let first = worlds.create(&name("Old barn"), 7, None).unwrap();
+        let second = worlds.create(&name("Old barn"), 8, None).unwrap();
+        assert_eq!(first.id, folder("old-barn"));
+        assert_eq!(second.id, format!("{}-2", first.id));
+        std::fs::write(root().join(&first.id).join("clock.bin"), b"x").unwrap();
+        worlds.rename(&first, &name("New barn")).unwrap();
+        let of = |worlds: &Worlds, id: &str| worlds.list().iter().find(|w| w.id == id).cloned();
+        let moved = of(&worlds, &folder("new-barn")).unwrap();
+        assert_eq!((moved.name, moved.seed), (name("New barn"), 7));
+        assert!(root().join(&moved.id).join("clock.bin").exists());
+        assert!(!root().join(&first.id).exists());
+        // The first name's free again.
+        worlds.rename(&second, &name("old BARN")).unwrap();
+        assert!(of(&worlds, &first.id).is_some_and(|w| w.seed == 8));
+        let third = worlds.list().iter().find(|w| w.seed == 8).unwrap().clone();
+        worlds.rename(&third, &name("Old barn")).unwrap();
+        assert!(of(&worlds, &third.id).is_some());
+        for id in [moved.id, third.id] {
+            let world = of(&worlds, &id).unwrap();
+            worlds.delete(&world).unwrap();
+        }
+        // (Only if there's nothing else in it.)
+        let _ = std::fs::remove_dir(root());
+    }
+
     #[test]
     fn worlds_are_named_by_their_file() {
         let w = parse("world-home", Some(&meta("Home", 42, Some(Mode::Survival)))).unwrap();
@@ -594,12 +709,37 @@ mod tests {
     }
 
     #[test]
-    fn new_worlds_get_folders_of_their_own() {
-        let taken = vec![parse("world-home", Some(&meta("Home", 1, None))).unwrap()];
-        assert_eq!(new_id("Home", &taken), "world-home-2");
-        assert_eq!(new_id("My Castle!", &taken), "world-my-castle");
-        assert_eq!(new_id("???", &taken), "world");
+    fn a_worlds_folder_is_named_after_it() {
+        let there = ["home", "home-2", "world"];
+        let id = |name| new_id(name, |id| there.contains(&id));
+        assert_eq!(id("My Castle!"), "my-castle");
+        assert_eq!(id("  a / b\\c: d.  "), "a-b-c-d");
+        assert_eq!(id("Österreich 2"), "österreich-2");
+        assert_eq!(id("Home"), "home-3");
+        assert_eq!(id("???"), "world-2");
+        // What's kept for others.
+        assert_eq!(id("Plans"), "plans-2");
+        assert_eq!(id("CON"), "con-2");
+        assert_eq!(id("com1"), "com1-2");
+        assert_eq!(id("Seed 54"), "seed-54-2");
+        assert_eq!(id("Seed of doom"), "seed-of-doom");
         assert_eq!(clean_name("  a\tb  "), "ab");
+    }
+
+    #[test]
+    fn a_seed_asked_for_never_opens_a_world_of_another() {
+        let there = |id: &str| match id {
+            "seed-54" => Some(meta("Mine", 7, None)),
+            "seed-8" => Some(meta("Old", 8, None)),
+            _ => None,
+        };
+        let w = of_seed(54, None, there);
+        assert_eq!((w.id.as_str(), w.seed), ("seed-54-2", 54));
+        assert_eq!(w.name, "Seed 54");
+        let w = of_seed(8, Some(Mode::Survival), there);
+        assert_eq!((w.id.as_str(), w.name.as_str()), ("seed-8", "Old"));
+        assert_eq!(w.mode, None);
+        assert_eq!(of_seed(9, None, there).id, "seed-9");
     }
 
     #[test]

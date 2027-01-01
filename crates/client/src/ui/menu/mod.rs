@@ -878,7 +878,8 @@ impl Menu {
                     let r = if name.is_empty() {
                         Ok(())
                     } else {
-                        self.worlds.rename(&world, &name)
+                        let to = self.worlds.rename(&world, &name);
+                        to.map(|id| self.selected = Some(id))
                     };
                     self.done(r, "renaming the world");
                 }
