@@ -57,7 +57,7 @@ use brickstead_common::quick::{Map, Set};
 use brickstead_common::section::BrickFlags;
 use brickstead_common::water::{CELL, COLS, Fluid, Q, RISE};
 use brickstead_common::world::Brick;
-use glam::{DVec3, I64Vec3, IVec3};
+use glam::{I64Vec3, IVec3};
 
 use crate::Server;
 use crate::physics::{Change, soft, world_boxes};
@@ -87,9 +87,12 @@ const FILM: i64 = 12;
 const DRIES: i64 = 11;
 const DRYING: u32 = 60;
 /// How near (units) somebody has to be for the land's own springs to run. In
-/// the pools there's a slide in every tenth block, and each takes 0.6 ms of a
-/// tick.
+/// the pools there are some five slides within that, which take 2.6 ms of a
+/// tick together (Ryzen 9950X3D).
 const WITHIN: f64 = 1600.0;
+/// Every so many ticks a section that a spring near somebody runs in is
+/// loaded, for it to run by the time one gets there.
+const LOOKS: u32 = 3;
 /// Most cells waiting: a breach into a huge dry space floods it bit by bit.
 const MAX_WAITING: usize = 200_000;
 
@@ -234,6 +237,31 @@ impl Server {
                     for y in a.div_euclid(CELL)..=(b - 1).div_euclid(CELL) {
                         self.flow.wake((x, y, z));
                     }
+                }
+            }
+        }
+    }
+
+    /// Have the thin water in section `pos`, just loaded, looked at to see if
+    /// it dries: it was let go of before it had.
+    pub(crate) fn find_films(&mut self, pos: SectionPos) {
+        let Some(section) = self.world.section(pos) else {
+            return;
+        };
+        let o = pos.origin();
+        for (x, z) in (0..COLS).flat_map(|z| (0..COLS).map(move |x| (x, z))) {
+            let spans = section.water().column(x, z);
+            for s in spans.iter().filter(|s| !s.natural) {
+                if (s.hi - s.lo) as i64 > DRIES || self.flow.films.len() >= MAX_WAITING {
+                    continue;
+                }
+                let c = (
+                    o.x.div_euclid(STUD) + x as i64,
+                    o.y.div_euclid(PLATE) + s.lo as i64 / CELL,
+                    o.z.div_euclid(STUD) + z as i64,
+                );
+                if self.flow.filmed.insert(c) {
+                    self.flow.films.push_back((self.flow.tick, c));
                 }
             }
         }
@@ -418,6 +446,9 @@ impl Server {
             .values()
             .map(|&(t, c)| (t, (c.x, c.y, c.z)))
             .collect();
+        if self.flow.tick.is_multiple_of(LOOKS) {
+            self.load_springs(&taps);
+        }
         let mut solid = std::mem::take(&mut self.flow.solid);
         for (t, c) in taps {
             if self.rests(c) {
@@ -442,15 +473,45 @@ impl Server {
         self.flow.solid = solid;
     }
 
+    /// Have the next section made that water from a spring near somebody runs
+    /// in, the nearest first: its own, and that under it. Only what's right
+    /// beside players is loaded otherwise, and a slide further off would be
+    /// seen to be dry. (One at a time: a saved one is read right here.)
+    fn load_springs(&mut self, taps: &[(Tap, Cell)]) {
+        let next = (taps.iter())
+            .filter(|(t, _)| *t == Tap::Spring)
+            .filter_map(|&(_, c)| {
+                let own = section_of(c);
+                let under = SectionPos(own.0 - IVec3::Y);
+                let missing = [own, under]
+                    .into_iter()
+                    .find(|p| !self.loaded.contains(p))?;
+                let far = self.how_near(c).filter(|far| *far < WITHIN)?;
+                Some((far, missing))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, pos)) = next {
+            self.is_ready(pos);
+        }
+    }
+
+    /// How far whoever's nearest to cell `c` is from it, along the axis where
+    /// that's most (units).
+    fn how_near(&self, c: Cell) -> Option<f64> {
+        let at = cell_box(c).min.as_dvec3();
+        let all = self.clients.iter().filter_map(|c| c.pos);
+        all.map(|p| (p - at).abs().max_element())
+            .min_by(f64::total_cmp)
+    }
+
     /// Whether the spring under cell `c` is the land's own and nobody's near.
     /// (Those that people put up always run: others may see that from afar,
     /// or wait for what it fills.)
     fn rests(&self, c: Cell) -> bool {
-        let at = cell_box(c);
-        let near = |p: DVec3| (p - at.min.as_dvec3()).abs().max_element() < WITHIN;
-        if self.clients.iter().filter_map(|c| c.pos).any(near) {
+        if self.how_near(c).is_some_and(|far| far < WITHIN) {
             return false;
         }
+        let at = cell_box(c);
         let under = WorldBox {
             min: at.min - I64Vec3::Y,
             max: at.max.with_y(at.min.y),

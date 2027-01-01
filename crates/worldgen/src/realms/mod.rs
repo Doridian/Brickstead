@@ -155,6 +155,16 @@ impl WorldGen {
         }
     }
 
+    /// What of a section that's not on the ground has to be known before it's
+    /// made: the springs in the pools, which are to run by the time somebody
+    /// gets there.
+    pub(super) fn springs(&self, pos: SectionPos) -> Vec<crate::features::Piece> {
+        match Layer::of(pos.0.y) {
+            Layer::Rooms(_) => rooms::springs(self, pos.origin()),
+            _ => Vec::new(),
+        }
+    }
+
     /// The lowest and highest sections of column (x, z) in `layer` with
     /// something of the generator's to see. Nothing at all: the highest is
     /// just under the layer.

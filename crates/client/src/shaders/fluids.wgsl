@@ -560,6 +560,14 @@ fn lying_still(in: VsOut) -> vec3<f32> {
 // glass: how thick it is there isn't known.
 const AQUARIUM = 140.0;
 
+// How strongly lamps glint in it.
+const LAMP_GLINT = 0.5;
+
+// How much its ripples gather and spread the light of lamps on what's under it,
+// and how deep that reaches (units).
+const GATHERS = 2.2;
+const GATHERS_TO = 30.0;
+
 // `footprint`: units a pixel covers here (`fwidth`, taken before any
 // branch).
 fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
@@ -680,6 +688,20 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     let sun_strength = length(g.sun.xyz);
     let glint = sun_on_water(refl, xz, footprint) * sunlit;
 
+    // Lamps in it: what they light all round, more of it at a slant, and their
+    // own glint off the ripples. Where there's no sky nothing else would show
+    // that it moves.
+    var lamps = vec3(0.0);
+    if !wall && lit.y + lit.z + lit.w > 0.0 {
+        let much = (0.02 + 0.98 * pow(1.0 - cos_v, 5.0)) * (1.0 - lit.x);
+        lamps = glow_of(lit) * much * 0.6;
+        let sure = length(round_lamps);
+        if sure > 0.01 {
+            let to = max(dot(reflect(-to_eye, n), round_lamps / sure), 0.0);
+            lamps += glow_of(lit) * sure * (1.0 - lit.x) * LAMP_GLINT * pow(to, 60.0);
+        }
+    }
+
     // Light scattered back out of the water, and foam where it meets the
     // shore.
     // In a cave, only what light reaches it.
@@ -697,10 +719,17 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
         // What's behind, bent, absorbed and filled in by the water's own
         // light.
         water_keep = (1.0 - fresnel) * (1.0 - foam * mix(0.6, 0.95, fall)) * (1.0 - fog);
-        let scene = textureLoad(scene_colour, spx, 0).rgb;
+        // (By the sky its shine shows its ripples. By lamps alone a thin sheet
+        // would be as good as not there.)
+        var gathered = 1.0;
+        if !wall {
+            let slope = (n.x + n.z) / max(n.y, 0.3);
+            gathered += clamp(GATHERS * slope, -0.35, 0.6) * exp(-thick / GATHERS_TO) * (1.0 - lit.x);
+        }
+        let scene = textureLoad(scene_colour, spx, 0).rgb * gathered;
         var body = scene * through + deep * (1.0 - through);
         body = mix(body, foam_colour, foam * mix(0.6, 0.95, fall));
-        let rgb = body * (1.0 - fresnel) + reflected * fresnel + glint * lit.x;
+        let rgb = body * (1.0 - fresnel) + reflected * fresnel + glint * lit.x + lamps;
         return vec4(mix(rgb, haze_colour(in.rel), fog), 1.0);
     }
 
@@ -709,7 +738,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     let foamy = foam * mix(0.6, 0.95, fall);
     let cover = max(max(1.0 - dot(through, vec3(1.0 / 3.0)), 0.18), foamy);
     let own = mix(mix(deep, base * 0.5 * light, 0.5), foam_colour, foamy);
-    let rgb = own * cover * (1.0 - fresnel) + reflected * fresnel + glint * lit.x;
+    let rgb = own * cover * (1.0 - fresnel) + reflected * fresnel + glint * lit.x + lamps;
     let alpha = 1.0 - (1.0 - cover) * (1.0 - fresnel);
     water_keep = (1.0 - alpha) * (1.0 - fog);
     return vec4(mix(rgb, haze_colour(in.rel) * alpha, fog), alpha);

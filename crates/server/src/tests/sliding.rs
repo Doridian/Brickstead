@@ -187,3 +187,23 @@ fn a_chute_built_of_bricks_runs_and_dries_as_a_slide_does() {
     let left: Vec<i64> = (0..STEPS).map(|z| held(&server, z)).collect();
     assert!(left.iter().all(|&h| h == 0), "{left:?}");
 }
+
+/// The slides of the pools are seen from further off than the land's loaded
+/// round anybody: once one's been sent to somebody it's loaded and runs.
+#[test]
+fn slides_in_the_pools_run_before_one_gets_there() {
+    let mut server = Server::new(192071750, None);
+    let spring = I64Vec3::new(-3080, -28372, -4830);
+    let pos = SectionPos::containing(spring);
+    server.grid.want(pos);
+    server.tick();
+    assert_eq!(server.grid.taps().len(), 4);
+    assert!(!server.loaded.contains(&pos));
+    let _a = join(&mut server, spring.as_dvec3() + DVec3::X * 1400.0);
+    for _ in 0..300 {
+        server.tick();
+    }
+    assert!(server.loaded.contains(&pos));
+    let (x, z) = (spring.x.div_euclid(10), spring.z.div_euclid(10));
+    assert!(wet(&server, x, z, spring.y) > 0);
+}

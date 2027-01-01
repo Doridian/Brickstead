@@ -334,11 +334,21 @@ impl Ride {
                 c.column(x, z, b.min.y, b.max.y, |_| colour::POOL_TILE);
             }
         }
+        self.springs(wg).for_each(|p| c.set(wg, p));
+    }
+
+    /// The springs at its top.
+    fn springs(&self, wg: &WorldGen) -> impl Iterator<Item = Piece> {
+        let (s, p) = (STUD as i32, PLATE as i32);
         let spring = wg.structures.get("spring");
-        for x in from..to {
-            let at = part((x, x + 1), (2, 3), (-1, 0)).min;
-            c.set(wg, (at, spring, Orientation::yaw(0), colour::POOL_TILE));
-        }
+        (MID / s - 2..MID / s + 2).map(move |x| {
+            let (lo, hi) = (
+                IVec3::new(x * s, 2 * p, -s),
+                IVec3::new((x + 1) * s, 3 * p, 0),
+            );
+            let at = of_piece(wg, &self.pieces[0].1, UnitBox::new(lo, hi)).min;
+            (at, spring, Orientation::yaw(0), colour::POOL_TILE)
+        })
     }
 
     /// What it goes round often enough for a pillar to be there (studs).
@@ -389,6 +399,22 @@ pub(super) fn ride(wg: &WorldGen, floors: (&Floor, &Floor), b: (i64, i64)) -> Op
         .filter(|b| SectionPos::containing(b.at) == pos)
         .collect();
     Ride::of(wg, floors, b, &boxes)
+}
+
+/// The springs of the slide in the block of the section at `origin`, if there
+/// is one.
+pub(in crate::realms) fn springs(wg: &WorldGen, origin: I64Vec3) -> Vec<Piece> {
+    let block = (origin.x.div_euclid(SIZE), origin.z.div_euclid(SIZE));
+    if depth(origin.y) <= 0 {
+        return Vec::new();
+    }
+    let floors: Vec<Floor> = Floor::all(wg.seed, depth(origin.y)).collect();
+    match &floors[..] {
+        [upper, lower] => {
+            ride(wg, (upper, lower), block).map_or_else(Vec::new, |r| r.springs(wg).collect())
+        }
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(test)]

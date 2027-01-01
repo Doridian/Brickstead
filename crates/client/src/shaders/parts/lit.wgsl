@@ -76,6 +76,10 @@ const BOUNCE = 1.8;
 
 // The colour `base`, of finish `s`, lit: `n` is the way it faces with its
 // relief, `flat_n` without, which is what shadows go by.
+// Whether a damp floor's puddles may stand on it: not on pieces of odd shapes
+// (free.wgsl). A slide's floor would look as if water stood in it.
+var<private> holds_puddles: f32 = 1.0;
+
 fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f32>, light: vec4<f32>, skin: Skin) -> vec3<f32> {
     let sky = light.x;
     var base = dry;
@@ -84,7 +88,7 @@ fn lit_surface(dry: vec3<f32>, dry_n: vec3<f32>, flat_n: vec3<f32>, rel: vec3<f3
     // Wet it's darker, and shines; in a puddle it's level, but for the
     // drops landing.
     var wet = wetness(rel, flat_n, sky);
-    let damp = g.beyond.w;
+    let damp = g.beyond.w * holds_puddles;
     if damp > 0.0 && flat_n.y > 0.95 {
         wet = max(wet, damp * dampness(rel));
     }

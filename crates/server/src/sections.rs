@@ -4,7 +4,7 @@
 use brickstead_common::compress;
 use brickstead_common::encode::{self, SectionMeta};
 use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
-use brickstead_common::layer::{Mask, Slab, slab};
+use brickstead_common::layer::{Layer, Mask, Slab, slab};
 use brickstead_common::quick::Set;
 use brickstead_common::section::Section;
 use brickstead_common::shape::ShapeRegistry;
@@ -41,10 +41,10 @@ impl Server {
                 Done::Whole(pos, section, parts) => {
                     if fresh(self, &pos) {
                         self.loaded.insert(pos);
-                        if !self.grid.has(pos) {
+                        if self.is_news(pos) {
                             self.grid.set_parts(pos, parts);
                         }
-                        self.take_in(pos, *section);
+                        self.take_in_known(pos, *section);
                     }
                 }
                 Done::Berths(col, list) => self.berths.learn(col, list),
@@ -192,15 +192,30 @@ impl Server {
 
     /// Put a section just loaded into `world`.
     pub(crate) fn take_in(&mut self, pos: SectionPos, section: Section) {
-        if !self.grid.has(pos) {
+        if self.is_news(pos) {
             self.grid.set(&self.reg, pos, Some(&section));
         }
+        self.take_in_known(pos, section);
+    }
+
+    /// Whether the grid doesn't know what's in section `pos`, which is just
+    /// loaded. Under the ground and in the sky it may only think so: for a
+    /// section sent to somebody far off it asks the generator what's built
+    /// there (`WorldGen::built`), and that only tells of springs elsewhere
+    /// than on the ground.
+    fn is_news(&self, pos: SectionPos) -> bool {
+        !self.grid.has(pos) || Layer::of(pos.0.y) != Layer::Ground
+    }
+
+    /// Put a section into `world` whose parts the grid has.
+    fn take_in_known(&mut self, pos: SectionPos, section: Section) {
         self.flow.came_or_went(pos);
         let saved = self.modified.contains(&pos);
         if !section.is_empty() {
             self.world.insert_section(pos, section);
             if saved {
                 self.wake_loose(pos);
+                self.find_films(pos);
             }
         }
         self.wake_beside(pos);

@@ -81,14 +81,18 @@ impl WorldGen {
     /// (§5.2) without generating all of it.
     pub fn built(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {
         let origin = pos.origin();
-        if Layer::of(pos.0.y) != Layer::Ground || self.is_air(origin, &Heights::near(self, origin))
-        {
-            return Section::new();
-        }
         let mut out = Bricks {
             origin,
             all: Vec::new(),
         };
+        if Layer::of(pos.0.y) != Layer::Ground {
+            let springs = self.springs(pos).into_iter();
+            springs.for_each(|p| out.put(p, BrickFlags::NATURAL));
+            return Section::of(reg, out.all);
+        }
+        if self.is_air(origin, &Heights::near(self, origin)) {
+            return Section::new();
+        }
         let mut put = |p: Piece| out.put(p, BrickFlags::default());
         let (xs, ys, zs) = ranges(origin);
         structures::for_each(self, xs, ys, zs, &mut put);

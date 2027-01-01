@@ -202,6 +202,7 @@ fn colour(in: VsOut) -> vec3<f32> {
         col = mix(col, colours[SNOW_COLOUR].rgb, lies);
         skin = snowed_skin(skin, lies);
     }
+    holds_puddles = 0.0;
     var lit = lit_surface(col, tip, n, in.rel, light, skin);
     if kind == ANODISED {
         lit += steel_sheen(in.at, reflect(normalize(in.rel), tip), light.x, px);
