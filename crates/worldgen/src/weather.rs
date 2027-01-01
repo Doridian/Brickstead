@@ -333,7 +333,7 @@ impl Look {
     /// How it looks when forced.
     pub fn forced(weather: Weather) -> Look {
         let (cover, rain, storm, tower, blows) = match weather {
-            Weather::Clear | Weather::Firestorm => (0.15, 0.0, 0.0, 0.1, 0.45),
+            Weather::Clear | Weather::Firestorm | Weather::Eruption => (0.15, 0.0, 0.0, 0.1, 0.45),
             Weather::Cloudy => (0.7, 0.0, 0.0, 0.4, 0.5),
             Weather::Sandstorm => (0.4, 0.0, 0.0, 0.2, 2.0),
             Weather::Rain => (0.92, 0.7, 0.0, 0.5, 0.7),

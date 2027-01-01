@@ -18,6 +18,8 @@ pub enum Weather {
     Tornado,
     /// A hurricane, passing over whoever asked.
     Hurricane,
+    /// The nearest volcano erupts; the weather's as it would be.
+    Eruption,
 }
 
 /// Weather forced on the world, and for what's in one place, where that is
@@ -43,7 +45,7 @@ impl From<Weather> for Forced {
 }
 
 impl Weather {
-    pub const ALL: [Weather; 9] = [
+    pub const ALL: [Weather; 10] = [
         Self::Clear,
         Self::Cloudy,
         Self::Rain,
@@ -53,11 +55,12 @@ impl Weather {
         Self::Firestorm,
         Self::Tornado,
         Self::Hurricane,
+        Self::Eruption,
     ];
 
     /// Whether it's in one place, not all over.
     pub fn is_local(self) -> bool {
-        matches!(self, Self::Tornado | Self::Hurricane)
+        matches!(self, Self::Tornado | Self::Hurricane | Self::Eruption)
     }
 
     pub fn name(self) -> &'static str {
@@ -71,6 +74,7 @@ impl Weather {
             Self::Firestorm => "firestorm",
             Self::Tornado => "tornado",
             Self::Hurricane => "hurricane",
+            Self::Eruption => "eruption",
         }
     }
 

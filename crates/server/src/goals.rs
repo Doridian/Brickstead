@@ -7,9 +7,10 @@ use brickstead_common::goals::{Feat, GOALS, Place};
 use brickstead_common::lattice::SECTION_SIZE;
 use brickstead_common::layer::{FLOOR, HELL_TOP, SKY_FROM};
 use brickstead_common::protocol::{Holding, ServerMsg};
+use brickstead_common::rules::Eruptions;
 use brickstead_common::world::Brick;
 use brickstead_worldgen::realms::{self, Isle};
-use brickstead_worldgen::{Biome, biome, volcano, weather};
+use brickstead_worldgen::{Biome, biome, eruption, volcano, weather};
 use glam::DVec3;
 use glam::swizzles::Vec3Swizzles as _;
 
@@ -28,6 +29,8 @@ const HIGH: f64 = 600.0;
 const LEAP: f64 = 40_000.0;
 /// A whale's near from here (units).
 const BY_A_WHALE: f64 = 4000.0;
+/// How near (units) a volcano's foot one has to be to have seen it erupt.
+const IN_SIGHT: i64 = 4000;
 /// How stormy it has to be.
 const STORMY: f32 = 0.5;
 
@@ -191,6 +194,18 @@ impl Server {
                 };
                 ground && volcano::near(seed, (x, x + 1), (z, z + 1), 0).any(up)
             }
+            Place::Eruption => {
+                let (x, z) = (at.x as i64, at.z as i64);
+                // (Where they don't, raging has to do.)
+                let off = self.rules.eruptions == Eruptions::Off;
+                let erupts = |v: volcano::Volcano| {
+                    let now = eruption::now(&v, secs, forced);
+                    let rages = off && volcano::fury(v.x, v.z, secs) > 0.8;
+                    !v.underwater && (rages || !off && now.is_some_and(|e| e.power(secs) > 0.1))
+                };
+                let near = || volcano::near(seed, (x, x + 1), (z, z + 1), IN_SIGHT);
+                ground && y > land - 200 && near().any(erupts)
+            }
             Place::Cave => ground && y < land - DEEP,
             Place::Deep => y < FLOOR,
             Place::Hell => hell,
@@ -210,9 +225,10 @@ impl Server {
                     && weather::at(seed, at.x, at.z, secs, forced).storm > STORMY
             }
         };
-        const ALL: [Place; 13] = [
+        const ALL: [Place; 14] = [
             Place::Sea,
             Place::Volcano,
+            Place::Eruption,
             Place::Cave,
             Place::Deep,
             Place::Hell,

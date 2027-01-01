@@ -66,6 +66,18 @@ choice! {
 }
 
 choice! {
+    /// What volcanoes do that erupt (docs/tech-design.md).
+    Eruptions {
+        /// They only smoke.
+        Off = "off",
+        /// Lava runs and goes cold, but not by what's built.
+        Spare = "spare",
+        /// Lava and rocks break what's built.
+        Damage = "damage",
+    }
+}
+
+choice! {
     /// What becomes of a bag when its owner dies.
     Death {
         Keep = "keep",
@@ -85,6 +97,7 @@ pub struct Rules {
     pub collapse: bool,
     pub crashes: Crashes,
     pub storms: Storms,
+    pub eruptions: Eruptions,
     pub death: Death,
     /// Whether players can hurt each other.
     pub fighting: bool,
@@ -118,6 +131,7 @@ impl Default for Rules {
             collapse: false,
             crashes: Crashes::Nothing,
             storms: Storms::Push,
+            eruptions: Eruptions::Spare,
             death: Death::Keep,
             fighting: false,
             seasons: true,
@@ -143,13 +157,14 @@ fn switch(on: bool) -> &'static str {
 pub const TOLD_MAX: usize = 80;
 
 impl Rules {
-    pub const NAMES: [&str; 14] = [
+    pub const NAMES: [&str; 15] = [
         "mode",
         "breaking",
         "toughness",
         "collapse",
         "crashes",
         "storms",
+        "eruptions",
         "death",
         "fighting",
         "seasons",
@@ -176,7 +191,8 @@ impl Rules {
     pub fn told(&self) -> String {
         let mut out = self.mode.name().to_string();
         let ravaged = self.foes() && self.ravages != Crashes::Nothing;
-        if self.crashes != Crashes::Nothing || self.storms_break() || ravaged {
+        let broken = self.storms_break() || self.eruptions == Eruptions::Damage;
+        if self.crashes != Crashes::Nothing || broken || ravaged {
             out += ", builds can be damaged";
         }
         if self.survival() && self.fighting {
@@ -234,6 +250,7 @@ impl Rules {
             "collapse" => switch(self.collapse).into(),
             "crashes" => self.crashes.name().into(),
             "storms" => self.storms.name().into(),
+            "eruptions" => self.eruptions.name().into(),
             "death" => self.death.name().into(),
             "fighting" => switch(self.fighting).into(),
             "seasons" => switch(self.seasons).into(),
@@ -290,6 +307,12 @@ impl Rules {
                 Storms::by_name(value),
                 Storms::ALL,
                 Storms::name,
+            ),
+            "eruptions" => pick(
+                &mut self.eruptions,
+                Eruptions::by_name(value),
+                Eruptions::ALL,
+                Eruptions::name,
             ),
             "death" => pick(
                 &mut self.death,

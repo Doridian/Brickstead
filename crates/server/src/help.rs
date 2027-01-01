@@ -64,7 +64,7 @@ const ALL: &[Told] = &[
     told("tp", "X Y Z", "go there (metres)"),
     told(
         "weather",
-        "[clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane]",
+        "[clear|cloudy|rain|storm|snowstorm|sandstorm|firestorm|tornado|hurricane|eruption]",
         "what it's like; ops can change it",
     ),
     told("who", "", "who's playing"),

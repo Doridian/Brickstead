@@ -36,7 +36,7 @@ use crate::edits::Changing;
 use crate::flow::{Cell, Solid, cell_box, section_of};
 
 /// How much (steps) of each there has to be: an eighth of a cell.
-const ENOUGH: i64 = CELL / 8;
+pub(crate) const ENOUGH: i64 = CELL / 8;
 /// Most plates made in a turn, and most notes looked at.
 const AT_ONCE: usize = 48;
 const LOOKS: usize = 256;
@@ -125,6 +125,36 @@ impl Server {
     /// Rain falls on what's in cell `c`.
     pub(crate) fn rain_in(&mut self, c: Cell) {
         self.flow.meets.note((c, c));
+    }
+
+    /// Harden the lava in `cells` and, where it can be two by two, beside
+    /// them, however little there is: more has run over it. At once, as it's
+    /// gone with the next turn.
+    pub(crate) fn crust_over(&mut self, cells: &[Cell]) {
+        if cells.is_empty() {
+            return;
+        }
+        let there = self.all_there();
+        let mut solid = std::mem::take(&mut self.flow.solid);
+        let mut at = Changing::default();
+        let mut made = 0;
+        for &c in cells {
+            if made >= AT_ONCE {
+                break;
+            }
+            let (x, z) = (c.0 & !1, c.2 & !1);
+            for n in [(0, 0), (1, 0), (0, 1), (1, 1)].map(|d| (x + d.0, c.1, z + d.1)) {
+                let (a, natural, fluid) = self.held(n);
+                if (1..ENOUGH).contains(&a) && !natural && fluid == Fluid::Lava {
+                    self.hold(n, ENOUGH, fluid);
+                }
+            }
+            if let Outcome::Made = self.harden(&mut solid, (c, c), &there, &mut at) {
+                made += 1;
+            }
+        }
+        self.all_changed(at);
+        self.flow.solid = solid;
     }
 
     /// Harden what has met, as much as a turn has time for.
@@ -226,9 +256,9 @@ impl Server {
             kind: BrickKind { shape, colour },
             pos: bounds.min,
             orient: Orientation::IDENTITY,
-            // (What the land's own leaves is the land's. The rest lies there
-            // as debris does, on the fluid if need be.)
-            flags: if mine.1 {
+            // (What the land's own leaves is the land's, and a volcano's.
+            // The rest lies there as debris does, on the fluid if need be.)
+            flags: if mine.1 || self.hot.has(c) {
                 BrickFlags::NATURAL
             } else {
                 BrickFlags::RESTING

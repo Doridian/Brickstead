@@ -60,6 +60,8 @@ impl Branch {
 pub enum Place {
     Sea,
     Volcano,
+    /// In sight of one that erupts.
+    Eruption,
     Cave,
     Deep,
     Hell,
@@ -275,6 +277,7 @@ pub static GOALS: &[Goal] = {
         goal(Far, Some("away_1"), ("sea", "The open sea", "Get out on the sea."), (At(Place::Sea), 1), ("coral_fan", CORAL)).stuff(&[(GLASS, 96)]),
         goal(Far, Some("sea"), ("storm", "Weathering it", "Be out in a thunderstorm."), (At(Place::Storm), 1), ("daylight_sensor", DARK_GREY)).stuff(&[(COPPER, 48)]),
         goal(Far, Some("storm"), ("volcano", "Playing with fire", "Climb a volcano up to its crater."), (At(Place::Volcano), 1), ("cone_2x2", BASALT)).stuff(&[(OBSIDIAN, 120)]),
+        goal(Far, Some("volcano"), ("eruption", "Front row", "See a volcano erupt from near by: /find volcano says when it does."), (At(Place::Eruption), 1), ("brick_2x2", LAVA_CRUST)).parts(&[(HEARTSTONE, 1)]),
 
         goal(Below, None, ("cave", "Underground", "Get 20 m below the land."), (At(Place::Cave), 1), ("stalagmite_2x2", ROCK)).parts(&[("flashlight", 1)]),
         goal(Below, Some("cave"), ("gold", "Gold rush", "Mine 5 pieces of gold ore."), (Mine(gold), 5), ("gold_bar", GOLD)).stuff(&[(METAL, 48)]),

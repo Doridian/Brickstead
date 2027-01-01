@@ -129,9 +129,13 @@ impl Kit {
     pub fn off(&self, harm: Harm) -> f32 {
         match harm {
             Harm::Fall | Harm::Drowning => 0.0,
-            Harm::Heat | Harm::Crash | Harm::Animal | Harm::Storm | Harm::Player | Harm::Foe(_) => {
-                by(&OFF, self.armour)
-            }
+            Harm::Heat
+            | Harm::Crash
+            | Harm::Animal
+            | Harm::Storm
+            | Harm::Eruption
+            | Harm::Player
+            | Harm::Foe(_) => by(&OFF, self.armour),
         }
     }
 

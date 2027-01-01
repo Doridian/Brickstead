@@ -709,6 +709,7 @@ fn how(harm: Harm) -> &'static str {
         Harm::Crash => "You crashed",
         Harm::Animal => "You got too close to the wildlife",
         Harm::Storm => "The storm took you",
+        Harm::Eruption => "A volcano got you",
         Harm::Player => "You lost a fight",
         Harm::Foe(Species::RustHound) => "The rust hounds got you",
         Harm::Foe(Species::Cinder) => "You were burnt to a cinder",

@@ -22,8 +22,8 @@ use glam::IVec3;
 use crate::away::FILES;
 use crate::metrics::tally::Saved;
 use crate::saving::{
-    BEAMS_FILE, BREAKERS_FILE, CLOCK_FILE, CONSTRUCTS_FILE, LIVES_FILE, PETS_FILE, PLAYERS_FILE,
-    RULES_FILE, SIGNALS_FILE, Saves, away_file,
+    BEAMS_FILE, BREAKERS_FILE, CLOCK_FILE, CONSTRUCTS_FILE, HOT_FILE, LIVES_FILE, PETS_FILE,
+    PLAYERS_FILE, RULES_FILE, SIGNALS_FILE, Saves, away_file,
 };
 
 /// How long until what couldn't be written is tried again, unless there's
@@ -452,6 +452,14 @@ where
 
     fn save_breakers(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.save_file(BREAKERS_FILE, data)
+    }
+
+    fn load_hot(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.load_file(HOT_FILE)
+    }
+
+    fn save_hot(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.save_file(HOT_FILE, data)
     }
 
     fn load_clock(&mut self) -> std::io::Result<Option<Vec<u8>>> {

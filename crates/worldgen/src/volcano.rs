@@ -140,6 +140,8 @@ fn plan(seed: u64, cx: i64, cz: i64) -> Option<Volcano> {
 /// takes to go over to the next.
 pub const MOOD: f64 = 1500.0;
 const CHANGE: f64 = 90.0;
+/// From this lot on it rages in a mood, and erupts (`eruption.rs`).
+pub(crate) const RAGES: f64 = 0.9;
 
 /// A number from 0 to 1 of the volcano at (x, z) and of `k`.
 pub fn lot(x: i64, z: i64, k: i64) -> f64 {
@@ -162,8 +164,8 @@ pub fn fury(x: i64, z: i64, secs: f64) -> f32 {
     }
     let mood = |k: i64| match lot(x, z, k) {
         u if u < 0.6 => 0.3 * u / 0.6,
-        u if u < 0.9 => 0.4 + 0.25 * (u - 0.6) / 0.3,
-        u => 0.85 + 0.15 * (u - 0.9) / 0.1,
+        u if u < RAGES => 0.4 + 0.25 * (u - 0.6) / 0.3,
+        u => 0.85 + 0.15 * (u - RAGES) / 0.1,
     };
     // (Not all at the same time.)
     let t = secs / MOOD + lot(x, z, i64::MAX);
@@ -275,6 +277,11 @@ impl Volcano {
     /// How far the cone reaches from its middle, in units.
     pub fn radius(&self) -> i64 {
         self.radius as i64
+    }
+
+    /// How far its rim is from its middle, in units.
+    pub fn rim(&self) -> i64 {
+        self.crater as i64
     }
 
     /// How far the lava pool reaches from its middle, in units.

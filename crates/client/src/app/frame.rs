@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use brickstead_common::power::{Input, Key};
-use brickstead_common::rules::Storms;
+use brickstead_common::rules::{Eruptions, Storms};
 use brickstead_common::season;
 use brickstead_common::weather::Weather;
 use brickstead_worldgen::{biome, swell, weather as climate};
@@ -749,6 +749,7 @@ impl App {
         let made = terrain.map(|t| t.generated());
         self.weather.year = year;
         self.weather.still = self.session.rules().storms == Storms::Off;
+        self.weather.erupt = self.session.rules().eruptions != Eruptions::Off;
         let (view, sounds) = (self.weather).update(dt, self.camera.pos, clock, world, made);
         for (sound, volume, at) in sounds {
             self.audio.play_towards(sound, volume, at);
@@ -818,7 +819,8 @@ impl App {
     }
 
     fn show_particles(&mut self, dt: f64) {
-        let secs = self.weather_clock().map_or(0.0, |c| c.0);
+        let clock = self.weather_clock().unwrap_or((0.0, None));
+        let erupt = self.session.rules().eruptions != Eruptions::Off;
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -856,8 +858,12 @@ impl App {
             }
         }
         if let Some(seed) = self.session.terrain().map(|t| t.seed()) {
-            let vents = crate::particles::vents_near(seed, self.camera.pos, secs);
+            let vents = crate::particles::vents_near(seed, self.camera.pos, clock);
             self.particles.vents(self.camera.pos, &vents, dt);
+            let eye = self.camera.pos;
+            for at in self.particles.eruptions(seed, eye, clock, erupt, dt) {
+                self.audio.play_at(Sound::Blast, at);
+            }
             let far = |v: &&crate::particles::Vent| v.at.distance_squared(self.camera.pos);
             let crater =
                 (vents.iter().filter(|v| !v.underwater)).min_by(|a, b| far(a).total_cmp(&far(b)));
@@ -879,6 +885,7 @@ impl App {
         let mut bits = Vec::new();
         bits.extend(self.particles.mesh().map(|m| (m, crate::particles::SCALE)));
         bits.extend((self.particles.far_mesh()).map(|m| (m, crate::particles::FAR_SCALE)));
+        bits.extend(self.particles.eruption_meshes());
         bits.retain(|((_, mesh), _)| !mesh.quads.is_empty());
         let air = self.session.terrain().map(LitAir::new);
         let lit = air.map_or(DAYLIGHT, |a| a.packed(self.camera.pos));

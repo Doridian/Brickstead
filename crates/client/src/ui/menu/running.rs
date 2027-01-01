@@ -212,6 +212,13 @@ pub(super) const RULES: &[About] = &[
         control: Control::Pick(&["off", "push", "damage"]),
     },
     About {
+        name: "eruptions",
+        label: "Eruptions",
+        about: "What volcanoes do now and then: only smoke, erupt but spare what's \
+                built, or damage, where lava and rocks break it.",
+        control: Control::Pick(&["off", "spare", "damage"]),
+    },
+    About {
         name: "death",
         label: "Bag on dying",
         about: "In survival: whether those who die keep what they carry, or drop it \

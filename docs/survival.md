@@ -14,6 +14,7 @@ Each world has its rules (`common/src/rules.rs`): saved with it, sent to players
 | `collapse` (builds break under their own weight, §7a) | `off`, `on` | on in survival | off | its owner's to turn on |
 | `crashes` (what they damage in the world) | `nothing`, `builds`, `everything` | nothing | nothing | everything |
 | `storms` (tornadoes, hurricanes) | `off`, `push`, `damage` | push | push | damage |
+| `eruptions` (volcanoes, §7b) | `off`, `spare`, `damage` | spare | spare | its owner's to turn on |
 | `seasons` (`common/src/season.rs`) | `off`, `on` | on | on | on |
 | `death` | `keep`, `drop` (the bag, where one died) | keep | keep | drop |
 | `fighting` (players hurt players) | `off`, `on` | off | off | on |
@@ -110,6 +111,12 @@ With `collapse` on, what's built breaks where it bears more than its studs hold 
 - Of a build of more than 4096 bricks, the nearest so many count, and those further off are taken to stand.
 - Generated land and towns stand by themselves, as ever.
 - It costs the tick up to 0.6 ms while a build is gathered (300 bricks of 2 µs). Solving is done on a thread of its own, in 40 to 650 ms for 4000 bricks, and 3 s for an arm of 1000, the worst there is (`what_strain_costs`).
+
+## 7b. Eruptions
+
+- `off`: volcanoes only smoke.
+- `spare`: they erupt (fountains, rocks, ash, and lava that runs down and goes cold as rock), but lava that comes within four studs of what's built or parked, or runs into what's been dug, dries up; and rocks do nothing.
+- `damage` (`server/src/erupting.rs`): lava burns or melts what it touches that's built, a few bricks at a time, unless it's stone, metal or glass: those hold it off, so a wall or a ditch leads it away. A rock breaks up to 14 bricks where it lands (the land too if `crashes` is `everything`), and costs up to five hearts within 9 studs.
 
 ## 8. Foes
 

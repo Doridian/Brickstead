@@ -23,6 +23,7 @@ pub mod city;
 mod columns;
 mod cover;
 pub mod danger;
+pub mod eruption;
 mod features;
 mod footing;
 mod ground;

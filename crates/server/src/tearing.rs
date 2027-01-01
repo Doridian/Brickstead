@@ -225,7 +225,7 @@ impl Server {
 
     /// What's topmost at (x, z), if there's something solid there and it
     /// isn't under water; and how high that is. (Grass isn't looked at.)
-    fn topmost(&self, x: i64, z: i64, (lo, hi): (i64, i64)) -> Option<(i64, Brick)> {
+    pub(crate) fn topmost(&self, x: i64, z: i64, (lo, hi): (i64, i64)) -> Option<(i64, Brick)> {
         let column = WorldBox {
             min: I64Vec3::new(x, lo, z),
             max: I64Vec3::new(x + 1, hi, z + 1),

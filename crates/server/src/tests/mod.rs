@@ -33,6 +33,7 @@ mod crafts;
 mod deep;
 mod driving;
 mod edits;
+mod erupting;
 mod falling;
 mod far;
 mod flowing;

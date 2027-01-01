@@ -4,8 +4,10 @@
 
 use std::collections::HashMap;
 
+use brickstead_common::weather::Forced;
 use brickstead_worldgen::biome::natural_height;
-use brickstead_worldgen::volcano::{self, fury, lot};
+use brickstead_worldgen::eruption;
+use brickstead_worldgen::volcano::{self, lot};
 use glam::DVec3;
 
 /// Peaks are looked for one in each cell this wide (units).
@@ -51,6 +53,8 @@ pub struct Plume {
     pub thick: f64,
     pub fury: f32,
     pub tall: f64,
+    /// How hard it erupts, 0 to 1.
+    pub erupts: f32,
     /// Which way the wind blows it (a unit long).
     pub way: (f64, f64),
 }
@@ -68,6 +72,8 @@ impl Plume {
 /// as hard.
 const QUAKES: f64 = 75.0;
 const FELT: f64 = 1700.0;
+/// How far (units) down the wind ash falls.
+const ASH: f64 = 9000.0;
 
 /// How hard the ground shakes at `cam`, 0 to 1, by the volcanoes near by.
 pub fn quake(plumes: &[Plume], cam: DVec3, secs: f64) -> f32 {
@@ -75,6 +81,12 @@ pub fn quake(plumes: &[Plume], cam: DVec3, secs: f64) -> f32 {
         // (Only those that smoke.)
         let much = ((p.fury - 0.35) / 0.6).clamp(0.0, 1.0);
         let (x, z) = (p.at.x as i64, p.at.z as i64);
+        let near = 1.0 / (1.0 + (p.at.distance(cam) / FELT).powi(4));
+        if p.erupts > 0.0 {
+            // It trembles all the while, now more and now less.
+            let more = 0.5 + 0.3 * (secs * 0.7).sin() + 0.2 * (secs * 0.31).sin();
+            return p.erupts * (0.45 * more * near) as f32;
+        }
         let t = secs / QUAKES + lot(x, z, i64::MIN);
         let turn = t.floor();
         let [odds, long] = [1, 2].map(|k| lot(x, z, 7 * turn as i64 + k));
@@ -87,16 +99,36 @@ pub fn quake(plumes: &[Plume], cam: DVec3, secs: f64) -> f32 {
         } else {
             0.0
         };
-        let near = 1.0 / (1.0 + (p.at.distance(cam) / FELT).powi(4));
         much * (swell * near) as f32
     };
     let most = plumes.iter().map(one).fold(0.0, f32::max);
     if most < 0.05 { 0.0 } else { most }
 }
 
+/// How much ash falls on `cam`, 0 to 1: round volcanoes that erupt, and a
+/// good way down the wind from them.
+pub fn ash(plumes: &[Plume], cam: DVec3) -> f32 {
+    let one = |p: &Plume| {
+        let off = (cam - p.at).with_y(0.0);
+        let way = DVec3::new(p.way.0, 0.0, p.way.1);
+        let along = off.dot(way).clamp(0.0, ASH);
+        let aside = (off - along * way).length();
+        let wide = 1800.0 + 0.35 * along;
+        let thick = (1.5 - aside / wide).clamp(0.0, 1.0) * (1.0 - 0.7 * along / ASH);
+        // (It hangs about as the thing itself comes and goes.)
+        (2.0 * p.erupts).min(1.0) * thick as f32
+    };
+    plumes.iter().map(one).fold(0.0, f32::max)
+}
+
 /// The smoke over the volcanoes round `cam` at `secs` on the weather's
-/// clock, nearest first.
-pub fn plumes(seed: u64, cam: DVec3, secs: f64) -> Vec<Plume> {
+/// clock, nearest first; `erupt` if they may here.
+pub fn plumes(
+    seed: u64,
+    cam: DVec3,
+    (secs, forced): (f64, Option<Forced>),
+    erupt: bool,
+) -> Vec<Plume> {
     let (x, z, r) = (cam.x as i64, cam.z as i64, FAR as i64);
     let way = brickstead_worldgen::weather::air::way(seed, secs);
     let mut out: Vec<(f64, Plume)> = volcano::near(seed, (x - r, x + r), (z - r, z + r), 0)
@@ -104,13 +136,17 @@ pub fn plumes(seed: u64, cam: DVec3, secs: f64) -> Vec<Plume> {
         .map(|v| {
             let at = DVec3::new(v.x as f64, v.lava as f64, v.z as f64);
             let far = (at.x - cam.x).hypot(at.z - cam.z);
-            let fury = fury(v.x, v.z, secs);
+            let forced = forced.filter(|_| erupt);
+            let fury = eruption::fury(&v, secs, forced);
+            let now = eruption::now(&v, secs, forced).filter(|_| erupt);
+            let erupts = now.map_or(0.0, |e| e.power(secs)) as f32;
             let f = fury as f64;
             let much = 0.38 + 0.6 * f.powf(0.7);
             let plume = Plume {
                 at,
                 wide: v.pool() as f64 * (0.7 + 2.0 * f * f * f),
                 fury,
+                erupts,
                 way,
                 tall: volcano::plume_tall(f),
                 thick: much * ((FAR - far) / (FAR - FADE)).clamp(0.0, 1.0),
@@ -228,7 +264,7 @@ fn peak(seed: u64, c: (i64, i64)) -> Option<DVec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brickstead_worldgen::volcano::MOOD;
+    use brickstead_worldgen::volcano::{MOOD, fury};
 
     #[test]
     fn volcanoes_mostly_steam_and_seldom_rage() {
@@ -256,6 +292,7 @@ mod tests {
             wide: 400.0,
             thick: 0.8,
             fury,
+            erupts: 0.0,
             tall: 9000.0,
             way: (1.0, 0.0),
         };
@@ -268,6 +305,26 @@ mod tests {
         assert_eq!(most(0.2, DVec3::ZERO), 0.0);
         // (Not even from right by its foot.)
         assert_eq!(most(1.0, DVec3::new(5000.0, 0.0, 0.0)), 0.0);
+    }
+
+    #[test]
+    fn ash_falls_by_what_erupts_and_further_down_the_wind() {
+        let at = |erupts, x| {
+            let plume = Plume {
+                at: DVec3::ZERO,
+                wide: 400.0,
+                thick: 0.8,
+                fury: 1.0,
+                erupts,
+                tall: 9000.0,
+                way: (1.0, 0.0),
+            };
+            ash(&[plume], DVec3::new(x, 0.0, 0.0))
+        };
+        assert!(at(0.8, 500.0) > 0.9);
+        assert!(at(0.8, 6000.0) > 0.3);
+        assert_eq!(at(0.8, -6000.0), 0.0);
+        assert_eq!(at(0.0, 500.0), 0.0);
     }
 
     /// Caps stand over the land's tops, nowhere lower than the land round

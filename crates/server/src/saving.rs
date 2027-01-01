@@ -62,6 +62,9 @@ pub trait Saves: Send {
     /// The backrooms' circuits that are dead (`breakers.rs`), if any.
     fn load_breakers(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_breakers(&mut self, data: &[u8]) -> std::io::Result<()>;
+    /// Volcanoes' lava that's still hot (`erupting.rs`), if any.
+    fn load_hot(&mut self) -> std::io::Result<Option<Vec<u8>>>;
+    fn save_hot(&mut self, data: &[u8]) -> std::io::Result<()>;
     /// The saved world clock (as [`Server::save`] wrote it), if any.
     fn load_clock(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_clock(&mut self, data: &[u8]) -> std::io::Result<()>;
@@ -93,6 +96,9 @@ pub(crate) const BEAMS_FILE: &str = "beams.bin";
 
 /// File the backrooms' dead circuits are saved in, in a world's folder.
 pub(crate) const BREAKERS_FILE: &str = "breakers.bin";
+
+/// File volcanoes' hot lava is saved in, in a world's folder.
+pub(crate) const HOT_FILE: &str = "hot.bin";
 
 /// File the world's clock is saved in, in a world's folder.
 pub(crate) const CLOCK_FILE: &str = "clock.bin";
@@ -192,6 +198,14 @@ where
         self.backend_mut().write_file(BREAKERS_FILE, data)
     }
 
+    fn load_hot(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.backend_mut().read_file(HOT_FILE)
+    }
+
+    fn save_hot(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.backend_mut().write_file(HOT_FILE, data)
+    }
+
     fn load_clock(&mut self) -> std::io::Result<Option<Vec<u8>>> {
         self.backend_mut().read_file(CLOCK_FILE)
     }
@@ -254,6 +268,7 @@ pub(crate) const CONSTRUCTS_MAGIC_2: &[u8] = b"SBC2";
 pub(crate) const FIRST_CONSTRUCTS_MAGIC: &[u8] = b"SBC1";
 pub(crate) const AWAY_MAGIC: &[u8] = b"SBA2";
 pub(crate) const AWAY_MAGIC_1: &[u8] = b"SBA1";
+pub(crate) const HOT_MAGIC: &[u8] = b"SBH1";
 pub(crate) const SIGNALS_MAGIC: &[u8] = b"SBS2";
 /// As it was without plumbing ([`SignalsBefore`]).
 pub(crate) const SIGNALS_BEFORE: &[u8] = b"SBS1";
@@ -792,6 +807,7 @@ impl Server {
         if let Some(saves) = self.saves.as_mut() {
             self.beams.save(saves.as_mut());
             self.breakers.save(saves.as_mut());
+            self.hot.save(saves.as_mut());
         }
         if self.unsaved.is_empty() || self.saves.is_none() {
             return;

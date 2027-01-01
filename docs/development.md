@@ -97,7 +97,7 @@ Those that name something with a `?` can be given in the page's address there. `
 | `BRICKSTEAD_WEATHER_SECS=42880` | Stop the weather's clock there |
 | `BRICKSTEAD_MURK=0..1` | How foggy it is, and how low clouds hang |
 | `BRICKSTEAD_LIGHTNING=1` | Lightning all the time in storms |
-| `BRICKSTEAD_FURY=0..1` | How angry volcanoes are |
+| `BRICKSTEAD_FURY=0..1` | How angry volcanoes are (they smoke and rumble; to have one erupt, `BRICKSTEAD_ACTIONS="T=/weather eruption"`) |
 | `BRICKSTEAD_ZOO="act,x,y,z"` | Every kind of animal in rows from there, doing that (a number; 0 stands) |
 | `BRICKSTEAD_FOES="wrecker,30"` | Singleplayer: a wall of all sorts before the start camera, and that many foes of that kind who go through it 8 seconds later; with `,me` there's no wall and they go for you (with `BRICKSTEAD_MODE=survival`). Best high up in the air: `BRICKSTEAD_CAMERA="@0,1500,0,-150,-20"`. It changes the world, so not in one you care for |
 | `BRICKSTEAD_FLOCKS=1` | Birds overhead all the time (called up with `/animal`, so where you're an op), and bats in every cave |

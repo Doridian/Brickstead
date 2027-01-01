@@ -159,6 +159,11 @@ impl Flow {
         self.queue.len() * ROUNDS > BUDGET / 2
     }
 
+    /// Whether it's lava's turn in the next tick it runs.
+    pub(crate) fn lava_next(&self) -> bool {
+        self.tick.wrapping_add(1).is_multiple_of(LAVA_PACE)
+    }
+
     pub(crate) fn wake(&mut self, c: Cell) {
         if self.queue.len() + self.woken.len() < MAX_WAITING {
             self.woken.insert(c);
@@ -470,10 +475,20 @@ impl Server {
         }
         let met = run.met;
         let changed = &mut flow.changed;
+        let hot = lava && !self.hot.is_empty();
+        let mut moved = Vec::new();
         (flow.cells).settle(&mut self.world, |pos, col| {
             changed.entry(pos).or_default().insert(col);
+            if hot {
+                moved.push((pos, col));
+            }
         });
         self.flow = flow;
+        if hot {
+            let cells = (moved.into_iter()).flat_map(|(pos, col)| self.lava_in(pos, col));
+            let cells = cells.collect();
+            self.hot.all_moved(cells, self.ticks);
+        }
         for (a, b) in met {
             self.meet(a, b);
         }

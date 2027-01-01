@@ -104,6 +104,7 @@ password = ""
 # collapse = false        # whether builds break under their own weight
 # crashes = "nothing"     # what those damage: or "builds", "everything"
 # storms = "push"         # tornadoes and hurricanes: or "off", "damage"
+# eruptions = "spare"     # volcanoes: or "off", "damage"
 # death = "keep"          # the bag of whoever dies: or "drop"
 # fighting = false        # whether players can hurt each other
 # hostiles = false        # whether there are foes, in survival

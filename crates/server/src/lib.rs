@@ -68,6 +68,7 @@ mod crafts;
 mod crew;
 mod driving;
 mod edits;
+mod erupting;
 mod falling;
 mod flow;
 mod foes;
@@ -211,6 +212,8 @@ pub struct Server {
     beams: beams::Beams,
     /// The backrooms' circuits.
     breakers: breakers::Breakers,
+    /// Lava out of volcanoes that isn't cold yet.
+    hot: erupting::Hot,
     /// Signals changed since they were last saved.
     signals_unsaved: bool,
     /// Gaps water may flow into.
@@ -301,6 +304,7 @@ impl Server {
         grid.put_tanks((signals.tanks.into_iter()).map(|(p, a)| (I64Vec3::from_array(p), a)));
         let beams = beams::Beams::load(&mut saves);
         let breakers = breakers::Breakers::load(&mut saves, &reg);
+        let hot = erupting::Hot::load(&mut saves);
         let physics = Physics::new(TICK_HZ);
         let mut server = Self {
             grid,
@@ -308,6 +312,7 @@ impl Server {
             signals_unsaved: false,
             beams,
             breakers,
+            hot,
             seen,
             kept,
             seen_unsaved: false,
@@ -463,6 +468,7 @@ impl Server {
         self.times.done("falls");
         self.plumb();
         self.taps();
+        self.erupt();
         self.rain();
         self.flow();
         self.times.done("water");

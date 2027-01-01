@@ -208,7 +208,7 @@ Let water run into **lava** and the lava hardens: to obsidian where it's a lake 
 
 | Command | What it does |
 |---|---|
-| `/find desert` | Where the nearest is; alone, what there is to look for |
+| `/find desert` | Where the nearest is; alone, what there is to look for. `/find volcano` says when it erupts as well |
 | `/tp x y z` | Go there (metres) |
 | `/time`, `/weather`, `/season` | What it is |
 | `/who` | Who's playing |
@@ -221,7 +221,7 @@ For ops, which you are in worlds of your own (those for running a server are in 
 | Command | What it does |
 |---|---|
 | `/time noon` | Set the time for everyone: also `midnight`, `dawn`, `dusk`, or a fraction of the day |
-| `/weather storm` | Force the weather for five minutes: also `clear`, `cloudy`, `rain`, `snowstorm`, `sandstorm`, `firestorm`, `tornado`, `hurricane` |
+| `/weather storm` | Force the weather for five minutes: also `clear`, `cloudy`, `rain`, `snowstorm`, `sandstorm`, `firestorm`, `tornado`, `hurricane`. `eruption` wakes the nearest volcano: it rumbles for 30 seconds, then erupts |
 | `/season autumn` | Go on to the middle of a season |
 | `/animal duck` | Call one up; `/animal dread wrecker` calls a stronger foe |
 | `/give metal 48 [NAME]` | Put things in a bag, in survival |

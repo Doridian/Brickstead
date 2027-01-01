@@ -145,7 +145,7 @@ impl Now {
         volcano::near(self.seed, (x - r, x + r), (z - r, z + r), 0)
             .filter(|v| !v.underwater)
             .map(|v| {
-                let fury = volcano::fury(v.x, v.z, self.secs) as f64;
+                let fury = crate::eruption::fury(&v, self.secs, self.forced) as f64;
                 let up = p.y - v.lava as f64;
                 let tall = volcano::plume_tall(fury);
                 let off = volcano::plume_off(up.max(0.0), tall);

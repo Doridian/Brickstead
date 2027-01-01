@@ -27,6 +27,8 @@ pub enum Harm {
     Player,
     /// One of those that mean it (`Species::hostile`).
     Foe(Species),
+    /// A rock out of a volcano.
+    Eruption,
 }
 
 impl Harm {
@@ -40,6 +42,7 @@ impl Harm {
             Harm::Crash => "crashed",
             Harm::Animal => "got too close to the wildlife",
             Harm::Storm => "was taken by the storm",
+            Harm::Eruption => "stood too near a volcano",
             Harm::Player => "lost a fight",
         };
         format!("{name} {how}")

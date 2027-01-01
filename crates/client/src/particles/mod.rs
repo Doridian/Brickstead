@@ -12,19 +12,22 @@
 //!   and many in a storm, tumbling along until they land; in a gale bits of
 //!   grass and snow off the ground too, and spray off the great oceans'
 //!   breaking crests;
+//! - what volcanoes throw out as they erupt (`erupting.rs`);
 //! - steam and drops in the backrooms (`rooms.rs`);
 //! - steam where fluids meet (`quench.rs`);
 //! - what foes' blows throw up (`fights.rs`), and wheels (`wheels.rs`).
 //!
-//! Everything is meshed around the camera, so only what's within reach of
+//! Everything but eruptions is meshed around the camera, so only what's within reach of
 //! it (half the grid) is drawn.
 
 use brickstead_common::colour;
-use brickstead_worldgen::{SEA_LEVEL, volcano};
+use brickstead_common::weather::Forced;
+use brickstead_worldgen::{SEA_LEVEL, eruption, volcano};
 use glam::DVec3;
 
 use crate::mesh::{Quad, SectionMesh, pack_pos};
 
+mod erupting;
 mod fights;
 mod quench;
 mod rooms;
@@ -68,6 +71,8 @@ enum Kind {
     Drop(f64),
     /// Steam: it spreads, slows and rises.
     Steam,
+    /// So big, and where it's put: lava and rocks of an eruption.
+    Lump(f64),
 }
 
 /// A volcano's lava pool, as particles see it: its middle, its radius
@@ -89,7 +94,7 @@ impl Vent {
 }
 
 /// The vents of world `seed` near `cam`, at `secs` on the weather's clock.
-pub fn vents_near(seed: u64, cam: DVec3, secs: f64) -> Vec<Vent> {
+pub fn vents_near(seed: u64, cam: DVec3, (secs, forced): (f64, Option<Forced>)) -> Vec<Vent> {
     let (x, z) = (cam.x as i64, cam.z as i64);
     let r = VENT_REACH as i64;
     volcano::near(seed, (x - r, x + r), (z - r, z + r), 0)
@@ -97,7 +102,7 @@ pub fn vents_near(seed: u64, cam: DVec3, secs: f64) -> Vec<Vent> {
             at: DVec3::new(v.x as f64, v.lava as f64, v.z as f64),
             radius: v.pool() as f64,
             underwater: v.underwater,
-            fury: volcano::fury(v.x, v.z, secs) as f64,
+            fury: eruption::fury(&v, secs, forced) as f64,
         })
         .collect()
 }
@@ -159,6 +164,7 @@ impl Particle {
             Kind::Slash => fights::SLASH_LIFE,
             Kind::Drop(_) => 3.0,
             Kind::Steam => rooms::STEAM_LIFE,
+            Kind::Lump(_) => 1.0,
         }
     }
 
@@ -183,6 +189,7 @@ impl Particle {
             }
             Kind::Slash => 4.5 * (1.0 - self.age / fights::SLASH_LIFE).sqrt(),
             Kind::Drop(_) => 2.0,
+            Kind::Lump(size) => size,
             Kind::Steam => {
                 let k = self.age / rooms::STEAM_LIFE;
                 (2.5 + 11.0 * k.sqrt()) * (1.0 - k * k)
@@ -230,7 +237,7 @@ impl Particle {
                 p.vel.y *= 1.0 - 0.1 * dt;
             }
             Kind::Blob => p.vel.y -= 0.5 * pull * dt,
-            Kind::Flame | Kind::Slash => {}
+            Kind::Flame | Kind::Slash | Kind::Lump(_) => {}
             Kind::Dust => {
                 let to = 0.15 * wind + DVec3::Y * 8.0;
                 p.vel += (to - p.vel) * (4.0 * dt).min(1.0);
@@ -296,6 +303,8 @@ pub struct Particles {
     rooms: rooms::Rooms,
     /// Seconds till fluids that meet are heard again (`quench.rs`).
     hissed: f64,
+    /// Volcanoes that erupt (`erupting.rs`).
+    erupting: erupting::Eruptions,
 }
 
 impl Particles {

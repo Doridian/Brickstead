@@ -142,10 +142,12 @@ pub struct WeatherState {
     pub year: brickstead_common::season::Year,
     /// Whether tornadoes move nothing here, by the world's rules.
     pub still: bool,
+    /// Whether volcanoes erupt here.
+    pub erupt: bool,
     shut_in: f64,
     wet: Option<f64>,
     /// How hard sand, and embers, blow and how much ash falls, eased.
-    grits: Option<[f32; 3]>,
+    grits: Option<[f32; 4]>,
     peaks: crate::peaks::Peaks,
     feet: Feet,
 }
@@ -279,6 +281,7 @@ impl WeatherState {
             shut: [0.0; 2],
             year: Default::default(),
             still: false,
+            erupt: true,
             shut_in: 0.0,
             wet: None,
             grits: None,
@@ -404,7 +407,7 @@ impl WeatherState {
         } else {
             (
                 self.peaks.caps(self.seed, cam, clock.0),
-                crate::peaks::plumes(self.seed, cam, clock.0),
+                crate::peaks::plumes(self.seed, cam, clock, self.erupt),
             )
         };
         if left < 0.5 {
@@ -429,10 +432,11 @@ impl WeatherState {
         } else {
             (0.0, 0.0)
         };
-        let grits = eased(&mut self.grits, [sand, fire, ash], ease);
+        let falls = crate::peaks::ash(&plumes, cam);
+        let grits = eased(&mut self.grits, [sand, fire, ash, falls], ease);
         let sand = shelter([0.0, grits[0], 0.0, 0.0], cam.y)[1];
         let fire = grits[1] * deep;
-        let ash = 0.4 * grits[2] * deep;
+        let ash = (0.4 * grits[2] * deep).max(0.6 * grits[3] * left);
         let (here, grit) = if fire > 0.02 {
             (blown(dry, fire, fire), Grit::Ember)
         } else if ash > 0.02 {
@@ -586,7 +590,11 @@ impl WeatherState {
         if self.boom < 0.0 {
             // (No more even than its smoke.)
             let any = (self.secs * 7.31).rem_euclid(1.0);
-            self.boom = 14.0 + 30.0 * any;
+            self.boom = if p.erupts > 0.0 {
+                3.0 + 6.0 * any
+            } else {
+                14.0 + 30.0 * any
+            };
             let loud = 0.9 / (1.0 + (p.at.distance(cam) / 12_000.0).powi(2));
             if loud > 0.05 {
                 to.push((Sound::Eruption, loud as f32, p.at));

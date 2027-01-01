@@ -95,9 +95,20 @@ impl Server {
                     }
                 } else {
                     let (secs, forced) = (self.weather_secs(), self.forced.map(|f| f.0));
-                    weather::told(self.seed, at, secs, &self.year(), forced)
+                    let here = weather::told(self.seed, at, secs, &self.year(), forced);
+                    match self.told_of_volcanoes(at) {
+                        Some(more) => format!("{here}; {more}"),
+                        None => here,
+                    }
                 }
             }
+            (Some("weather"), Some("eruption")) => match self.have_erupt(i) {
+                Ok(()) => {
+                    self.chat(format!("{name} woke the volcano near by"));
+                    return;
+                }
+                Err(why) => why,
+            },
             (Some("weather"), Some(kind)) => match Weather::by_name(kind) {
                 Some(w) => {
                     // Everywhere, for a while; then as it comes again.
@@ -143,20 +154,27 @@ impl Server {
     /// Where the nearest land of the kind called `what` is from client
     /// `i`; or what there is to ask for.
     pub(crate) fn find(&self, i: usize, what: Option<&str>) -> String {
-        use brickstead_worldgen::{Biome, biome, realms};
+        use brickstead_worldgen::{Biome, biome, eruption, realms};
         /// The burnt cities, down in the depths.
         const RUINS: &str = "ruins";
         /// The cities up on the islands.
         const HEAVEN: &str = "heaven";
         /// A way into the backrooms, down in the depths.
         const BACKROOMS: &str = "backrooms";
+        /// The nearest volcano, and when it erupts.
+        const VOLCANO: &str = "volcano";
         let at = self.clients[i].pos.unwrap_or_default();
         use biome::Ocean;
+        let volcano = (what == Some(VOLCANO))
+            .then(|| eruption::nearest(self.seed, at.x, at.z, 120_000))
+            .flatten();
         let sea = Ocean::ALL.into_iter().find(|o| Some(o.name()) == what);
         let (name, found) = if let Some(o) = sea {
             (o.name(), o.nearest(self.seed, at.x, at.z))
         } else if what == Some(RUINS) {
             (RUINS, realms::nearest_ruin(self.seed, at.x, at.z))
+        } else if what == Some(VOLCANO) {
+            (VOLCANO, volcano.map(|v| (v.x as f64, v.z as f64)))
         } else if what == Some(HEAVEN) {
             (HEAVEN, realms::nearest_city(self.seed, at.x, at.z))
         } else if what == Some(BACKROOMS) {
@@ -167,7 +185,7 @@ impl Server {
         } else {
             let names: Vec<_> = (Biome::ALL.iter().map(|b| b.name()))
                 .chain(Ocean::ALL.iter().map(|o| o.name()))
-                .chain([RUINS, HEAVEN, BACKROOMS])
+                .chain([RUINS, HEAVEN, BACKROOMS, VOLCANO])
                 .collect();
             let here = Ocean::at(self.seed, at.x, at.z)
                 .map_or_else(|| biome::biome(self.seed, at.x, at.z).name(), |o| o.name());
@@ -178,8 +196,9 @@ impl Server {
         };
         let (dx, dz) = (x - at.x, z - at.z);
         let far = (dx * dx + dz * dz).sqrt() / 100.0;
+        let more = volcano.map_or(String::new(), |v| format!("; it {}", self.told_of(&v)));
         if far < 1.0 {
-            return format!("this is {name}");
+            return format!("this is {name}{more}");
         }
         // North is along -z.
         let turn = dx.atan2(-dz) / std::f64::consts::FRAC_PI_4;
@@ -195,7 +214,7 @@ impl Server {
         ];
         let way = WAYS[(turn.round() as i64).rem_euclid(8) as usize];
         format!(
-            "{name}: {far:.0} m {way}, at x {:.0}, z {:.0}",
+            "{name}: {far:.0} m {way}, at x {:.0}, z {:.0}{more}",
             x / 100.0,
             z / 100.0
         )
