@@ -137,7 +137,7 @@ impl Server {
         if !self.grid.has(pos) {
             self.grid.set(&self.reg, pos, None);
         }
-        self.flow.bricks_changed(pos);
+        self.flow.came_or_went(pos);
         true
     }
 
@@ -195,7 +195,7 @@ impl Server {
         if !self.grid.has(pos) {
             self.grid.set(&self.reg, pos, Some(&section));
         }
-        self.flow.bricks_changed(pos);
+        self.flow.came_or_went(pos);
         let saved = self.modified.contains(&pos);
         if !section.is_empty() {
             self.world.insert_section(pos, section);
@@ -332,7 +332,7 @@ impl Server {
         for pos in &far {
             self.loaded.remove(pos);
             waste.extend(self.world.remove_section(*pos));
-            self.flow.bricks_changed(*pos);
+            self.flow.came_or_went(*pos);
         }
         if let Some(ahead) = &self.ahead {
             ahead.discard(waste);

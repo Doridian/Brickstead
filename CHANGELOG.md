@@ -19,6 +19,7 @@ Players and servers have to update together: this version and older ones can't p
 - **Bricks have rounded edges** that catch the light.
 - **Tornadoes throw up what they stand on**: spray over water, snow and ice where that lies, and dust in the colour of the ground.
 - **City buildings are for going into**: stairs lead to every storey, offices, shops and homes are furnished, and most buildings are larger. Here and there a skybridge joins two towers. In worlds you have, cities change too, but not right where you've built or broken something, so an old house may meet a new one there.
+- **Water runs like a river**: let one into a cave or a channel and it rushes off down it, as fast for a wide one as for a narrow one, where it used to creep.
 - **Softer, truer shade** in corners and round studs: thin things such as railings and grass no longer darken what's behind them.
 
 ## 0.5.3 (2026-12-31)

@@ -304,6 +304,16 @@ impl Section {
         self.water.set(x, z, spans)
     }
 
+    /// The same with `Water::refill`.
+    pub fn refill(
+        &mut self,
+        x: usize,
+        z: usize,
+        cells: &[(u16, u16, crate::water::Fluid)],
+    ) -> bool {
+        self.water.refill(x, z, cells)
+    }
+
     /// Replace all its water (as generated or loaded).
     pub fn put_water(&mut self, water: Water) {
         self.water = water;

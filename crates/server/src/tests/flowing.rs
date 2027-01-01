@@ -1325,3 +1325,107 @@ fn a_citys_falls_stay_put_when_stirred() {
     println!("{before} {after} worst {worst:?}");
     assert!((after - before).abs() < before / 20, "{before}, {after}");
 }
+
+/// A channel `wide` studs across that goes down a plate every six studs, from
+/// a river three plates deep at its head, walled in and `long` studs long.
+/// Returns the corner of its floor by the river.
+pub fn channel(server: &mut Server, at: I64Vec3, wide: i64, long: i64) -> I64Vec3 {
+    use brickstead_common::colour as c;
+    let id = brickstead_common::orientation::Orientation::IDENTITY;
+    server.load_around(WorldBox {
+        min: at - I64Vec3::new(100, long / 6 * 4 + 50, 50),
+        max: at + I64Vec3::new(long * 10 + 50, 100, wide * 10 + 50),
+    });
+    let floor = |x: i64| if x < 0 { 0 } else { -x.div_euclid(6) * 4 };
+    for x in (-6..long).step_by(2) {
+        for z in (0..wide).step_by(2) {
+            let p = at + I64Vec3::new(x * 10, floor(x) - 4, z * 10);
+            put_piece(server, "plate_2x2", c::DARK_GREY, id, p, true);
+        }
+        for z in [-2, wide] {
+            for up in 0..3 {
+                let p = at + I64Vec3::new(x * 10, floor(x) - 4 + up * 12, z * 10);
+                put_piece(server, "brick_2x2", c::DARK_GREY, id, p, true);
+            }
+        }
+    }
+    for z in (0..wide).step_by(2) {
+        for up in 0..3 {
+            let p = at + I64Vec3::new(-80, -4 + up * 12, z * 10);
+            put_piece(server, "brick_2x2", c::DARK_GREY, id, p, true);
+        }
+    }
+    let river = WorldBox {
+        min: at - I64Vec3::new(60, 0, 0),
+        max: at + I64Vec3::new(0, 12, wide * 10),
+    };
+    server.world.flood(river);
+    server.stir(river);
+    at
+}
+
+/// How far (studs) down such a channel there's at least `deep` steps of water.
+pub fn front(server: &Server, at: I64Vec3, wide: i64, long: i64, deep: i64) -> i64 {
+    let q = brickstead_common::water::Q;
+    let depth = |x: i64, z: i64| -> i64 {
+        let f = at.y - x / 6 * 4;
+        (server
+            .world
+            .water_spans(at.x / 10 + x, at.z / 10 + z, f * q, (f + 40) * q)
+            .iter())
+        .map(|s| s.1 - s.0)
+        .sum()
+    };
+    (0..long)
+        .rev()
+        .find(|&x| (0..wide).any(|z| depth(x, z) >= deep))
+        .unwrap_or(0)
+}
+
+/// How far a river let into a channel gets, and what a tick of it costs. To
+/// measure: `cargo test --release -p brickstead-server what_a_flood_costs --
+/// --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn what_a_flood_costs() {
+    for wide in [8, 24, 48] {
+        let mut server = Server::new(1, None);
+        let at = I64Vec3::new(0, 4000, -400);
+        let _a = join(&mut server, at.as_dvec3());
+        let long = 300;
+        channel(&mut server, at, wide, long);
+        let (mut ms, mut far) = (Vec::new(), Vec::new());
+        for t in 1..=600 {
+            let began = std::time::Instant::now();
+            server.flow();
+            ms.push(began.elapsed().as_secs_f64() * 1e3);
+            if [30, 150, 300, 600].contains(&t) {
+                far.push(front(&server, at, wide, long, 16));
+            }
+        }
+        let mean = ms.iter().sum::<f64>() / ms.len() as f64;
+        ms.sort_by(f64::total_cmp);
+        println!(
+            "{wide} wide: {far:?} studs after 1, 5, 10, 20 s; mean {mean:.2} ms, 99% {:.2}, worst {:.2}; sent {}",
+            ms[ms.len() * 99 / 100],
+            ms[ms.len() - 1],
+            server.flow.sent,
+        );
+    }
+}
+
+/// A river let into a channel runs down it, a wide one as well as a narrow.
+#[test]
+fn a_river_let_out_runs_far_however_wide_it_is() {
+    for wide in [6, 30] {
+        let mut server = Server::new(1, None);
+        let at = I64Vec3::new(0, 4000, -400);
+        let _a = join(&mut server, at.as_dvec3());
+        channel(&mut server, at, wide, 120);
+        for _ in 0..30 * 5 {
+            server.flow();
+        }
+        let far = front(&server, at, wide, 120, 16);
+        assert!(far > 80, "{wide} wide: {far} studs in 5 s");
+    }
+}

@@ -421,6 +421,17 @@ impl World {
         }
     }
 
+    /// Have cells of column (x, z) of section `pos` hold loose fluid
+    /// (`Water::refill`). Returns whether that changed anything.
+    pub fn refill(
+        &mut self,
+        pos: SectionPos,
+        (x, z): (usize, usize),
+        cells: &[(u16, u16, Fluid)],
+    ) -> bool {
+        Arc::make_mut(self.sections.entry(pos).or_default()).refill(x, z, cells)
+    }
+
     /// Look a brick up by its [`BrickKey`].
     pub fn find(&self, reg: &ShapeRegistry, key: BrickKey) -> Option<BrickRef> {
         let shape = reg.get(key.shape)?;

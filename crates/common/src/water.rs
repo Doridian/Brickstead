@@ -185,6 +185,68 @@ impl Water {
         true
     }
 
+    /// Have cells of column (x, z), each (its layer, how much is in it, of
+    /// what) and in order up, hold loose fluid in place of what's in them.
+    /// Returns whether that changed anything.
+    pub fn refill(&mut self, x: usize, z: usize, cells: &[(u16, u16, Fluid)]) -> bool {
+        let old = self.column(x, z);
+        let mut new: Vec<Span> = Vec::with_capacity(old.len() + cells.len());
+        let mut add = |s: Span| match new.last_mut() {
+            _ if s.lo >= s.hi => {}
+            Some(l) if l.hi == s.lo && (l.natural, l.fluid) == (s.natural, s.fluid) => l.hi = s.hi,
+            _ => new.push(s),
+        };
+        let mut old = old.iter().copied().peekable();
+        for &(y, amount, fluid) in cells {
+            let (lo, hi) = (y * CELL as u16, (y + 1) * CELL as u16);
+            // What's under it stays, and what reaches over it does there.
+            while let Some(s) = old.peek_mut()
+                && s.lo < lo
+            {
+                add(Span {
+                    hi: s.hi.min(lo),
+                    ..*s
+                });
+                if s.hi > lo {
+                    s.lo = lo;
+                    break;
+                }
+                old.next();
+            }
+            let (from, to) = if fluid.rises() {
+                (hi - amount, hi)
+            } else {
+                (lo, lo + amount)
+            };
+            add(Span {
+                lo: from,
+                hi: to,
+                natural: false,
+                fluid,
+            });
+            while let Some(s) = old.peek_mut()
+                && s.lo < hi
+            {
+                if s.hi > hi {
+                    s.lo = hi;
+                    break;
+                }
+                old.next();
+            }
+        }
+        old.for_each(add);
+        let k = key(x, z);
+        if self.column(x, z) == new.as_slice() {
+            return false;
+        }
+        if new.is_empty() {
+            self.cols.remove(&k);
+        } else {
+            self.cols.insert(k, new);
+        }
+        true
+    }
+
     /// Wet (x, z) from `lo` to `hi` too.
     pub fn add(&mut self, x: usize, z: usize, lo: u16, hi: u16, natural: bool) -> bool {
         let mut spans = self.column(x, z).to_vec();
@@ -337,6 +399,31 @@ mod tests {
         assert_eq!(w.volume(), 16);
         assert!(w.remove(3, 4, 0, HEIGHT));
         assert!(w.is_empty());
+    }
+
+    #[test]
+    fn refilled_cells_are_as_if_cut_and_wetted() {
+        let cell = CELL as u16;
+        let old = [s(10, 3 * cell, true), s(4 * cell, 4 * cell + 9, false)];
+        let cells = [
+            (1, 20, Fluid::Water),
+            (2, 0, Fluid::Water),
+            (4, 64, Fluid::Aether),
+        ];
+        let mut w = Water::default();
+        w.set(1, 2, old.to_vec());
+        assert!(w.refill(1, 2, &cells));
+        let aether = Span {
+            fluid: Fluid::Aether,
+            ..s(4 * cell, 5 * cell, false)
+        };
+        let want = vec![s(10, cell, true), s(cell, cell + 20, false), aether];
+        assert_eq!(w.column(1, 2), want);
+        assert!(!w.refill(1, 2, &cells), "no change");
+        let dry: Vec<_> = (0..5).map(|y| (y, 0, Fluid::Water)).collect();
+        assert!(w.refill(1, 2, &dry) && w.is_empty());
+        assert!(w.refill(1, 2, &[(3, 64, Fluid::Water), (4, 5, Fluid::Water)]));
+        assert_eq!(w.column(1, 2), [s(3 * cell, 4 * cell + 5, false)]);
     }
 
     #[test]
