@@ -804,7 +804,7 @@ mod tests {
     fn tunnels_are_open_from_end_to_end() {
         let reg = ShapeRegistry::builtin();
         let (mut freeways, mut lamps) = (0, 0);
-        for seed in [54, 1, 55] {
+        for seed in [54, 1, 8] {
             let wg = WorldGen::new(seed, &reg);
             for t in some(seed) {
                 let (world, built) = dig(&reg, &wg, &t);

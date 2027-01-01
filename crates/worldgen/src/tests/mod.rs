@@ -101,7 +101,7 @@ fn golden() {
     for (k, p) in [
         I64Vec3::new(-5948, 600, -26863),
         I64Vec3::new(-13211, -2600, -19559),
-        I64Vec3::new(-8350, 1700, -8350),
+        I64Vec3::new(-9850, 1800, -9350),
         I64Vec3::new(-9100, 0, 10950),
         I64Vec3::new(-5735, -708, -703),
         I64Vec3::new(-6010, 55, -4071),
@@ -113,7 +113,7 @@ fn golden() {
         I64Vec3::new(-4848, 53_309, 7),
         I64Vec3::new(5400, -60, 32_400),
         I64Vec3::new(2700, 110, 1500),
-        I64Vec3::new(-20_500, 200, 2700),
+        I64Vec3::new(-40_690, 260, -4890),
         I64Vec3::new(1780, -18_750, 1994),
         I64Vec3::new(2791, -900, 2141),
         I64Vec3::new(5000, -10_000, 5000),
@@ -130,9 +130,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 5);
+    assert_eq!(GEN_VERSION, 6);
     assert_eq!(
-        hash, 0x1e2a_7eea_b870_38ce,
+        hash, 0xb316_f011_1927_5be6,
         "worldgen output changed: {hash:#x}"
     );
 }

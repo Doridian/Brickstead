@@ -18,7 +18,7 @@ fn what_would_be_hidden() {
         ("open land", 1, Layer::Ground, at(0, -1, 0)),
         ("a town", 1, Layer::Ground, at(600, -1, 600)),
         ("a city", 1, Layer::Ground, at(-30_000, -1, -52_000)),
-        ("a tunnel", 55, Layer::Ground, at(17_560, 350, 17_520)),
+        ("a tunnel", 55, Layer::Ground, at(-35_840, 340, -44_660)),
         ("in the depths", 54, Layer::Hell, at(0, 0, 0)),
         ("the deep", 54, Layer::Ground, at(0, -1500, 0)),
         ("the backrooms", 54, Layer::Rooms(-20), at(0, 0, 0)),
@@ -103,7 +103,7 @@ fn what_would_be_hidden() {
 fn whatever_a_ray_gets_to_is_seen() {
     let places = [
         // (A tunnel, a city's streets, the depths and the backrooms.)
-        (55, IVec3::new(27, 0, 27), (-1, 1)),
+        (55, IVec3::new(-56, 0, -70), (-1, 1)),
         (1, IVec3::new(-47, 0, -82), (0, 2)),
         (54, IVec3::new(0, Layer::Hell.span().0 + 3, 0), (-2, 2)),
         (54, IVec3::new(0, Layer::Rooms(-20).span().0, 0), (0, 0)),

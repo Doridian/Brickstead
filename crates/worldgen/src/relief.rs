@@ -4,7 +4,8 @@
 //!   them, ridged noise (one less the size of a gradient noise, squared,
 //!   over four octaves) lifts sharp ridges and peaks up to about 40 m
 //!   above the land around. The ridges wander, the finer ones are lower on
-//!   steep slopes, and water has cut gullies down those (`gullies`).
+//!   steep slopes, and water has cut gullies down those, which branch
+//!   (`eroded`).
 //! - **Cliffs.** In cliff country the land is cut into terraces: gently
 //!   tilted shelves between near-vertical faces, at a height step that
 //!   wanders between about 1.7 and 2.8 m. The faces follow the land's
@@ -24,7 +25,7 @@
 //! grass gives way to rock and then snow.
 
 use super::biome::Biome;
-use super::noise::{fbm2, gradient2, gradient2_slope, hash2, mix, smoothstep};
+use super::noise::{fbm2, floor, gradient2, gradient2_slope, hash2, mix, smoothstep};
 use super::{COURSE, PLATE, SEA_LEVEL, STUD};
 use brickstead_common::colour;
 use brickstead_common::shape::Colour;
@@ -48,8 +49,10 @@ const WILD: f64 = 11000.0;
 
 /// Where mountain ranges are: (wavelength, amplitude).
 const RANGES: &[(f64, f64)] = &[(26000.0, 1.0), (9000.0, 0.4)];
-/// Ridge octaves.
-const RIDGES: [(f64, f64); 4] = [(5600.0, 1.0), (2600.0, 0.5), (1150.0, 0.25), (480.0, 0.12)];
+/// Ridge octaves, and how high they'd be together with one more: what's finer
+/// is `GULLIES`' to shape.
+const RIDGES: [(f64, f64); 3] = [(5600.0, 1.0), (2600.0, 0.5), (1150.0, 0.25)];
+const RIDGES_ALL: f64 = 1.87;
 /// A range's foothills rise this much, and its peaks this much more.
 const FOOTHILLS: f64 = 300.0;
 const PEAKS: f64 = 4150.0;
@@ -57,8 +60,9 @@ const PEAKS: f64 = 4150.0;
 /// Ridges are drawn aside by up to this much (units), over this far.
 const BEND: f64 = 520.0;
 const BEND_OVER: f64 = 2300.0;
-/// Gullies: how far apart, and how deep on the steepest slopes.
-const GULLIES: [(f64, f64); 2] = [(620.0, 190.0), (230.0, 62.0)];
+/// Gullies: how far apart, and how far up and down from the middle they and
+/// the spurs between them go, each running down the sides of those before.
+const GULLIES: [(f64, f64); 4] = [(860.0, 118.0), (400.0, 54.0), (185.0, 24.0), (88.0, 10.0)];
 
 /// Where cliff country is.
 const CLIFFS: &[(f64, f64)] = &[(12000.0, 1.0), (4000.0, 0.4)];
@@ -121,10 +125,12 @@ pub fn mountains(seed: u64, x: f64, z: f64) -> f64 {
         BEND * gradient2(s, x / BEND_OVER, z / BEND_OVER)
     };
     let (bx, bz) = (x + bend(0), z + bend(1));
-    let mut ridge = 0.0;
-    let mut total = 0.0;
+    let total = RIDGES_ALL;
+    let mut ridge = 0.05;
     // Which way it rises (how much in a unit, as it stands at its highest).
     let mut rise = (0.0, 0.0);
+    // The same of the broad ones alone: that's where water runs to.
+    let mut runs = (0.0, 0.0);
     for (i, &(wavelength, amplitude)) in RIDGES.iter().enumerate() {
         let (g, gx, gz) = gradient2_slope(
             mix((seed ^ RIDGE_SALT).wrapping_add(i as u64)),
@@ -136,56 +142,99 @@ pub fn mountains(seed: u64, x: f64, z: f64) -> f64 {
         let worn = 1.0 / (1.0 + 0.5 * (rise.0 * rise.0 + rise.1 * rise.1));
         let amplitude_here = if i < 2 { amplitude } else { amplitude * worn };
         ridge += v * v * amplitude_here;
-        total += amplitude;
         let k = -2.0 * v * g.signum() * amplitude_here / wavelength * PEAKS;
         rise = (rise.0 + gx * k, rise.1 + gz * k);
+        if i < 2 {
+            runs = rise;
+        }
     }
     let ridge = ridge / total;
     let slope = (rise.0 * rise.0 + rise.1 * rise.1).sqrt();
     // (The height goes with the ridge squared.)
-    let steep = smoothstep(0.25, 1.1, slope * 2.0 * ridge / total);
-    let cut = if steep > 0.0 {
-        steep * gullies(seed, x, z, (-rise.1 / slope, rise.0 / slope))
+    let steep = smoothstep(0.15, 1.0, slope * 2.0 * ridge / total);
+    let worn = if steep > 0.0 {
+        // Crests stay crests, and beds beds.
+        let high = 2.0 * smoothstep(0.1, 0.6, ridge * ridge) - 1.0;
+        eroded(seed, x, z, runs, steep, high)
     } else {
         0.0
     };
-    range * (FOOTHILLS + PEAKS * ridge * ridge - cut)
+    range * (FOOTHILLS + PEAKS * ridge * ridge + worn)
 }
 
-/// How deep the gullies running down the slope at (x, z) are there, where
-/// it's level along `along`. Each spot has furrows of its own, all straight
-/// down as the slope lies here, and a place is a blend of those round it: so
-/// they run on into each other, join and part as the slope turns.
-fn gullies(seed: u64, x: f64, z: f64, along: (f64, f64)) -> f64 {
-    let mut deep = 0.0;
-    for (i, &(apart, depth)) in GULLIES.iter().enumerate() {
-        let seed = mix((seed ^ GULLY_SALT).wrapping_add(i as u64));
-        let side = apart * 1.15;
-        let (cx, cz) = ((x / side).floor() as i64, (z / side).floor() as i64);
-        let (mut sum, mut weight) = (0.0, 0.0);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let h = hash2(seed, cx + dx, cz + dz);
-                let part = |k: u32| (h >> k & 0xffff) as f64 / 65536.0;
-                let ox = x - ((cx + dx) as f64 + part(0)) * side;
-                let oz = z - ((cz + dz) as f64 + part(16)) * side;
-                let near = 1.0 - (ox * ox + oz * oz) / (side * side);
-                if near <= 0.0 {
-                    continue;
-                }
-                let near = near * near;
-                // 0 along a crest between two, 1 down in one.
-                let turn = (ox * along.0 + oz * along.1) / apart + part(32);
-                let furrow = 1.0 - (2.0 * (turn - turn.floor()) - 1.0).abs();
-                sum += near * furrow * furrow * (3.0 - 2.0 * furrow);
-                weight += near;
-            }
+/// How much water has taken and left at (x, z), on a slope that rises along
+/// `up`, `steep` from 0 to 1, and `high` from -1 (a bed) to 1 (a crest).
+///
+/// After Rune Skovbo Johansen's erosion filter (written anew from his
+/// description of it, 2026): furrows straight down the slope, then finer ones
+/// down the sides of those and so on, which makes them branch. Where there's
+/// no side to run down, as along crests and beds, the finer fade into what's
+/// there already, so those stay whole.
+fn eroded(seed: u64, x: f64, z: f64, up: (f64, f64), steep: f64, high: f64) -> f64 {
+    let eased = |t: f64| 1.0 - (1.0 - t) * (1.0 - t);
+    let (mut up, mut much) = (towards(up.0, up.1), eased(steep));
+    let (mut at, mut out) = (high, 0.0);
+    for (i, &(apart, rise)) in GULLIES.iter().enumerate() {
+        if much < 0.01 {
+            out += rise * (at - high);
+            continue;
         }
-        if weight > 0.0 {
-            deep += depth * sum / weight.max(0.05);
+        let along = (-up.1, up.0);
+        let seed = mix((seed ^ GULLY_SALT).wrapping_add(i as u64));
+        let (crest, side) = furrows(seed, x / apart, z / apart, along);
+        at += (crest - at) * much;
+        out += rise * (at - high);
+        // How steep the sides are, as if they were even all the way: so
+        // those that run down them are straight.
+        let k = -side.signum() * 4.0 * rise / apart;
+        up = towards(up.0 + along.0 * k, up.1 + along.1 * k);
+        much = eased(much) * eased(side.abs());
+    }
+    out
+}
+
+/// That way, one long.
+fn towards(x: f64, z: f64) -> (f64, f64) {
+    let long = (x * x + z * z).sqrt().max(1e-9);
+    (x / long, z / long)
+}
+
+/// Furrows a unit apart across `along`: from 1 on a crest to -1 in a bed, and
+/// the same a quarter further on, which says how it falls. Each spot has some
+/// of its own, and a place is a blend of those round it: so they run on into
+/// each other, join and part as the slope turns.
+fn furrows(seed: u64, x: f64, z: f64, along: (f64, f64)) -> (f64, f64) {
+    let (cx, cz) = (floor(x).0, floor(z).0);
+    let (mut cos, mut sin, mut weight) = (0.0, 0.0, 0.0);
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let h = hash2(seed, cx + dx, cz + dz);
+            let part = |k: u32| (h >> k & 0xffff) as f64 / 65536.0;
+            let ox = x - ((cx + dx) as f64 + part(0));
+            let oz = z - ((cz + dz) as f64 + part(16));
+            let near = 1.0 - (ox * ox + oz * oz);
+            if near <= 0.0 {
+                continue;
+            }
+            let near = near * near;
+            let turn = ox * along.0 + oz * along.1 + part(32);
+            cos += near * wave(turn + 0.25);
+            sin += near * wave(turn);
+            weight += near;
         }
     }
-    deep
+    // Where they cancel out there's a crest or a bed all the same, but for
+    // right where nothing's left of them.
+    let long = (cos * cos + sin * sin).sqrt() / weight.max(0.05);
+    let k = (2.0 * long).min(1.0) / (long * weight.max(0.05)).max(1e-9);
+    (cos * k, sin * k)
+}
+
+/// About the sine of so many turns (to 0.001), and the same everywhere.
+fn wave(turns: f64) -> f64 {
+    let t = turns - floor(turns + 0.5).1;
+    let y = t * (8.0 - 16.0 * t.abs());
+    y * (0.775 + 0.225 * y.abs())
 }
 
 /// The land at height `h` cut into terraces where it's cliff country,
@@ -478,4 +527,33 @@ pub fn top_colour(seed: u64, biome: Biome, x: i64, z: i64, h: i64, rock: bool) -
         steep: 0,
     };
     paint(seed, biome, x, h - PLATE, z, g)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How long a point's height takes, one after the other along rows as
+    /// sections ask for them, and far apart as far terrain does: `cargo test
+    /// --release -p brickstead-worldgen -- --ignored --nocapture
+    /// what_mountains_cost`.
+    #[test]
+    #[ignore]
+    fn what_mountains_cost() {
+        let all = (0..400).flat_map(|i| (0..400).map(move |k| (i, k)));
+        let middle = (all.clone())
+            .map(|(i, k)| ((i * 997) as f64, (k * 991) as f64))
+            .max_by(|a, b| range(1, a.0, a.1).total_cmp(&range(1, b.0, b.1)))
+            .expect("some");
+        for apart in [10.0, 160.0] {
+            let t = std::time::Instant::now();
+            let sum: f64 = (all.clone())
+                .map(|(i, k)| {
+                    mountains(1, middle.0 + i as f64 * apart, middle.1 + k as f64 * apart)
+                })
+                .sum();
+            let each = t.elapsed().as_nanos() / 160_000;
+            println!("{apart} units apart: {each} ns each ({sum:.0}) at {middle:?}");
+        }
+    }
 }

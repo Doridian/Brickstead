@@ -65,7 +65,7 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
 /// The whole number at or under `x`, both ways. (`f64::floor` is a call
 /// into libm where the target has no instruction for it, as x86-64 at its
 /// plainest: a good part of what noise would cost.)
-fn floor(x: f64) -> (i64, f64) {
+pub(crate) fn floor(x: f64) -> (i64, f64) {
     let i = x as i64;
     let i = i - (i as f64 > x) as i64;
     (i, i as f64)

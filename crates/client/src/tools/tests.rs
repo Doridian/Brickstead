@@ -510,8 +510,10 @@ fn roam(t: Terrain, start: DVec3, yaw: f32, secs: f64) -> (Terrain, Roamed) {
 /// ice picks.
 #[test]
 fn a_real_cliff_can_be_climbed() {
-    let start = DVec3::new(44680.0, 2246.0, 317215.0);
     let mut t = Terrain::new(55);
+    let (x, z) = (44_500, 317_300);
+    let wg = brickstead_worldgen::WorldGen::new(55, t.registry());
+    let start = I64Vec3::new(x, wg.surface_height(x, z) + 60, z).as_dvec3();
     t.lay_land(start.as_i64vec3(), 3);
     // Every way: also out over the drop, where they fall first and then
     // climb what's down there. (So what counts is what they climb, not

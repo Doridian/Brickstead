@@ -777,7 +777,7 @@ fn a_long_tunnel_stays_lit_from_inside() {
 
 /// A long tunnel along z in seed 55: its middle's x, where it starts and
 /// how long it is, and a height in it.
-const TUNNEL: (i64, i64, i64, f64) = (17560, 14400, 6240, 350.0);
+const TUNNEL: (i64, i64, i64, f64) = (-35840, -46640, 3960, 340.0);
 
 /// Two lamps: one as if it were the world's own, one a player has built.
 #[test]

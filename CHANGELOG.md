@@ -8,6 +8,7 @@ Players and servers have to update together: this version and older ones can't p
 
 - **What you build shows from afar**: towers, towns, bridges and pits are seen as far as the land is, in their own shape and colours, with their lamps at night. So is what storms and foes have left of them, and water let in or drained. Changes show within seconds while you look on from another hill, and worlds you already have show it all too.
 - **Mountains cast shadows**: valleys lie in the shade in the morning and evening, and a tall tower of yours shades the land behind it. By night the moon does, when there's enough of it.
+- **Mountains look worn by water**: spurs and ravines branch down their sides, and valleys lie open between them. In worlds you already have, mountains you haven't touched change too, with the roads, tunnels and rivers among them; what's round your builds stays as it was, so there may be a step where old land meets new.
 - **Eyes that adapt**: a cave is black for a moment when you come in from the sun, and daylight dazzles as you come out. How dark nights are stays the same.
 - **Brightness** is a new setting, for bright rooms and dark ones.
 - **Smooth edges**: bricks, trees and the skyline have no more stair steps. And if you have the world drawn smaller than your window to be faster, it looks sharper. Menus and text stay as crisp as they were; there's a setting to turn it off.

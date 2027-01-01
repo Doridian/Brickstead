@@ -23,7 +23,7 @@ mod solve;
 
 /// As much as so many 2 × 4 bricks weigh is what one stud holds, with
 /// toughness 1: bricks that each hang on half of the last reach 32 studs
-/// (11 m) out.
+/// out.
 const GRIP: f64 = 100.0;
 /// How big one of those is (cubic units).
 const BRICK: f64 = 40.0 * 20.0 * 12.0;

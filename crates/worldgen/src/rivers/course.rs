@@ -447,9 +447,9 @@ impl Course {
         };
         let mut ground = c.land_along(seed, end);
         let steps = ground.len();
+        // Down to the river it joins just before it.
+        let from = (((end - mouth) / DS).max(0.0) as usize).min(steps - 1);
         if into.is_some() {
-            // Down to the river it joins just before it.
-            let from = (((end - mouth) / DS).max(0.0) as usize).min(steps - 1);
             ground[from..].fill(end_level as f64);
         }
         if pond {
@@ -458,7 +458,12 @@ impl Course {
             let low = ground[..out].iter().copied().fold(f64::MAX, f64::min);
             ground[..out].fill(low);
         }
-        c.fill_lakes(seed, &mut ground, end_level);
+        let till = if plan.sea || into.is_some() {
+            from
+        } else {
+            steps
+        };
+        c.fill_lakes(seed, &mut ground, end_level, till);
         // The level: never rising.
         let mut lowest = f64::MAX;
         c.slope = ground
@@ -505,8 +510,9 @@ impl Course {
     }
 
     /// Lakes: wherever the land after a hollow is too high to cut through.
-    /// `ground` is up to their levels then.
-    fn fill_lakes(&mut self, seed: u64, ground: &mut [f64], end_level: i64) {
+    /// `ground` is up to their levels then. There's none that would reach on
+    /// past `till`: from there it's level with what it runs into.
+    fn fill_lakes(&mut self, seed: u64, ground: &mut [f64], end_level: i64, till: usize) {
         let steps = ground.len();
         let mut k = 0;
         while k < steps {
@@ -536,6 +542,10 @@ impl Course {
                 r.off < r.width + STUD as f64
             };
             let past = past.max((k..steps).find(|n| !inside(n)).unwrap_or(steps));
+            if past > till {
+                k = until;
+                continue;
+            }
             let from = ground[..k].iter().position(|&h| h < level).unwrap_or(k);
             for h in &mut ground[from..past] {
                 *h = h.max(level);
