@@ -30,7 +30,9 @@ pub(super) struct Place {
     pub(super) rot: [f32; 4],
     /// Which light it's in: `origin_of` in parts/light.wgsl.
     pub(super) light: f32,
-    pub(super) unused: [f32; 3],
+    /// And where that is, if it has some of its own (`Lit::packed`).
+    pub(super) part: [u32; 2],
+    pub(super) unused: u32,
 }
 
 impl Place {
@@ -41,7 +43,8 @@ impl Place {
             scale,
             rot: rot.to_array(),
             light: super::meshes::DAYLIGHT,
-            unused: [0.0; 3],
+            part: [0; 2],
+            unused: 0,
         }
     }
 }

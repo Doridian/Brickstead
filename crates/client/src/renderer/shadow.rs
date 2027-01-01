@@ -10,7 +10,6 @@ use super::drawn::Drawn;
 use super::far_shadow::FarShadow;
 use super::frame::Frame;
 use super::layouts::Layouts;
-use super::meshes::draw_faces;
 use super::targets::DEPTH_FORMAT;
 use crate::camera::Frustum;
 
@@ -216,32 +215,27 @@ impl Renderer {
         let casting: Vec<_> = drawn.sections().filter(|&(i, _)| casts(i)).collect();
         let moving = drawn.casting(&frustum);
         for &(i, g) in casting.iter().filter(|(_, g)| g.quads > 0) {
-            pass.set_bind_group(1, &g.bind, &[]);
-            draw_faces(&mut pass, 0..g.quads, i..i + 1);
+            g.draw_quads(&mut pass, 0..g.quads, i..i + 1);
         }
         for &(i, g) in moving.iter().filter(|(_, g)| g.quads > 0) {
-            pass.set_bind_group(1, &g.bind, &[]);
-            draw_faces(&mut pass, 0..g.quads, i..i + 1);
+            g.draw_quads(&mut pass, 0..g.quads, i..i + 1);
         }
         pass.set_pipeline(&self.pipelines.shadow.free);
         for &(i, g) in &casting {
             let n = drawn.free_within(i, g, GRASS_SHADOWS);
             if n > 0 {
-                pass.set_bind_group(1, &g.bind, &[]);
-                draw_faces(&mut pass, 0..n, i..i + 1);
+                g.draw_free(&mut pass, 0..n, i..i + 1);
             }
         }
         drawn.draw_figures(&mut pass, 0.0);
         drawn.draw_shades(&mut pass);
         for &(i, g) in moving.iter().filter(|(_, g)| g.free + g.grass_free > 0) {
-            pass.set_bind_group(1, &g.bind, &[]);
-            draw_faces(&mut pass, 0..g.free + g.grass_free, i..i + 1);
+            g.draw_free(&mut pass, 0..g.free + g.grass_free, i..i + 1);
         }
         pass.set_pipeline(&self.pipelines.shadow.cables);
         let cables = casting.iter().copied().chain(moving.iter().copied());
         for (i, g) in cables.filter(|(_, g)| g.cables > 0) {
-            pass.set_bind_group(1, &g.bind, &[]);
-            pass.draw(0..g.cables, i..i + 1);
+            g.draw_cables(&mut pass, 0..g.cables, i);
         }
     }
 }

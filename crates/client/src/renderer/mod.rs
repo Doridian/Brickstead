@@ -19,6 +19,7 @@ mod making;
 mod meshes;
 mod pipelines;
 mod plans;
+mod pool;
 mod progress;
 mod scene;
 mod see_through;

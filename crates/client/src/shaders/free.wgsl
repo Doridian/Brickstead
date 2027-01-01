@@ -28,6 +28,7 @@ struct VsOut {
     @location(9) @interpolate(flat) rot: vec4<f32>,
     // Where in the section, for its finish.
     @location(10) at: vec3<f32>,
+    @location(11) @interpolate(flat) part: vec2<u32>,
 };
 
 fn corners(q: FreeQuad, section: u32) -> array<vec3<f32>, 4> {
@@ -112,6 +113,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.colour_edges = q.colour_edges;
     out.side = blend_side(offsets[section]);
     out.origin = origin_of(offsets[section]);
+    out.part = part_of(offsets[section]);
     out.c0 = c[0];
     out.c1 = c[1];
     out.c2 = c[2];
@@ -172,14 +174,14 @@ fn colour(in: VsOut) -> vec3<f32> {
     // Lamps glow (see terrain.wgsl).
     if base_a.a > 1.5 {
         shaded = GLOW_SHADED;
-        _ = light_at(in.rel, normalize(in.normal), in.origin);
+        _ = light_at(in.rel, normalize(in.normal), in.origin, in.part);
         return fogged_glow(col * (1.05 + 0.15 * in.normal.y) * g.refract.z, in.rel);
     }
     let grain = (in.colour_edges >> 20u) & 3u;
     let n = normalize(in.normal);
     var skin = skin_at(finish_of(base_a.a), in.at, unrotate(in.rot, n), grain, px);
     let tip = tipped(n, rotate(in.rot, skin.slope));
-    let light = light_at(in.rel, n, in.origin);
+    let light = light_at(in.rel, n, in.origin, in.part);
     let lies = snow_lying(in.rel, n, light.x, in.side);
     if lies > 0.0 {
         col = mix(col, colours[SNOW_COLOUR].rgb, lies);
@@ -243,7 +245,7 @@ fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
         discard;
     }
     let n = normalize(in.normal);
-    return glass(c, in.rel, n, 1e6, vec3(0.0), light_at(in.rel, n, in.origin), in.clip.xy, nearest);
+    return glass(c, in.rel, n, 1e6, vec3(0.0), light_at(in.rel, n, in.origin, in.part), in.clip.xy, nearest);
 }
 
 // Crystal, as in terrain.wgsl, its facets' edges catching the light.
@@ -260,6 +262,6 @@ fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     let ridge = 1.0 - smoothstep(0.0, 0.35 + aa, e);
-    _ = light_at(in.rel, normalize(in.normal), in.origin);
+    _ = light_at(in.rel, normalize(in.normal), in.origin, in.part);
     return vec4(fogged_glow(crystal(base.rgb, in.rel, normalize(in.normal), ridge, footprint, in.clip.xy), in.rel), 1.0);
 }

@@ -27,11 +27,13 @@ struct VsOut {
     // Where in the section, for its finish. Then the way it stands.
     @location(6) at: vec3<f32>,
     @location(7) @interpolate(flat) face: u32,
+    @location(8) @interpolate(flat) part: vec2<u32>,
 };
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> VsOut {
-    let s = studs[inst & 0xfffffu];
+    // (`draw_studs` in renderer/meshes.rs.)
+    let s = studs[(inst & 0xfffffu) + (vi >> 7u)];
     let d = offsets[inst >> 20u];
     // Scaled like everything else in the draw (the hotbar's bricks).
     let w = d.origin.w;
@@ -59,12 +61,13 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     // renderer/meshes.rs): the wall's foot and rim, and the cap's edge. The
     // steps start a quarter turn before the side facing the camera, so only
     // the wall's near half need be drawn.
-    let k = vi % 3u;
+    let corner = vi & 127u;
+    let k = corner % 3u;
     // (Menus' bricks are seen from straight before them.)
     let to_eye = select(-base, vec3(0.0, 0.0, 1.0), g.stud_fade.z > 0.0);
     let eye = atan2(dot(to_eye, v), dot(to_eye, u)) / TAU;
     let start = floor((eye - 0.25) * f32(SEGMENTS));
-    let a = (start + f32(vi / 3u)) / f32(SEGMENTS) * TAU;
+    let a = (start + f32(corner / 3u)) / f32(SEGMENTS) * TAU;
     let radial = cos(a) * u + sin(a) * v;
     var p = radial * RADIUS * w;
     var normal = radial;
@@ -81,6 +84,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     out.rel = rel;
     out.side = blend_side(d);
     out.origin = origin_of(d);
+    out.part = part_of(d);
     out.normal = normal;
     out.rot = d.rot;
     out.at = unpack_pos(s.pos) + unrotate(d.rot, p) / w;
@@ -94,7 +98,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
 // solid if it's on a plate or two, so its side would have the light of what's
 // behind the wall.
 fn light_by(in: VsOut) -> vec4<f32> {
-    return light_at(in.rel, rotate(in.rot, face_normal(in.face)), in.origin);
+    return light_at(in.rel, rotate(in.rot, face_normal(in.face)), in.origin, in.part);
 }
 
 fn colour(in: VsOut) -> vec3<f32> {

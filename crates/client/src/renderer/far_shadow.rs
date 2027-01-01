@@ -14,7 +14,6 @@ use glam::{DVec3, Mat4, Vec3};
 use super::Renderer;
 use super::drawn::Drawn;
 use super::frame::Frame;
-use super::meshes::draw_faces;
 use super::shadow::{Span, from_sun};
 use crate::camera::Frustum;
 
@@ -125,8 +124,7 @@ impl Renderer {
         for (i, g, quads, size) in sections.chain(lods) {
             let min = drawn.at(i);
             if quads > 0 && frustum.sees(min, min + size) {
-                pass.set_bind_group(1, &g.bind, &[]);
-                draw_faces(&mut pass, 0..quads, i..i + 1);
+                g.draw_quads(&mut pass, 0..quads, i..i + 1);
             }
         }
     }

@@ -4,7 +4,7 @@ use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
 use glam::{DQuat, DVec3, Mat4, Vec3, Vec3Swizzles};
 
 use super::globals::GRASS_FADE;
-use super::meshes::{GpuSection, draw_faces};
+use super::meshes::GpuSection;
 use super::plans::{Ghosts, Plans};
 use super::shared::Place;
 use super::world::{Far, World};
@@ -114,6 +114,7 @@ impl World {
         // cast.
         let place = |g: &GpuSection, (origin, rot): (DVec3, DQuat), scale: f32| Place {
             light: g.light_from(eye.y),
+            part: g.part(),
             ..Place::new((origin - eye).as_vec3(), scale, rot.as_quat())
         };
         let marked = |mut place: Place, mark: Option<f32>| {
@@ -382,8 +383,7 @@ impl<'a> Drawn<'a> {
                 continue;
             }
             let part = &self.figures.figure_parts[same[0].0];
-            pass.set_bind_group(1, &part.bind, &[]);
-            draw_faces(pass, 0..part.free, i..i + same.len() as u32);
+            part.draw_free(pass, 0..part.free, i..i + same.len() as u32);
             i += same.len() as u32;
         }
     }

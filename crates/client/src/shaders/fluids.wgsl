@@ -452,7 +452,8 @@ struct Ruffled {
 // `xz`: where that is in wrapped world units.
 fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
     // On a river, its current here, foam by falls and its spring.
-    let cur = current_at(in.rel.xz) * in.flow.x;
+    let flows = f32(in.under >> 16u);
+    let cur = current_at(in.rel.xz) * flows;
     let flow = cur.xy;
     let speed = length(flow);
     var churn = 0.0;
@@ -463,7 +464,7 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
     var s = ripple_slope(in.rel.xz) + in.waters.x * swell_slope(in.rel.xz) + wake.zw * 4.0;
     churn = 0.9 * smoothstep(0.4, 2.0, wake.x)
         * smoothstep(0.1, 0.6, sin(0.31 * xz.x + 1.3 * sin(0.17 * xz.y)) * sin(0.23 * xz.y + 1.1 * sin(0.19 * xz.x)) * 0.5 + 0.5);
-    if in.flow.x > 0.0 {
+    if flows > 0.0 {
         // The waves and foam carried downstream, at two set speeds
         // blended by the current's. Not at the current's own: where
         // that changes along the river, a pattern moved by it is
@@ -508,7 +509,7 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
     }
     // Rain on it, if it's under the sky.
     if g.weather.y > 0.0 {
-        let open = smoothstep(0.8, 0.98, light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin).x);
+        let open = smoothstep(0.8, 0.98, light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin, in.part).x);
         s += drop_rings(xz, footprint) * g.weather.y * (1.0 - g.weather.z) * open * 0.45;
     }
     // Running down steeply it falls: white, streaked as a wall of it is.
@@ -531,7 +532,7 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
     // On a river, only as far as it really falls there: running down
     // a slope a plate at a time, every step has such an edge.
     var lip = 1.0 - smoothstep(0.0, 14.0, open_edge_distance(in, 15u));
-    lip *= mix(1.0, 0.25 + 0.75 * cur.z, in.flow.x);
+    lip *= mix(1.0, 0.25 + 0.75 * cur.z, flows);
     if lip > 0.0 {
         var froth = 0.0;
         if speed > 1.0 {
@@ -601,10 +602,10 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // Seen from underneath (falling water looks the same from behind).
     if !front && !wall {
         if g.water.w > 0.5 {
-            _ = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin);
+            _ = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin, in.part);
             return vec4(from_under(in, n, to_eye), 1.0);
         }
-        let there = light_at(lying_still(in), vec3(0.0, -1.0, 0.0), in.origin);
+        let there = light_at(lying_still(in), vec3(0.0, -1.0, 0.0), in.origin, in.part);
         let lit = base * ((0.3 + 0.5 * g.sun.w) * open_here + glow_of(there) + hand_lights(in.rel, vec3(0.0, -1.0, 0.0), vec3(0.0, -1.0, 0.0)));
         return vec4(lit * 0.5, 0.5);
     }
@@ -658,7 +659,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     var reflected = sky_along(refl);
     // And the land and what stands on it, where they're on screen (not
     // where so little's reflected that it wouldn't show).
-    let lit = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin);
+    let lit = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin, in.part);
     let fog = haze(in.rel);
     if g.refract.x > 0.5 && !wall && fresnel * lit.x * (1.0 - fog) > 0.025 {
         let seen = reflected_scene(in.rel, mirrored(to_eye, n));

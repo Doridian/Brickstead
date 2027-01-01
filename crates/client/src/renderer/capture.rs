@@ -70,9 +70,10 @@ impl Renderer {
     pub fn save_next_frame(&mut self, path: std::path::PathBuf) {
         let light: usize = self.world.sections.values().map(|s| s.light_bytes()).sum();
         log::info!(
-            "light of {} sections: {:.0} MB",
+            "light of {} sections: {:.0} MB; pages of lists and of light: {:?}",
             self.world.sections.len(),
-            light as f64 / 1e6
+            light as f64 / 1e6,
+            self.meshes.pages()
         );
         self.capture_next_frame(Box::new(move |picture| {
             let saved = (picture.png().map_err(std::io::Error::other))

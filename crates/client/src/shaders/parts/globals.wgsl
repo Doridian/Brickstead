@@ -169,8 +169,11 @@ fn cheaply() -> bool {
 struct Draw {
     origin: vec4<f32>,
     rot: vec4<f32>,
-    // x: what light it has (`origin_of`).
-    light: vec4<f32>,
+    // What light it has (`origin_of`), and where its own is (`part_of`).
+    light: f32,
+    lit_at: u32,
+    lit_size: u32,
+    unused: u32,
 };
 @group(0) @binding(2) var<storage, read> offsets: array<Draw>;
 

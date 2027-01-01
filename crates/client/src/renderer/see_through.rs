@@ -7,7 +7,7 @@ use wgpu::{LoadOp, StoreOp};
 use super::Renderer;
 use super::drawn::{Draw, Drawn};
 use super::frame::{Frame, cleared, over};
-use super::meshes::{GpuSection, STUD, draw_faces, draw_studs, draw_whole};
+use super::meshes::{GpuSection, STUD, draw_whole};
 use super::pipelines::Bricks;
 use super::targets::NO_WATER;
 
@@ -50,24 +50,21 @@ impl<'a> SeeThrough<'a> {
     fn draw_glass(&self, pass: &mut wgpu::RenderPass, drawn: &Drawn, with: &Bricks) {
         pass.set_pipeline(&with.faces);
         for &(i, g) in self.glass.iter().filter(|(_, g)| g.glass_quads > 0) {
-            pass.set_bind_group(1, &g.bind, &[]);
             let from = g.quads + g.clear_quads;
-            draw_faces(pass, from..from + g.glass_quads, i..i + 1);
+            g.draw_quads(pass, from..from + g.glass_quads, i..i + 1);
         }
         pass.set_pipeline(&with.studs);
         for &(i, g) in self.glass.iter().filter(|(_, g)| g.glass_studs > 0) {
             if drawn.studs_show(i) {
-                pass.set_bind_group(1, &g.bind, &[]);
                 let from = g.studs + g.clear_studs;
-                draw_studs(pass, STUD, i, from..from + g.glass_studs);
+                g.draw_studs(pass, STUD, i, from..from + g.glass_studs);
             }
         }
         // What's round, and cut crystals.
         pass.set_pipeline(&with.free);
         for &(i, g) in self.glass.iter().filter(|(_, g)| g.glass_free > 0) {
-            pass.set_bind_group(1, &g.bind, &[]);
             let all = g.all_free();
-            draw_faces(pass, all - g.glass_free..all, i..i + 1);
+            g.draw_free(pass, all - g.glass_free..all, i..i + 1);
         }
     }
 }
@@ -116,13 +113,11 @@ impl Renderer {
         pass.set_bind_group(3, &self.surface_bind, &[]);
         pass.set_pipeline(&self.pipelines.far_water);
         for &(i, g) in &clear.far_water {
-            pass.set_bind_group(1, &g.bind, &[]);
-            draw_faces(&mut pass, g.quads - g.clear_quads..g.quads, i..i + 1);
+            g.draw_quads(&mut pass, g.quads - g.clear_quads..g.quads, i..i + 1);
         }
         pass.set_pipeline(&self.pipelines.water);
         for &(i, g) in &clear.water {
-            pass.set_bind_group(1, &g.bind, &[]);
-            draw_faces(&mut pass, g.quads..g.quads + g.clear_quads, i..i + 1);
+            g.draw_quads(&mut pass, g.quads..g.quads + g.clear_quads, i..i + 1);
         }
     }
 
@@ -219,8 +214,7 @@ impl Renderer {
         pass.set_pipeline(&self.pipelines.cable_glass);
         let cables = drawn.sections().chain(drawn.moving());
         for (i, g) in cables.filter(|(_, g)| g.glass_cables > 0) {
-            pass.set_bind_group(1, &g.bind, &[]);
-            pass.draw(g.cables..g.cables + g.glass_cables, i..i + 1);
+            g.draw_cables(&mut pass, g.cables..g.cables + g.glass_cables, i);
         }
         if !underwater {
             self.clouds.bind_found(&mut pass);
@@ -236,7 +230,7 @@ impl Renderer {
             let cables = ghost.cables + ghost.glass_cables;
             if cables > 0 {
                 pass.set_pipeline(&self.pipelines.ghost_cable);
-                pass.draw(0..cables, i..i + 1);
+                ghost.draw_cables(&mut pass, 0..cables, i);
             }
         }
         if self.glowing(drawn).is_some() {

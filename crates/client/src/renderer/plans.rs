@@ -201,8 +201,7 @@ impl Renderer {
         draw_whole(&mut pass, bars, &self.pipelines.whole);
         for &(i, g) in ghost.iter().filter(|(_, g)| g.cables + g.glass_cables > 0) {
             pass.set_pipeline(&self.pipelines.ghost_cable);
-            pass.set_bind_group(1, &g.bind, &[]);
-            pass.draw(0..g.cables + g.glass_cables, i..i + 1);
+            g.draw_cables(&mut pass, 0..g.cables + g.glass_cables, i);
         }
     }
 }

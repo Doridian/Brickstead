@@ -29,13 +29,27 @@ const GLOOM = 5u;
 // lit_air.rs): sky and lamp light, 5 bits each, then crystals' and lava's, 4.
 const POINT = 6u;
 fn origin_of(d: Draw) -> vec4<f32> {
-    return vec4(d.origin.xyz, d.light.x);
+    return vec4(d.origin.xyz, d.light);
+}
+
+// Where in the texture, which many draws share, its light is: its first texel
+// (10 bits an axis), and how many there are (8 bits, 8 and the rest). Nothing
+// may be looked up outside it: that's another draw's.
+fn part_of(d: Draw) -> vec2<u32> {
+    return vec2(d.lit_at, d.lit_size);
+}
+fn part_from(part: vec2<u32>) -> vec3<u32> {
+    return (vec3(part.x) >> vec3(0u, 10u, 20u)) & vec3(1023u);
+}
+fn part_size(part: vec2<u32>) -> vec3<u32> {
+    return vec3(part.y & 255u, (part.y >> 8u) & 255u, part.y >> 16u);
 }
 
 // Sky, lamp, crystal and lava light (0..1) by a surface at `rel` (camera-
 // relative) facing `n`, in a draw whose origin and light are `origin`
-// (`origin_of`): sampled half a cell out from it, in the open.
-fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec4<f32>) -> vec4<f32> {
+// (`origin_of`) and `part` (`part_of`): sampled half a cell out from it, in
+// the open.
+fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec4<f32>, part: vec2<u32>) -> vec4<f32> {
     let which = u32(origin.w);
     let kind = which >> 18u;
     if kind == DAYLIGHT {
@@ -69,21 +83,25 @@ fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec4<f32>) -> vec4<f32> {
         return light;
     }
     let first = vec3(f32(which & 63u), f32((which >> 6u) & 63u), f32((which >> 12u) & 63u));
-    let size = vec3<f32>(textureDimensions(light_tex));
+    let begin = part_from(part);
+    let size = vec3<f32>(part_size(part));
+    // From the middle of a texel at its edge to that of one at the other.
+    let corner = vec3<f32>(begin);
+    let all = vec3<f32>(textureDimensions(light_tex));
     let day = f32(kind & 1u);
     let glows = f32(kind >> 1u);
     let deep = size.z / (1.0 + 2.0 * day + 2.0 * glows);
     let on = (rel - origin.xyz) / LIGHT_CELL + 1.0 - first;
     // (Not over the edge into the next slab.)
-    let most = vec3(size.xy, deep - 0.5);
-    var at = min(max(on + 0.5 * n, vec3(-1.0, -1.0, 0.5)), most) / size;
+    let most = vec3(size.xy, deep) - 0.5;
+    var at = (corner + min(max(on + 0.5 * n, vec3(0.5)), most)) / all;
     var light = light_texel(at, 0.0);
     // Out in the open, or where it's all dark, there are no two sides to it.
     if light.x < 0.94 && dot(light, vec4(1.0)) > 0.0 {
-        at = min(max(kept_out(on, n, vec3(size.xy, deep)), vec3(-1.0, -1.0, 0.5)), most) / size;
+        at = (corner + min(max(kept_out(on, n, vec3(size.xy, deep), begin), vec3(0.5)), most)) / all;
         light = light_texel(at, 0.0);
     }
-    let slab = deep / size.z;
+    let slab = deep / all.z;
     if day > 0.0 {
         let off_bricks = light_texel(at, slab);
         round_day = vec4(off_bricks.rgb * off_bricks.rgb, off_bricks.a * 2.0 - 1.0);
@@ -99,10 +117,10 @@ fn light_at(rel: vec3<f32>, n: vec3<f32>, origin: vec4<f32>) -> vec4<f32> {
     return light;
 }
 
-// The sky light of cell `at` of a light of `size` cells, in 255ths; light.rs
+// The sky light of cell `at` of the `size` cells from `begin`, in 255ths; light.rs
 // marks the cells something solid fills in its last bits (`walled`).
-fn sky_in(at: vec3<f32>, size: vec3<f32>) -> u32 {
-    let i = vec3<i32>(clamp(at, vec3(0.0), size - 1.0));
+fn sky_in(at: vec3<f32>, size: vec3<f32>, begin: vec3<u32>) -> u32 {
+    let i = begin + vec3<u32>(clamp(at, vec3(0.0), size - 1.0));
     return u32(textureLoad(light_tex, i, 0).x * 255.0 + 0.5);
 }
 fn walled(sky: u32) -> bool {
@@ -122,7 +140,7 @@ fn turned_back(v: vec3<f32>, a: u32) -> vec3<f32> {
 // one that isn't. A wall's own cells have the light of its brighter side, so
 // looked up right between the middles of cells a dark room would have
 // daylight along its outer walls, and next to a lit room lamplight.
-fn kept_out(on: vec3<f32>, n: vec3<f32>, size: vec3<f32>) -> vec3<f32> {
+fn kept_out(on: vec3<f32>, n: vec3<f32>, size: vec3<f32>, begin: vec3<u32>) -> vec3<f32> {
     let much = abs(n);
     let a = select(select(2u, 1u, much.y >= much.z), 0u, much.x >= max(much.y, much.z));
     let p = turned_to(on, a);
@@ -131,12 +149,12 @@ fn kept_out(on: vec3<f32>, n: vec3<f32>, size: vec3<f32>) -> vec3<f32> {
     // Its own brick's cell, and the one before it.
     let own = floor(p.x - 0.05 * way);
     var across = floor(out.yz);
-    if walled(sky_in(turned_back(vec3(own, across), a), size)) {
+    if walled(sky_in(turned_back(vec3(own, across), a), size, begin)) {
         out.x = own + way + 0.5;
     }
     let k = floor(out.x);
     let to = select(vec2(-1.0), vec2(1.0), fract(out.yz) > vec2(0.5));
-    if walled(sky_in(turned_back(vec3(k, across), a), size)) {
+    if walled(sky_in(turned_back(vec3(k, across), a), size, begin)) {
         // Along the edge of a floor, a ceiling or another wall, which has a
         // part of the cell. Sideways that's the half we aren't in, so the
         // open is on our side. Up and down there's no telling, as plates are
@@ -147,7 +165,7 @@ fn kept_out(on: vec3<f32>, n: vec3<f32>, size: vec3<f32>) -> vec3<f32> {
         for (var i = 0; i < 9; i++) {
             let by = vec2(f32(i % 3), f32(i / 3)) - 1.0;
             let c = clamp(turned_back(vec3(k, mid + by), a), vec3(0.0), size - 1.0);
-            let there = textureLoad(light_tex, vec3<i32>(c), 0);
+            let there = textureLoad(light_tex, begin + vec3<u32>(c), 0);
             if walled(u32(there.x * 255.0 + 0.5)) {
                 continue;
             }
@@ -162,10 +180,10 @@ fn kept_out(on: vec3<f32>, n: vec3<f32>, size: vec3<f32>) -> vec3<f32> {
         out = vec3(out.x, select(out.yz, across + 0.5, across != mid));
     }
     // Not towards the cells beside that are.
-    if walled(sky_in(turned_back(vec3(k, across + vec2(to.x, 0.0)), a), size)) {
+    if walled(sky_in(turned_back(vec3(k, across + vec2(to.x, 0.0)), a), size, begin)) {
         out.y = across.x + 0.5;
     }
-    if walled(sky_in(turned_back(vec3(k, across + vec2(0.0, to.y)), a), size)) {
+    if walled(sky_in(turned_back(vec3(k, across + vec2(0.0, to.y)), a), size, begin)) {
         out.z = across.y + 0.5;
     }
     return turned_back(out, a);

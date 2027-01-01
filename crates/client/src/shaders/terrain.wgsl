@@ -20,7 +20,8 @@ struct VsOut {
     @location(4) @interpolate(flat) normal: vec3<f32>,
     // For a brick's own bottom face: bit 0, then where the stud grid starts
     // (offset from the brick's corner along u and v, 4 bits each), then
-    // how deep its hollow is (units, 7 bits).
+    // how deep its hollow is (units, 7 bits). For water's top, whether it's a
+    // river's or the like, with a current: bit 16.
     @location(5) @interpolate(flat) under: u32,
     // The quad's u and v axes, as drawn.
     @location(7) @interpolate(flat) tu: vec3<f32>,
@@ -33,11 +34,10 @@ struct VsOut {
     // on ponds, lakes and rivers and by the shore. zw: how it slopes where
     // it's running down (d height / dx and dz).
     @location(11) waters: vec4<f32>,
-    // A river's top: its current (units a second, world x and z).
-    @location(12) @interpolate(flat) flow: vec2<f32>,
     // Where in the section, for its finish. Water has none: x is whether it
     // falls here, y how far waves raise its top.
     @location(13) at: vec3<f32>,
+    @location(12) @interpolate(flat) part: vec2<u32>,
 };
 
 // How big the wind's waves are on small waters, of the open sea's.
@@ -84,7 +84,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     var swell = 0.0;
     var share = 0.0;
     var swell_rise = 0.0;
-    var flow = vec2(0.0);
+    var flows = 0u;
     let top = q.colour >> 16u;
     var slope = vec2(0.0);
     if runs {
@@ -102,10 +102,10 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         if abs(rel.y - g.shore.x) < 0.5 {
             rel.y += surge(rel.xz, 0.0);
         }
-        flow = vec2(f32(top >> 15u), 0.0);
+        flows = top >> 15u;
     } else if water && face == 2u && d.origin.w == 1.0 && (top & 0x8000u) != 0u {
         // The current itself is read per pixel (`current_at`).
-        flow = vec2(1.0, 0.0);
+        flows = 1u;
     } else if water && face == 2u && d.origin.w == 1.0 {
         // Corners in CORNERS' order: (0, 0), (1, 0), (1, 1), (0, 1).
         let k = u32(c.x + 2.0 * c.y);
@@ -188,7 +188,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.size = size;
     out.face_edges_colour = vec3(face, (q.size >> 23u) & 15u, q.colour & 0xffffu);
     out.normal = rotate(d.rot, face_normal(face));
-    out.under = q.colour >> 16u;
+    out.under = (q.colour >> 16u) | (flows << 16u);
     out.tu = rotate(d.rot, u);
     out.tv = rotate(d.rot, v);
     out.scale = d.origin.w;
@@ -203,8 +203,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     }
     out.side = blend_side(d);
     out.origin = origin_of(d);
+    out.part = part_of(d);
     out.waters = vec4(swell, calm, slope);
-    out.flow = flow;
     return out;
 }
 
@@ -436,7 +436,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     if base_a.a > 1.5 {
         shaded = GLOW_SHADED;
         // (For the air before it, and what sky a crystal mirrors.)
-        _ = light_at(in.rel, n, in.origin);
+        _ = light_at(in.rel, n, in.origin, in.part);
         if in.face_edges_colour.z == MAGMA_COLOUR && in.side != 0.0 {
             col *= smoulder(base, in.rel) / max(base, vec3(1e-3));
         } else if is_crystal(base_a) {
@@ -466,7 +466,7 @@ fn colour(in: VsOut) -> vec3<f32> {
     if (in.under & 1u) != 0u {
         skin.gloss = 0.0;
     }
-    let light = light_at(in.rel, n, in.origin);
+    let light = light_at(in.rel, n, in.origin, in.part);
     let lies = snow_lying(in.rel, n, light.x, in.side);
     if lies > 0.0 {
         // (Seams show through it a little.)
@@ -532,7 +532,7 @@ fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
             aside = through_ice(in.rel, in.normal, footprint, in.clip.xy) * (1.0 - haze(in.rel));
         }
         if in.face_edges_colour.x == 2u && in.scale == 1.0 {
-            let i = ice(in.rel, light_at(in.rel, in.normal, in.origin), footprint);
+            let i = ice(in.rel, light_at(in.rel, in.normal, in.origin, in.part), footprint);
             return vec4(fogged(i.rgb, in.rel) * i.a + aside * (1.0 - i.a), i.a) * through;
         }
         return vec4(c * 0.5 + aside * 0.5, 0.5) * through;
@@ -540,7 +540,7 @@ fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
     let size = in.size;
     let edges = in.face_edges_colour.y;
     let d = edge_distance(in.local, size, edges);
-    let light = light_at(in.rel, in.normal, in.origin);
+    let light = light_at(in.rel, in.normal, in.origin, in.part);
     // Towards the edge it's nearest.
     let e = vec4(
         select(1e6, in.local.x, (edges & 1u) != 0u),
@@ -564,7 +564,7 @@ fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
     if !is_crystal(base) || blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
-    _ = light_at(in.rel, in.normal, in.origin);
+    _ = light_at(in.rel, in.normal, in.origin, in.part);
     // (No lines where one brick ends and the next begins: it's one crystal.)
     return vec4(fogged_glow(crystal(base.rgb, in.rel, in.normal, 0.0, max(footprint, aa), in.clip.xy), in.rel), 1.0);
 }

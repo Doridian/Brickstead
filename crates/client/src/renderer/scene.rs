@@ -9,7 +9,7 @@ use super::Renderer;
 use super::drawn::{Draw, Drawn};
 use super::frame::{Frame, cleared, over};
 use super::globals::GRASS_FADE;
-use super::meshes::{CLOSE_STUD, FAR_STUD, STUD, STUDS_CLOSE, STUDS_FAR, draw_faces, draw_studs};
+use super::meshes::{CLOSE_STUD, FAR_STUD, STUD, STUDS_CLOSE, STUDS_FAR};
 
 /// What's joined nearer the eye than this (units) is in the player's own hands,
 /// or the flash before them.
@@ -63,8 +63,7 @@ impl Renderer {
         pass.set_pipeline(&self.pipelines.cable);
         let cables = drawn.sections().chain(drawn.moving());
         for (i, g) in cables.filter(|(_, g)| g.cables > 0) {
-            pass.set_bind_group(1, &g.bind, &[]);
-            pass.draw(0..g.cables, i..i + 1);
+            g.draw_cables(&mut pass, 0..g.cables, i);
         }
         self.draw_studs(&mut pass, drawn);
         if !underwater {
@@ -79,27 +78,24 @@ impl Renderer {
         let size = Vec3::splat((SECTION_SIZE + MAX_BRICK_EXTENT) as f32);
         for (i, g) in drawn.seen().filter(|(_, g)| g.quads > 0) {
             with.set(pass, drawn.whole(i, g));
-            pass.set_bind_group(1, &g.bind, &[]);
             let min = drawn.at(i);
             for run in g.facing(min, min + size) {
-                draw_faces(pass, run, i..i + 1);
+                g.draw_quads(pass, run, i..i + 1);
             }
         }
         for (i, far, whole) in drawn.far() {
             with.set(pass, whole);
-            pass.set_bind_group(1, &far.mesh.bind, &[]);
             let min = drawn.at(i);
             // (In a trough one's under the sea's level, and sees it.)
             let waves = Vec3::Y * drawn.waves;
             for run in (far.mesh).facing(min - waves, min + far.extent.as_vec3() + waves) {
-                draw_faces(pass, run, i..i + 1);
+                far.mesh.draw_quads(pass, run, i..i + 1);
             }
         }
         with.set(pass, true);
         let rest = drawn.particles.iter().copied().chain(drawn.moving());
         for (i, g) in rest.filter(|(_, g)| g.quads > 0) {
-            pass.set_bind_group(1, &g.bind, &[]);
-            draw_faces(pass, 0..g.quads, i..i + 1);
+            g.draw_quads(pass, 0..g.quads, i..i + 1);
         }
     }
 
@@ -111,15 +107,13 @@ impl Renderer {
             let n = drawn.free_within(i, g, reach);
             if n > 0 {
                 with.set(pass, drawn.whole(i, g));
-                pass.set_bind_group(1, &g.bind, &[]);
-                draw_faces(pass, 0..n, i..i + 1);
+                g.draw_free(pass, 0..n, i..i + 1);
             }
         }
         with.set(pass, true);
         drawn.draw_figures(pass, from);
         for (i, g) in drawn.moving().filter(|(_, g)| g.free + g.grass_free > 0) {
-            pass.set_bind_group(1, &g.bind, &[]);
-            draw_faces(pass, 0..g.free + g.grass_free, i..i + 1);
+            g.draw_free(pass, 0..g.free + g.grass_free, i..i + 1);
         }
     }
 
@@ -136,14 +130,12 @@ impl Renderer {
             pass.set_pipeline(pipeline);
             let there = |&(i, _): &Draw| (from..to).contains(&drawn.distance(i));
             for (i, g) in drawn.seen().filter(show).filter(there) {
-                pass.set_bind_group(1, &g.bind, &[]);
-                draw_studs(pass, sides.clone(), i, 0..g.studs);
+                g.draw_studs(pass, sides.clone(), i, 0..g.studs);
             }
         }
         pass.set_pipeline(&with.whole.studs);
         for (i, g) in drawn.moving().filter(show) {
-            pass.set_bind_group(1, &g.bind, &[]);
-            draw_studs(pass, STUD, i, 0..g.studs);
+            g.draw_studs(pass, STUD, i, 0..g.studs);
         }
     }
 

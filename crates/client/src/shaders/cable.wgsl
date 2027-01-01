@@ -20,6 +20,7 @@ struct VsOut {
     @location(4) @interpolate(flat) origin: vec4<f32>,
     // Of rope, the strands that have gone by here; else -1.
     @location(5) twist: f32,
+    @location(6) @interpolate(flat) part: vec2<u32>,
 };
 
 // A signed 10-bit field of a packed normal, -1 to 1.
@@ -49,6 +50,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.colour = v.colour & 0xffffu;
     out.twist = select(-1.0, f32((v.colour >> 16u) & 0x7fffu) / 32.0, (v.colour >> 31u) != 0u);
     out.origin = origin_of(d);
+    out.part = part_of(d);
     return out;
 }
 
@@ -66,7 +68,7 @@ fn colour(in: VsOut, wide: f32) -> vec3<f32> {
     if in.twist >= 0.0 {
         let lay = abs(fract(in.twist) - 0.5) * 2.0;
         let deep = mix(1.05 - 0.6 * pow(lay, 3.0), 0.9, clamp(wide * 1.6, 0.0, 1.0));
-        return shade(base.rgb * deep, n, in.rel, light_at(in.rel, n, in.origin));
+        return shade(base.rgb * deep, n, in.rel, light_at(in.rel, n, in.origin, in.part));
     }
     // A lit fibre glows (see terrain.wgsl), brightest along its middle.
     if base.a > 1.5 {
@@ -76,7 +78,7 @@ fn colour(in: VsOut, wide: f32) -> vec3<f32> {
     // A little sheen along a round cable.
     let view = normalize(-in.rel);
     let sheen = pow(max(dot(reflect(-view, n), g.sun.xyz), 0.0), 24.0) * 0.25 * g.sun.w;
-    return shade(base.rgb, n, in.rel, light_at(in.rel, n, in.origin)) + vec3(sheen);
+    return shade(base.rgb, n, in.rel, light_at(in.rel, n, in.origin, in.part)) + vec3(sheen);
 }
 
 @fragment

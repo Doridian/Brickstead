@@ -2,6 +2,7 @@
 //! (or of a figure's part, a node of far terrain and so on) with the light
 //! they're seen in, and how each kind of them is drawn.
 
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
@@ -10,8 +11,10 @@ use glam::Vec3;
 use wgpu::util::DeviceExt;
 
 use super::pipelines::Bricks;
+use super::pool::{Lists, Lit, Pool};
+use crate::cables::CableVertex;
 use crate::lit::{Light, Lights};
-use crate::mesh::{FACE_ORDER, Faces, SectionMesh};
+use crate::mesh::{FACE_ORDER, Faces, FreeQuad, Quad, SectionMesh, Stud};
 use crate::times::ASKED;
 
 /// How many sides a stud has: twice as many nearer than `STUDS_CLOSE`, and
@@ -23,6 +26,10 @@ pub(super) const STUDS_CLOSE: f32 = 500.0;
 pub(super) const STUDS_FAR: f32 = 1000.0;
 /// Stud indices take the low bits of `instance_index`; the draw slot the rest.
 const STUD_INDEX_BITS: u32 = 20;
+/// And a stud's corners the low bits of `vertex_index`; where its section's
+/// studs start the rest.
+const CORNER_BITS: u32 = 7;
+const _: () = assert!(3 * CLOSE_SIDES <= 1 << CORNER_BITS);
 
 /// Which corners make up a stud with `sides` sides, numbered as in
 /// `studs.wgsl`: three rings of them (the wall's foot and rim, and the cap's
@@ -82,48 +89,18 @@ impl Corners {
 pub const DAYLIGHT: f32 = (4 << 18) as f32;
 const GLOOM: f32 = (5 << 18) as f32;
 
-/// Draw `faces` of the bound section (its boxes' or its other shapes', as
-/// the pipeline has it), with `Corners` bound.
-pub(super) fn draw_faces(pass: &mut wgpu::RenderPass, faces: Range<u32>, instances: Range<u32>) {
-    if !faces.is_empty() {
-        let from = FAR_STUD.end;
-        ASKED.drew();
-        pass.draw_indexed(from + faces.start * 6..from + faces.end * 6, 0, instances);
-    }
-}
-
-/// Draw `studs` of the bound section, in place `i`, each as `sides` has it
-/// (`STUD`, or those closer or further), with `Corners` bound.
-pub(super) fn draw_studs(
-    pass: &mut wgpu::RenderPass,
-    sides: Range<u32>,
-    i: u32,
-    studs: Range<u32>,
-) {
-    if !studs.is_empty() {
-        let first = i << STUD_INDEX_BITS;
-        ASKED.drew();
-        pass.draw_indexed(sides, 0, first + studs.start..first + studs.end);
-    }
-}
-
-/// A mesh's quads, studs, other faces and cables on the GPU: in one buffer,
-/// if there are any, and where each starts in it and how long it is.
-pub(super) struct Lists {
-    buffer: Option<wgpu::Buffer>,
-    places: [(u64, u64); 4],
-}
-
-/// Light that's kept: whose, its texture, and the mark for it
+/// Light that's kept: whose, where it is, and the mark for it
 /// (`GpuSection::light`).
 #[derive(Clone)]
-struct Way(Weak<Lights>, wgpu::TextureView, f32);
+struct Way(Weak<Lights>, Arc<Lit>, f32);
 
 /// A section's geometry on the GPU.
 pub(super) struct GpuSection {
-    pub(super) bind: wgpu::BindGroup,
-    lists: Lists,
-    light_texture: Option<wgpu::TextureView>,
+    bind: wgpu::BindGroup,
+    lists: Option<Lists>,
+    /// Where in their page its quads, studs, other faces and cables start.
+    first: [u32; 4],
+    lit: Option<Arc<Lit>>,
     /// Its light in other ways it's been lit that are kept
     /// (`terrain/again.rs`), to go back to as the lamps near it blink.
     ways: Vec<Way>,
@@ -160,8 +137,76 @@ impl GpuSection {
     /// Bytes its light takes, for the line a screenshot logs.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn light_bytes(&self) -> usize {
-        let size = self.light_texture.as_ref().map(|v| v.texture().size());
+        let size = self.lit.as_ref().map(|l| l.size);
         size.map_or(0, |s| s.width * s.height * s.depth_or_array_layers * 4) as usize
+    }
+
+    /// Where its light is, for the shaders (`Place::part`).
+    pub(super) fn part(&self) -> [u32; 2] {
+        self.lit.as_ref().map_or([0; 2], |l| l.packed())
+    }
+
+    /// Draw `faces` of its boxes, with `Corners` bound.
+    pub(super) fn draw_quads(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        faces: Range<u32>,
+        instances: Range<u32>,
+    ) {
+        self.draw_from(pass, self.first[0], faces, instances);
+    }
+
+    /// Draw `faces` of its other shapes, with `Corners` bound.
+    pub(super) fn draw_free(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        faces: Range<u32>,
+        instances: Range<u32>,
+    ) {
+        self.draw_from(pass, self.first[2], faces, instances);
+    }
+
+    fn draw_from(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        first: u32,
+        faces: Range<u32>,
+        instances: Range<u32>,
+    ) {
+        if !faces.is_empty() {
+            let from = FAR_STUD.end;
+            ASKED.drew();
+            pass.set_bind_group(1, &self.bind, &[]);
+            let corners = from + faces.start * 6..from + faces.end * 6;
+            pass.draw_indexed(corners, 4 * first as i32, instances);
+        }
+    }
+
+    /// Draw `studs` of it, in place `i`, each as `sides` has it (`STUD`, or
+    /// those closer or further), with `Corners` bound.
+    pub(super) fn draw_studs(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        sides: Range<u32>,
+        i: u32,
+        studs: Range<u32>,
+    ) {
+        if !studs.is_empty() {
+            let slot = i << STUD_INDEX_BITS;
+            ASKED.drew();
+            pass.set_bind_group(1, &self.bind, &[]);
+            let first = (self.first[1] << CORNER_BITS) as i32;
+            pass.draw_indexed(sides, first, slot + studs.start..slot + studs.end);
+        }
+    }
+
+    /// Draw `corners` of its cables, in place `i`.
+    pub(super) fn draw_cables(&self, pass: &mut wgpu::RenderPass, corners: Range<u32>, i: u32) {
+        if !corners.is_empty() {
+            let first = self.first[3];
+            pass.set_bind_group(1, &self.bind, &[]);
+            pass.draw(first + corners.start..first + corners.end, i..i + 1);
+        }
     }
 
     /// Which light it's in, seen from height `y`.
@@ -215,37 +260,27 @@ pub(super) fn draw_whole(
     meshes: &[(u32, &GpuSection)],
     with: &Bricks,
 ) {
-    let draw = |pass: &mut wgpu::RenderPass, faces: fn(&GpuSection) -> u32| {
-        for &(i, g) in meshes.iter().filter(|(_, g)| faces(g) > 0) {
-            pass.set_bind_group(1, &g.bind, &[]);
-            draw_faces(pass, 0..faces(g), i..i + 1);
-        }
-    };
     pass.set_pipeline(&with.faces);
-    draw(pass, |g| g.quads + g.clear_quads + g.glass_quads);
+    for &(i, g) in meshes {
+        g.draw_quads(pass, 0..g.quads + g.clear_quads + g.glass_quads, i..i + 1);
+    }
     pass.set_pipeline(&with.free);
-    draw(pass, GpuSection::all_free);
+    for &(i, g) in meshes {
+        g.draw_free(pass, 0..g.all_free(), i..i + 1);
+    }
     pass.set_pipeline(&with.studs);
     for &(i, g) in meshes {
-        pass.set_bind_group(1, &g.bind, &[]);
-        draw_studs(pass, STUD, i, 0..g.studs + g.clear_studs + g.glass_studs);
+        g.draw_studs(pass, STUD, i, 0..g.studs + g.clear_studs + g.glass_studs);
     }
 }
 
 /// Puts meshes on the GPU, and has what they're all drawn with.
 pub(super) struct Meshes {
     device: wgpu::Device,
-    queue: wgpu::Queue,
-    layout: wgpu::BindGroupLayout,
-    /// Samples sections' light textures.
-    sampler: wgpu::Sampler,
-    /// Bound in place of the light of what has none.
-    no_light: wgpu::TextureView,
-    /// Bound in place of an empty list: big enough for one of anything.
-    empty: wgpu::Buffer,
+    pool: RefCell<Pool>,
     pub(super) corners: Corners,
     /// The most faces any mesh so far has had.
-    most_faces: std::cell::Cell<u32>,
+    most_faces: Cell<u32>,
 }
 
 impl Meshes {
@@ -254,26 +289,9 @@ impl Meshes {
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("light"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let one = wgpu::Extent3d::default();
-        let no_light = light_texture(device, one).create_view(&Default::default());
-        let empty = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("empty list"),
-            contents: &[0; 64],
-            usage: wgpu::BufferUsages::STORAGE,
-        });
         Self {
             device: device.clone(),
-            queue: queue.clone(),
-            layout: layout.clone(),
-            sampler,
-            no_light,
-            empty,
+            pool: RefCell::new(Pool::new(device, queue, layout)),
             corners: Corners::new(device, 1 << 14),
             most_faces: Default::default(),
         }
@@ -291,9 +309,9 @@ impl Meshes {
     pub(super) fn take(&self, mesh: &SectionMesh) -> GpuSection {
         let light = &mesh.light;
         ASKED.uploaded(light.texels.len());
-        let view = (!light.texels.is_empty()).then(|| self.light(light));
-        let mark = view.as_ref().map_or(DAYLIGHT, |_| light.part.packed());
-        self.take_lit(mesh, (view, mark))
+        let lit = self.light(light);
+        let mark = lit.as_ref().map_or(DAYLIGHT, |_| light.part.packed());
+        self.take_lit(mesh, (lit, mark))
     }
 
     /// The same, for what moves on its own.
@@ -309,7 +327,7 @@ impl Meshes {
     pub(super) fn recoloured(&self, old: &GpuSection, mesh: &SectionMesh) -> GpuSection {
         GpuSection {
             ways: old.ways.clone(),
-            ..self.take_lit(mesh, (old.light_texture.clone(), old.light))
+            ..self.take_lit(mesh, (old.lit.clone(), old.light))
         }
     }
 
@@ -321,58 +339,61 @@ impl Meshes {
         section.ways.retain(|w| w.0.strong_count() > 0);
         let whose = |w: &&Way| std::ptr::eq(w.0.as_ptr(), Arc::as_ptr(lights));
         let known = section.ways.iter().find(whose);
-        let (view, mark) = match known {
-            Some(Way(_, view, mark)) => (view.clone(), *mark),
+        let (lit, mark) = match known {
+            Some(Way(_, lit, mark)) => (lit.clone(), *mark),
             None => {
                 ASKED.uploaded(light.texels.len());
                 let mark = light.part.packed();
                 // Over what's there, if that isn't kept and is as big.
-                if let Some(view) = &section.light_texture
+                if let Some(lit) = &section.lit
                     && section.light == mark
-                    && view.texture().size() == light_size(light)
-                    && section.ways.iter().all(|w| w.1 != *view)
+                    && lit.size == light_size(light)
+                    && section.ways.iter().all(|w| !Arc::ptr_eq(&w.1, lit))
                 {
-                    self.write_light(view.texture(), light);
-                    (view.clone(), mark)
+                    self.pool.borrow().light_over(lit, &light.texels);
+                    (lit.clone(), mark)
                 } else {
-                    (self.light(light), mark)
+                    let Some(lit) = self.light(light) else { return };
+                    (lit, mark)
                 }
             }
         };
         // (Somebody else has it too, then.)
         if known.is_none() && Arc::strong_count(lights) > 1 {
-            let way = Way(Arc::downgrade(lights), view.clone(), mark);
+            let way = Way(Arc::downgrade(lights), lit.clone(), mark);
             section.ways.push(way);
         }
-        if section.light_texture.as_ref() != Some(&view) {
-            section.bind = self.bind(&section.lists, Some(&view));
-            section.light_texture = Some(view);
-        }
+        let mut pool = self.pool.borrow_mut();
+        section.bind = pool.bind(section.lists.as_ref(), Some(&lit));
+        section.lit = Some(lit);
         section.light = mark;
     }
 
-    /// `mesh` in that light: its texture, and the mark for it.
-    fn take_lit(
-        &self,
-        mesh: &SectionMesh,
-        (light_texture, light): (Option<wgpu::TextureView>, f32),
-    ) -> GpuSection {
+    /// `mesh` in that light: where it is, and the mark for it.
+    fn take_lit(&self, mesh: &SectionMesh, (lit, light): (Option<Arc<Lit>>, f32)) -> GpuSection {
         assert!(mesh.studs.len() < 1 << STUD_INDEX_BITS, "too many studs");
         let faces = mesh.quads.len().max(mesh.free.len()) as u32;
         self.most_faces.set(self.most_faces.get().max(faces));
-        let lists: [&[u8]; 4] = [
-            bytemuck::cast_slice(&mesh.quads),
-            bytemuck::cast_slice(&mesh.studs),
-            bytemuck::cast_slice(&mesh.free),
-            bytemuck::cast_slice(&mesh.cables),
+        fn bytes<T: bytemuck::Pod>(list: &[T]) -> (&[u8], u64) {
+            (bytemuck::cast_slice(list), size_of::<T>() as u64)
+        }
+        let lists = [
+            bytes::<Quad>(&mesh.quads),
+            bytes::<Stud>(&mesh.studs),
+            bytes::<FreeQuad>(&mesh.free),
+            bytes::<CableVertex>(&mesh.cables),
         ];
-        ASKED.uploaded(lists.iter().map(|l| l.len()).sum());
-        let lists = self.lists(&lists);
+        ASKED.uploaded(lists.iter().map(|l| l.0.len()).sum());
+        let mut pool = self.pool.borrow_mut();
+        let of = lists.map(|l| l.1);
+        let (lists, places) = pool.put(lists);
+        let from = lists.as_ref().map_or(0, |l| l.at());
         GpuSection {
-            bind: self.bind(&lists, light_texture.as_ref()),
+            bind: pool.bind(lists.as_ref(), lit.as_deref()),
             lists,
+            first: std::array::from_fn(|k| ((from + places[k]) / of[k]) as u32),
             light,
-            light_texture,
+            lit,
             ways: Vec::new(),
             ball: None,
             roofed: false,
@@ -392,92 +413,20 @@ impl Meshes {
         }
     }
 
-    /// A mesh's lists and light, for the shaders.
-    fn bind(&self, lists: &Lists, light: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
-        // Bindings can't be empty, so for empty lists there's a dummy buffer.
-        let list = |k: usize| {
-            let (at, len) = lists.places[k];
-            match (&lists.buffer, std::num::NonZero::new(len)) {
-                (Some(buffer), Some(size)) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer,
-                    offset: at,
-                    size: Some(size),
-                }),
-                _ => self.empty.as_entire_binding(),
-            }
-        };
-        let light = wgpu::BindingResource::TextureView(light.unwrap_or(&self.no_light));
-        let sampler = wgpu::BindingResource::Sampler(&self.sampler);
-        let entries = [
-            (0, list(0)),
-            (1, list(1)),
-            (2, list(2)),
-            (5, list(3)),
-            (3, light),
-            (4, sampler),
-        ];
-        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("section"),
-            layout: &self.layout,
-            entries: &entries.map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }),
-        })
+    /// A mesh's light, slab after slab, if it has any.
+    fn light(&self, light: &Light) -> Option<Arc<Lit>> {
+        if light.texels.is_empty() {
+            return None;
+        }
+        let lit = (self.pool.borrow_mut()).light(&light.texels, light_size(light));
+        lit.map(Arc::new)
     }
 
-    /// A mesh's light, slab after slab.
-    fn light(&self, light: &Light) -> wgpu::TextureView {
-        let texture = light_texture(&self.device, light_size(light));
-        self.write_light(&texture, light);
-        texture.create_view(&Default::default())
-    }
-
-    fn write_light(&self, texture: &wgpu::Texture, light: &Light) {
-        let size = light_size(light);
-        self.queue.write_texture(
-            texture.as_image_copy(),
-            &light.texels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size.width * 4),
-                rows_per_image: Some(size.height),
-            },
-            size,
-        );
-    }
-
-    /// A storage buffer with all of `lists`, and where in it each starts; none
-    /// if they're empty. (One for each would do, but what wgpu does for a pass
-    /// goes with how many buffers there are, drawn or not.)
-    fn lists(&self, lists: &[&[u8]; 4]) -> Lists {
-        let align = self.device.limits().min_storage_buffer_offset_alignment as u64;
-        let mut end = 0;
-        let places = lists.map(|list| {
-            let at = end;
-            end = (at + list.len() as u64).next_multiple_of(align);
-            (at, list.len() as u64)
-        });
-        if end == 0 {
-            return Lists {
-                buffer: None,
-                places,
-            };
-        }
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("section"),
-            size: end,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: true,
-        });
-        let mut all = (buffer.get_mapped_range_mut(..)).expect("mapped as it's made");
-        for (list, (at, _)) in lists.iter().zip(places).filter(|(l, _)| !l.is_empty()) {
-            let at = at as usize;
-            all.slice(at..at + list.len()).copy_from_slice(list);
-        }
-        drop(all);
-        buffer.unmap();
-        Lists {
-            buffer: Some(buffer),
-            places,
-        }
+    /// How many pages of lists and of light there are, for the line a
+    /// screenshot logs.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn pages(&self) -> [usize; 2] {
+        self.pool.borrow().pages()
     }
 }
 
@@ -488,19 +437,4 @@ fn light_size(light: &Light) -> wgpu::Extent3d {
         height,
         depth_or_array_layers: deep * light.part.slabs().count() as u32,
     }
-}
-
-/// Room for the light of a section (see [`crate::light`]).
-fn light_texture(device: &wgpu::Device, size: wgpu::Extent3d) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("light"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D3,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    })
 }
