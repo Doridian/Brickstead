@@ -231,8 +231,8 @@ impl Renderer {
         } = on;
         let layouts = layouts::Layouts::new(&device);
         let size = (config.width, config.height);
-        let targets = targets::Targets::new(&device, &layouts, size, size);
-        let scene = (&targets.scene, &targets.shown);
+        let targets = targets::Targets::new(&device, &layouts, size, size, true);
+        let scene = targets.pictures();
         let post = Post::new(&device, &mut config, &caps, &display, scene, hdr);
         log::info!("surface {:?} {:?}", config.format, config.color_space);
         // Wait for the display (which with variable refresh follows the
@@ -333,10 +333,10 @@ impl Renderer {
     fn fit_targets(&mut self) {
         let window = (self.config.width, self.config.height);
         let size = self.graphics.scene_size(window);
-        self.targets = targets::Targets::new(&self.device, &self.layouts, size, window);
+        let smooth = self.graphics.smooth;
+        self.targets = targets::Targets::new(&self.device, &self.layouts, size, window, smooth);
         let targets = &self.targets;
-        self.post
-            .resize(&self.device, &targets.scene, &targets.shown);
+        self.post.resize(&self.device, targets.pictures());
         self.clouds.resize(&self.device, size, &targets.water_near);
         self.surface_bind = targets.surface_bind(&self.device, &self.layouts, self.clouds.found());
     }
@@ -366,7 +366,7 @@ impl Renderer {
         if was.shadows != to.shadows {
             self.shadow = shadow::Shadow::new(&self.device, &self.layouts, to.shadows);
         }
-        if (was.lines, was.clouds) != (to.lines, to.clouds) {
+        if (was.lines, was.clouds, was.smooth) != (to.lines, to.clouds, to.smooth) {
             self.clouds.set_quality(to.clouds);
             self.fit_targets();
         }
@@ -609,7 +609,7 @@ impl Renderer {
         let shown = &self.targets.shown_view;
         let times = f.times.as_mut();
         self.post
-            .tone(&self.queue, &mut f.encoder, shown, saving, looks, times);
+            .tone(&self.queue, &mut f.encoder, saving, looks, times);
         self.draw_overlay(f);
         let size = self.size();
         self.ui

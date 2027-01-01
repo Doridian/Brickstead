@@ -10,6 +10,7 @@ Players and servers have to update together: this version and older ones can't p
 - **Mountains cast shadows**: valleys lie in the shade in the morning and evening, and a tall tower of yours shades the land behind it. By night the moon does, when there's enough of it.
 - **Eyes that adapt**: a cave is black for a moment when you come in from the sun, and daylight dazzles as you come out. How dark nights are stays the same.
 - **Brightness** is a new setting, for bright rooms and dark ones.
+- **Smooth edges**: bricks, trees and the skyline have no more stair steps. And if you have the world drawn smaller than your window to be faster, it looks sharper. Menus and text stay as crisp as they were; there's a setting to turn it off.
 
 ## 0.5.3 (2026-12-31)
 

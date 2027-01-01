@@ -89,6 +89,7 @@ pub enum Item {
     Distance,
     Clouds,
     Shadows,
+    Smooth,
     Corners,
     Detail,
     FarBlur,
@@ -131,6 +132,7 @@ const ALL_GRAPHICS: &[Item] = &[
     Item::Distance,
     Item::Clouds,
     Item::Shadows,
+    Item::Smooth,
     Item::Corners,
     Item::Detail,
     Item::FarBlur,
@@ -154,6 +156,7 @@ impl Item {
             Item::Distance => "Detail distance",
             Item::Clouds => "Clouds",
             Item::Shadows => "Shadows",
+            Item::Smooth => "Smooth edges",
             Item::Corners => "Darker corners",
             Item::Detail => "Fine detail",
             Item::FarBlur => "Soft distance",
@@ -269,6 +272,7 @@ impl Options {
     fn switch(&mut self, item: Item) -> Option<&mut bool> {
         match item {
             Item::InvertY => Some(&mut self.invert_y),
+            Item::Smooth => Some(&mut self.graphics.smooth),
             Item::Corners => Some(&mut self.graphics.corners),
             Item::Detail => Some(&mut self.graphics.detail),
             Item::FarBlur => Some(&mut self.graphics.far_blur),

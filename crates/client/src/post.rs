@@ -4,6 +4,7 @@
 //! white; here that glows into what's round it, and is brought into what the
 //! display can show.
 
+use crate::smooth::Smooth;
 use wgpu::{SurfaceColorSpace, SurfaceColorSpaces, TextureFormat};
 
 /// What the scene is drawn in.
@@ -97,6 +98,7 @@ pub struct Post {
     present: wgpu::RenderPipeline,
     save: wgpu::RenderPipeline,
     sized: AtSize,
+    smooth: Smooth,
     /// The surface without HDR (format and colour space), and with it, if
     /// it can.
     plain: (TextureFormat, SurfaceColorSpace),
@@ -107,6 +109,18 @@ pub struct Post {
     white: f32,
 }
 
+/// What the scene goes through: it's toned into `toned`, as big as it is.
+/// Without its jagged edges (if it's to be `smooth`) that goes back to
+/// `scene`, and it's stretched to `shown` if that isn't whichever of the two
+/// it's in by then.
+#[derive(Clone, Copy)]
+pub struct Pictures<'a> {
+    pub scene: &'a wgpu::Texture,
+    pub toned: &'a wgpu::Texture,
+    pub shown: &'a wgpu::Texture,
+    pub smooth: bool,
+}
+
 /// What depends on the window's size.
 struct AtSize {
     /// The bloom's sizes, largest first.
@@ -115,18 +129,19 @@ struct AtSize {
     scene: wgpu::BindGroup,
     from: Vec<wgpu::BindGroup>,
     shown: wgpu::BindGroup,
+    toned: wgpu::TextureView,
+    on: crate::smooth::AtSize,
 }
 
 impl Post {
     /// For a surface configured as `config` that can do `caps`, on a display
-    /// said to be `info`. `scene` and `shown` are what's drawn and what it's
-    /// toned into. `asked`: how bright HDR's to go, if that's been set.
+    /// said to be `info`. `asked`: how bright HDR's to go, if that's been set.
     pub fn new(
         device: &wgpu::Device,
         config: &mut wgpu::SurfaceConfiguration,
         caps: &wgpu::SurfaceCapabilities,
         info: &wgpu::DisplayHdrInfo,
-        (scene, shown): (&wgpu::Texture, &wgpu::Texture),
+        pictures: Pictures,
         asked: Option<f32>,
     ) -> Self {
         let hdr = hdr_space(caps.color_spaces(SCENE));
@@ -200,6 +215,7 @@ impl Post {
         });
         let plain = (config.format, config.color_space);
         let make = |entry, format, add| pipeline(device, &layout, &shader, entry, format, add);
+        let sized = AtSize::new(device, &reads(device, &layout, &sampler, &params), pictures);
         let mut post = Self {
             bright: make("fs_bright", SCENE, false),
             down: make("fs_down", SCENE, false),
@@ -207,7 +223,8 @@ impl Post {
             tone: make("fs_tone", SCENE, false),
             save: make("fs_sdr", SAVED, false),
             present: make("fs_sdr", plain.0.add_srgb_suffix(), false),
-            sized: AtSize::new(device, &layout, &sampler, &params, scene, shown),
+            sized,
+            smooth: Smooth::new(device, &layout),
             shader,
             layout,
             sampler,
@@ -253,24 +270,17 @@ impl Post {
         self.present = pipeline(device, &self.layout, &self.shader, entry, through, false);
     }
 
-    pub fn resize(&mut self, device: &wgpu::Device, scene: &wgpu::Texture, shown: &wgpu::Texture) {
-        self.sized = AtSize::new(
-            device,
-            &self.layout,
-            &self.sampler,
-            &self.params,
-            scene,
-            shown,
-        );
+    pub fn resize(&mut self, device: &wgpu::Device, pictures: Pictures) {
+        let read = reads(device, &self.layout, &self.sampler, &self.params);
+        self.sized = AtSize::new(device, &read, pictures);
     }
 
-    /// Gather the scene's bloom, and tone the scene into `shown`; for a
-    /// picture (`saving`), within white. how it's to look is in `Looks`.
+    /// Gather the scene's bloom, and tone, smooth and stretch the scene into
+    /// what's shown (`Pictures`); for a picture (`saving`), within white.
     pub fn tone(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        shown: &wgpu::TextureView,
         saving: bool,
         Looks {
             tape,
@@ -305,7 +315,10 @@ impl Post {
         for i in (0..last).rev() {
             draw("bloom", &s.sizes[i], &self.up, &s.from[i + 1], true);
         }
-        draw("tone", shown, &self.tone, &s.scene, false);
+        draw("tone", &s.toned, &self.tone, &s.scene, false);
+        for (name, step, to, from) in &s.on.steps {
+            draw(name, to, self.smooth.pipeline(*step), from, false);
+        }
     }
 
     /// Put what's shown, by now with the overlay and menus on it, in the
@@ -344,15 +357,46 @@ impl Post {
     }
 }
 
+/// Makes what reads one picture, and with it another.
+fn reads<'a>(
+    device: &'a wgpu::Device,
+    layout: &'a wgpu::BindGroupLayout,
+    sampler: &'a wgpu::Sampler,
+    params: &'a wgpu::Buffer,
+) -> impl Fn(&wgpu::TextureView, &wgpu::TextureView) -> wgpu::BindGroup + 'a {
+    |from, with| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("post"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(from),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(with),
+                },
+            ],
+        })
+    }
+}
+
 impl AtSize {
     fn new(
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
-        params: &wgpu::Buffer,
-        scene: &wgpu::Texture,
-        shown: &wgpu::Texture,
+        bind: &impl Fn(&wgpu::TextureView, &wgpu::TextureView) -> wgpu::BindGroup,
+        pictures: Pictures,
     ) -> Self {
+        let scene = pictures.scene;
         let half = |v: u32| (v / 2).max(1);
         let size = wgpu::Extent3d {
             width: half(scene.width()),
@@ -380,39 +424,18 @@ impl AtSize {
                 })
             })
             .collect();
+        let on = crate::smooth::AtSize::new(device, bind, pictures);
+        let [scene, toned, shown] =
+            [scene, pictures.toned, pictures.shown].map(|t| t.create_view(&Default::default()));
         // (A pass can't have what it draws to bound, so those that don't
         // read the finished bloom have something else in its place.)
-        let bind = |from: &wgpu::TextureView, bloom: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("post"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(from),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: params.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(bloom),
-                    },
-                ],
-            })
-        };
-        let scene = scene.create_view(&Default::default());
-        let shown = shown.create_view(&Default::default());
         Self {
             scene: bind(&scene, &scene),
             from: sizes.iter().map(|s| bind(s, s)).collect(),
             shown: bind(&shown, &shown),
             sizes,
+            toned,
+            on,
         }
     }
 }
@@ -452,7 +475,7 @@ fn fill(
     pass.draw(0..3, 0..1);
 }
 
-fn pipeline(
+pub(crate) fn pipeline(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     shader: &wgpu::ShaderModule,

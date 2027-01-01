@@ -3,7 +3,7 @@
 //! as the window.
 
 use super::layouts::Layouts;
-use crate::post::SCENE;
+use crate::post::{Pictures, SCENE};
 
 /// Depth is reversed (near = 1, infinity = 0) for precision at distance.
 pub(super) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -33,9 +33,12 @@ pub(super) struct Targets {
     /// them to bend.
     copy: wgpu::Texture,
     copy_view: wgpu::TextureView,
+    /// Whether edges are smoothed.
+    smooth: bool,
     /// The scene as it's shown (`post`), menus and all, and a depth for
-    /// their bricks. By then the copy and the scene's depth have been of
-    /// use, so it's those if they're big enough.
+    /// their bricks. By then the scene, its copy and its depth have been of
+    /// use, so it's those if they're big enough: whichever of the first two
+    /// the last pass that's as big goes to (`Pictures`).
     pub(super) shown: wgpu::Texture,
     pub(super) shown_view: wgpu::TextureView,
     pub(super) shown_depth: wgpu::TextureView,
@@ -60,6 +63,7 @@ impl Targets {
         layouts: &Layouts,
         drawn: (u32, u32),
         window: (u32, u32),
+        smooth: bool,
     ) -> Self {
         use wgpu::TextureUsages as Use;
         let extent = |(width, height)| wgpu::Extent3d {
@@ -106,7 +110,7 @@ impl Targets {
         let glass_depth = depth("glass depth");
         let depth = depth("depth");
         let (shown, shown_depth) = if window == drawn {
-            (copy.clone(), depth.clone())
+            (if smooth { &scene } else { &copy }.clone(), depth.clone())
         } else {
             let size = extent(window);
             let depth = sized("shown depth", size, DEPTH_FORMAT, Use::empty());
@@ -134,12 +138,23 @@ impl Targets {
             scene_view,
             copy,
             copy_view,
+            smooth,
             shown,
             shown_view,
             shown_depth,
             water_near,
             ao,
             glow,
+        }
+    }
+
+    /// What the scene goes through on its way to being shown.
+    pub(super) fn pictures(&self) -> Pictures<'_> {
+        Pictures {
+            scene: &self.scene,
+            toned: &self.copy,
+            shown: &self.shown,
+            smooth: self.smooth,
         }
     }
 

@@ -46,6 +46,7 @@ mod shaders;
 mod shaping;
 mod sight;
 mod sky_gpu;
+mod smooth;
 mod sound;
 mod soundscape;
 mod storm;

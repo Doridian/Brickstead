@@ -25,6 +25,8 @@ pub struct Graphics {
     /// Which of `CLOUDS` and `SHADOWS`.
     pub clouds: u16,
     pub shadows: u16,
+    /// Edges without steps (`smooth.rs`).
+    pub smooth: bool,
     /// Corners a little darker (ambient occlusion).
     pub corners: bool,
     /// Studs, relief and reflections as far and as fine as they go, and hot
@@ -40,6 +42,7 @@ impl Graphics {
         distance: DISTANCE.1,
         clouds: 3,
         shadows: 2,
+        smooth: true,
         corners: true,
         detail: true,
         far_blur: true,
@@ -57,6 +60,7 @@ impl Graphics {
         distance: DISTANCE.0,
         clouds: 2,
         shadows: 1,
+        smooth: true,
         corners: false,
         detail: false,
         far_blur: false,
