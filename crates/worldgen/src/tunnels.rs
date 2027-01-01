@@ -64,14 +64,14 @@ const PER_BATTERY: f64 = 5.0;
 fn clearance(class: Class) -> i64 {
     COURSE
         * match class {
-            Class::Freeway => 11,
+            Class::Freeway | Class::Rail => 11,
             Class::Road => 10,
             Class::Lane => 8,
         }
 }
 
 /// How far over the road the ground must be for a tunnel to fit under it.
-fn needed(class: Class) -> i64 {
+pub(super) fn needed(class: Class) -> i64 {
     clearance(class) + LINING + COVER
 }
 
@@ -298,7 +298,7 @@ impl Tunnel {
     /// How many studs across it its lamps' middles start.
     fn rows(&self) -> &'static [i64] {
         match self.class {
-            Class::Freeway => &[2, 8],
+            Class::Freeway | Class::Rail => &[2, 8],
             Class::Road => &[3],
             Class::Lane => &[1],
         }
@@ -457,7 +457,11 @@ impl Tunnel {
         let floor = self.floor(t);
         let (high, long) = (clearance(self.class), RING / STUD);
         let mut lay = Lay { of: self, b };
-        // The road.
+        // The road, or what rails are laid on, which need studs.
+        let floored = match self.class {
+            Class::Rail => "plate",
+            _ => "tile",
+        };
         for a in (0..w).step_by(4) {
             let mut colours = [[colour::ASPHALT; 4]; 4];
             for (i, row) in colours.iter_mut().enumerate() {
@@ -470,7 +474,7 @@ impl Tunnel {
             kinds.sort_by_key(|c| c.0);
             kinds.dedup();
             for c in kinds {
-                lay.slab("tile", (t, a), floor, (4, 4), c, |i, j| {
+                lay.slab(floored, (t, a), floor, (4, 4), c, |i, j| {
                     colours[i as usize][j as usize] == c
                 });
             }

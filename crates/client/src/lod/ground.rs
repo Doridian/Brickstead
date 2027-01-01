@@ -3,7 +3,7 @@
 use brickstead_common::colour::{ROCK, SOIL, WATER};
 use brickstead_common::far::Shown;
 use brickstead_common::quick::Map;
-use brickstead_worldgen::{Tree, biome, city, rocks_in, towns, tree_boxes_in, trees_in};
+use brickstead_worldgen::{Tree, biome, city, railways, rocks_in, towns, tree_boxes_in, trees_in};
 
 use super::built::Seeded;
 use super::*;
@@ -143,26 +143,32 @@ pub(super) fn mesh(
     let mut sea_tops = tops(&land, patch, &mut quads);
     sides(&land, &mut quads);
     let mut unit = cell;
-    if key.level <= TREE_LEVEL {
-        let boxes = woods(wg, key);
-        if !boxes.is_empty() {
-            let top = boxes.iter().map(|b| b.1.y).max().unwrap_or(0);
-            let top = top.max((land.heights.iter().max().unwrap_or(&0) + 1) * cell);
-            // Steps that bricks fit in, if they go all the way up; and what's
-            // built may be far under or over all this.
-            let fits = (top - base * cell) / BRICKS < 1000;
-            let fine = key.level <= TIER_LEVEL && fits && changed.is_empty();
-            unit = if fine { BRICKS } else { STUDS };
-            for q in quads.iter_mut().chain(&mut sea_tops) {
-                super::built::moved(q, (cell / unit) as i32, 0);
-            }
-            let o = I64Vec3::new(ox, base * cell, oz);
-            boxes.iter().for_each(|b| stand(&mut quads, o, unit, b));
+    let size = key.span() as i64 * SECTION_SIZE as i64;
+    let boxes = if key.level <= TREE_LEVEL {
+        woods(wg, key)
+    } else {
+        // (Railway bridges are long enough to be seen from further off.)
+        let mut out = Vec::new();
+        railways::seen(wg, (ox, ox + size), (oz, oz + size), false, |b| out.push(b));
+        out
+    };
+    if !boxes.is_empty() {
+        let top = boxes.iter().map(|b| b.1.y).max().unwrap_or(0);
+        let top = top.max((land.heights.iter().max().unwrap_or(&0) + 1) * cell);
+        // Steps that bricks fit in, if they go all the way up; and what's
+        // built may be far under or over all this.
+        let fits = (top - base * cell) / BRICKS < 1000;
+        let fine = key.level <= TIER_LEVEL && fits && changed.is_empty();
+        // (A node's sides are at most 1023 steps.)
+        unit = if fine { BRICKS } else { STUDS.max(cell / 16) };
+        for q in quads.iter_mut().chain(&mut sea_tops) {
+            super::built::moved(q, (cell / unit) as i32, 0);
         }
+        let o = I64Vec3::new(ox, base * cell, oz);
+        boxes.iter().for_each(|b| stand(&mut quads, o, unit, b));
     }
 
     let mut lights = Vec::new();
-    let size = key.span() as i64 * SECTION_SIZE as i64;
     wg.beacons((ox, ox + size), (oz, oz + size), |b| {
         // (A lighthouse may have been changed since: `terrain/beams.rs`.)
         if b.strength == brickstead_worldgen::LIGHTHOUSE
@@ -364,6 +370,7 @@ fn woods(wg: &WorldGen, key: LodKey) -> Vec<Block> {
         let from = I64Vec3::new(r.x, r.ground, r.z);
         out.push((from, from + I64Vec3::new(w, up, d), ROCK));
     });
+    railways::seen(wg, xs, zs, true, |b| out.push(b));
     city::bridges(wg.seed(), xs, zs, |b| {
         // (Each in the node it begins in.)
         if (xs.0..xs.1).contains(&b.0.x) && (zs.0..zs.1).contains(&b.0.z) {

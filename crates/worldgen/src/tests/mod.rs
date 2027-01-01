@@ -85,7 +85,8 @@ fn golden() {
     // chimneys low and high, its rock, where the ground ends, and a way in.
     // And a castle, its keep and its moat. One of each kind of storey of the
     // backrooms and one from far down, the way in from hell, and rocks in
-    // space, in their middle and at their edge.
+    // space, in their middle and at their edge. And a railway's station and
+    // its bend on a bridge.
     let well = realms::rooms::entry_near(SEED, 0.0, 0.0).expect("a way in");
     let (lo, hi) = (I64Vec3::ZERO, I64Vec3::new(20_000, 95_000, 20_000));
     let rocks = realms::space::Rock::near(SEED, lo, hi);
@@ -121,6 +122,8 @@ fn golden() {
         I64Vec3::new(2187, -20_440, 2106),
         I64Vec3::new(9250, 100, 5920),
         I64Vec3::new(9200, 0, 5400),
+        I64Vec3::new(-9300, 260, 28_800),
+        I64Vec3::new(-7800, 250, 29_000),
     ]
     .into_iter()
     .chain(rooms)
@@ -130,9 +133,9 @@ fn golden() {
         let pos = SectionPos::containing(p);
         hash ^= fnv1a(&blob(&reg, &wg, pos)).rotate_left(11 + k as u32);
     }
-    assert_eq!(GEN_VERSION, 6);
+    assert_eq!(GEN_VERSION, 7);
     assert_eq!(
-        hash, 0x71ba_3e62_178d_5bc8,
+        hash, 0x1d9b_ebb8_628a_f068,
         "worldgen output changed: {hash:#x}"
     );
 }
@@ -345,13 +348,15 @@ fn generation_speed() {
     let reg = ShapeRegistry::builtin();
     let wg = WorldGen::new(SEED, &reg);
     let mut cols = Vec::new();
-    // A spread, then a jungle, a rainforest and a mountain range.
+    // A spread, then a jungle, a rainforest, a mountain range and where a
+    // railway leaves its city on a bridge.
     let at = std::env::var("AREA").unwrap_or_default();
     let centre = match at.as_str() {
         "jungle" => Some((3, -36)),
         "rainforest" => Some((6, -33)),
         "mountains" => Some((19, -16)),
         "tunnel" => Some(TUNNEL),
+        "railway" => Some((-13, 45)),
         _ => None,
     };
     for j in 0..8 {
@@ -362,17 +367,21 @@ fn generation_speed() {
             });
         }
     }
-    let start = std::time::Instant::now();
-    let mut n = 0;
-    let mut bricks = 0;
-    for &(x, z) in &cols {
-        let (lo, hi) = wg.column_bounds(x, z);
-        for y in (hi - 4).max(lo)..=hi {
-            bricks += wg.generate(&reg, SectionPos(IVec3::new(x, y, z))).len();
-            n += 1;
+    // (The first time round, all that's planned there is as well.)
+    let all = || {
+        let start = std::time::Instant::now();
+        let (mut n, mut bricks) = (0, 0);
+        for &(x, z) in &cols {
+            let (lo, hi) = wg.column_bounds(x, z);
+            for y in (hi - 4).max(lo)..=hi {
+                bricks += wg.generate(&reg, SectionPos(IVec3::new(x, y, z))).len();
+                n += 1;
+            }
         }
-    }
-    let t = start.elapsed().as_secs_f64();
+        (n, bricks, start.elapsed().as_secs_f64() * 1000.0 / n as f64)
+    };
+    let (n, bricks, first) = all();
+    let (_, _, again) = all();
     let start = std::time::Instant::now();
     let mut acc = 0;
     for k in 0..1_000_000i64 {
@@ -380,8 +389,7 @@ fn generation_speed() {
     }
     let h = start.elapsed().as_secs_f64();
     println!(
-        "{n} sections, {bricks} bricks: {:.2} ms per section; surface_height {:.0} ns ({acc})",
-        t * 1000.0 / n as f64,
+        "{n} sections, {bricks} bricks: {first:.2} ms each, then {again:.2}; surface_height {:.0} ns ({acc})",
         h * 1000.0
     );
 }

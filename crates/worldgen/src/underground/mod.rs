@@ -144,6 +144,7 @@ pub fn hollows(wg: &WorldGen, x: (i64, i64), z: (i64, i64)) -> Vec<Hollow> {
     }
     out.extend(super::city::hollows(wg.seed, x, z));
     out.extend(super::roads::hollows(wg.seed, x, z));
+    out.extend(super::railways::hollows(wg.seed, x, z));
     out.extend(super::realms::chimneys_above(wg, x, z));
     out
 }

@@ -31,6 +31,7 @@ use super::{COURSE, PLATE, SEA_LEVEL, STUD, WorldGen};
 use brickstead_common::colour;
 use brickstead_common::shape::Colour;
 
+mod cross;
 mod lay;
 mod network;
 mod route;
@@ -38,6 +39,7 @@ mod spans;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use cross::*;
 pub use lay::*;
 pub(crate) use network::*;
 use route::*;
@@ -80,6 +82,9 @@ pub enum Class {
     Road,
     /// To a village, a castle or a magical town: a dirt lane.
     Lane,
+    /// A railway's bed (`railways`), which has tunnels as roads do but is no
+    /// road.
+    Rail,
 }
 
 impl Class {
@@ -89,6 +94,7 @@ impl Class {
             Class::Freeway => 12,
             Class::Road => 8,
             Class::Lane => 4,
+            Class::Rail => 12,
         }
     }
 

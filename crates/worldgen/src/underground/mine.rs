@@ -153,6 +153,7 @@ pub(super) fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> 
     if crate::towns::covers(wg.seed, round.0, round.1)
         || crate::city::covers(wg.seed, round.0, round.1)
         || crate::roads::covers(wg.seed, round.0, round.1)
+        || crate::railways::covers(wg.seed, round.0, round.1)
     {
         return None;
     }
@@ -244,13 +245,11 @@ pub(super) fn try_mine(wg: &WorldGen, mx: i64, mz: i64, h: u64) -> Option<Mine> 
     if sinks(MINE_REACH + SUNKEN_REACH).iter().any(into) {
         return None;
     }
-    // Nor into a road's tunnel.
+    // Nor into a road's or a railway's tunnel.
     let near = MINE_REACH;
-    let bored = crate::roads::bored(
-        wg.seed,
-        (ox - near, ox + MINE + near),
-        (oz - near, oz + MINE + near),
-    );
+    let (x, z) = ((ox - near, ox + MINE + near), (oz - near, oz + MINE + near));
+    let mut bored = crate::roads::bored(wg.seed, x, z);
+    bored.extend(crate::railways::bored(wg.seed, x, z));
     if (m.hollows.iter()).any(|h| bored.iter().any(|b| h.meets(b, i64::MAX))) {
         return None;
     }

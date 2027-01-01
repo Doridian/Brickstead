@@ -17,8 +17,8 @@ use super::features::Piece;
 use super::ground::{self, Ground};
 use super::realms::DeepBed;
 use super::{
-    COURSE, MAX_SLOT, PLATE, SEA_LEVEL, SIZE, STUD, WorldGen, city, cover, roads, structures,
-    towns, underground, volcano,
+    COURSE, MAX_SLOT, PLATE, SEA_LEVEL, SIZE, STUD, WorldGen, city, cover, railways, roads,
+    structures, towns, underground, volcano,
 };
 
 /// Bricks laid so far, of those in the section at `origin`.
@@ -76,7 +76,7 @@ impl WorldGen {
             && self.built_top(origin).is_none_or(|top| origin.y >= top)
     }
 
-    /// Only what structures, towns and roads build in a section (no
+    /// Only what structures, towns, roads and railways build in a section (no
     /// terrain, water or caves): enough to find its electrical parts
     /// (§5.2) without generating all of it.
     pub fn built(&self, reg: &ShapeRegistry, pos: SectionPos) -> Section {
@@ -94,6 +94,7 @@ impl WorldGen {
         structures::for_each(self, xs, ys, zs, &mut put);
         towns::for_each(self, xs, ys, zs, &mut put);
         roads::for_each(self, xs, zs, &mut put);
+        railways::for_each(self, xs, zs, &mut put);
         city::for_each(self, xs, ys, zs, &mut put);
         Section::of(reg, out.all)
     }
@@ -230,8 +231,9 @@ impl WorldGen {
             put(bricks, &mut built.water, piece);
         };
         structures::for_each(self, wide(xs), tall, wide(zs), &mut stand);
-        // Roads too: bridge piers stand in water.
+        // Roads and railways too: bridge piers stand in water.
         roads::for_each(self, wide(xs), wide(zs), &mut stand);
+        railways::for_each(self, wide(xs), wide(zs), &mut stand);
         city::for_each(self, xs, tall, zs, &mut stand);
         let mut inside = |piece| put(bricks, &mut built.water, piece);
         underground::for_each(self, xs, ys, zs, &mut inside);

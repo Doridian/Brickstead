@@ -12,7 +12,8 @@ use super::biome::{self, Biome};
 use super::kept::Kept;
 use super::underground::{Carver, Hollow, hollows};
 use super::{
-    COURSE, MAX_SLOT, PLATE, SEA_LEVEL, SIZE, STUD, WorldGen, city, rivers, roads, towns, volcano,
+    COURSE, MAX_SLOT, PLATE, SEA_LEVEL, SIZE, STUD, WorldGen, city, railways, rivers, roads, towns,
+    volcano,
 };
 
 impl WorldGen {
@@ -23,8 +24,9 @@ impl WorldGen {
         let (xf, zf) = (x as f64, z as f64);
         let natural = biome::natural_relief(self.seed, xf, zf);
         let land = towns::flatten(self.seed, xf, zf, natural.height).floor() as i64;
-        let mut height = roads::adjust(self.seed, x, z, land);
-        // Towns and roads fill and level the land: nothing hangs over them,
+        let land = roads::adjust(self.seed, x, z, land);
+        let mut height = railways::adjust(self.seed, x, z, land);
+        // Towns, roads and railways fill and level the land: nothing hangs over them,
         // and rivers stop at them (but run under bridges, also where the land's
         // cut away to fit under one, and beside roads).
         let mut untouched = height == natural.height.floor() as i64;
@@ -33,8 +35,9 @@ impl WorldGen {
         let settled = city.filter(|s| s.height.is_some());
         if settled.is_none()
             && (untouched
-                || !roads::covers(self.seed, (x, x + 1), (z, z + 1))
-                || roads::bridged(self.seed, x, z))
+                || !railways::dams(self.seed, x, z)
+                    && (!roads::covers(self.seed, (x, x + 1), (z, z + 1))
+                        || roads::bridged(self.seed, x, z)))
             && let Some((shaped, level)) = rivers::shape(self.seed, xf, zf, height)
             && !volcano::covers(self.seed, (x, x + 1), (z, z + 1), 300)
             && !towns::at(self.seed, x, z, true).is_some_and(|t| t.is_some())

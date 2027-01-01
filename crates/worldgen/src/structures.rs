@@ -322,6 +322,7 @@ pub(crate) fn kept_clear(wg: &WorldGen, cx: i64, cz: i64) -> bool {
     super::underground::reserved(wg, cx, cz)
         || super::towns::covers(wg.seed, (x0, x0 + CELL), (z0, z0 + CELL))
         || super::roads::covers(wg.seed, (x0, x0 + CELL), (z0, z0 + CELL))
+        || super::railways::covers(wg.seed, (x0, x0 + CELL), (z0, z0 + CELL))
         || super::city::covers(wg.seed, (x0, x0 + CELL), (z0, z0 + CELL))
         || super::volcano::covers(wg.seed, (x0, x0 + CELL), (z0, z0 + CELL), 0)
 }

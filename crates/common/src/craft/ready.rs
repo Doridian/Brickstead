@@ -879,8 +879,8 @@ fn minecart(kit: &Kit) -> Vehicle {
         put("bearing", c::LIGHT_GREY, facing(Dir::PosX), 40, 10, z);
         put("wire_connector", c::DARK_GREY, level, 20, 30, z);
         let back = Dir::from_vec(-toward.vec()).expect("a way");
-        // (Its two inputs, seen from either side, are the other way round.)
-        for (x, name, k) in [(0, "key_w", 0), (20, "key_s", 1)] {
+        // (Run forwards, the motors on the left would roll it back.)
+        for (x, name, k) in [(0, "key_w-", 0), (20, "key_s", 1)] {
             let key = put(name, c::DARK_GREY, level, x, 10, by);
             cables.push(fiber(
                 exit_of(kit.reg, &key, toward, 0),

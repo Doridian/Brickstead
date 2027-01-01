@@ -112,6 +112,7 @@ pub(super) fn for_each(
                             b.min.cmplt(hi).all() && b.max.cmpgt(lo).all()
                         })
                         && super::roads::paving(wg.seed, x, z).is_none()
+                        && super::railways::paving(wg.seed, x, z).is_none()
                     {
                         emit(p, shape, c);
                     }

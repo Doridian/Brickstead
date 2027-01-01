@@ -263,3 +263,135 @@ fn railway_world() {
     let about = format!("name=Railway (seed {seed})\nseed={seed}\n");
     std::fs::write(dir.join("world.txt"), about).unwrap();
 }
+
+/// The minecart that waits at a generated station is driven by who gets in all
+/// the way to the other city, over bridges, up and down ramps and round a
+/// bend, on what its batteries came with; and from then on it's theirs.
+#[test]
+fn the_cart_at_a_station_goes_to_the_next_city() {
+    // (Two lines: one with ramps and bridges, the other with a bend as well.)
+    let lines = [
+        (
+            99,
+            DVec3::new(-67200.0, 0.0, 34400.0),
+            DVec3::new(-67200.0, 0.0, 47200.0),
+        ),
+        (
+            1,
+            DVec3::new(-32000.0, 0.0, -42400.0),
+            DVec3::new(-23210.0, 0.0, -40010.0),
+        ),
+    ];
+    for (seed, from, to) in lines {
+        let mut server = Server::new(seed, None);
+        let carts = [from, to].map(|at| {
+            let round = |v: f64| (v as i64 - 400, v as i64 + 400);
+            let mut all = server.wg.berths(&server.reg, round(at.x), round(at.z));
+            assert_eq!(all.len(), 1, "a minecart by {at}");
+            all.remove(0)
+        });
+        let stud = UNITS_PER_STUD as i64;
+        let middle = |b: &brickstead_worldgen::Berth| {
+            let y = b.bricks[0].pos.y;
+            I64Vec3::new(b.at.0 * stud, y, b.at.1 * stud).as_dvec3()
+        };
+        let [start, end] = carts.each_ref().map(middle);
+        server.berths.on = true;
+        let a = join(&mut server, start + DVec3::Y * 80.0);
+        for _ in 0..60 {
+            server.tick();
+            drain(&a);
+        }
+        let waiting = |s: &Server| {
+            s.constructs
+                .iter()
+                .position(|c| c.berth == Some(carts[0].at))
+        };
+        let k = waiting(&server).expect("it's put out");
+        let (id, body) = (server.constructs[k].id, server.constructs[k].body);
+        assert_eq!(server.physics.on_rails(body), 4);
+        let parked = server.physics.pose(body).0;
+        assert!(parked.distance(start) < 60.0, "{parked} from {start}");
+        let seat = (server.constructs[k].bricks.iter())
+            .find(|b| (server.reg.get(b.kind.shape)).is_some_and(|s| s.is_seat()))
+            .map(WireBrick::new)
+            .expect("a seat");
+        a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+        a.send(ClientMsg::Drive(Input::keys(Key::W.bit()))).unwrap();
+        let (mut low, mut high) = (f64::MAX, f64::MIN);
+        let mut there = false;
+        for t in 0..TICK_HZ * 120 {
+            server.tick();
+            drain(&a);
+            let p = server.physics.pose(body).0;
+            (low, high) = (low.min(p.y), high.max(p.y));
+            assert_eq!(server.physics.on_rails(body), 4, "tick {t}: {p}");
+            if t % 10 == 0 {
+                a.send(ClientMsg::Position(p + DVec3::Y * 50.0)).unwrap();
+            }
+            // (There another waits.)
+            there = p.with_y(0.0).distance(end.with_y(0.0)) < 400.0;
+            if there {
+                break;
+            }
+        }
+        let p = server.physics.pose(body).0;
+        assert!(there, "seed {seed}: it's at {p}, going to {end}");
+        assert!(high - low > 90.0, "up and down: {low} to {high}");
+        assert!(waiting(&server).is_none(), "it's theirs");
+    }
+}
+
+/// Whichever way it's set down, W is the way its seat faces, and S is back.
+#[test]
+fn a_minecart_goes_the_way_it_faces() {
+    use brickstead_common::craft::Craft;
+    let all = [Dir::NegZ, Dir::PosX, Dir::PosZ, Dir::NegX];
+    let ways = all.into_iter().flat_map(|d| [(d, Key::W), (d, Key::S)]);
+    for (dir, key) in ways {
+        let mut server = Server::new(1, None);
+        let at = high(&server);
+        let a = join(&mut server, at);
+        server.tick();
+        let to = dir.vec().as_dvec3();
+        let mut end = Way {
+            at: at - to * 800.0,
+            along: to,
+        };
+        for _ in 0..10 {
+            let piece = (Rail::Straight, Rail::Straight.lines()[0], false);
+            let colour = brickstead_common::colour::BROWN;
+            let (mut b, next) = rail::laid(&server.reg, piece, colour, end).unwrap();
+            b.flags = BrickFlags::NATURAL;
+            let reach = server.reach(&b);
+            server.load_around(reach);
+            let placed = server.world.place(&server.reg, b).expect("room");
+            server.touched(placed.section);
+            end = next;
+        }
+        let k = ready::NAMES.iter().position(|n| *n == "minecart").unwrap();
+        let (_, bricks, cables, _) = ready::vehicles(&server.reg, I64Vec3::ZERO).swap_remove(k);
+        let cart = Craft::new(&bricks, &cables);
+        let cart = cart.set_at(&server.reg, at, facing(dir)).unwrap();
+        let bricks: Vec<_> = (cart.bricks.iter())
+            .filter_map(|b| b.brick(&server.reg))
+            .collect();
+        let seat = (bricks.iter())
+            .find(|b| (server.reg.get(b.kind.shape)).is_some_and(|s| s.is_seat()))
+            .copied()
+            .unwrap();
+        let k = server.add_construct(bricks, cart.cables, Default::default(), None);
+        let (id, body) = (server.constructs[k].id, server.constructs[k].body);
+        a.send(ClientMsg::Position(at + DVec3::Y * 100.0)).unwrap();
+        let seat = WireBrick::new(&seat);
+        a.send(ClientMsg::BoardConstruct { id, seat }).unwrap();
+        a.send(ClientMsg::Drive(Input::keys(key.bit()))).unwrap();
+        for _ in 0..30 {
+            server.tick();
+            drain(&a);
+        }
+        let gone = (server.physics.pose(body).0 - at).dot(to);
+        let gone = if key == Key::W { gone } else { -gone };
+        assert!(gone > 50.0, "{dir:?}, {key:?}: {gone}");
+    }
+}

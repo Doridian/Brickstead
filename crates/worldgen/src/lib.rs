@@ -34,6 +34,7 @@ pub mod kept;
 pub mod lighthouses;
 mod make;
 pub mod noise;
+pub mod railways;
 pub mod realms;
 pub mod relief;
 pub mod rivers;
@@ -62,7 +63,7 @@ use brickstead_common::shape::{Colour, ShapeRegistry};
 use ground::{Pattern, Pieces};
 
 /// Bump whenever output changes for any input.
-pub const GEN_VERSION: u16 = 6;
+pub const GEN_VERSION: u16 = 7;
 
 /// The water surface, in units. Columns whose terrain ends below it are
 /// filled with water bricks up to here.
@@ -157,6 +158,7 @@ impl WorldGen {
             })
         };
         roads::lights_in(self, x, z, |at| lamp(at, 1.0));
+        railways::lights_in(self.seed, x, z, |at| lamp(at, 1.0));
         city::lamps(self.seed, x, z, &mut lamp);
         lights.into_iter().for_each(|at| lamp(at, LIGHTHOUSE));
     }
@@ -241,6 +243,8 @@ impl WorldGen {
             colour::LIGHT_GREY
         } else if let Some(c) = roads::paving(self.seed, x - STUD / 2, z - STUD / 2) {
             c
+        } else if let Some(c) = railways::paving(self.seed, x - STUD / 2, z - STUD / 2) {
+            c
         } else if water > height.max(SEA_LEVEL) {
             // (A river's bed can be under the sea near its mouth.)
             colour::WATER
@@ -260,6 +264,7 @@ impl WorldGen {
         let (x, z) = ((origin.x, origin.x + SIZE), (origin.z, origin.z + SIZE));
         towns::top_in(self, x, z)
             .max(roads::top_in(self.seed, x, z))
+            .max(railways::top_in(self.seed, x, z))
             .max(city::top_in(self.seed, x, z))
     }
 
@@ -301,11 +306,12 @@ impl WorldGen {
         )
     }
 
-    /// The boats tied up at jetties, and the jets in hangars, that are at a
-    /// place in an area (units): they're constructs, not in the sections generated.
+    /// The boats tied up at jetties, the jets in hangars and the minecarts at
+    /// stations that are at a place in an area (units): they're constructs, not in the sections generated.
     pub fn berths(&self, reg: &ShapeRegistry, x: (i64, i64), z: (i64, i64)) -> Vec<harbour::Berth> {
         let mut out = towns::berths(self, reg, x, z);
         out.extend(city::berths(self, reg, x, z));
+        out.extend(railways::berths(self.seed, reg, x, z));
         out.retain(|b| {
             let at = (b.at.0 * STUD, b.at.1 * STUD);
             (x.0..x.1).contains(&at.0) && (z.0..z.1).contains(&at.1)

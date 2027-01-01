@@ -266,7 +266,7 @@ pub(super) fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
             out.extend(hollows.drain(1..));
         }
     }
-    // Nor what would run into a road's tunnel.
+    // Nor what would run into a road's or a railway's tunnel.
     // (Asked only of the ground they're in: finding roads is slow.)
     let round = |of: fn(&DVec3) -> f64| {
         let lo = out.iter().map(|c| of(&c.lo)).fold(f64::MAX, f64::min);
@@ -276,7 +276,10 @@ pub(super) fn plan_caves(wg: &WorldGen, cx: i64, cz: i64) -> Vec<Hollow> {
     let bored = if out.is_empty() {
         Vec::new()
     } else {
-        crate::roads::bored(wg.seed, round(|p| p.x), round(|p| p.z))
+        let (x, z) = (round(|p| p.x), round(|p| p.z));
+        let mut all = crate::roads::bored(wg.seed, x, z);
+        all.extend(crate::railways::bored(wg.seed, x, z));
+        all
     };
     if !bored.is_empty() {
         let into = |c: &Hollow| bored.iter().any(|b| c.meets(b, i64::MAX));
@@ -352,6 +355,7 @@ pub(super) fn mouth(
         let wet = ground < SEA_LEVEL + BEACH_HEIGHT;
         let built = crate::towns::at(wg.seed, x, z, true).is_some()
             || crate::roads::covers(wg.seed, (x - 200, x + 200), (z - 200, z + 200))
+            || crate::railways::covers(wg.seed, (x - 200, x + 200), (z - 200, z + 200))
             || crate::city::covers(wg.seed, (x - 200, x + 200), (z - 200, z + 200));
         if wet || built {
             return None;
