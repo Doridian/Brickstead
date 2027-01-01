@@ -66,6 +66,16 @@ fn lift_of(moves: Quad, corner: u32) -> f32 {
     return (f32((moves.pos >> (8u * corner)) & 255u) - 128.0) / 4.0;
 }
 
+// Where corner `c` of a wall that's so high at either end, and `wide`, is on it
+// (xy), and how big all of it is (zw). `up`: whether u is up, not v.
+fn slanted(tops: vec2<f32>, wide: f32, c: vec2<f32>, up: bool) -> vec4<f32> {
+    let tall = max(tops.x, tops.y);
+    if up {
+        return vec4(c.x * mix(tops.x, tops.y, c.y), c.y * wide, tall, wide);
+    }
+    return vec4(c.x * wide, c.y * mix(tops.x, tops.y, c.x), wide, tall);
+}
+
 // (Four vertices a face, see `Corners` in renderer/meshes.rs.)
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> VsOut {
@@ -86,13 +96,20 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     let p = unpack_pos(q.pos);
     var size = vec2(f32(q.size & 1023u), f32((q.size >> 10u) & 1023u));
     // A stud of water running down (`Quad::slope` in mesh.rs).
-    let runs = (q.size & 0x8000000u) != 0u;
+    let runs = (q.size & 0x8000000u) != 0u && face == 2u;
     if runs {
         size = vec2(10.0);
     }
     let u = AXES[(axis + 1u) % 3u];
     let v = AXES[(axis + 2u) % 3u];
-    let local = c * size;
+    var local = c * size;
+    // A wall of it whose top slants (`Quad::slanted`).
+    let slants = (q.size & 0x8000000u) != 0u && !runs;
+    if slants {
+        let wall = slanted(size, f32((q.size >> 23u) & 15u), c, axis == 0u);
+        local = wall.xy;
+        size = wall.zw;
+    }
     // Far terrain is meshed in cells; `w` scales it to units (1 for bricks).
     let d = offsets[section];
     var rel = d.origin.xyz + rotate(d.rot, (p + u * local.x + v * local.y) * d.origin.w);
@@ -164,6 +181,11 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         // A hair further in than the bricks it's flush with, or the two
         // would flicker.
         rel -= AXES[axis] * select(0.2, -0.2, negative);
+        // And a little more than that wider, or there'd be a slit where two meet in a corner.
+        // (Not where it's blended, as overlaps show then.)
+        if g.refract.x > 0.5 {
+            rel += select(u, v, up) * (select(c.x, c.y, up) * 2.0 - 1.0) * 0.3;
+        }
     }
     // On its way to where it is.
     if water && d.origin.w == 1.0 {
@@ -229,7 +251,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.rel = rel;
     out.local = local;
     out.size = size;
-    out.face_edges_colour = vec3(face, (q.size >> 23u) & 15u, q.colour & 0xffffu);
+    out.face_edges_colour = vec3(face, select((q.size >> 23u) & 15u, 0u, slants), q.colour & 0xffffu);
     out.normal = rotate(d.rot, face_normal(face));
     out.under = (q.colour >> 16u) | (flows << 16u);
     out.tu = rotate(d.rot, u);

@@ -226,7 +226,10 @@ fn water_running_down_is_smooth() {
     };
     for (drop, deep) in [(30, 40), (30, 20)] {
         let quads = steps(drop, deep);
-        let sheet: Vec<&Quad> = quads.iter().filter(|q| q.size >> 27 & 1 == 1).collect();
+        let sheet: Vec<&Quad> = quads
+            .iter()
+            .filter(|q| q.face() == 2 && q.size >> 27 & 1 == 1)
+            .collect();
         assert_eq!(sheet.len(), 6 * 4, "every stud");
         let mut heights = HashMap::new();
         for q in &sheet {
@@ -273,12 +276,80 @@ fn a_thin_fall_is_drawn_in_one_piece() {
             let pos = SectionPos::containing(I64Vec3::new(100, y, 100));
             let quads = mesh_section(&reg, &world, pos).quads;
             let of = |face| quads.iter().filter(|q| q.face() == face).count();
-            // Its top is in the upper one, its bottom in the lower one.
-            assert_eq!((of(2), of(3)), if y > 1280 { (1, 0) } else { (0, 1) });
+            // Its top is in the upper one; its foot, which has one too, in the
+            // lower one.
+            assert_eq!((of(2), of(3)), if y > 1280 { (1, 0) } else { (1, 1) });
             walls += of(0);
         }
         assert_eq!(walls, 2, "one a section with {held} of {CELL}, {Q} a unit");
     }
+}
+
+/// Where water's surface slants along the side of a stream, the wall under it
+/// ends there, rather than standing out over it.
+#[test]
+fn walls_of_water_slant_with_its_top() {
+    let reg = ShapeRegistry::builtin();
+    let mut world = World::new();
+    for k in 0..6 {
+        world.flood(brickstead_common::lattice::WorldBox {
+            min: I64Vec3::new(100 + 10 * k, 1470 - 10 * k, 100),
+            max: I64Vec3::new(110 + 10 * k, 1500 - 10 * k, 140),
+        });
+    }
+    let pos = SectionPos::containing(I64Vec3::new(100, 1400, 100));
+    let quads = mesh_section(&reg, &world, pos).quads;
+    // Those on its side at z = 140: how high either end is, by x.
+    let side = |q: &&Quad| q.face() == 4 && q.size >> 27 & 1 == 1;
+    let mut ends: Vec<[u32; 3]> = (quads.iter().filter(side))
+        .map(|q| {
+            let low = q.pos >> 10 & 1023;
+            [
+                q.pos & 1023,
+                low + (q.size & 1023),
+                low + (q.size >> 10 & 1023),
+            ]
+        })
+        .collect();
+    ends.sort_unstable();
+    // (At the very ends it's only half as steep, but slants too.)
+    assert_eq!(ends.len(), 6, "a wall a stud: {ends:?}");
+    for w in ends.windows(2) {
+        assert_eq!(w[0][2], w[1][1], "they meet: {ends:?}");
+    }
+    assert!(ends.iter().all(|e| e[1] > e[2]), "{ends:?}");
+}
+
+/// A trickle over a ledge comes straight down, and lies flat where it lands:
+/// neither is drawn up or down to the other. However thin it runs on from
+/// there it's seen, unless it has come to rest.
+#[test]
+fn a_fall_stands_on_its_pool() {
+    use brickstead_common::water::{CELL, Q};
+    let reg = ShapeRegistry::builtin();
+    let mut world = World::new();
+    let mut film = |x: i64, cell: i64, held: i64| {
+        let lo = cell * CELL;
+        world.set_water(x, 12, lo, lo + CELL, &[(lo, lo + held, false)]);
+    };
+    // Along x: the ledge, the fall, and a floor it runs out over.
+    (10..12).for_each(|x| film(x, 340, 5));
+    (300..=340).for_each(|cell| film(12, cell, 3));
+    (13..16).for_each(|x| film(x, 300, 2));
+    film(16, 300, 1);
+    let mut tops = Vec::new();
+    for y in [1200, 1300] {
+        let pos = SectionPos::containing(I64Vec3::new(100, y, 100));
+        let base = pos.origin().y as i32;
+        let quads = mesh_section(&reg, &world, pos).quads;
+        assert!(quads.iter().all(|q| q.size >> 27 & 1 == 0), "all level");
+        let up = quads.iter().filter(|q| q.face() == 2);
+        tops.extend(up.map(|q| (base + (q.pos >> 10 & 1023) as i32, q.size >> 10 & 1023)));
+    }
+    let one = CELL / Q;
+    let (ledge, floor) = ((340 * one + 1) as i32, (300 * one + 1) as i32);
+    let wide = |at: i32| (tops.iter().filter(|t| t.0 == at).map(|t| t.1)).sum::<u32>();
+    assert_eq!((wide(ledge), wide(floor)), (30, 40), "{tops:?}");
 }
 
 /// Still water whose level isn't quite the same all over isn't a waterfall
@@ -308,7 +379,9 @@ fn nearly_level_water_has_no_white_in_it() {
         }
         let pos = SectionPos::containing(I64Vec3::new(100, 1400, 100));
         let quads = mesh_section(&reg, &world, pos).quads;
-        let sheet = quads.iter().filter(|q| q.size >> 27 & 1 == 1);
+        let sheet = quads
+            .iter()
+            .filter(|q| q.face() == 2 && q.size >> 27 & 1 == 1);
         (
             sheet.clone().count(),
             sheet.filter(|q| q.size >> 28 != 0).count(),

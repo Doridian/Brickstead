@@ -19,6 +19,10 @@ pub const COLS: usize = (SECTION_SIZE / UNITS_PER_STUD) as usize;
 pub const HEIGHT: u16 = (SECTION_SIZE as i64 * Q) as u16;
 /// A water cell's height (a plate), in steps.
 pub const CELL: i64 = UNITS_PER_PLATE as i64 * Q;
+/// Loose water holding this much (steps) where it lies is seen. At rest what
+/// has run out is a step deep here and there; with more than that it's still
+/// running, or a puddle.
+pub const FILM: i64 = 2;
 const STUD: i64 = UNITS_PER_STUD as i64;
 
 /// What fills a span.

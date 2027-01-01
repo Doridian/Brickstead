@@ -610,7 +610,10 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
             _ = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin, in.part);
             return vec4(from_under(in, n, to_eye), 1.0);
         }
-        let there = light_at(lying_still(in), vec3(0.0, -1.0, 0.0), in.origin, in.part);
+        // (What's lit from over it shows through: where it runs close over
+        // rock there's no light under it at all.)
+        let there = max(light_at(lying_still(in), vec3(0.0, -1.0, 0.0), in.origin, in.part),
+            light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin, in.part));
         let lit = base * ((0.3 + 0.5 * g.sun.w) * open_here + glow_of(there) + hand_lights(in.rel, vec3(0.0, -1.0, 0.0), vec3(0.0, -1.0, 0.0)));
         return vec4(lit * 0.5, 0.5);
     }
@@ -659,14 +662,16 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // The sky reflected, more of it towards grazing angles, and the sun.
     let rough = select(0.0, unseen_waves(xz, footprint, in.waters.y), in.face_edges_colour.x == 2u);
     let cos_v = clamp(dot(n, to_eye) + rough, 0.0, 1.0);
-    let fresnel = (0.02 + 0.98 * pow(1.0 - cos_v, 5.0)) * (1.0 - select(0.85 * fall, 0.0, wall));
+    let lit = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin, in.part);
+    // (Away from the sky there's none of it to reflect, but what's about,
+    // which is as dark or light as what's seen through the water.)
+    let fresnel = (0.02 + 0.98 * pow(1.0 - cos_v, 5.0)) * (1.0 - select(0.85 * fall, 0.0, wall)) * lit.x;
     let refl = normalize(reflect(-to_eye, n) + vec3(0.0, rough, 0.0));
     var reflected = sky_along(refl);
     // And the land and what stands on it, where they're on screen (not
     // where so little's reflected that it wouldn't show).
-    let lit = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin, in.part);
     let fog = haze(in.rel);
-    if g.refract.x > 0.5 && !wall && fresnel * lit.x * (1.0 - fog) > 0.025 {
+    if g.refract.x > 0.5 && !wall && fresnel * (1.0 - fog) > 0.025 {
         let seen = reflected_scene(in.rel, mirrored(to_eye, n));
         reflected = mix(reflected, seen.rgb, seen.a);
     }
@@ -694,7 +699,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
         let scene = textureLoad(scene_colour, spx, 0).rgb;
         var body = scene * through + deep * (1.0 - through);
         body = mix(body, foam_colour, foam * mix(0.6, 0.95, fall));
-        let rgb = body * (1.0 - fresnel) + (reflected * fresnel + glint) * lit.x;
+        let rgb = body * (1.0 - fresnel) + reflected * fresnel + glint * lit.x;
         return vec4(mix(rgb, haze_colour(in.rel), fog), 1.0);
     }
 
@@ -703,7 +708,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     let foamy = foam * mix(0.6, 0.95, fall);
     let cover = max(max(1.0 - dot(through, vec3(1.0 / 3.0)), 0.18), foamy);
     let own = mix(mix(deep, base * 0.5 * light, 0.5), foam_colour, foamy);
-    let rgb = own * cover * (1.0 - fresnel) + (reflected * fresnel + glint) * lit.x;
+    let rgb = own * cover * (1.0 - fresnel) + reflected * fresnel + glint * lit.x;
     let alpha = 1.0 - (1.0 - cover) * (1.0 - fresnel);
     water_keep = (1.0 - alpha) * (1.0 - fog);
     return vec4(mix(rgb, haze_colour(in.rel) * alpha, fog), alpha);

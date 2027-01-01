@@ -45,7 +45,7 @@ use side::{Emitter, Planes, Rect, Scratch, faces, mesh_side};
 pub use turning::{By, SWINGING, Turner, turning};
 pub use water::RIVER_SEED;
 pub(crate) use water::cell_share;
-use water::{Shares, move_walls, top_bits, washed, water_faces};
+use water::{Shares, fit_walls, top_bits, washed, water_faces};
 
 /// A section's renderable geometry. The last `clear_quads` quads and
 /// `clear_studs` studs are see-through and drawn blended after everything
@@ -455,9 +455,9 @@ pub fn mesh_gliding(
         mut free,
         mut extent,
     } = faces;
-    let mut slopes = Vec::new();
+    let mut slopes = None;
     if !section.water().is_empty() {
-        slopes = water_faces(reg, world, pos, &mut layers[1], glide);
+        slopes = Some(water_faces(reg, world, pos, &mut layers[1], glide));
         let all = UnitBox::new(
             IVec3::ZERO,
             IVec3::splat(brickstead_common::lattice::SECTION_SIZE),
@@ -522,10 +522,10 @@ pub fn mesh_gliding(
             }
         }
     }
-    if !glide.is_empty() {
-        move_walls(&mut clear.quads, glide.stamp());
+    if let Some(mut slopes) = slopes {
+        fit_walls(&mut clear.quads, &slopes, glide.stamp());
+        clear.quads.append(&mut slopes.quads);
     }
-    clear.quads.append(&mut slopes);
     // Glass and crystal ones last.
     let see_through = |q: &FreeQuad| {
         let c = Colour(q.colour_edges as u16);

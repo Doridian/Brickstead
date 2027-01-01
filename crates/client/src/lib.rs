@@ -53,6 +53,7 @@ mod storm;
 mod terrain;
 mod times;
 mod tools;
+mod trickle;
 mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 mod update;

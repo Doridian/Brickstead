@@ -312,6 +312,20 @@ impl Terrain {
             self.world
                 .insert_section(section, brickstead_common::section::Section::new());
         }
+        let cols = cols.into_iter().map(|(x, z, real)| {
+            let drawn = (self.world.section(section)).map_or(&[][..], |s| s.water().column(x, z));
+            let spans = (self.trickles).note(section, (x, z), (drawn, &real), self.clock);
+            (x, z, spans)
+        });
+        let cols = cols.collect();
+        self.draw_water(section, cols);
+        let version = self.world.section(section).map_or(0, |s| s.version());
+        self.world.set_version(section, version + 1);
+        true
+    }
+
+    /// Have `cols` of `section` hold that from here on.
+    pub(super) fn draw_water(&mut self, section: SectionPos, cols: Vec<crate::trickle::Filled>) {
         let origin = section.origin();
         let (mut lo, mut hi) = (I64Vec3::MAX, I64Vec3::MIN);
         let q = brickstead_common::water::Q as i32;
@@ -358,8 +372,6 @@ impl Terrain {
             lo = lo.min(at);
             hi = hi.max(at + I64Vec3::new(stud, SECTION_SIZE as i64, stud));
         }
-        let version = self.world.section(section).map_or(0, |s| s.version());
-        self.world.set_version(section, version + 1);
         let every = came.len().div_ceil(A_MESSAGE).max(1);
         let room = FRONTS.saturating_sub(self.news.fronts.len());
         (self.news.fronts).extend(came.iter().step_by(every).take(room).map(|&at| Front {
@@ -369,7 +381,6 @@ impl Terrain {
         if lo.x <= hi.x {
             self.relight_near(lo, hi);
         }
-        true
     }
 
     /// Mesh again every section owning bricks that touch `b`.

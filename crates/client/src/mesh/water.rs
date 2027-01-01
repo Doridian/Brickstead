@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use brickstead_common::colour::is_clear;
 use brickstead_common::lattice::{SectionPos, UNITS_PER_STUD};
 use brickstead_common::shape::ShapeRegistry;
-use brickstead_common::water::{CELL, COLS, Fluid, HEIGHT, Q, Water};
+use brickstead_common::water::{CELL, COLS, FILM, Fluid, HEIGHT, Q, Water};
 use brickstead_common::world::World;
 use brickstead_worldgen::{SEA_LEVEL, swell};
 use glam::I64Vec3;
@@ -25,6 +25,12 @@ const SLOPE: i64 = 160;
 /// How far (units) over a column's water that beside it may end and still run
 /// on into it, over the edge of its bed.
 const LEAP: i64 = 60;
+/// The same for what has run there: as it falls over an edge the cells under
+/// that are wet too, so there's no more of a gap than a step or two.
+const STEP: i64 = 12;
+/// Water with air in it (`Piece::falls`) for more than this far (units) is a
+/// fall, standing on the pool at its foot; less, and it's one with that.
+const FREE: i64 = 12;
 /// How far it goes down there for it to be white.
 const FALLS: i64 = 16;
 /// How far up and down (units) the water meeting at a corner is looked at.
@@ -35,6 +41,11 @@ const RUNS: u16 = 1 << 15;
 /// In those of a wall: its top moves, by half units in six bits (signed) at
 /// each end (`move_walls`).
 const MOVING: u16 = 1 << 13;
+/// That its top slants, and which of `Slopes::slants` says how in the bits up to
+/// `STANDS` of side.rs.
+const SLANTED: u16 = 1 << 15;
+/// Most of those a section has: the rest go up to where they're lowest.
+const MOST_SLANTED: usize = 1 << 14;
 /// The face of a quad that isn't one, but says how the one before it moves
 /// (`MOVES` in terrain.wgsl).
 pub(crate) const MOVES: u32 = 7;
@@ -53,6 +64,19 @@ impl Quad {
             pos: pack(&|k| bits(lift[k]), 8),
             size: pack(&|k| much(foam[k]), 4) | MOVES << 20,
             colour: brickstead_common::colour::WATER.0 as u32 | stamp << 16,
+        }
+    }
+
+    /// What's left of wall `q` of water under a top that slants: this high at
+    /// either end, and `wide`. Sides say their size in bits tops have theirs
+    /// in, with 27 set as in those (`slope`); their width goes where others
+    /// have their edges.
+    fn slanted(q: Quad, tops: [i32; 2], wide: i32) -> Self {
+        let [a, b] = tops.map(|t| t.clamp(0, 1023) as u32);
+        Quad {
+            pos: q.pos,
+            size: a | b << 10 | q.size & 7 << 20 | (wide as u32 & 15) << 23 | 1 << 27,
+            colour: q.colour & 0xffff,
         }
     }
 
@@ -88,16 +112,20 @@ impl Quad {
 /// Where water steps down from column to column (a fall, a stream down a
 /// slope) it's drawn as one smooth sheet: the columns meeting at a corner
 /// share its height, and there's no wall between them. Such tops are given
-/// back as quads of their own (`slope`).
+/// back as quads of their own (`slope`), with what `fit_walls` needs.
 pub(super) fn water_faces(
     reg: &ShapeRegistry,
     world: &World,
     pos: SectionPos,
     planes: &mut Planes,
     glide: &Gliding,
-) -> Vec<Quad> {
+) -> Slopes {
+    let none = Slopes {
+        quads: Vec::new(),
+        slants: Vec::new(),
+    };
     let Some(section) = world.section(pos) else {
-        return Vec::new();
+        return none;
     };
     let n = COLS as i64;
     let origin = pos.origin();
@@ -114,7 +142,7 @@ pub(super) fn water_faces(
         near: HashMap::new(),
         planes,
         glide,
-        slopes: Vec::new(),
+        slopes: none,
     };
     let columns = section.water().columns().flat_map(|(x, z, spans)| {
         Fluid::ALL
@@ -123,8 +151,8 @@ pub(super) fn water_faces(
             .map(move |f| (x, z, f))
     });
     for (x, z, fluid) in columns {
-        for (lo, hi) in faces.runs(fluid, x as i64, z as i64, 0, TOP) {
-            faces.add(x, z, fluid, lo, hi);
+        for piece in faces.pieces(fluid, x as i64, z as i64, 0, TOP) {
+            faces.add(x, z, fluid, piece);
         }
     }
     faces.slopes
@@ -136,6 +164,30 @@ const TOP: i64 = HEIGHT as i64;
 /// `v` steps of water to the nearest unit.
 fn unit(v: i64) -> i32 {
     ((v + Q / 2).div_euclid(Q)) as i32
+}
+
+/// Part of a run of fluid (section steps): what lies in a column, or what
+/// falls down it onto that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Piece {
+    lo: i64,
+    hi: i64,
+    falls: bool,
+    /// Whether it has run there, rather than being the land's.
+    loose: bool,
+}
+
+impl Piece {
+    /// Whether the water of two columns side by side (in units) goes on from
+    /// one to the other. A fall does so only at its top, with what comes over
+    /// the edge: what's at its foot isn't drawn up to that.
+    fn meets(&self, o: &Piece) -> bool {
+        if self.falls || o.falls {
+            return (self.hi - o.hi).abs() <= STEP;
+        }
+        let leap = if self.loose || o.loose { STEP } else { LEAP };
+        self.lo <= o.hi + leap && o.lo <= self.hi + leap
+    }
 }
 
 /// One run of fluid in a column, as [`WaterFaces`] draws it.
@@ -174,37 +226,109 @@ impl Corner {
     }
 }
 
-/// Have the walls among `quads` whose tops move do so (`MOVING`).
-pub(super) fn move_walls(quads: &mut Vec<Quad>, stamp: u32) {
+/// How the top of a wall slants: its height (section units) at either end, and
+/// how far over that it's drawn.
+pub(super) struct Slant {
+    tops: [i64; 2],
+    lift: [f32; 2],
+}
+
+/// Water's faces that aren't on [`Planes`]: its tops that aren't flat, and how
+/// walls on those end there.
+pub(super) struct Slopes {
+    pub quads: Vec<Quad>,
+    slants: Vec<Slant>,
+}
+
+/// Have the walls among `quads` follow the tops they end at, where those
+/// slant (`SLANTED`) or move (`MOVING`).
+pub(super) fn fit_walls(quads: &mut Vec<Quad>, slopes: &Slopes, stamp: u32) {
+    const STANDS: u16 = 0x4000;
     let water = brickstead_common::colour::WATER.0;
-    let moves = |q: &Quad| {
+    let fits = |q: &Quad| {
         let (face, bits) = (q.size >> 20 & 7, (q.colour >> 16) as u16);
-        let side = q.colour as u16 == water && q.size >> 27 & 1 == 0 && face / 2 != 1;
-        (side && bits & (MOVING | 0x4000) == MOVING).then_some((face, bits))
+        let side = q.colour as u16 == water && face / 2 != 1;
+        (side && bits & STANDS == 0 && bits & (SLANTED | MOVING) != 0).then_some((face, bits))
     };
-    if !quads.iter().any(|q| moves(q).is_some()) {
+    if !quads.iter().any(|q| fits(q).is_some()) {
         return;
     }
-    let mut out = Vec::with_capacity(quads.len() + quads.len() / 4);
-    for mut q in std::mem::take(quads) {
-        let Some((face, bits)) = moves(&q) else {
-            out.push(q);
-            continue;
-        };
-        q.colour &= 0xffff;
-        out.push(q);
-        // (Six bits, signed.)
-        let half = |v: u16| ((v as i16) << 10 >> 10) as f32 / 2.0;
-        let (a, b) = (half(bits & 63), half(bits >> 6 & 63));
-        // Its upper corners: across x faces u is up, across z ones v.
+    // Across x faces u is up, across z ones v.
+    let moves = |face: u32, [a, b]: [f32; 2]| {
         let lift = if face < 2 {
             [0.0, a, b, 0.0]
         } else {
             [0.0, 0.0, b, a]
         };
-        out.push(Quad::moves(lift, [0.0; 4], stamp));
+        (a.abs() >= 0.25 || b.abs() >= 0.25).then(|| Quad::moves(lift, [0.0; 4], stamp))
+    };
+    let mut out = Vec::with_capacity(quads.len() + quads.len() / 4);
+    let mut slanted = Vec::new();
+    for mut q in std::mem::take(quads) {
+        match fits(&q) {
+            None => out.push(q),
+            Some((_, bits)) if bits & SLANTED != 0 => slanted.push(Part::of(q, bits & !SLANTED)),
+            Some((face, bits)) => {
+                q.colour &= 0xffff;
+                out.push(q);
+                // (Six bits, signed.)
+                let half = |v: u16| ((v as i16) << 10 >> 10) as f32 / 2.0;
+                out.extend(moves(face, [half(bits & 63), half(bits >> 6 & 63)]));
+            }
+        }
+    }
+    // (One wall may have come cut in two, one part on the other: a slant that
+    // goes through both has to be cut off them as one.)
+    slanted.sort_unstable_by_key(|p| (p.which, p.along, p.low));
+    slanted.dedup_by(|p, under| {
+        let on = (p.which, p.along, p.wide) == (under.which, under.along, under.wide)
+            && p.low == under.low + under.tall;
+        if on {
+            under.tall += p.tall;
+        }
+        on
+    });
+    for p in slanted {
+        let slant = &slopes.slants[p.which as usize];
+        let from = p.along % UNITS_PER_STUD;
+        let [c0, c1] = slant.tops.map(|t| t as i32);
+        let top = |at: i32| (c0 + (c1 - c0) * at / UNITS_PER_STUD - p.low).clamp(0, p.tall);
+        let tops = [top(from), top(from + p.wide)];
+        if tops != [0, 0] {
+            out.push(Quad::slanted(p.quad, tops, p.wide));
+            out.extend(moves(p.quad.size >> 20 & 7, slant.lift));
+        }
     }
     *quads = out;
+}
+
+/// What bricks leave to be seen of a wall that slants, or a part of that.
+struct Part {
+    quad: Quad,
+    /// Which of `Slopes::slants`.
+    which: u16,
+    /// Where it starts along the wall and how wide it is, and the same up.
+    along: i32,
+    wide: i32,
+    low: i32,
+    tall: i32,
+}
+
+impl Part {
+    fn of(quad: Quad, which: u16) -> Self {
+        let (u, v) = ((quad.size & 1023) as i32, (quad.size >> 10 & 1023) as i32);
+        let across_x = (quad.size >> 20 & 7) < 2;
+        let (tall, wide) = if across_x { (u, v) } else { (v, u) };
+        let along = (quad.pos >> if across_x { 20 } else { 0 }) & 1023;
+        Part {
+            quad,
+            which,
+            along: along as i32,
+            wide,
+            low: (quad.pos >> 10 & 1023) as i32,
+            tall,
+        }
+    }
 }
 
 /// Aether from the first to the second (steps), and whether it rises free.
@@ -225,10 +349,10 @@ struct WaterFaces<'a> {
     /// Aether's runs by column, with whether they rise free, and water's as
     /// seen from a height, as they've been looked up.
     seen: HashMap<(i64, i64), Vec<AetherRun>>,
-    near: HashMap<(i64, i64, i64), Vec<(i64, i64)>>,
+    near: HashMap<(i64, i64, i64), Vec<Piece>>,
     planes: &'a mut Planes,
     glide: &'a Gliding,
-    slopes: Vec<Quad>,
+    slopes: Slopes,
 }
 
 impl WaterFaces<'_> {
@@ -237,33 +361,92 @@ impl WaterFaces<'_> {
     /// (aether: rising), a stream's cells are only part full (`flow.rs`), each
     /// with air over what it holds: that's one run, however thin it is.
     fn runs(&self, fluid: Fluid, x: i64, z: i64, lo: i64, hi: i64) -> Vec<(i64, i64)> {
+        (self.joined(fluid, x, z, lo, hi).into_iter())
+            .map(|(p, _)| (p.lo.max(lo), p.hi.min(hi)))
+            .filter(|(a, b)| a < b)
+            .collect()
+    }
+
+    /// [`runs`](Self::runs), with water that falls free apart from what it
+    /// falls onto.
+    fn pieces(&self, fluid: Fluid, x: i64, z: i64, lo: i64, hi: i64) -> Vec<Piece> {
+        let mut out = Vec::new();
+        for (p, foot) in self.joined(fluid, x, z, lo, hi) {
+            let falls = fluid == Fluid::Water && p.hi - foot > FREE * Q;
+            let parts = if falls {
+                [
+                    Some(Piece { hi: foot, ..p }),
+                    Some(Piece {
+                        lo: foot,
+                        falls,
+                        ..p
+                    }),
+                ]
+            } else {
+                [Some(p), None]
+            };
+            out.extend(parts.into_iter().flatten().filter_map(|p| {
+                let (lo, hi) = (p.lo.max(lo), p.hi.min(hi));
+                (lo < hi).then_some(Piece { lo, hi, ..p })
+            }));
+        }
+        out
+    }
+
+    /// Runs of `fluid` in column (x, z) that reach between `lo` and `hi`,
+    /// each with how high up it there's no air in it. They go on a little
+    /// past those.
+    fn joined(&self, fluid: Fluid, x: i64, z: i64, lo: i64, hi: i64) -> Vec<(Piece, i64)> {
         let n = COLS as i64;
         let inside = (0..n).contains(&x) && (0..n).contains(&z) && lo >= 0 && hi <= TOP;
         let own = || {
             (self.water.column(x as usize, z as usize).iter())
                 .filter(|s| s.fluid == fluid)
-                .map(|s| (s.lo as i64, s.hi as i64))
+                .map(|s| (s.lo as i64, s.hi as i64, s.natural))
         };
         // (Whether one may go on past the section's edge over such a gap.)
         let part = |v: i64| (1..CELL).contains(&v);
-        let mut out: Vec<(i64, i64)> = Vec::new();
-        let mut join = |(a, b): (i64, i64)| match out.last_mut() {
-            Some(l) if a - l.1 < CELL => l.1 = l.1.max(b),
-            _ => out.push((a, b)),
+        let mut out: Vec<(Piece, i64)> = Vec::new();
+        let mut join = |(a, mut b, natural): (i64, i64, bool)| {
+            // (A film that runs is seen, however thin.)
+            if fluid == Fluid::Water && !natural && b - a >= FILM {
+                b = b.max(a + Q);
+            }
+            match out.last_mut() {
+                Some((l, foot)) if a - l.hi < CELL => {
+                    if a <= l.hi && *foot == l.hi {
+                        *foot = b.max(l.hi);
+                    }
+                    l.hi = l.hi.max(b);
+                    l.loose |= !natural;
+                }
+                _ => out.push((
+                    Piece {
+                        lo: a,
+                        hi: b,
+                        falls: false,
+                        loose: !natural,
+                    },
+                    b,
+                )),
+            }
         };
-        if inside && !own().any(|(a, b)| part(a) || part(TOP - b)) {
+        // (Nor if it's in drops at its edge, as those may be a fall's.)
+        let whole = |(a, b, _): (i64, i64, bool)| {
+            !(part(a) || part(TOP - b) || a == 0 && part(b) || b == TOP && part(TOP - a))
+        };
+        if inside && own().all(whole) {
             own().for_each(&mut join);
         } else {
-            let (from, to) = (self.base + lo - CELL, self.base + hi + CELL);
+            // (Far enough to tell a fall from a step.)
+            let past = FREE * Q + CELL;
+            let (from, to) = (self.base + lo - past, self.base + hi + past);
             (self.world.fluid_spans(self.sx + x, self.sz + z, from, to))
                 .into_iter()
                 .filter(|s| s.3 == fluid)
-                .for_each(|s| join((s.0 - self.base, s.1 - self.base)));
+                .for_each(|s| join((s.0 - self.base, s.1 - self.base, s.2)));
         }
-        (out.into_iter())
-            .map(|(a, b)| (a.max(lo), b.min(hi)))
-            .filter(|(a, b)| a < b)
-            .collect()
+        out
     }
 
     /// Aether that rises free fades out towards its top: how high that is
@@ -336,14 +519,14 @@ impl WaterFaces<'_> {
     /// corner meets what's in the others.
     fn corner(&mut self, gx: i64, gz: i64, y: i64) -> Corner {
         let sea = self.sea;
-        let mut all: Vec<(usize, i64, i64)> = Vec::new();
+        let mut all: Vec<(usize, Piece)> = Vec::new();
         for (k, (x, z)) in [(gx - 1, gz - 1), (gx, gz - 1), (gx - 1, gz), (gx, gz)]
             .into_iter()
             .enumerate()
         {
             if !self.near.contains_key(&(x, z, y)) {
                 let there = self
-                    .runs(
+                    .pieces(
                         Fluid::Water,
                         x,
                         z,
@@ -351,16 +534,21 @@ impl WaterFaces<'_> {
                         (y + SLOPE_SEEN) * Q,
                     )
                     .into_iter()
-                    .map(|(a, b)| (unit(a) as i64, unit(b) as i64))
+                    .map(|p| Piece {
+                        lo: unit(p.lo) as i64,
+                        hi: unit(p.hi) as i64,
+                        ..p
+                    })
+                    .filter(|p| p.lo < p.hi)
                     .collect();
                 self.near.insert((x, z, y), there);
             }
             let there = &self.near[&(x, z, y)];
-            all.extend(there.iter().map(|&(a, b)| (k, a, b)));
+            all.extend(there.iter().map(|&p| (k, p)));
         }
         // What touches the one at `y`, and what touches that.
-        let mut one: Vec<(usize, i64, i64)> = Vec::new();
-        let Some(start) = all.iter().position(|r| r.2 == y) else {
+        let mut one: Vec<(usize, Piece)> = Vec::new();
+        let Some(start) = all.iter().position(|r| r.1.hi == y) else {
             return Corner::default();
         };
         one.push(all.swap_remove(start));
@@ -369,7 +557,7 @@ impl WaterFaces<'_> {
             let r = one[i];
             let mut j = 0;
             while j < all.len() {
-                if all[j].1 <= r.2 + LEAP && all[j].2 + LEAP >= r.1 && all[j].0 != r.0 {
+                if all[j].0 != r.0 && all[j].1.meets(&r.1) {
                     one.push(all.swap_remove(j));
                 } else {
                     j += 1;
@@ -378,21 +566,21 @@ impl WaterFaces<'_> {
             i += 1;
         }
         let own = one[0];
-        let ends = |one: &[(usize, i64, i64)]| {
-            let tops = || one.iter().map(|r| r.2);
+        let ends = |one: &[(usize, Piece)]| {
+            let tops = || one.iter().map(|r| r.1.hi);
             (tops().min().unwrap_or(y), tops().max().unwrap_or(y))
         };
         let (lo, hi) = ends(&one);
         let at = |k: usize| [(gx - 1, gz - 1), (gx, gz - 1), (gx - 1, gz), (gx, gz)][k];
         // How those move, all together.
-        let moving = |one: &[(usize, i64, i64)]| {
+        let moving = |one: &[(usize, Piece)]| {
             if self.glide.is_empty() {
                 return (0.0, 0.0);
             }
             let (mut lift, mut foam) = (0.0, 0.0f32);
             for r in one {
                 let (x, z) = at(r.0);
-                let (l, f) = (self.glide).at(self.sx + x, self.sz + z, self.origin.y + r.2);
+                let (l, f) = (self.glide).at(self.sx + x, self.sz + z, self.origin.y + r.1.hi);
                 lift += l;
                 foam += f;
             }
@@ -410,7 +598,7 @@ impl WaterFaces<'_> {
         // What's further down in a column, under a ledge, isn't what meets
         // the others at the surface.
         let all = one.clone();
-        one.retain(|r| !all.iter().any(|o| o.0 == r.0 && o.2 > r.2));
+        one.retain(|r| !all.iter().any(|o| o.0 == r.0 && o.1.hi > r.1.hi));
         if !one.contains(&own) {
             return apart(lo, hi);
         }
@@ -418,7 +606,7 @@ impl WaterFaces<'_> {
         // Nor is what comes down on it from high up: that falls into it, and
         // the rest go together without. (By the lowest, so that they agree.)
         if hi - lo > SLOPE {
-            one.retain(|r| r.2 <= lo + SLOPE);
+            one.retain(|r| r.1.hi <= lo + SLOPE);
             if !one.contains(&own) {
                 return apart(lo, hi);
             }
@@ -426,11 +614,11 @@ impl WaterFaces<'_> {
         let (lo, hi) = ends(&one);
         // (One going up past what's looked at would look different from the
         // columns beside it, and they all have to agree.)
-        if hi - lo > SLOPE || one.iter().any(|r| r.2 >= y + SLOPE_SEEN) {
+        if hi - lo > SLOPE || one.iter().any(|r| r.1.hi >= y + SLOPE_SEEN) {
             return apart(lo, hi);
         }
         // The sea stays as it is, and what runs into it comes down to it.
-        if one.iter().any(|r| r.2 == sea) {
+        if one.iter().any(|r| r.1.hi == sea) {
             return Corner {
                 height: Some(sea),
                 falls: hi - lo > FALLS,
@@ -438,12 +626,16 @@ impl WaterFaces<'_> {
             };
         }
         let n = one.len() as i64;
-        if hi > lo && one.iter().any(|r| self.covered(at(r.0).0, at(r.0).1, r.2)) {
+        if hi > lo
+            && one
+                .iter()
+                .any(|r| self.covered(at(r.0).0, at(r.0).1, r.1.hi))
+        {
             return apart(lo, hi);
         }
         // (Clear of what it runs over.)
-        let bed = one.iter().map(|r| r.1).max().unwrap_or(lo);
-        let mean = (one.iter().map(|r| r.2).sum::<i64>() + n / 2).div_euclid(n);
+        let bed = one.iter().map(|r| r.1.lo).max().unwrap_or(lo);
+        let mean = (one.iter().map(|r| r.1.hi).sum::<i64>() + n / 2).div_euclid(n);
         let (lift, foam) = moving(&one);
         Corner {
             height: Some(mean.max((bed + 3).min(hi))),
@@ -463,8 +655,9 @@ impl WaterFaces<'_> {
         });
     }
 
-    /// The faces of a run of `fluid` from `lo` to `hi` in column (cx, cz).
-    fn add(&mut self, cx: usize, cz: usize, fluid: Fluid, lo: i64, hi: i64) {
+    /// The faces of a piece of `fluid` in column (cx, cz).
+    fn add(&mut self, cx: usize, cz: usize, fluid: Fluid, piece: Piece) {
+        let Piece { lo, hi, .. } = piece;
         let stud = UNITS_PER_STUD;
         let (x, z) = (cx as i64, cz as i64);
         let (x0, z0) = (cx as i32 * stud, cz as i32 * stud);
@@ -499,8 +692,9 @@ impl WaterFaces<'_> {
             }
         }
         // What has run here runs on, by how it slopes (`runoff.rs`).
-        let loose = (self.water.column(cx, cz).iter())
-            .any(|s| s.fluid == Fluid::Water && !s.natural && s.hi as i64 == hi);
+        let loose = (self.water.column(cx, cz).iter()).any(|s| {
+            s.fluid == Fluid::Water && !s.natural && (lo..hi).contains(&(s.hi as i64 - 1))
+        });
         if let Some(c) = slope {
             let at = self.origin + I64Vec3::new(x0 as i64, uh as i64, z0 as i64);
             let (wx, wz) = (at.x as f64 + 5.0, at.z as f64 + 5.0);
@@ -509,7 +703,7 @@ impl WaterFaces<'_> {
                 || seed != u64::MAX
                     && brickstead_worldgen::rivers::at(seed, wx, wz)
                         .is_some_and(|r| r.stands_at(at.y));
-            self.slopes.push(Quad::slope(
+            self.slopes.quads.push(Quad::slope(
                 [x0, uh, z0],
                 c.map(|c| ((c.height.unwrap_or(own) - own) as i32, c.falls)),
                 river,
@@ -517,13 +711,19 @@ impl WaterFaces<'_> {
             if c.iter().any(Corner::moves) {
                 let stamp = self.glide.stamp();
                 let moves = Quad::moves(c.map(|c| c.lift), c.map(|c| c.foam), stamp);
-                self.slopes.push(moves);
+                self.slopes.quads.push(moves);
             }
         } else if open_top {
             let runs = loose && own != self.sea;
             self.push(2, uh, flat, fluid, bits | if runs { RUNS } else { 0 });
         }
-        let surface = lo > 0 || self.runs(fluid, x, z, -1, 0).is_empty();
+        // (Nor where a fall meets its pool.)
+        let pool = |p: &Piece| p.hi == lo;
+        let surface = if piece.falls {
+            !self.pieces(fluid, x, z, lo - CELL, lo).iter().any(pool)
+        } else {
+            lo > 0 || self.runs(fluid, x, z, -1, 0).is_empty()
+        };
         let waves = fluid == Fluid::Aether;
         if surface {
             // (Its corners' shares, in the order the shader draws them:
@@ -611,17 +811,29 @@ impl WaterFaces<'_> {
                         // One sheet with the water beside it, if that comes
                         // to the same edge. (Under a ledge it may not.)
                         let (from, to) = (lo - LEAP * Q, hi + LEAP * Q);
-                        let near = self.runs(fluid, x + dx, z + dz, from, to);
+                        let near = self.pieces(fluid, x + dx, z + dz, from, to);
                         let edges: Vec<_> = (near.iter())
                             .map(|r| {
-                                let top = unit(r.1) as i64;
+                                let top = unit(r.hi) as i64;
                                 at.map(|(gx, gz)| self.corner(gx, gz, top).height.unwrap_or(top))
                             })
                             .collect();
                         if edges.contains(&[c0, c1]) {
                             continue;
                         }
-                        ub = (c0.max(c1) as i32).min(SECTION_TOP);
+                        // (Where it slants, as far as it's highest, to be
+                        // cut to it once it's known what hides it.)
+                        let slants = &mut self.slopes.slants;
+                        let slant = c0 != c1 && slants.len() < MOST_SLANTED;
+                        let top = if slant { c0.max(c1) } else { c0.min(c1) };
+                        ub = (top as i32).min(SECTION_TOP);
+                        if slant {
+                            bits = SLANTED | slants.len() as u16;
+                            slants.push(Slant {
+                                tops: [c0, c1],
+                                lift: ends.map(|c| c.lift),
+                            });
+                        }
                         if a > lo {
                             let under = edges.iter().flatten().filter(|&&e| e < ua as i64);
                             ua = under.fold(ua, |l, &e| l.min(e as i32)).max(unit(lo));

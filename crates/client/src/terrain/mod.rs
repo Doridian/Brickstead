@@ -139,6 +139,7 @@ pub struct Terrain {
     /// Water that's drawn on its way, and the time that goes by: the one
     /// it's drawn at (seconds).
     glides: crate::glide::Glides,
+    trickles: crate::trickle::Trickles,
     pub clock: f64,
     /// The middle of the player's body, if that's in the dry room of a boat.
     pub in_hold: Option<DVec3>,
@@ -255,6 +256,7 @@ impl Terrain {
             beams: Default::default(),
             news: Default::default(),
             glides: Default::default(),
+            trickles: Default::default(),
             clock: 0.0,
             in_hold: None,
             doors: Default::default(),
@@ -599,6 +601,7 @@ impl Terrain {
         self.extents.retain(|p, _| !here(p));
         self.blinking.forget(|p| here(&p));
         self.glides.forget(|p| here(&p));
+        self.trickles.forget(|p| here(&p));
         self.turns.forget(here);
         self.pending_edits.retain(|p, _| !here(p));
         // (What's held back of it would be left standing there.)
@@ -675,6 +678,9 @@ impl Terrain {
     pub fn update(&mut self, cam: DVec3, mut emit: impl FnMut(TerrainEvent)) {
         self.forget_going(&mut emit);
         self.doors_rest();
+        for (pos, columns) in self.trickles.stopped(self.clock) {
+            self.draw_water(pos, columns);
+        }
         for p in self.glides.rested(self.clock) {
             self.relight(p);
         }
