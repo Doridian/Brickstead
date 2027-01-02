@@ -163,6 +163,16 @@ pub struct PlayerState {
     pub kit: Kit,
 }
 
+/// Where construct `id` is: a point `p` of it as spawned is now at
+/// `centre + offset + rot * (p - centre)`.
+#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+pub struct Moved {
+    pub id: u32,
+    pub offset: DVec3,
+    /// Quaternion, x y z w.
+    pub rot: [f32; 4],
+}
+
 /// A disturbance: the surface of cell (x, z) raised by `dh` units (in
 /// 64ths), as the server sends it.
 #[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
@@ -318,17 +328,12 @@ pub enum ServerMsg {
         id: u32,
         ropes: Vec<crate::cable::Mooring>,
     },
-    /// Construct `id` has moved: a point `p` of it as spawned is now at
-    /// `centre + offset + rot * (p - centre)`.
-    ConstructMove {
-        id: u32,
-        offset: DVec3,
-        /// Quaternion, x y z w.
-        rot: [f32; 4],
-    },
+    /// These constructs have moved. (All of a tick's in one: a town has a
+    /// hundred windmills turning, and tells each player of them every tick.)
+    ConstructsMove(Vec<Moved>),
     /// The construct was set back into the world: its bricks are placed
     /// by `Edit`s sent just before. `landed`: the pose (offset and
-    /// rotation, as `ConstructMove`'s) it would be drawn at to sit where
+    /// rotation, as `Moved`'s) it would be drawn at to sit where
     /// they went, for clients to glide it there.
     ConstructGone {
         id: u32,
@@ -529,7 +534,7 @@ pub enum SectionData {
     Full(Vec<u8>),
 }
 
-/// Every how many ticks a client's told of a moving construct (`ConstructMove`)
+/// Every how many ticks a client's told of a moving construct (`ConstructsMove`)
 /// that's a way off; of one near it's every tick.
 pub const FAR_MOVES: u64 = 8;
 

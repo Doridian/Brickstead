@@ -440,9 +440,9 @@ impl Server {
         let new = &self.constructs[k];
         let there = at + rot * (new.centre - c.centre).as_dvec3();
         self.physics.go_on(new.body, there, rot, motion);
-        let msg = self.physics.motion(new.id, new.body, new.centre);
+        let moved = self.physics.motion(new.id, new.body, new.centre);
         for client in &mut self.clients {
-            client.send(msg.clone());
+            client.send(ServerMsg::ConstructsMove(vec![moved]));
         }
         k
     }

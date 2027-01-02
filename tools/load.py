@@ -2,7 +2,7 @@
 """How long a dedicated server's ticks take under load, step by step.
 
 usage: tools/load.py [-p PLAYERS] [-w WINDOWS] [-s SECS] [--how home] [--seed 2]
-                     [--world DIR] [--rule NAME=VALUE ...]
+                     [--world DIR] [--rule NAME=VALUE ...] [--port 44331]
 
 Starts the release build of the server on a world of its own (or a copy of
 DIR, such as `town_world` makes: docs/development.md), has the `bots` example
@@ -27,7 +27,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
-PORT = 44331
 
 
 def threads(pid):
@@ -66,6 +65,7 @@ def main():
     ap.add_argument("--seed", default="2")
     ap.add_argument("--world")
     ap.add_argument("--rule", action="append", default=[])
+    ap.add_argument("--port", type=int, default=44331)
     args = ap.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         world = Path(tmp) / "world"
@@ -75,7 +75,7 @@ def main():
             world.mkdir()
         rules = "".join(f"{k} = {v}\n" for k, v in (r.split("=", 1) for r in args.rule))
         (world / "server.toml").write_text(
-            f"port = {PORT}\nmax_players = {args.players}\nlan = false\n"
+            f"port = {args.port}\nmax_players = {args.players}\nlan = false\n"
             f"accounts = false\n[rules]\n{rules}"
         )
         log = Path(tmp) / "log"
@@ -88,7 +88,7 @@ def main():
         try:
             time.sleep(2)
             secs = args.windows * args.secs + 3
-            play = [TARGET / "examples/bots", f"https://localhost:{PORT}"]
+            play = [TARGET / "examples/bots", f"https://localhost:{args.port}"]
             play += [str(args.players), str(secs)] + [args.how] * bool(args.how)
             bots = subprocess.Popen(play, stdout=subprocess.PIPE, text=True)
             before, since = threads(server.pid), time.time()

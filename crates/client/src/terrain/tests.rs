@@ -1,4 +1,4 @@
-use brickstead_common::protocol::ClientMsg;
+use brickstead_common::protocol::{ClientMsg, Moved};
 use brickstead_server::Server;
 use web_time::Instant;
 
@@ -510,10 +510,12 @@ fn what_breaks_up_goes_as_its_pieces_come() {
         centre: at.to_array(),
         cables: Vec::new(),
     };
-    let there = |id, x| ServerMsg::ConstructMove {
-        id,
-        offset: DVec3::X * x,
-        rot: [0.0, 0.0, 0.0, 1.0],
+    let there = |id, x| {
+        ServerMsg::ConstructsMove(vec![Moved {
+            id,
+            offset: DVec3::X * x,
+            rot: [0.0, 0.0, 0.0, 1.0],
+        }])
     };
     let gone = |id| ServerMsg::ConstructGone { id, landed: None };
     let far = 100.0 * SECTION_SIZE as f64;

@@ -47,7 +47,7 @@ fn a_cut_tower_falls_and_lands_on_its_stump() {
     assert!(
         !drain(&a)
             .iter()
-            .any(|m| matches!(m, ServerMsg::ConstructMove { .. })),
+            .any(|m| matches!(m, ServerMsg::ConstructsMove(_))),
         "nothing sent while it sleeps"
     );
     let top = tower[0].pos[1] as f64;
@@ -137,7 +137,7 @@ fn a_felled_tree_falls() {
     let (msgs, asleep) = rest(&mut server, &a, id, TICK_HZ * 20);
     let moves = msgs
         .iter()
-        .filter(|m| matches!(m, ServerMsg::ConstructMove { .. }))
+        .filter(|m| matches!(m, ServerMsg::ConstructsMove(_)))
         .count();
     assert!(asleep, "still falling after {moves} moves");
     let landed = settle(&mut server, &a, id, trunk_middle);
@@ -344,10 +344,11 @@ fn far_players_hear_less_of_what_moves_but_learn_where_it_rests() {
     let told = |ends: &[ClientEnd; 3]| {
         ends.each_ref().map(|a| {
             let moves = drain(a).into_iter().filter_map(|m| match m {
-                ServerMsg::ConstructMove { id: i, offset, .. } if i == id => Some(offset),
+                ServerMsg::ConstructsMove(all) => Some(all),
                 _ => None,
             });
-            moves.collect::<Vec<_>>()
+            let its = moves.flatten().filter(|m| m.id == id);
+            its.map(|m| m.offset).collect::<Vec<_>>()
         })
     };
     told(&ends);

@@ -21,9 +21,11 @@
 //! (`swell::roughness`) so rougher waters can make more of it.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use crate::swell::GRAVITY;
 use brickstead_common::lattice::{SECTION_SIZE, SectionPos, UNITS_PER_STUD};
+use brickstead_common::section::Section;
 use brickstead_common::water::{COLS, Fluid, Q};
 use brickstead_common::world::World;
 use glam::IVec3;
@@ -89,6 +91,9 @@ pub struct Patch {
     /// sweep that keeps surveying them all.
     stale: VecDeque<(i64, i64)>,
     sweep: usize,
+    /// The cells to survey in this tick, by columns of sections, and the
+    /// water of those.
+    asked: Vec<(Waters, Vec<(i64, i64)>)>,
     /// The height (units) the patch looks for water around.
     y: i64,
     /// `strength` of the waters here.
@@ -112,6 +117,7 @@ impl Patch {
             }),
             stale: VecDeque::new(),
             sweep: 0,
+            asked: Vec::new(),
             y: y.floor() as i64,
             strength: 1.0,
             still: true,
@@ -150,6 +156,12 @@ impl Patch {
     /// the world; what comes in is still and still to survey), then survey
     /// some cells of `world`.
     pub fn follow(&mut self, world: &World, x: f64, y: f64, z: f64) {
+        self.ask(world, x, y, z);
+        self.look();
+    }
+
+    /// The same, but for the surveying, which `look` does.
+    pub fn ask(&mut self, world: &World, x: f64, y: f64, z: f64) {
         self.y = y.floor() as i64;
         let (cx, cz) = cell_of(x, z);
         let half = SIDE as i64 / 2;
@@ -164,8 +176,31 @@ impl Patch {
                 self.sweep = (self.sweep + 1) % SIDE;
                 continue;
             };
-            if let Some(i) = self.index(x, z) {
-                self.c2[i] = survey(world, x, z, self.y);
+            if self.index(x, z).is_none() {
+                continue;
+            }
+            // (A row goes through few columns of sections.)
+            let of = Waters::column(x, z);
+            match self.asked.last_mut() {
+                Some((waters, cells)) if waters.of == of => cells.push((x, z)),
+                _ => {
+                    let waters = Waters::of(world, of, self.y);
+                    self.asked.push((waters, vec![(x, z)]));
+                }
+            }
+        }
+    }
+
+    /// Survey what `ask` found is next. It has all it needs for that with it,
+    /// so any thread can: with many players it's a good part of a server's
+    /// tick.
+    pub fn look(&mut self) {
+        for (waters, cells) in std::mem::take(&mut self.asked) {
+            for (x, z) in cells {
+                let Some(i) = self.index(x, z) else {
+                    continue;
+                };
+                self.c2[i] = waters.survey(x, z);
                 if self.c2[i] == 0.0 {
                     self.h[i] = 0.0;
                     self.v[i] = 0.0;
@@ -246,47 +281,55 @@ impl Patch {
         let n = SIDE;
         let dtf = dt as f32;
         let restore = (RESTORE * dt) as f32;
+        // (By how far the row is from the edge, and the cell along it.)
         let keep = self.keep.map(|k| k.powf(dtf));
-        for j in 0..n {
-            let ej = j.min(n - 1 - j);
-            for i in 0..n {
-                let k = j * n + i;
-                let c2 = self.c2[k];
-                if c2 == 0.0 {
-                    continue;
-                }
-                let h0 = self.h[k];
-                // A wall's side is as high as this one: waves reflect off
-                // it. Past the patch, the water's at rest. Nine points, so
-                // rings spread the same way round.
-                let at = |di: isize, dj: isize| {
-                    let (a, b) = (i as isize + di, j as isize + dj);
-                    if a < 0 || b < 0 || a >= n as isize || b >= n as isize {
-                        return 0.0;
-                    }
-                    let k2 = b as usize * n + a as usize;
-                    if self.c2[k2] > 0.0 { self.h[k2] } else { h0 }
-                };
-                let lap = (4.0 * (at(-1, 0) + at(1, 0) + at(0, -1) + at(0, 1))
-                    + at(-1, -1)
-                    + at(1, -1)
-                    + at(-1, 1)
-                    + at(1, 1)
-                    - 20.0 * h0)
-                    / 6.0;
-                let e = ej.min(i.min(n - 1 - i)).min(EDGE);
-                let v = (self.v[k] + dtf * c2 * lap - restore * h0) * keep[e];
-                self.v[k] = v;
+        let along = |e: usize| std::array::from_fn(|i| keep[e.min(i).min(n - 1 - i)]);
+        let keep: [[f32; SIDE]; EDGE + 1] = std::array::from_fn(along);
+        // The heights, and how fast waves go, in the row before, this and the
+        // next: past the patch it's water at rest. (All of known length, and
+        // nothing but sums and choices, so the compiler does many at once.)
+        type Row = ([f32; SIDE + 2], [f32; SIDE + 2]);
+        let row = |j: Option<usize>| -> Row {
+            let (mut h, mut c2) = ([0.0; SIDE + 2], [1.0; SIDE + 2]);
+            if let Some(j) = j.filter(|j| *j < n) {
+                h[1..=n].copy_from_slice(&self.h[j * n..][..n]);
+                c2[1..=n].copy_from_slice(&self.c2[j * n..][..n]);
             }
+            (h, c2)
+        };
+        let (mut before, mut here) = (row(None), row(Some(0)));
+        for (j, v) in self.v.chunks_exact_mut(n).enumerate() {
+            let after = row(Some(j + 1));
+            let v: &mut [f32; SIDE] = v.try_into().expect("a row");
+            if here.1[1..=n].iter().any(|c2| *c2 > 0.0) {
+                let keep = &keep[j.min(n - 1 - j).min(EDGE)];
+                for i in 0..SIDE {
+                    let (h0, c2) = (here.0[i + 1], here.1[i + 1]);
+                    // A wall's side is as high as this one: waves reflect off
+                    // it. Nine points, so rings spread the same way round.
+                    let at = |of: &Row, i: usize| if of.1[i] > 0.0 { of.0[i] } else { h0 };
+                    let beside =
+                        at(&here, i) + at(&here, i + 2) + at(&before, i + 1) + at(&after, i + 1);
+                    let lap = (4.0 * beside
+                        + at(&before, i)
+                        + at(&before, i + 2)
+                        + at(&after, i)
+                        + at(&after, i + 2)
+                        - 20.0 * h0)
+                        / 6.0;
+                    let on = (v[i] + dtf * c2 * lap - restore * h0) * keep[i];
+                    v[i] = if c2 > 0.0 { on } else { v[i] };
+                }
+            }
+            (before, here) = (here, after);
         }
         let most = (MOST * self.strength) as f32;
-        let mut moving = false;
-        for k in 0..n * n {
-            let h = (self.h[k] + dtf * self.v[k]).clamp(-most, most);
-            self.h[k] = h;
-            moving |= h.abs() > STILL || self.v[k].abs() > STILL;
+        let mut moving = 0;
+        for (h, v) in self.h.iter_mut().zip(&self.v) {
+            *h = (*h + dtf * v).max(-most).min(most);
+            moving |= (h.abs() > STILL) as u32 | (v.abs() > STILL) as u32;
         }
-        if !moving {
+        if moving == 0 {
             self.h.fill(0.0);
             self.v.fill(0.0);
             self.still = true;
@@ -395,57 +438,90 @@ impl Patch {
     }
 }
 
-/// World cell (x, z)'s (wave speed / cell)², looking for water from a
-/// little above `y` down: 0 unless each of its stud columns is wet to
-/// within a unit of the same top, at least `MIN_DEPTH` deep.
-fn survey(world: &World, x: i64, z: i64, y: i64) -> f32 {
-    let per = CELL / UNITS_PER_STUD as i64;
-    // (A cell is all in one column of sections, so those are looked up once
-    // for it: with many players it's a good part of a server's tick.)
-    let (cols, high) = (COLS as i64, SECTION_SIZE as i64 * Q);
-    let (lo, hi) = ((y - 600) * Q, (y + 200) * Q);
-    let at = |sy: i64| {
-        let (sx, sz) = ((x * per).div_euclid(cols), (z * per).div_euclid(cols));
-        let pos = SectionPos(IVec3::new(sx as i32, sy as i32, sz as i32));
-        (sy * high, world.section(pos).map(|s| s.water()))
-    };
-    let (first, last) = (lo.div_euclid(high), (hi - 1).div_euclid(high));
-    const SECTIONS: usize = 800 / SECTION_SIZE as usize + 2;
-    let mut waters = [(0, None); SECTIONS];
-    for (k, sy) in (first..=last).rev().enumerate() {
-        waters[k] = at(sy);
+/// Stud columns along a cell's side, and along a section's.
+const PER: i64 = CELL / UNITS_PER_STUD as i64;
+const ALONG: i64 = COLS as i64;
+/// How high a section is, as water has it.
+const HIGH: i64 = SECTION_SIZE as i64 * Q;
+/// Sections over one another that what's looked through can be in.
+const SECTIONS: usize = 800 / SECTION_SIZE as usize + 2;
+
+/// The water of a column of sections, from a little above some height down,
+/// to survey the cells in it. (A cell is all in one column.)
+struct Waters {
+    of: (i64, i64),
+    lo: i64,
+    hi: i64,
+    /// Where each section's starts, from the top down: those with any.
+    sections: [Option<(i64, Arc<Section>)>; SECTIONS],
+}
+
+impl Waters {
+    /// The column of sections world cell (x, z) is in.
+    fn column(x: i64, z: i64) -> (i64, i64) {
+        ((x * PER).div_euclid(ALONG), (z * PER).div_euclid(ALONG))
     }
-    let (mut lo_top, mut hi_top, mut depth) = (i64::MAX, i64::MIN, i64::MAX);
-    for k in 0..per * per {
-        let cx = (x * per + k % per).rem_euclid(cols) as usize;
-        let cz = (z * per + k / per).rem_euclid(cols) as usize;
-        // The topmost water, and how far down it's wet without a break.
-        let mut wet: Option<(i64, i64)> = None;
-        'down: for (base, water) in waters {
-            for sp in water.iter().flat_map(|w| w.column(cx, cz)).rev() {
-                let (a, b) = ((base + sp.lo as i64).max(lo), (base + sp.hi as i64).min(hi));
-                if b <= a || sp.fluid != Fluid::Water {
-                    continue;
-                }
-                wet = match wet {
-                    None => Some((a, b)),
-                    Some((bottom, top)) if b >= bottom => Some((a, top)),
-                    _ => break 'down,
-                };
-            }
-        }
-        let Some((bottom, top)) = wet else {
-            return 0.0;
+
+    fn of(world: &World, of: (i64, i64), y: i64) -> Self {
+        let (lo, hi) = ((y - 600) * Q, (y + 200) * Q);
+        let at = |sy: i64| {
+            let pos = SectionPos(IVec3::new(of.0 as i32, sy as i32, of.1 as i32));
+            let section = world.section_arc(pos)?;
+            (!section.water().is_empty()).then(|| (sy * HIGH, section.clone()))
         };
-        lo_top = lo_top.min(top);
-        hi_top = hi_top.max(top);
-        depth = depth.min(top - bottom);
+        let (first, last) = (lo.div_euclid(HIGH), (hi - 1).div_euclid(HIGH));
+        let mut sections = [const { None }; SECTIONS];
+        for (k, sy) in (first..=last).rev().enumerate() {
+            sections[k] = at(sy);
+        }
+        Self {
+            of,
+            lo,
+            hi,
+            sections,
+        }
     }
-    if hi_top - lo_top > Q || depth < MIN_DEPTH * Q {
-        return 0.0;
+
+    /// World cell (x, z)'s (wave speed / cell)²: 0 unless each of its stud
+    /// columns is wet to within a unit of the same top, at least `MIN_DEPTH`
+    /// deep.
+    fn survey(&self, x: i64, z: i64) -> f32 {
+        if self.sections.iter().all(Option::is_none) {
+            return 0.0;
+        }
+        let (mut lo_top, mut hi_top, mut depth) = (i64::MAX, i64::MIN, i64::MAX);
+        for k in 0..PER * PER {
+            let cx = (x * PER + k % PER).rem_euclid(ALONG) as usize;
+            let cz = (z * PER + k / PER).rem_euclid(ALONG) as usize;
+            // The topmost water, and how far down it's wet without a break.
+            let mut wet: Option<(i64, i64)> = None;
+            'down: for (base, section) in self.sections.iter().flatten() {
+                for sp in section.water().column(cx, cz).iter().rev() {
+                    let a = (base + sp.lo as i64).max(self.lo);
+                    let b = (base + sp.hi as i64).min(self.hi);
+                    if b <= a || sp.fluid != Fluid::Water {
+                        continue;
+                    }
+                    wet = match wet {
+                        None => Some((a, b)),
+                        Some((bottom, top)) if b >= bottom => Some((a, top)),
+                        _ => break 'down,
+                    };
+                }
+            }
+            let Some((bottom, top)) = wet else {
+                return 0.0;
+            };
+            lo_top = lo_top.min(top);
+            hi_top = hi_top.max(top);
+            depth = depth.min(top - bottom);
+        }
+        if hi_top - lo_top > Q || depth < MIN_DEPTH * Q {
+            return 0.0;
+        }
+        let speed = (GRAVITY * depth as f64 / Q as f64).sqrt().min(SPEED);
+        (speed * speed / (CELL * CELL) as f64) as f32
     }
-    let speed = (GRAVITY * depth as f64 / Q as f64).sqrt().min(SPEED);
-    (speed * speed / (CELL * CELL) as f64) as f32
 }
 
 #[cfg(test)]
@@ -501,7 +577,8 @@ mod tests {
                     let speed = (GRAVITY * depth as f64 / Q as f64).sqrt().min(SPEED);
                     (speed * speed / (CELL * CELL) as f64) as f32
                 });
-                assert_eq!(survey(&world, x, 0, y), is, "at {x}, looking from {y}");
+                let column = Waters::of(&world, Waters::column(x, 0), y);
+                assert_eq!(column.survey(x, 0), is, "at {x}, looking from {y}");
                 waters += (is > 0.0) as usize;
             }
         }
@@ -553,6 +630,91 @@ mod tests {
         assert!(most_h <= MOST, "{most_h}");
         assert!(p.still(), "at rest after a minute: {}", p.energy());
         assert_eq!(p.height(0.0, 0.0), 0.0);
+    }
+
+    /// What a step makes of how fast the surface rises, a cell at a time.
+    fn plainly(p: &mut Patch, dt: f64) {
+        let n = SIDE;
+        let dtf = dt as f32;
+        let restore = (RESTORE * dt) as f32;
+        let keep = p.keep.map(|k| k.powf(dtf));
+        for j in 0..n {
+            let ej = j.min(n - 1 - j);
+            for i in 0..n {
+                let k = j * n + i;
+                let c2 = p.c2[k];
+                if c2 == 0.0 {
+                    continue;
+                }
+                let h0 = p.h[k];
+                // A wall's side is as high as this one: waves reflect off
+                // it. Past the patch, the water's at rest. Nine points, so
+                // rings spread the same way round.
+                let at = |di: isize, dj: isize| {
+                    let (a, b) = (i as isize + di, j as isize + dj);
+                    if a < 0 || b < 0 || a >= n as isize || b >= n as isize {
+                        return 0.0;
+                    }
+                    let k2 = b as usize * n + a as usize;
+                    if p.c2[k2] > 0.0 { p.h[k2] } else { h0 }
+                };
+                let lap = (4.0 * (at(-1, 0) + at(1, 0) + at(0, -1) + at(0, 1))
+                    + at(-1, -1)
+                    + at(1, -1)
+                    + at(-1, 1)
+                    + at(1, 1)
+                    - 20.0 * h0)
+                    / 6.0;
+                let e = ej.min(i.min(n - 1 - i)).min(EDGE);
+                let v = (p.v[k] + dtf * c2 * lap - restore * h0) * keep[e];
+                p.v[k] = v;
+            }
+        }
+    }
+
+    /// Steps come out the same to the last bit as worked out cell by cell,
+    /// with walls and at the edges too.
+    #[test]
+    fn steps_are_as_worked_out_cell_by_cell() {
+        let mut p = open(|i, j| (i * 7 + j * 3) % 11 == 0 || (60..70).contains(&j));
+        for at in [-1590.0, -700.0, 0.0, 800.0, 1590.0] {
+            p.splash(at, at, 90.0, 6.0);
+            p.splash(-at, at, 60.0, -4.0);
+        }
+        for t in 0..90 {
+            let mut q = open(|_, _| true);
+            (q.h, q.v, q.c2) = (p.h.clone(), p.v.clone(), p.c2.clone());
+            plainly(&mut q, DT);
+            p.step(DT);
+            let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert!(bits(&p.v) == bits(&q.v), "after {t}");
+        }
+        assert!(!p.still());
+    }
+
+    /// What a step and a tick's surveying cost.
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_waves_cost() {
+        let mut p = open(|_, _| false);
+        p.splash(0.0, 0.0, 300.0, 8.0);
+        let time = |what: &str, each: &mut dyn FnMut()| {
+            let since = std::time::Instant::now();
+            (0..300).for_each(|_| each());
+            println!("{what}: {:?}", since.elapsed() / 300);
+        };
+        let mut q = open(|_, _| false);
+        q.splash(0.0, 0.0, 300.0, 8.0);
+        time("half of a step, cell by cell", &mut || plainly(&mut q, 0.0));
+        time("a step", &mut || p.step(0.001));
+        let mut world = World::new();
+        time("surveying where there's nothing", &mut || {
+            p.follow(&world, 0.0, 0.0, 0.0)
+        });
+        for (x, z) in (-200..200).flat_map(|x| (-200..200).map(move |z| (x, z))) {
+            world.set_water(x, z, -300 * Q, 0, &[(-300 * Q, 0, true)]);
+        }
+        time("surveying a sea", &mut || p.follow(&world, 0.0, 0.0, 0.0));
     }
 
     /// A splash spreads out as a ring at the waves' speed, the same way
