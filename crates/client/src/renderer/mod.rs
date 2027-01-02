@@ -321,6 +321,12 @@ impl Renderer {
         })
     }
 
+    /// Give the card what there is for it, with nothing drawn: till then it
+    /// waits in memory.
+    pub fn hand_over(&self) {
+        self.queue.submit([]);
+    }
+
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
         if size.width == 0 || size.height == 0 {
             return;
