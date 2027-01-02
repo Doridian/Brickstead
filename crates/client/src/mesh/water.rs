@@ -98,7 +98,8 @@ impl Quad {
     /// (in the shader's order) as far over `p` as `corners` has it: eight bits
     /// each, in the bits other quads have their sides and `top_bits` in.
     /// Bit 27 of `size` says so, and those over it which of them are where
-    /// it falls. `thin`: it's lava no deeper than a tongue of it, not a pool.
+    /// it falls. `thin`: it's lava no deeper than a tongue of it, not a pool, or
+    /// water that's only a sheet or falls, whatever is seen behind it.
     fn slope(
         p: [i32; 3],
         corners: [(i32, bool); 4],
@@ -578,6 +579,17 @@ impl WaterFaces<'_> {
             && (1..=2).all(|under| !self.solid(x, z, unit(lo) as i64 - under, |_| true))
     }
 
+    /// Whether the water in column (x, z) is on its way down at `y` (units),
+    /// rather than deep there: it's open to a side, where it couldn't stand.
+    /// (What falls from a full spring has no air in it to tell it by.)
+    fn comes_down(&self, x: i64, z: i64, y: i64) -> bool {
+        [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| {
+            let (x, z) = (x + dx, z + dz);
+            self.runs(self.of, x, z, (y - 1) * Q, y * Q).is_empty()
+                && !self.solid(x, z, y - 1, |_| true)
+        })
+    }
+
     /// The surface whose corners `c` has, of what runs in column (x, z) with
     /// its top at `own`: where what holds it in may look smaller than its
     /// boxes, it goes on into that, and ends where that's really seen to
@@ -853,7 +865,12 @@ impl WaterFaces<'_> {
         // (The land's lava stays as it is.)
         let sheet = fluid == Fluid::Water && own != self.sea || fluid == Fluid::Lava && piece.loose;
         // (A tongue of it has one look all over, where it lies flat too.)
-        let thin = fluid == Fluid::Lava && piece.loose && own - ul as i64 <= THICK;
+        let shallow = piece.loose && own - ul as i64 <= THICK;
+        let tongue = fluid == Fluid::Lava && shallow;
+        let thin = tongue
+            || fluid == Fluid::Water
+                && piece.loose
+                && (shallow || piece.falls || self.comes_down(x, z, own - THICK));
         if open_top && sheet {
             let c = [(x, z), (x, z + 1), (x + 1, z + 1), (x + 1, z)].map(|(gx, gz)| {
                 let mut c = self.corner(gx, gz, own);
@@ -864,7 +881,7 @@ impl WaterFaces<'_> {
             });
             if c.iter()
                 .any(|c| c.height.is_some_and(|h| h != own || c.falls) || c.moves())
-                || thin
+                || tongue
             {
                 slope = Some(c);
             }

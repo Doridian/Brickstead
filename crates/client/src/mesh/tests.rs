@@ -821,3 +821,38 @@ fn loose_lava_slopes_and_the_lands_own_lies_flat() {
     let (least, most) = (heat.iter().min().unwrap(), heat.iter().max().unwrap());
     assert!(*least > 0 && most > least, "{heat:?}");
 }
+
+/// Water falling in a full column over an edge is told apart from a pool as
+/// deep: one sees through it, however far down the land behind it is.
+#[test]
+fn a_full_column_that_falls_is_no_deep_pool() {
+    use brickstead_common::water::Q;
+    let reg = ShapeRegistry::builtin();
+    // Whether the top of the column at (8, 8) is drawn as a sheet: in a pool
+    // two studs long with walls all round it, or off a floor that ends there.
+    let thin = |pool: bool| {
+        let mut world = World::new();
+        let round = [(7, 8), (8, 7), (8, 9), (9, 7), (9, 9), (10, 8)];
+        for (x, z) in round {
+            for k in (0..8).filter(|k| pool || (x, *k) == (7, 7)) {
+                let at = [x * 10, 100 + 12 * k, z * 10];
+                place(&mut world, &reg, "brick_1x1", at, 0);
+            }
+        }
+        // (Its other stud lower, so that it slopes.)
+        if pool {
+            world.set_water(9, 8, 100 * Q, 220 * Q, &[(100 * Q, 190 * Q, false)]);
+        } else {
+            world.set_water(7, 8, 196 * Q, 220 * Q, &[(196 * Q, 200 * Q, false)]);
+        }
+        world.set_water(8, 8, 100 * Q, 220 * Q, &[(100 * Q, 195 * Q, false)]);
+        let m = mesh_section(&reg, &world, SectionPos::default());
+        (m.quads.iter())
+            .filter(|q| q.face() == 2 && q.size >> 27 & 1 == 1)
+            .filter(|q| q.pos & 1023 == 80 && q.pos >> 10 & 1023 == 195)
+            .map(|q| q.colour >> 28 & 1 == 1)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(thin(false), [true]);
+    assert_eq!(thin(true), [false]);
+}
