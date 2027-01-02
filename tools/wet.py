@@ -126,7 +126,7 @@ def main():
         groups.setdefault(int(v[4]) if len(v) > 4 else None, []).append((name, v))
     jobs = []
     for seed, of in groups.items():
-        n = args.jobs if seed is None else 1
+        n = args.jobs if seed is None else -(-len(of) // 12)
         jobs += [(len(jobs) + i, seed, of[i::n]) for i in range(n) if of[i::n]]
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         shots = [s for names in pool.map(lambda j: run(j, args, out), jobs) for s in names]

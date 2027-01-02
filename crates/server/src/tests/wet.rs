@@ -140,8 +140,8 @@ impl<'a> Site<'a> {
     /// Where what runs to +z ends: a pool with a drain.
     fn end(&mut self, [x, y, z]: [i64; 3], w: i64) {
         self.basin(c::DARK_GREY, ([x - 2, y, z], [w + 4, 3, 6]));
-        for i in 0..w {
-            self.drain([x + i, y, z + 4]);
+        for (i, k) in (0..w).flat_map(|i| [(i, 3), (i, 5)]) {
+            self.drain([x + i, y, z + k]);
         }
     }
 
@@ -150,7 +150,10 @@ impl<'a> Site<'a> {
         for k in 0..n {
             let y = y - (k + 1) * high;
             self.fill(c::TAN, ([x, y - 1, z + k * deep], [w, 1, deep]));
-            self.fill(c::TAN, ([x, y - high - 1, z + k * deep], [w, high, 1]));
+            self.fill(
+                c::TAN,
+                ([x, y - high, z + (k + 1) * deep - 1], [w, high - 1, 1]),
+            );
             for side in [x - 1, x + w] {
                 self.fill(
                     c::DARK_TAN,
@@ -167,7 +170,7 @@ type Scene = (&'static str, fn(&mut Site));
 fn stairs(s: &mut Site, w: i64, (deep, high, n): (i64, i64, i64)) {
     s.head([0, 0, -2], w);
     s.steps([0, 0, 0], w, (deep, high, n));
-    s.end([0, -n * high - 1, n * deep], w);
+    s.end([0, -n * high - 6, n * deep], w);
 }
 
 /// A flight of `name`, which goes down to +z by `high` plates in `deep` studs.
@@ -183,7 +186,7 @@ fn flight(s: &mut Site, name: &str, wide: i64, (deep, high): (i64, i64)) {
             s.fill(c::DARK_TAN, ([side, low, k * deep], [1, high + 3, deep]));
         }
     }
-    s.end([0, -n * high - 1, n * deep], 2 * wide);
+    s.end([0, -n * high - 6, n * deep], 2 * wide);
 }
 
 const SCENES: &[Scene] = &[
@@ -214,8 +217,14 @@ const SCENES: &[Scene] = &[
         for (k, (x, z, w, d)) in way.into_iter().enumerate() {
             s.fill(c::TAN, ([x, -1 - k as i64, z], [w, 1, d]));
         }
-        for (x, z) in (-2..18).flat_map(|z| (-4..10).map(move |x| (x, z))) {
-            s.put("brick_1x1", c::DARK_TAN, 0, [x, 0, z]);
+        let on = |x, z| {
+            way.iter()
+                .any(|&(a, b, w, d)| (a..a + w).contains(&x) && (b..b + d).contains(&z))
+        };
+        for (x, z) in (0..18).flat_map(|z| (-4..10).map(move |x| (x, z))) {
+            if !on(x, z) {
+                s.fill(c::DARK_TAN, ([x, -4, z], [1, 6, 1]));
+            }
         }
     }),
     ("gap-under-wall", |s| {
@@ -369,7 +378,7 @@ const SCENES: &[Scene] = &[
                 s.fill(c::GLASS, ([x, -1 - k, 2 * k], [1, 4, 2]));
             }
         }
-        s.end([0, -10, 16], 4);
+        s.end([0, -14, 16], 4);
     }),
     ("under-a-roof", |s| {
         s.head([0, 0, -2], 6);
@@ -427,7 +436,7 @@ const SCENES: &[Scene] = &[
         }
         s.put("round_brick_1x1", c::RED, 0, [8, -1, 4]);
         s.put("cone_1x1", c::RED, 0, [1, -4, 14]);
-        s.end([0, -8, 18], 10);
+        s.end([0, -12, 18], 10);
     }),
     ("diagonal", |s| {
         s.head([0, 0, -2], 4);
@@ -437,7 +446,7 @@ const SCENES: &[Scene] = &[
                 s.fill(c::DARK_TAN, ([x, -1 - k / 3, k], [1, 5, 1]));
             }
         }
-        s.end([16, -8, 16], 4);
+        s.end([16, -12, 16], 4);
     }),
     ("sheet-wide", |s| {
         s.head([0, 0, -2], 16);
@@ -468,7 +477,7 @@ const SCENES: &[Scene] = &[
         s.fill(c::DARK_TAN, ([2, -60, 2], [4, 66, 4]));
         for k in 0..28i64 {
             let (x, z) = ring[k as usize % ring.len()];
-            s.fill(c::TAN, ([x, -2 * k - 1, z], [2, 1, 2]));
+            s.fill(c::TAN, ([x, -2 * k - 2, z], [2, 2, 2]));
         }
         s.spring([0, 0, 0]);
         s.walls(c::DARK_TAN, ([0, 0, 0], [8, 3, 8]));
@@ -539,7 +548,7 @@ const SCENES: &[Scene] = &[
         s.fill(c::BASALT, ([0, -1, -5], [5, 1, 5]));
         s.walls(c::BASALT, ([0, 0, -5], [5, 12, 4]));
         s.pour(Fluid::Lava, ([0, 0, -5], [5, 9, 5]));
-        s.fill(c::BASALT, ([0, -10, 16], [5, 1, 8]));
+        s.fill(c::BASALT, ([-3, -10, 15], [11, 1, 12]));
     }),
     ("lava-meets-water", |s| {
         s.basin(c::BASALT, ([0, 0, 0], [16, 6, 6]));
@@ -723,6 +732,36 @@ fn water_in_any_heap_of_bricks_stays_as_much_and_inside() {
     assert!(told.is_empty(), "{told:#?}");
 }
 
+/// Where the land's own water could run out as it's made, if something stirred
+/// it: a cell of it, and the one beside or under it that's open and dry.
+fn leaks(server: &Server, lo: I64Vec3, hi: I64Vec3) -> Vec<[(i64, i64, i64); 2]> {
+    use brickstead_common::water::CELL;
+    let mut solid = Default::default();
+    let mut out = Vec::new();
+    for &c in held_in(server, lo, hi).keys() {
+        let (a, natural, fluid) = server.held(c);
+        let under = (c.0, c.1 - 1, c.2);
+        if !natural || fluid != Fluid::Water {
+            continue;
+        }
+        if server.held(under).0 < CELL && !server.blocked(&mut solid, under) {
+            out.push([c, under]);
+            continue;
+        }
+        for (dx, dz) in crate::flow::BESIDE {
+            let to = (c.0 + dx, c.1, c.2 + dz);
+            let (h, ..) = server.held(to);
+            let (b, sea, _) = server.held((to.0, to.1 - 1, to.2));
+            let sinks = h == 0 && b >= CELL && sea;
+            if h + 1 < a && !sinks && !server.blocked(&mut solid, to) {
+                out.push([c, to]);
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
 /// What the land's own water does when something stirs it: how much of it runs
 /// off, in all the places of `wet_places` (`BRICKSTEAD_DEMO`).
 #[test]
@@ -755,6 +794,7 @@ fn what_the_lands_water_does_when_stirred() {
         });
         server.flow();
         let before = held_in(&server, lo, hi);
+        let leaks = leaks(&server, lo, hi);
         for &c in before.keys() {
             server.flow.wake(c);
         }
@@ -773,8 +813,10 @@ fn what_the_lands_water_does_when_stirred() {
             .max_by_key(|c| c.1)
             .map(|c| (c.0 * 10, c.1 * 4, c.2 * 10));
         format!(
-            "{name}: {} cells, {} new (the highest at {at:?}), {gone} gone, worst {worst:.1} ms, sent late {sent}",
+            "{name}: {} cells, {} leaks as {:?}, {} new (the highest at {at:?}), {gone} gone, worst {worst:.1} ms, sent late {sent}",
             before.len(),
+            leaks.len(),
+            leaks.iter().take(3).collect::<Vec<_>>(),
             new.len(),
         )
     };
