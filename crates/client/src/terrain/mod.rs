@@ -39,7 +39,7 @@ use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, Uni
 use brickstead_common::layer::{GROUND_FROM, Layer, Mask, Slab, slab as column};
 use brickstead_common::orientation::Dir;
 use brickstead_common::protocol::{
-    ClientMsg, EditOp, Moved, SectionData, ServerMsg, WaterColumn, WireBrick,
+    ClientMsg, EditOp, SectionData, ServerMsg, WaterColumn, WireBrick,
 };
 use brickstead_common::quick::{Map, Set};
 use brickstead_common::shape::ShapeRegistry;
