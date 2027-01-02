@@ -66,8 +66,14 @@ pub use units::UNITS_PER_METRE;
 use yard::{Around, Loose, PUSH_SPEED, Yard, bounds_of};
 pub use yard::{Tie, Weathered};
 
-/// Physics steps per server tick.
+/// Physics steps per server tick. (With two, what hangs on ropes swings ever
+/// wilder.)
 const SUBSTEPS: usize = 4;
+/// How many rounds Rapier takes to solve a step, and how many where more than
+/// `CROWD` bodies are awake in a yard (`Yard::share_rounds`).
+const ROUNDS: usize = 4;
+const CROWDED: usize = 2;
+const CROWD: usize = 50;
 /// Metres per second²: the same as the player's (11 m/s²).
 const GRAVITY: f32 = 11.0;
 
@@ -325,10 +331,18 @@ impl Physics {
         b.set_body_type(RigidBodyType::KinematicPositionBased, true);
         b.set_linvel(rapier3d::math::Vector::ZERO, true);
         b.set_angvel(rapier3d::math::Vector::ZERO, true);
+        // (Rapier keeps contacts as they were while two things stay as they are
+        // to each other, though both turn: what's on a turntable would be
+        // pushed the way it was up to 11 degrees ago, and slide off. It
+        // doesn't where there's a hook.)
+        let y = self.yard_mut(h);
+        for &c in y.rapier.bodies[y.bodies[&h].handle].colliders() {
+            y.rapier.colliders[c].set_active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS);
+        }
     }
 
     /// Move kinematic body `h` to `at` (where its centre is, in units),
-    /// turned by `rot`, over the next step.
+    /// turned by `rot`, over the next tick.
     pub fn move_to(&mut self, h: BodyId, at: DVec3, rot: DQuat) {
         let q = rot.as_quat();
         let to = self.yard(h).origin.to(at);

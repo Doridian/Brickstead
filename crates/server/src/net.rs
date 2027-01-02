@@ -17,7 +17,7 @@ use anyhow::{Context, bail};
 use brickstead_common::auth::{
     self, Accept, CertHash, Hello, Key, Knock, Player, Proof, ServerStatus, Verdict,
 };
-use brickstead_common::protocol::{self, ClientEnd, Endpoint, Framer};
+use brickstead_common::protocol::{self, Bounded, ClientEnd, Endpoint, Framer};
 use tokio::sync::{Semaphore, oneshot};
 use wtransport::endpoint::IncomingSession;
 use wtransport::quinn::TransportConfig;
@@ -125,10 +125,10 @@ const TOO_BUSY: &str = "the server is too busy to let you in: try again in a mom
 const STOPPED: &str = "the server is stopping";
 const TOO_MANY: &str = "too many wrong passwords: try again in a few minutes";
 
-/// Largest message taken from a player, in bytes.
-const MAX_FROM_PLAYER: usize = 1 << 16;
-/// Most messages of a player's that wait to be heard.
+/// Most messages of a player's that wait to be heard; and most that do when
+/// one joins them that may take up a few MB (`Bounded::GROWS`).
 const MOST_WAITING: usize = 2000;
+const MOST_BEFORE_GROWN: usize = 16;
 /// Messages are written together till they come to so many bytes: the rest
 /// stay where they can be counted (`Tx::waiting`).
 const AT_ONCE: usize = 1 << 15;
@@ -149,19 +149,19 @@ const ON_ITS_WAY: u64 = 256 << 10;
 
 /// Copy messages between `end` and a stream pair: what arrives on `recv`
 /// is sent into `end`, what `end` receives is written to `send`. Returns
-/// once either side is done. Messages over `max` bytes aren't taken, and
-/// none while `waiting` of them wait to be heard: the sender's own
-/// computer keeps the rest. What's copied is counted in `traffic`.
+/// once either side is done. Messages longer than their kind may be aren't
+/// taken, and none while `waiting` of them wait to be heard, or `grown` for
+/// one that grows: the sender's own computer keeps the rest. What's copied is
+/// counted in `traffic`.
 async fn pump<In, Out>(
     end: Endpoint<In, Out>,
     mut send: SendStream,
     mut recv: RecvStream,
-    max: usize,
-    waiting: usize,
+    (waiting, grown): (usize, usize),
     traffic: Option<&Traffic>,
 ) where
-    In: protocol::Weigh + bitcode::DecodeOwned + Send + 'static,
-    Out: protocol::Weigh + bitcode::Encode + Send + 'static,
+    In: protocol::Weigh + Bounded + Send + 'static,
+    Out: protocol::Weigh + Bounded + Send + 'static,
 {
     let (tx, mut rx) = end.into_parts();
     let game = tx.clone();
@@ -178,8 +178,10 @@ async fn pump<In, Out>(
             // and wakes what sends them.
             let (mut next, mut count) = (Some(msg), 0);
             while let Some(msg) = next {
-                framer.add(&msg, &mut frames);
-                count += 1;
+                match framer.add(&msg, &mut frames) {
+                    Ok(()) => count += 1,
+                    Err(err) => log::error!("{err}"),
+                }
                 next = match frames.len() < AT_ONCE {
                     true => rx.try_recv().ok().flatten(),
                     false => None,
@@ -206,19 +208,24 @@ async fn pump<In, Out>(
             while tx.waiting() >= waiting {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            let msg: In = match read_frame(&mut recv, max).await {
-                Ok(Some(body)) => match protocol::from_wire(&body) {
-                    Ok(msg) => {
-                        if let Some(t) = traffic {
-                            t.received.count(1, 4 + body.len());
+            let msg: In = match read_frame(&mut recv, In::most).await {
+                Ok(Some(body)) => {
+                    while In::GROWS.contains(&body[0]) && tx.waiting() >= grown {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    match protocol::from_wire(&body) {
+                        Ok(msg) => {
+                            if let Some(t) = traffic {
+                                t.received.count(1, 4 + body.len());
+                            }
+                            msg
                         }
-                        msg
+                        Err(err) => {
+                            log::warn!("dropping connection: bad message: {err}");
+                            return;
+                        }
                     }
-                    Err(err) => {
-                        log::warn!("dropping connection: bad message: {err}");
-                        return;
-                    }
-                },
+                }
                 Ok(None) => return,
                 Err(err) => {
                     log::info!("connection closed: {err:#}");
@@ -248,7 +255,7 @@ async fn say<M: bitcode::Encode>(send: &mut SendStream, msg: &M) -> anyhow::Resu
 
 /// The next handshake message, or `None` if the other end is done.
 async fn hear<M: bitcode::DecodeOwned>(recv: &mut RecvStream) -> anyhow::Result<Option<M>> {
-    let Some(body) = read_frame(recv, auth::MAX_HANDSHAKE).await? else {
+    let Some(body) = read_frame(recv, |_| auth::MAX_HANDSHAKE).await? else {
         return Ok(None);
     };
     Ok(Some(protocol::from_wire(&body)?))
@@ -261,8 +268,12 @@ async fn answer<M: bitcode::DecodeOwned>(recv: &mut RecvStream) -> anyhow::Resul
     hear(recv).await.context(GONE)?.context(GONE)
 }
 
-/// One length-prefixed frame, or `None` at a clean end of stream.
-async fn read_frame(recv: &mut RecvStream, max: usize) -> anyhow::Result<Option<Vec<u8>>> {
+/// One length-prefixed frame, of at most `max` bytes for what it starts with,
+/// or `None` at a clean end of stream.
+async fn read_frame(
+    recv: &mut RecvStream,
+    max: impl Fn(u8) -> usize,
+) -> anyhow::Result<Option<Vec<u8>>> {
     let mut len = [0; 4];
     let mut got = 0;
     while got < 4 {
@@ -273,11 +284,17 @@ async fn read_frame(recv: &mut RecvStream, max: usize) -> anyhow::Result<Option<
         }
     }
     let len = u32::from_le_bytes(len) as usize;
-    if len > max {
-        bail!("frame of {len} bytes is too large");
+    if len == 0 {
+        bail!("an empty frame");
+    }
+    let mut kind = [0];
+    recv.read_exact(&mut kind).await?;
+    if len > max(kind[0]) {
+        bail!("frame of {len} bytes (kind {}) is too large", kind[0]);
     }
     let mut body = vec![0; len];
-    recv.read_exact(&mut body).await?;
+    body[0] = kind[0];
+    recv.read_exact(&mut body[1..]).await?;
     Ok(Some(body))
 }
 
@@ -544,7 +561,7 @@ async fn serve(
         }
     };
     tokio::select! {
-        () = pump(end, send, recv, MAX_FROM_PLAYER, MOST_WAITING, Some(&door.traffic)) => {}
+        () = pump(end, send, recv, (MOST_WAITING, MOST_BEFORE_GROWN), Some(&door.traffic)) => {}
         () = measure => {}
     }
     // For who was kicked to read why: see `part`. (Most have hung up already.)
@@ -822,7 +839,7 @@ pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
     }
     let (end, net) = protocol::in_process();
     let task = tokio::spawn(async move {
-        pump(net, send, recv, protocol::MAX_FRAME, usize::MAX, None).await;
+        pump(net, send, recv, (usize::MAX, usize::MAX), None).await;
         connection.abort(0u32.into(), b"bye"); // (As in `probe`.)
         let _ = tokio::time::timeout(Duration::from_millis(500), endpoint.wait_idle()).await;
     });

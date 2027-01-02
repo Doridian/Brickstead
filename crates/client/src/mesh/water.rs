@@ -11,6 +11,7 @@ use brickstead_common::world::{Brick, World};
 use brickstead_worldgen::{SEA_LEVEL, swell};
 use glam::I64Vec3;
 
+use super::reach::{Reach, SIZES, Walls};
 use super::side::{Emitter, Planes, Rect};
 use super::{Quad, pack_pos};
 use crate::glide::{Gliding, MOST};
@@ -99,6 +100,7 @@ impl Quad {
     /// each, in the bits other quads have their sides and `top_bits` in.
     /// Bit 27 of `size` says so, and those over it which of them are where
     /// it falls. `thin`: it's lava no deeper than a tongue of it, not a pool.
+    /// (`part` has it smaller.)
     fn slope(
         p: [i32; 3],
         corners: [(i32, bool); 4],
@@ -115,6 +117,17 @@ impl Quad {
                 | (thin as u32) << 28
                 | (river as u32) << 31,
         }
+    }
+}
+
+impl Quad {
+    /// That `slope`, but only so big (along x and z), as one of `SIZES`: which, in
+    /// bits 23 to 25 of `size`, and 26 with the two at 29 of `colour`.
+    fn part(mut self, size: [usize; 2]) -> Self {
+        let [x, z] = size.map(|s| SIZES.iter().position(|k| *k == s).unwrap_or(0) as u32);
+        self.size |= z << 23 | (x & 1) << 26;
+        self.colour |= (x >> 1) << 29;
+        self
     }
 }
 
@@ -376,8 +389,8 @@ struct WaterFaces<'a> {
     glide: &'a Gliding,
     slopes: Slopes,
     /// Where what runs goes on into what holds it in (`reach`): by column and
-    /// about how high, the heights of its corners that are known.
-    reaches: BTreeMap<(i64, i64, i64, Fluid), [Option<i64>; 4]>,
+    /// about how high.
+    reaches: BTreeMap<(i64, i64, i64, Fluid), Reach>,
 }
 
 impl WaterFaces<'_> {
@@ -603,28 +616,54 @@ impl WaterFaces<'_> {
                     .position(|&(cx, cz)| (x + cx, z + cz) == (bx + ex, bz + ez));
                 if let Some(i) = of_ours {
                     let h = c[i].height.unwrap_or(own);
-                    known[k] = Some(known[k].map_or(h, |o| o.max(h)));
+                    let old = &mut known.heights[k];
+                    *old = Some(old.map_or(h, |o| o.max(h)));
                 }
+            }
+            match (dx, dz) {
+                (_, 0) => known.sides[usize::from(dx < 0)] = true,
+                (0, _) => known.sides[2 + usize::from(dz < 0)] = true,
+                _ => {}
             }
         }
     }
 
     /// Draw those.
     fn fill_reaches(&mut self) {
-        for ((x, z, _, fluid), known) in std::mem::take(&mut self.reaches) {
-            let all = || known.iter().flatten().copied();
-            let (Some(top), Some(low)) = (all().max(), all().min()) else {
+        let stud = UNITS_PER_STUD;
+        for ((x, z, _, fluid), reach) in std::mem::take(&mut self.reaches) {
+            let all = || reach.heights.iter().flatten().map(|h| *h as i32);
+            let (Some(low), Some(high)) = (all().min(), all().max()) else {
                 continue;
             };
-            // (Down at the far side, so that it does end in there.)
-            let far = low - DIVES;
-            let stud = UNITS_PER_STUD;
-            self.slopes.quads.push(Quad::slope(
-                [x as i32 * stud, top as i32, z as i32 * stud],
-                known.map(|h| ((h.unwrap_or(far) - top) as i32, fluid == Fluid::Lava)),
-                (fluid, true, fluid == Fluid::Lava),
-            ));
+            let walls = self.walls(x, z, (low - 1, high + 1));
+            let lava = fluid == Fluid::Lava;
+            let (x, z) = (x as i32 * stud, z as i32 * stud);
+            for p in reach.parts(&walls) {
+                let at = [x + p.at[0] as i32, high, z + p.at[1] as i32];
+                let corners = p.heights.map(|h| (h - high, lava));
+                let quad = Quad::slope(at, corners, (fluid, true, lava));
+                self.slopes.quads.push(quad.part(p.size));
+            }
         }
+    }
+
+    /// What's seen of bricks in column (x, z) at such heights.
+    fn walls(&self, x: i64, z: i64, (low, high): (i32, i32)) -> Walls {
+        let stud = UNITS_PER_STUD as i64;
+        let corner = self.origin + I64Vec3::new(x * stud, 0, z * stud);
+        let over = brickstead_common::lattice::WorldBox {
+            min: corner + I64Vec3::new(-5, low as i64, -5),
+            max: corner + I64Vec3::new(stud + 5, high as i64, stud + 5),
+        };
+        let mut walls = Walls::default();
+        self.world.query(self.reg, over, |_, b| {
+            if let Some(s) = self.reg.get(b.kind.shape).filter(|s| !s.is_soft()) {
+                let at = (b.pos - corner).as_ivec3();
+                walls.add(s, b.orient, at, (low, high));
+            }
+        });
+        walls
     }
 
     /// What's in column (x, z) that may meet what has its top at `y` beside it,

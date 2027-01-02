@@ -13,7 +13,7 @@ const SEA: (i64, i64) = (3000, -3000);
 
 /// `boat` afloat there, its batteries `full`, with somebody at its wheel, once
 /// it lies still. It's vehicle 0.
-fn afloat((_, bricks, cables, seat): Vehicle, full: f32) -> (Server, ClientEnd) {
+pub(super) fn afloat((_, bricks, cables, seat): Vehicle, full: f32) -> (Server, ClientEnd) {
     let mut server = Server::new(1, None);
     let a = join(&mut server, DVec3::new(SEA.0 as f64, 0.0, SEA.1 as f64));
     let (_, id) = server.set_loose(&bricks, &cables, I64Vec3::ZERO, full);
@@ -28,7 +28,7 @@ fn afloat((_, bricks, cables, seat): Vehicle, full: f32) -> (Server, ClientEnd) 
 }
 
 /// The ready-made boat: its propellers are under water.
-fn boat() -> Vehicle {
+pub(super) fn boat() -> Vehicle {
     let reg = ShapeRegistry::builtin();
     let at = I64Vec3::new(SEA.0, SEA_LEVEL - 35, SEA.1);
     vehicles(&reg, at).swap_remove(5)

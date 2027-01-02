@@ -154,3 +154,45 @@ fn realms_have_no_weather() {
         }
     }
 }
+
+/// Whatever time a server says it is, and since when there's weather: it's
+/// worked out as fast as ever, and comes to numbers.
+#[test]
+fn odd_times_from_a_server_are_no_trouble() {
+    use crate::session::sane;
+    let odd = [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MAX,
+        f64::MIN,
+        1e18,
+        -1e18,
+        f64::MIN_POSITIVE,
+        -1.0,
+    ]
+    .map(sane);
+    let since = std::time::Instant::now();
+    for secs in odd {
+        for forced in std::iter::once(None).chain(Weather::ALL.iter().copied().map(Some)) {
+            let forced = forced.map(|kind| Forced {
+                kind,
+                x: secs,
+                z: -secs,
+                since: -secs,
+            });
+            let mut w = WeatherState::new(3);
+            w.year = brickstead_common::season::year(secs, true);
+            for _ in 0..3 {
+                let cam = DVec3::new(0.0, 300.0, 0.0);
+                let (view, _) = w.update(0.1, cam, Some((secs, forced)), None, None);
+                assert!(view.here.iter().all(|x| x.is_finite()), "{secs} {forced:?}");
+                assert!(
+                    w.air(cam, 0.5, (secs, forced)).is_finite(),
+                    "{secs} {forced:?}"
+                );
+            }
+        }
+    }
+    println!("{:?}", since.elapsed());
+}

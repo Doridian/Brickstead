@@ -5,6 +5,7 @@ use brickstead_common::rail::{self, Rail, Way};
 
 use super::super::drive::WheelDrive;
 use super::super::*;
+use super::By;
 
 /// Track laid piece by piece, and what's on it.
 struct Line {
@@ -280,4 +281,65 @@ fn wagons_hold_on_to_a_cart_and_follow_it() {
         assert!(train.iter().all(|&b| l.p.on_rails(b) == 4), "tick {t}");
     }
     assert!(l.p.pose(train[0]).0.x.abs() > 200.0);
+}
+
+/// How far (units) any wheel of body `b` that's on rails is from where it
+/// belongs on them, sideways and up or down.
+fn astray(p: &Physics, b: BodyId) -> (f64, f64) {
+    let (at, rot) = p.pose(b);
+    let wheels = p.loose(b).rails.iter().flat_map(|r| &r.trucks);
+    (wheels.filter_map(|t| {
+        let on = t.on?;
+        let by = By::of(&on.track, on.line, at + rot * t.at)?;
+        Some((by.astray(on.side).abs(), by.high.abs()))
+    }))
+    .fold((0.0, 0.0), |a: (f64, f64), b| (a.0.max(b.0), a.1.max(b.1)))
+}
+
+/// How a train of five goes round bends and over a hill, to take before and
+/// after a change to how physics is solved.
+#[test]
+#[ignore]
+fn how_trains_run() {
+    for speed in [200.0, 400.0] {
+        let mut l = Line::new();
+        l.all(&[STRAIGHT; 6]);
+        l.all(&[(Rail::Curve, false), (Rail::Curve, true)]);
+        l.all(&[(Rail::Foot, false), (Rail::Head, false)]);
+        l.all(&[(Rail::Head, true), (Rail::Foot, true)]);
+        l.all(&[STRAIGHT; 14]);
+        let train: Vec<BodyId> = (0..5)
+            .map(|k| l.cart(if k == 4 { "minecart" } else { "wagon" }, 20 + 183 * k))
+            .collect();
+        let mut rest = 0;
+        for t in 0..200 {
+            l.step();
+            if !train.iter().all(|&b| l.p.asleep(b)) {
+                rest = t + 1;
+            }
+        }
+        let from = l.p.pose(train[4]).0;
+        l.drive(train[4], speed, 0.0);
+        let (mut near, mut far, mut side, mut high) = (f64::MAX, 0.0f64, 0.0f64, 0.0f64);
+        let (mut off, mut fast) = (0, 0.0f64);
+        for _ in 0..260 {
+            l.step();
+            for w in train.windows(2) {
+                let d = l.p.pose(w[0]).0.distance(l.p.pose(w[1]).0);
+                (near, far) = (near.min(d), far.max(d));
+            }
+            for &b in &train {
+                let (s, h) = astray(&l.p, b);
+                (side, high) = (side.max(s), high.max(h));
+                off += 4 - l.p.on_rails(b);
+                fast = fast.max(l.p.speed(b));
+            }
+        }
+        let went = l.p.pose(train[4]).0.distance(from);
+        println!(
+            "## train at {speed}: rests after {rest}, went {went:.1}, fastest {fast:.1}, \
+             apart {near:.2} to {far:.2}, off the rails by {side:.3} sideways and {high:.3} up, \
+             {off} wheels off"
+        );
+    }
 }

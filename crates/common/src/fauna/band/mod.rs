@@ -153,6 +153,22 @@ pub struct Band {
     seats: Vec<[Seat; 2]>,
 }
 
+/// One with nobody in it, and nothing said.
+#[cfg(test)]
+pub fn nobody() -> Band {
+    Band {
+        species: Species::ALL[0],
+        variant: 0,
+        seed: 0,
+        home: [0; 3],
+        wide: 0.0,
+        here: 0,
+        knots: Vec::new(),
+        fears: Default::default(),
+        seats: Vec::new(),
+    }
+}
+
 /// How a kind keeps together. Lengths in units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Manner {

@@ -256,7 +256,11 @@ async fn pump(
             while !over && !*closed.borrow() {
                 over = loop {
                     match rx.try_recv() {
-                        Ok(Some(msg)) => framer.add(&msg, &mut frames),
+                        Ok(Some(msg)) => {
+                            if let Err(err) = framer.add(&msg, &mut frames) {
+                                log::error!("{err}");
+                            }
+                        }
                         Ok(None) => break false,
                         Err(protocol::Disconnected) => break true,
                     }
