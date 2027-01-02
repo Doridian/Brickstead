@@ -44,7 +44,7 @@ pub const INDEX_PER_TICK: usize = 96;
 pub const GATE_TICKS: u64 = 3;
 /// Once so many parts that were just found are grouped in a tick, the rest
 /// wait for the next: 3 µs each, and a town's worth may be found at once.
-const FOUND_PER_TICK: usize = 1500;
+const FOUND_PER_TICK: usize = 750;
 /// Most sections whose parts are kept.
 const INDEX_MAX: usize = 200_000;
 
@@ -392,6 +392,18 @@ impl Grid {
             .is_some_and(|all| self.fresh.is_empty() || !all.iter().any(|p| self.fresh.contains(p)))
     }
 
+    /// The lamps in section `pos`, if it has been looked at.
+    pub fn lamps_in(&self, pos: SectionPos) -> Option<impl Iterator<Item = I64Vec3>> {
+        let all = self.sections.get(&pos)?.iter();
+        let parts = all.filter_map(|&id| self.slots[id as usize].as_ref());
+        Some(
+            parts
+                .map(|s| s.part)
+                .filter(|p| p.role == Role::Lamp)
+                .map(|p| p.pos),
+        )
+    }
+
     /// Look at `pos` when there's time, if it hasn't been.
     pub fn want(&mut self, pos: SectionPos) {
         if !self.sections.contains_key(&pos)
@@ -571,7 +583,16 @@ impl Grid {
         column.retain(|&y| y != pos.0.y);
         if parts.iter().any(|p| is_panel(&p)) {
             column.push(pos.0.y);
-            self.look_up(pos);
+            // (What changed over those that were there, `changed_over` sees.)
+            let there: Set<I64Vec3> = (old.iter())
+                .filter_map(|&id| self.slots[id as usize].as_ref())
+                .filter(|s| is_panel(&&s.part))
+                .map(|s| s.part.pos)
+                .collect();
+            let new = |p: &Part| is_panel(&p) && !there.contains(&p.pos);
+            if parts.iter().any(new) {
+                self.look_up(pos);
+            }
         } else if column.is_empty() {
             self.panels.remove(&(pos.0.x, pos.0.z));
         }
