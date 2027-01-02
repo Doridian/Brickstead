@@ -502,7 +502,7 @@ impl Yard {
     }
 
     /// A tick of one where that's so: all go where they're to be, as Rapier
-    /// would have them, without the 5 µs or so each that takes it to find that
+    /// would have them, without four steps of it for each to find that
     /// they touch nothing.
     pub fn lead(&mut self, around: &Around) {
         if std::mem::take(&mut self.stale) {
