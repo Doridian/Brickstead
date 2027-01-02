@@ -494,6 +494,34 @@ impl Yard {
         }
     }
 
+    /// Whether all in it goes where it's put, whatever's there: what turns on
+    /// turntables, with nothing loose by it.
+    pub fn is_led(&self) -> bool {
+        (self.bodies.values())
+            .all(|b| b.driver.is_none() && !b.held && self.rapier.bodies[b.handle].is_kinematic())
+    }
+
+    /// A tick of one where that's so: all go where they're to be, as Rapier
+    /// would have them, without the 5 µs or so each that takes it to find that
+    /// they touch nothing.
+    pub fn lead(&mut self, around: &Around) {
+        if std::mem::take(&mut self.stale) {
+            self.lay_ground(around);
+        }
+        self.disturbed = false;
+        let world = &mut self.rapier;
+        for b in self.bodies.values_mut() {
+            let body = &mut world.bodies[b.handle];
+            let to = *body.next_position();
+            body.set_position(to, false);
+            b.shoves.clear();
+        }
+        (world.bodies).propagate_modified_body_positions_to_colliders(&mut world.colliders);
+        for b in self.bodies.values_mut() {
+            b.bounds = bounds_of(&self.rapier, self.origin, b.handle);
+        }
+    }
+
     /// A tick: every substep, driven bodies drive and water holds things up.
     /// Returns how its bodies stirred the water.
     pub fn tick(&mut self, around: &Around) -> Stirred {

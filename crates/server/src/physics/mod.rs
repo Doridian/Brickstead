@@ -190,12 +190,15 @@ impl Physics {
     /// they are), surveying the water of `world` for them; drop those of
     /// players gone.
     pub fn follow(&mut self, world: &World, players: &[(u32, DVec3)]) {
-        // (A patch costs a good 0.1 ms a tick, so there's one only where
-        // something could float on it.)
+        // (Each patch costs, so there's one only where something could float
+        // on it: not for what turns on turntables, which goes where it's put,
+        // nor what sleeps on land beside that.)
         let moving: Vec<DVec3> = (self.yards.values())
             .filter(|y| y.is_awake(&self.around))
             .flat_map(|y| y.bodies.values().filter(|b| !b.held).map(move |b| (y, b)))
-            .map(|(y, b)| y.origin.from(y.rapier.bodies[b.handle].center_of_mass()))
+            .map(|(y, b)| (y, &y.rapier.bodies[b.handle], b.wet || b.afloat))
+            .filter(|(_, b, wet)| b.is_dynamic() && (*wet || !b.is_sleeping()))
+            .map(|(y, b, _)| y.origin.from(b.center_of_mass()))
             .collect();
         let far = (waves::SIDE as i64 * waves::CELL / 2 + WAVES_BEYOND) as f64;
         let near = |at: DVec3| {
@@ -218,7 +221,8 @@ impl Physics {
                 }
             };
             let patch = &mut self.around.waves[k].1;
-            patch.follow(world, at.x, at.y, at.z);
+            // (Whoever steps it looks.)
+            patch.ask(world, at.x, at.y, at.z);
             if let Some(Weathered { seed, .. }) = self.around.sea {
                 patch.strength = waves::strength(swell::roughness(seed, at.x, at.z));
             }
@@ -608,7 +612,9 @@ impl Physics {
         for id in moved {
             let (b, body, origin) = (self.loose(id), self.body(id), self.yard(id).origin);
             let room = rooms::room_for(b, body, origin);
-            let soon: Vec<WorldBox> = if b.limbs.is_empty() {
+            let soon: Vec<WorldBox> = if body.is_kinematic() {
+                Vec::new() // No ground stops it.
+            } else if b.limbs.is_empty() {
                 vec![rooms::soon(room, body)]
             } else {
                 let falls = b.driver.is_none() && !b.wet;
@@ -652,6 +658,9 @@ impl Physics {
             for b in y.bodies.values_mut().filter(|b| !b.held) {
                 let room = b.room.expect("given one above");
                 let body = &y.rapier.bodies[b.handle];
+                if body.is_kinematic() {
+                    continue; // It needs no ground.
+                }
                 let mut rooms = b.limbs.iter().zip(&b.rooms);
                 if b.limbs.is_empty() {
                     b.rooms.clear();
@@ -783,6 +792,10 @@ impl Physics {
                 y.stale = true;
                 y.survey(&self.around.ground, &mut missing);
             }
+            if y.is_led() {
+                y.lead(&self.around);
+                continue;
+            }
             awake.push(k);
         }
         (self.around.ground).make(&self.reg, world, missing, &mut self.crew);
@@ -860,6 +873,7 @@ impl Physics {
         let dt = (self.dt * SUBSTEPS as f32) as f64;
         let pushes = self.pushes.clone();
         let run = move |(id, mut p): (u32, Patch)| {
+            p.look();
             for push in &pushes {
                 p.push(push.x as i64, push.z as i64, push.height());
             }
