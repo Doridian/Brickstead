@@ -29,7 +29,7 @@ use super::pools::{Pool, Pools};
 use super::rails::Railed;
 use super::solid::{ICY, face};
 use super::units::{Origin, UNITS_PER_METRE, extents, gv, rv};
-use super::{BodyId, GRAVITY, SUBSTEPS};
+use super::{BodyId, CROWD, CROWDED, GRAVITY, ROUNDS, SUBSTEPS};
 
 /// How hard a player can push a construct at most (newtons, as weights
 /// here go: a 2 × 4 brick weighs about 0.1): enough to shove a small
@@ -547,6 +547,7 @@ impl Yard {
         self.keep_held();
         self.weigh();
         self.couple();
+        self.share_rounds();
         let led = self.led();
         let dt = self.rapier.integration_parameters.dt as f64;
         for n in 0..SUBSTEPS {
@@ -583,6 +584,27 @@ impl Yard {
             b.bounds = bounds_of(&self.rapier, self.origin, b.handle);
         }
         self.stir(around, dt * SUBSTEPS as f64)
+    }
+
+    /// Take fewer rounds to solve a crowd: that's most of what one costs. What's
+    /// few is cheap, and with fewer a heavy thing on a light one may take long
+    /// to rest (tech-design.md §7.6 has the numbers).
+    fn share_rounds(&mut self) {
+        let moves = |b: &&Loose| {
+            let body = &self.rapier.bodies[b.handle];
+            body.is_dynamic() && !body.is_sleeping()
+        };
+        let crowded = self.bodies.values().filter(moves).count() > CROWD;
+        let rounds = if crowded { CROWDED } else { ROUNDS };
+        self.rapier.integration_parameters.num_solver_iterations = rounds;
+        // (What's driven gets on a little worse with fewer: uphill a buggy is
+        // 7% slower.)
+        for b in self.bodies.values().filter(|b| b.driver.is_some()) {
+            let body = &mut self.rapier.bodies[b.handle];
+            if body.additional_solver_iterations() != ROUNDS - rounds {
+                body.set_additional_solver_iterations(ROUNDS - rounds);
+            }
+        }
     }
 
     /// What goes where it's put, and where to this tick.

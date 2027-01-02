@@ -69,6 +69,11 @@ pub use yard::{Tie, Weathered};
 /// Physics steps per server tick. (With two, what hangs on ropes swings ever
 /// wilder.)
 const SUBSTEPS: usize = 4;
+/// How many rounds Rapier takes to solve a step, and how many where more than
+/// `CROWD` bodies are awake in a yard (`Yard::share_rounds`).
+const ROUNDS: usize = 4;
+const CROWDED: usize = 2;
+const CROWD: usize = 50;
 /// Metres per second²: the same as the player's (11 m/s²).
 const GRAVITY: f32 = 11.0;
 

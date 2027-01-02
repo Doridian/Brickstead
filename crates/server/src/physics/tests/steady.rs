@@ -532,6 +532,29 @@ fn what_slides_far_doesnt_catch_on_seams() {
     assert!(did.crept > 1600.0 && did.sank < 1.0, "{did:?}");
 }
 
+/// A crowd takes half the rounds to solve, but what's driven in it as many as
+/// ever; and so do they all once most of it sleeps.
+#[test]
+fn a_crowd_is_solved_in_fewer_rounds_but_what_is_driven_in_it() {
+    let mut p = wall(10, 12, 0);
+    let driven = p.all[0];
+    (p.s.p).drive(driven, Drive::default(), DVec3::NEG_Z);
+    let rounds = |p: &Pile, b: BodyId| {
+        let y = p.s.p.yard(b);
+        assert_eq!(y.bodies.len(), p.all.len(), "they're in one yard");
+        let all = y.rapier.integration_parameters.num_solver_iterations;
+        all + y.body(b).additional_solver_iterations()
+    };
+    p.step();
+    assert_eq!(rounds(&p, p.all[1]), CROWDED);
+    assert_eq!(rounds(&p, driven), ROUNDS);
+    p.run(150);
+    p.step();
+    assert!(p.awake() < CROWD, "{}", p.awake());
+    assert_eq!(rounds(&p, p.all[1]), ROUNDS);
+    assert_eq!(rounds(&p, driven), ROUNDS);
+}
+
 /// Run with `--ignored --nocapture`, before and after.
 #[test]
 #[ignore]
