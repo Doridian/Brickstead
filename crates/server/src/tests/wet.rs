@@ -773,12 +773,17 @@ fn leaks(server: &Server, lo: I64Vec3, hi: I64Vec3) -> Vec<[(i64, i64, i64); 2]>
 #[test]
 fn a_brook_keeps_to_its_steps_but_fills_what_is_dug() {
     use brickstead_common::water::{CELL, Q};
-    for (drop, dug) in [(1, false), (2, false), (8, false), (14, false), (8, true)] {
+    // How many plates down, whether it's dug beside it, and whether the upper water
+    // goes all the way down, as in the land's falls.
+    let steps = [(1, false), (2, false), (8, false), (14, false), (8, true)];
+    let all = (steps.into_iter().map(|(drop, dug)| (drop, dug, false))).chain([(40, false, true)]);
+    for (drop, dug, tall) in all {
         let mut server = Server::new(1, None);
         let at = I64Vec3::new(0, 4000, 0);
         let _a = join(&mut server, at.as_dvec3());
         let mut site = Site::new(&mut server, at);
-        site.fill(c::DARK_GREY, ([0, -drop - 1, 0], [4, drop + 1, 4]));
+        let bed = if tall { 1 } else { drop + 1 };
+        site.fill(c::DARK_GREY, ([0, -drop - 1, 0], [4, bed, 4]));
         site.fill(c::DARK_GREY, ([4, -drop - 1, 0], [4, 1, 4]));
         // (Walls all round, but for what's dug on the upper one's other side.)
         for z in [-1, 4] {
@@ -792,7 +797,8 @@ fn a_brook_keeps_to_its_steps_but_fills_what_is_dug() {
         }
         for (x, z) in (0..8).flat_map(|x| (0..4).map(move |z| (x, z))) {
             let y = (at.y / 4 - if x < 4 { 0 } else { drop }) * CELL;
-            (server.world).set_water(x, z, y, y + CELL, &[(y, y + CELL, true)]);
+            let low = y - if tall && x < 4 { drop * CELL } else { 0 };
+            (server.world).set_water(x, z, low, y + CELL, &[(low, y + CELL, true)]);
         }
         let all = WorldBox {
             min: at + I64Vec3::new(-60, -4 * drop - 8, -10),
@@ -814,6 +820,36 @@ fn a_brook_keeps_to_its_steps_but_fills_what_is_dug() {
         let full = 5 * 4 * (drop - 1) * CELL;
         assert!(if dug { pit >= full } else { pit == 0 }, "{pit} of {full}");
     }
+}
+
+/// A lake let out at the top of a cliff pours down it, into the land's own water
+/// at its foot.
+#[test]
+fn a_lake_let_out_over_a_cliff_falls_into_the_sea() {
+    use brickstead_common::water::{CELL, Q};
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 4000, 0);
+    let _a = join(&mut server, at.as_dvec3());
+    let mut site = Site::new(&mut server, at);
+    site.fill(c::DARK_GREY, ([0, -41, 0], [4, 41, 4]));
+    site.fill(c::DARK_GREY, ([4, -41, 0], [4, 1, 4]));
+    for x in 0..8 {
+        for z in 0..4 {
+            let y = (at.y / 4 - if x < 4 { 0 } else { 40 }) * CELL;
+            (server.world).set_water(x, z, y, y + CELL, &[(y, y + CELL, true)]);
+        }
+    }
+    let all = WorldBox {
+        min: at + I64Vec3::new(0, -160, 0),
+        max: at + I64Vec3::new(80, 20, 40),
+    };
+    server.stir(all);
+    (0..300).for_each(|_| server.tick());
+    let falls = (0..4).any(|z| {
+        let spans = (server.world).water_spans(4, z, (at.y - 120) * Q, (at.y - 40) * Q);
+        spans.iter().any(|s| !s.2)
+    });
+    assert!(falls);
 }
 
 /// What a player does in a brook: a plate put down in the first of `wet` that
@@ -892,6 +928,31 @@ fn what_the_lands_water_does_after_one_plate() {
             "{name}: {} cells, put at {put:?}, {new} new, sent late {sent}",
             before.len()
         );
+        // Where it ran out from the land's own, and how far down it goes there.
+        let mut solid = Default::default();
+        let mut out: Vec<Cell> = after.keys().copied().collect();
+        out.retain(|c| !before.contains_key(c));
+        // (The highest first.)
+        out.sort_unstable_by_key(|c| (-c.1, c.0, c.2));
+        let mut told = 0;
+        for &(x, y, z) in &out {
+            let from = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .map(|(dx, dz)| (x + dx, y, z + dz))
+                .into_iter()
+                .find(|c| before.contains_key(c));
+            let Some(from) = from.filter(|_| told < 6) else {
+                continue;
+            };
+            told += 1;
+            let down = (1..200).find(|d| {
+                before.contains_key(&(x, y - d, z)) || server.blocked(&mut solid, (x, y - d, z))
+            });
+            let onto = down.is_some_and(|d| before.contains_key(&(x, y - d, z)));
+            println!(
+                "  from {from:?} to {:?}: {down:?} down, onto water: {onto}",
+                (x, y, z)
+            );
+        }
     }
 }
 
