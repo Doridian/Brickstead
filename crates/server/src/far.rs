@@ -106,6 +106,15 @@ impl Far {
         self.part(key(pos))?.all.get_mut(&pos)
     }
 
+    /// How many sections are known of, and how many of them haven't been
+    /// looked at yet.
+    #[cfg(test)]
+    pub fn so_far(&self) -> (usize, usize) {
+        let parts = self.parts.values().flat_map(BTreeMap::values);
+        let all: Vec<bool> = parts.flat_map(|p| p.all.values().map(|k| k.done)).collect();
+        (all.len(), all.iter().filter(|done| !**done).count())
+    }
+
     /// As if `pos` were as generated.
     #[cfg(test)]
     pub fn lose(&mut self, pos: SectionPos) {

@@ -14,8 +14,8 @@ pub struct Steps {
     /// When this round started, and its last step ended.
     start: Instant,
     last: Instant,
-    /// Each step, by name: how long in all, and the longest.
-    steps: Vec<(&'static str, Duration, Duration)>,
+    /// Each step, by name, and how long it took in each round it was in.
+    steps: Vec<(&'static str, Vec<Duration>)>,
     /// How long each whole round took.
     whole: Vec<Duration>,
     told: Instant,
@@ -74,11 +74,8 @@ impl Steps {
             return;
         }
         match self.steps.iter_mut().find(|s| s.0 == name) {
-            Some((_, all, most)) => {
-                *all += took;
-                *most = took.max(*most);
-            }
-            None => self.steps.push((name, took, took)),
+            Some((_, all)) => all.push(took),
+            None => self.steps.push((name, vec![took])),
         }
     }
 
@@ -100,19 +97,47 @@ impl Steps {
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         self.whole.sort();
         let n = self.whole.len();
-        let at = |part: f64| ms(self.whole[(part * (n - 1) as f64) as usize]);
-        let steps: Vec<String> = (self.steps.iter())
-            .map(|(name, all, most)| format!("{name} {:.3}/{:.2}", ms(*all / n as u32), ms(*most)))
-            .collect();
+        // (Rounds a step wasn't in took none of it. One that's done twice in a
+        // round counts as two.)
+        let at = |of: &[Duration], part: f64| {
+            let back = ((1.0 - part) * (n - 1) as f64).ceil() as usize;
+            (of.len().checked_sub(back + 1)).map_or(0.0, |i| ms(of[i]))
+        };
+        let mut steps = Vec::new();
+        for (name, all) in &mut self.steps {
+            all.sort();
+            let mean = ms(all.iter().sum()) / n as f64;
+            let (most, worst) = (at(all, 0.99), at(all, 1.0));
+            steps.push(format!("{name} {mean:.3}/{most:.2}/{worst:.2}"));
+        }
+        let whole = |part| at(&self.whole, part);
         let said = format!(
-            "{n}, ms: median {:.2}, 95% {:.2}, longest {:.2}; mean/longest: {}",
-            at(0.5),
-            at(0.95),
-            at(1.0),
+            "{n}, ms: median {:.2}, 95% {:.2}, 99% {:.2}, longest {:.2}; mean/99%/longest: {}",
+            whole(0.5),
+            whole(0.95),
+            whole(0.99),
+            whole(1.0),
             steps.join(", ")
         );
         self.steps.clear();
         self.whole.clear();
         said
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_thats_seldom_done_is_told_over_all_rounds() {
+        let ms = Duration::from_millis;
+        let mut steps = Steps::new(true, Duration::MAX);
+        steps.whole = (1..=200).map(ms).collect();
+        steps.steps = vec![("often", steps.whole.clone()), ("once", vec![ms(50)])];
+        let said = steps.sum_up();
+        assert!(said.contains("99% 198.00, longest 200.00"), "{said}");
+        assert!(said.contains("often 100.500/198.00/200.00"), "{said}");
+        assert!(said.contains("once 0.250/0.00/50.00"), "{said}");
     }
 }

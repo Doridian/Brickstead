@@ -23,6 +23,14 @@ pub struct Pace {
 /// Where a server puts it, once it's had a second's worth.
 pub type Shown = Arc<Mutex<Option<Pace>>>;
 
+/// Every how many seconds `BRICKSTEAD_TICK_TIMES` has steps told: ten, or as
+/// many as it says if that's more than one.
+pub(crate) fn told_every() -> u64 {
+    let said = std::env::var("BRICKSTEAD_TICK_TIMES").ok();
+    let secs = said.and_then(|s| s.parse().ok());
+    secs.filter(|s| *s > 1).unwrap_or(10)
+}
+
 pub(crate) struct Watch {
     shown: Shown,
     began: Instant,

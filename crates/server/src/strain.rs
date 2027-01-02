@@ -4,8 +4,8 @@
 //! its own (`ahead.rs`) works out which studs bear too much (`solve.rs`).
 //! What they held falls (`falling.rs`).
 //!
-//! Gathering takes some 2 µs a brick; solving 40 to 650 ms for 4000 of them,
-//! and 3 s for the worst there is (`what_strain_costs`).
+//! Gathering takes some 2 µs a brick; solving 2 to 530 ms for 4000 of them,
+//! as often as some more give way (`what_strain_costs`).
 
 use std::collections::VecDeque;
 

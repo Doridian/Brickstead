@@ -110,7 +110,7 @@ With `collapse` on, what's built breaks where it bears more than its studs hold 
 - What bricks beside each other press against each other isn't counted, so an arch holds less than a real one.
 - Of a build of more than 4096 bricks, the nearest so many count, and those further off are taken to stand.
 - Generated land and towns stand by themselves, as ever.
-- It costs the tick up to 0.6 ms while a build is gathered (300 bricks of 2 µs). Solving is done on a thread of its own, in 40 to 650 ms for 4000 bricks, and 3 s for an arm of 1000, the worst there is (`what_strain_costs`).
+- It costs the tick up to 0.6 ms while a build is gathered (300 bricks of 2 µs). Solving is done on a thread of its own, in 2 to 530 ms for 4000 bricks (`what_strain_costs`; [tech-design.md](tech-design.md) §7.6, A graphics card, has what it took before), and again each time something has given way.
 
 ## 7b. Eruptions
 

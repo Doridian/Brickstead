@@ -339,7 +339,7 @@ impl Server {
             ticks,
             times: brickstead_common::times::Steps::new(
                 std::env::var_os("BRICKSTEAD_TICK_TIMES").is_some(),
-                std::time::Duration::from_secs(10),
+                std::time::Duration::from_secs(pace::told_every()),
             ),
             watch: None,
             day_shift: clock.map_or(0.0, |c| c.day_shift),

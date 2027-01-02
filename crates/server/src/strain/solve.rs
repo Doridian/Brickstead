@@ -1,18 +1,22 @@
 //! Which studs of a build give way under its own weight: each piece a rigid
 //! body, each stud a spring that gives a little, and all of it at rest (as
 //! StableLego has it, arxiv.org/abs/2402.10711, but solved by conjugate
-//! gradients rather than as a program of constraints). Forces share
+//! gradients, from a good guess (`springs.rs`), rather than as a program of
+//! constraints). Forces share
 //! themselves out as in the real thing: a beam held at both ends bears more
 //! than one that juts out, and two layers more than one.
 
 use glam::DVec3;
+
+mod springs;
+use springs::{MOST_PAIRS, Springs};
 
 /// How far from its middle a stud holds (units).
 const ROUND: f64 = 5.0;
 /// Good enough: what's left over, as a part of all there is to bear.
 const CLOSE: f64 = 1e-3;
 /// Steps at most; what isn't worked out by then holds.
-const MOST_STEPS: usize = 60_000;
+const MOST_STEPS: usize = 5_000;
 /// Of the studs that bear too much, those give way at once that bear at least
 /// this much of what the worst does.
 const WORST: f64 = 0.95;
@@ -42,68 +46,6 @@ pub struct Stud {
 /// A shift and a turn, or a force and a torque.
 type Six = [DVec3; 2];
 
-/// A piece's own springs, turned round: what undoes a push on it alone.
-struct Own([[f64; 6]; 6]);
-
-impl Own {
-    /// Of a piece that the studs at `arms` (from its middle) hold.
-    fn of(arms: &[(DVec3, f64)]) -> Self {
-        let mut m = [[0.0; 6]; 6];
-        for &(r, good) in arms {
-            // (Pushed by `u` and turned by `t`, a stud at `r` moves by
-            // u + t × r, which is pushed back with, and about, `r`.)
-            let cross = [[0.0, r.z, -r.y], [-r.z, 0.0, r.x], [r.y, -r.x, 0.0]];
-            for i in 0..3 {
-                m[i][i] += good;
-                for j in 0..3 {
-                    m[i][3 + j] += good * cross[i][j];
-                    m[3 + j][i] += good * cross[i][j];
-                    let same = if i == j {
-                        r.length_squared() + ROUND * ROUND
-                    } else {
-                        0.0
-                    };
-                    m[3 + i][3 + j] += good * (same - r[i] * r[j]);
-                }
-            }
-        }
-        Self(inverse(m))
-    }
-
-    fn undo(&self, f: Six) -> Six {
-        let f = [f[0].x, f[0].y, f[0].z, f[1].x, f[1].y, f[1].z];
-        let of = |i: usize| (0..6).map(|j| self.0[i][j] * f[j]).sum::<f64>();
-        [
-            DVec3::new(of(0), of(1), of(2)),
-            DVec3::new(of(3), of(4), of(5)),
-        ]
-    }
-}
-
-/// The inverse of `m`, which is symmetric and positive.
-fn inverse(mut m: [[f64; 6]; 6]) -> [[f64; 6]; 6] {
-    let mut out = [[0.0; 6]; 6];
-    for (i, row) in out.iter_mut().enumerate() {
-        row[i] = 1.0;
-    }
-    for i in 0..6 {
-        let by = 1.0 / m[i][i].max(1e-12);
-        for j in 0..6 {
-            m[i][j] *= by;
-            out[i][j] *= by;
-        }
-        let (row, own) = (m[i], out[i]);
-        for k in (0..6).filter(|&k| k != i) {
-            let f = m[k][i];
-            for j in 0..6 {
-                m[k][j] -= f * row[j];
-                out[k][j] -= f * own[j];
-            }
-        }
-    }
-    out
-}
-
 /// How stud `s` is strained with the pieces moved by `x`.
 fn strained(pieces: &[Piece], s: &Stud, x: &[Six]) -> Six {
     let moved = |i: usize| x[i][0] + x[i][1].cross(s.at - pieces[i].at);
@@ -114,85 +56,66 @@ fn strained(pieces: &[Piece], s: &Stud, x: &[Six]) -> Six {
 }
 
 /// How far each piece gives, till its studs bear it; none if that can't be
-/// worked out. It starts from `x`.
-fn settle(pieces: &[Piece], studs: &[Stud], held: &[bool], x: &mut [Six]) -> Option<()> {
-    const NONE: Six = [DVec3::ZERO; 2];
-    let n = pieces.len();
-    let mut arms: Vec<Vec<(DVec3, f64)>> = vec![Vec::new(); n];
-    for s in studs {
-        arms[s.a].push((s.at - pieces[s.a].at, s.good));
-        arms[s.b].push((s.at - pieces[s.b].at, s.good));
-    }
-    let free: Vec<bool> = (0..n).map(|i| held[i] && !pieces[i].fixed).collect();
-    let own: Vec<Own> = arms.iter().map(|a| Own::of(a)).collect();
-    // What the springs push back with, for the pieces moved by `x`.
-    let push = |x: &[Six], out: &mut [Six]| {
-        out.fill(NONE);
-        for s in studs {
-            let [f, t] = strained(pieces, s, x);
-            for (i, sign) in [(s.a, -1.0), (s.b, 1.0)] {
-                out[i][0] += f * sign;
-                out[i][1] += ((s.at - pieces[i].at).cross(f) + t) * sign;
-            }
-        }
-        (0..n).filter(|&i| !free[i]).for_each(|i| out[i] = NONE);
+/// worked out. It starts from `x`. How many rounds that took.
+fn settle(
+    pieces: &[Piece],
+    studs: &[Stud],
+    held: &[bool],
+    x: &mut [Six],
+    most_pairs: usize,
+) -> Option<usize> {
+    const NONE: [f64; 6] = [0.0; 6];
+    let springs = Springs::new(pieces, studs, held, most_pairs);
+    let n = springs.order.len();
+    let dot = |a: &[springs::Six], b: &[springs::Six]| -> f64 {
+        let each = a.as_flattened().iter().zip(b.as_flattened());
+        each.map(|(a, b)| a * b).sum()
     };
-    let dot = |a: &[Six], b: &[Six]| -> f64 {
-        (a.iter().zip(b))
-            .map(|(a, b)| a[0].dot(b[0]) + a[1].dot(b[1]))
-            .sum()
-    };
-    let mut back = vec![NONE; n];
-    (0..n).filter(|&i| !free[i]).for_each(|i| x[i] = NONE);
-    push(x, &mut back);
-    let mut left: Vec<Six> = (0..n)
-        .map(|i| match free[i] {
-            true => [-DVec3::Y * pieces[i].weight - back[i][0], -back[i][1]],
-            false => NONE,
+    let down: Vec<springs::Six> = (springs.order.iter())
+        .map(|&i| [0.0, -pieces[i].weight, 0.0, 0.0, 0.0, 0.0])
+        .collect();
+    let mut moved: Vec<springs::Six> = (springs.order.iter())
+        .map(|&i| {
+            let [u, t] = x[i].map(|v| v.to_array());
+            [u[0], u[1], u[2], t[0], t[1], t[2]]
         })
         .collect();
-    let undo = |left: &[Six]| -> Vec<Six> {
-        let own = own.iter().zip(left).zip(&free);
-        own.map(|((o, f), free)| if *free { o.undo(*f) } else { NONE })
-            .collect()
-    };
-    let mut z = undo(&left);
+    let (mut left, mut z, mut back) = (vec![NONE; n], vec![NONE; n], vec![NONE; n]);
+    // (By what there'd be to do with nothing bent yet.)
+    springs.guess(&down, &mut z);
+    let enough = dot(&down, &z) * CLOSE * CLOSE;
+    springs.left(&down, &moved, &mut left);
+    springs.guess(&left, &mut z);
     let mut way = z.clone();
     let mut now = dot(&left, &z);
-    // (By what there'd be to do with nothing bent yet.)
-    let all: Vec<Six> = (0..n)
-        .map(|i| {
-            [
-                -DVec3::Y * pieces[i].weight * f64::from(free[i]),
-                DVec3::ZERO,
-            ]
-        })
-        .collect();
-    let enough = dot(&all, &undo(&all)) * CLOSE * CLOSE;
-    for _ in 0..MOST_STEPS {
-        if now <= enough {
-            return Some(());
-        }
-        push(&way, &mut back);
-        let by = now / dot(&way, &back);
-        if !by.is_finite() {
+    let still = vec![NONE; n];
+    let mut rounds = 0;
+    while now > enough {
+        // (What pushes back is what's left of nothing.)
+        springs.left(&still, &way, &mut back);
+        let by = -now / dot(&way, &back);
+        if !by.is_finite() || rounds == MOST_STEPS {
             return None;
         }
-        for i in 0..n {
-            for k in 0..2 {
-                x[i][k] += way[i][k] * by;
-                left[i][k] -= back[i][k] * by;
-            }
-        }
-        z = undo(&left);
+        let add = |to: &mut [springs::Six], what: &[springs::Six]| {
+            let each = to.as_flattened_mut().iter_mut().zip(what.as_flattened());
+            each.for_each(|(t, w)| *t += w * by);
+        };
+        add(&mut moved, &way);
+        add(&mut left, &back);
+        springs.guess(&left, &mut z);
         let next = dot(&left, &z);
         let on = next / now;
         now = next;
-        for (w, z) in way.iter_mut().zip(&z) {
-            *w = [z[0] + w[0] * on, z[1] + w[1] * on];
-        }
+        let each = way.as_flattened_mut().iter_mut().zip(z.as_flattened());
+        each.for_each(|(w, z)| *w = z + *w * on);
+        rounds += 1;
     }
-    None
+    x.fill([DVec3::ZERO; 2]);
+    for (&i, m) in springs.order.iter().zip(&moved) {
+        x[i] = [DVec3::new(m[0], m[1], m[2]), DVec3::new(m[3], m[4], m[5])];
+    }
+    Some(rounds)
 }
 
 /// Which pieces hang on something fixed by `studs`.
@@ -222,7 +145,7 @@ pub fn breaks(pieces: &[Piece], mut studs: Vec<Stud>, grip: f64) -> Vec<Vec<usiz
     // (What's broken off still hangs together by these.)
     let mut off: Vec<Stud> = Vec::new();
     for _ in 0..MOST_ROUNDS {
-        if settle(pieces, &studs, &held(pieces, &studs), &mut x).is_none() {
+        if settle(pieces, &studs, &held(pieces, &studs), &mut x, MOST_PAIRS).is_none() {
             break;
         }
         // How hard it's pulled at, on the side where that's hardest.
@@ -272,26 +195,40 @@ pub fn breaks(pieces: &[Piece], mut studs: Vec<Stud>, grip: f64) -> Vec<Vec<usiz
 mod tests {
     use super::*;
 
-    /// 2 × 4 bricks along x, each a row of (x in studs, layer), on those
-    /// under them; the first of them stand.
+    /// 2 × 4 bricks along x, each at (x in studs, layer), on those under them;
+    /// the first of them stand.
     fn built(of: &[(i32, i32)], fixed: usize) -> (Vec<Piece>, Vec<Stud>) {
-        let pieces = (of.iter().enumerate()).map(|(i, &(x, y))| Piece {
-            at: DVec3::new(x as f64 * 10.0 + 20.0, y as f64 * 12.0 + 6.0, 10.0),
+        let of: Vec<_> = of.iter().map(|&(x, y)| (x, y, 0)).collect();
+        built_deep(&of, fixed)
+    }
+
+    /// The same, each at (x, layer, z).
+    fn built_deep(of: &[(i32, i32, i32)], fixed: usize) -> (Vec<Piece>, Vec<Stud>) {
+        let pieces = (of.iter().enumerate()).map(|(i, &(x, y, z))| Piece {
+            at: DVec3::new(
+                x as f64 * 10.0 + 20.0,
+                y as f64 * 12.0 + 6.0,
+                z as f64 * 10.0 + 10.0,
+            ),
             weight: 1.0,
             fixed: i < fixed,
         });
+        let under = |&(x, y, z): &(i32, i32, i32)| {
+            (0..4).flat_map(move |i| (0..2).map(move |k| (x + i, y, z + k)))
+        };
+        let all = of.iter().enumerate();
+        let there: std::collections::HashMap<_, _> =
+            (all.flat_map(|(i, b)| under(b).map(move |at| (at, i)))).collect();
         let mut studs = Vec::new();
-        for (a, &(x, y)) in of.iter().enumerate() {
-            for (b, _) in of.iter().enumerate().filter(|(_, o)| o.1 == y + 1) {
-                let (lo, hi) = (x.max(of[b].0), (x + 4).min(of[b].0 + 4));
-                studs.extend((lo..hi).flat_map(|k| {
-                    [5.0, 15.0].map(|z| Stud {
-                        a,
-                        b,
-                        at: DVec3::new(k as f64 * 10.0 + 5.0, (y + 1) as f64 * 12.0, z),
-                        way: DVec3::Y,
-                        good: 1.0,
-                    })
+        for (a, brick) in of.iter().enumerate() {
+            for (x, y, z) in under(brick) {
+                studs.extend(there.get(&(x, y + 1, z)).map(|&b| Stud {
+                    a,
+                    b,
+                    at: DVec3::new(x as f64, (y + 1) as f64 * 1.2, z as f64) * 10.0
+                        + DVec3::new(5.0, 0.0, 5.0),
+                    way: DVec3::Y,
+                    good: 1.0,
                 }));
             }
         }
@@ -306,6 +243,45 @@ mod tests {
     /// Two layers of bricks, one after the other, each half on the next.
     fn arm(long: i32) -> Vec<(i32, i32)> {
         (0..long).map(|i| (i * 2, i % 2)).collect()
+    }
+
+    /// Sticking out of a wall, `deep` bricks wide.
+    fn slab(long: i32, high: i32, deep: i32) -> Vec<(i32, i32, i32)> {
+        let at = move |x, y, z| (x * 4 + y % 2 * 2, y, z * 2 + y % 2);
+        (0..long)
+            .flat_map(|x| (0..high).flat_map(move |y| (0..deep).map(move |z| at(x, y, z))))
+            .collect()
+    }
+
+    #[test]
+    fn whats_too_much_to_take_apart_whole_comes_to_the_same_in_rounds() {
+        let (pieces, studs) = built_deep(&slab(8, 4, 5), 20);
+        let all = held(&pieces, &studs);
+        let moved = |most_pairs| {
+            let mut x = vec![[DVec3::ZERO; 2]; pieces.len()];
+            let rounds = settle(&pieces, &studs, &all, &mut x, most_pairs);
+            (rounds.expect("it holds still"), x)
+        };
+        let ((once, whole), (rounds, bit_by_bit)) = (moved(MOST_PAIRS), moved(0));
+        assert!(once <= 1 && rounds > 5, "{once} and {rounds}");
+        let end = pieces.len() - 1;
+        let (a, b) = (whole[end][0], bit_by_bit[end][0]);
+        assert!(a.y < 0.0 && a.distance(b) < 0.01 * a.length(), "{a} {b}");
+        // And what's pulled there is what hangs on it.
+        let mut pull = DVec3::ZERO;
+        for s in &studs {
+            let [f, _] = strained(&pieces, s, &whole);
+            pull += f * f64::from(u8::from(s.b == end)) - f * f64::from(u8::from(s.a == end));
+        }
+        assert!((pull.y + 1.0).abs() < 1e-6, "{pull}");
+    }
+
+    #[test]
+    fn a_long_arm_falls_however_thick_it_is() {
+        // (Once this took so many rounds that it was left standing.)
+        let (pieces, studs) = built_deep(&slab(500, 4, 1), 4);
+        let gone: usize = breaks(&pieces, studs, 100.0).iter().map(Vec::len).sum();
+        assert!(gone > 1900, "{gone} fall");
     }
 
     #[test]
@@ -351,32 +327,36 @@ mod tests {
             let n = (1..).find(|&n| falls(&arm(n), 1, grip) > 0).unwrap();
             println!("grip {grip}: an arm holds {} studs out", n * 2);
         }
-        let wall = |wide: i32, high: i32| -> Vec<(i32, i32)> {
+        let wall = |wide: i32, high: i32| -> Vec<(i32, i32, i32)> {
             (0..high)
-                .flat_map(|y| (0..wide).map(move |x| (x * 4 + y % 2 * 2, y)))
+                .flat_map(|y| (0..wide).map(move |x| (x * 4 + y % 2 * 2, y, 0)))
                 .collect()
         };
+        let arm = arm(1000).into_iter().map(|(x, y)| (x, y, 0)).collect();
+        let tower = (0..4000).map(|y| (y % 2, y, 0)).collect();
         for (name, of, fixed) in [
             ("a wall of 64 × 64", wall(64, 64), 64),
             ("one on a single brick", wall(64, 64), 1),
-            ("an arm of 1000", arm(1000), 1),
-            (
-                "a tower of 4000",
-                (0..4000).map(|y| (y % 2, y)).collect(),
-                1,
-            ),
+            ("an arm of 1000", arm, 1),
+            ("one 4 bricks high", slab(1000, 4, 1), 4),
+            ("one 10 bricks high", slab(400, 10, 1), 10),
+            ("one 4 high and 10 wide", slab(100, 4, 10), 40),
+            ("one 8 high and 10 wide", slab(50, 8, 10), 80),
+            ("a balcony 2 high and 64 wide", slab(32, 2, 64), 128),
+            ("a block of 16 × 16 × 16", slab(16, 16, 16), 256),
+            ("a tower of 4000", tower, 1),
         ] {
-            let (pieces, studs) = built(&of, fixed);
+            let (pieces, studs) = built_deep(&of, fixed);
             let n = studs.len();
             let all = held(&pieces, &studs);
             let mut x = vec![[DVec3::ZERO; 2]; pieces.len()];
             let t = std::time::Instant::now();
-            let done = settle(&pieces, &studs, &all, &mut x).is_some();
+            let done = settle(&pieces, &studs, &all, &mut x, MOST_PAIRS);
             let once = t.elapsed();
             let t = std::time::Instant::now();
             let gone: usize = breaks(&pieces, studs, 100.0).iter().map(Vec::len).sum();
             println!(
-                "{name}: {n} studs, once {once:?} (done: {done}), all {:?}, {gone} fall",
+                "{name}: {n} studs, once {once:?} ({done:?} rounds), all {:?}, {gone} fall",
                 t.elapsed()
             );
         }

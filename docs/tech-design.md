@@ -396,6 +396,56 @@ Generating terrain takes milliseconds a section, and the server ticks on one thr
 
 The server people download is linked with musl, whose allocator has one lock for all threads: with 80 bots single ticks waited up to 38 ms for it, so it has mimalloc instead (without huge pages, which the kernel takes up to 60 ms to clear the way for). Load tests of an ordinary build don't show such things: test the released kind (`tools/release/build.sh`).
 
+**Where the ticks go.** `tools/load.py` starts a server with bots and says how long each step took ([development.md](development.md)). On the machine our own server runs on (two Xeon E5-2690 v4 of 2.6 GHz, many slow cores; others at work on it, load 6 to 20), the last 20 of 60 seconds, in milliseconds as mean / 99% / longest. "Town" is `town_world`, 41,000 bricks with 108 windmills and cranes turning, and everybody within 40 m of its middle:
+
+| Step | 40 flying apart | 80 flying apart | 40 in a town | 80 in a town, `collapse` on |
+|---|---|---|---|---|
+| The whole tick, median / 99% / longest | 5.1 / 15 / 22 | 5.5 / 57 / 100 | 10.4 / 17 / 24 | 13.8 / 21 / 23 |
+| physics (shared out, and waited for) | 1.8 / 6.2 / 13 | 0.9 / 4.4 / 7.7 | 4.0 / 5.9 / 8.7 | 3.5 / 5.4 / 6.1 |
+| waves (looking over the water for them) | 0.2 / 1.3 / 2.0 | 0.1 / 1.4 / 2.3 | 3.1 / 5.0 / 6.9 | 5.2 / 8.0 / 11 |
+| constructs (telling where they are) | 0.1 / 0.2 / 0.5 | 0.0 / 0.2 / 0.4 | 1.3 / 2.3 / 4.2 | 2.6 / 3.7 / 5.3 |
+| power | 0.8 / 4.1 / 13 | 1.0 / 3.7 / 4.8 | 0.6 / 3.3 / 7.7 | 0.6 / 3.5 / 4.9 |
+| messages | 0.3 / 1.3 / 1.9 | 1.5 / 50 / 96 | 0.2 / 2.3 / 2.9 | 0.3 / 2.3 / 3.2 |
+| terrain (what was made ahead) | 0.7 / 3.5 / 4.4 | 0.9 / 3.1 / 5.7 | 0.0 / 0.1 / 0.1 | 0.0 / 0.1 / 0.3 |
+| far | 0.4 / 1.0 / 1.9 | 0.6 / 1.6 / 2.2 | 0.2 / 0.7 / 1.1 | 0.2 / 1.1 / 1.6 |
+| players | 0.4 / 3.6 / 4.9 | 0.3 / 2.7 / 3.3 | 0.1 / 0.7 / 1.0 | 0.1 / 1.0 / 2.2 |
+| streaming | 0.3 / 1.3 / 4.8 | 0.5 / 1.9 / 5.4 | 0.0 / 0.3 / 0.6 | 0.0 / 0.3 / 0.5 |
+| animals | 0.1 / 0.6 / 0.8 | 0.2 / 0.8 / 1.7 | 0.4 / 0.8 / 2.2 | 0.6 / 1.1 / 1.9 |
+
+All but physics is on the ticking thread alone. What stands out besides:
+
+- With 80 flying apart the threads that make land ahead (six of them for 24 cores) have no time left, so now and then a tick makes land itself, for an edit: that's the 50 to 96 ms in messages.
+- When somebody first comes to the town one tick takes 630 to 670 ms, nearly all of it "machines": all 108 rotors are started at once.
+- Power grows with all that's ever been wired within sight, not with who's about: `a_land_full_of_towns_costs` has 2 ms a tick for 9 such towns once they're known, 0.3 for one. While they're being found it's 12 ms for 9 and (`fast` build) 17 to 19 for 36, up to 280 in one tick.
+- With 80 in the town the network's threads use 5.6 cores.
+
+**A graphics card: not used, and why** (issue 134; on an RTX A4000, in the same machine). A trip to it and back, by `cargo run --release -p brickstead-client --example card`, median / 99% in milliseconds; a card that's only asked once a tick is slower, as it dozes in between:
+
+| Each way | One trip after another | One every 33 ms |
+|---|---|---|
+| 4 kB | 0.11 / 0.14 | 0.48 / 1.7 |
+| 64 kB | 0.38 / 1.2 | 1.6 / 2.1 |
+| 1 MB | 1.8 / 3.9 | 2.4 / 3.4 |
+| 8 MB | 6.1 / 11 | 11 / 12 |
+
+Steps on it that each need what the last one made take 8 µs each, for 64 numbers as for 4096. So it's for much work at once that few steps depend on, and there's none of that here:
+
+- *How changed land looks from afar* (§11.1) takes one thread 35 to 39 ms a section the first time (`a_towns_sections_cost`). All but 2.5 of them are for making the land beside it, which has to come out the same everywhere and is all branches. What a card could do, the coarser levels, is 0.35 ms of it. For a lot of eight sections that's 2.8 ms, and getting their 4 MB there and back takes longer.
+- *What breaks under its own weight* ([survival.md](survival.md) §7a) was slow because it went round up to 60,000 times, each needing the last: at four steps or so a time that's 2 s on the card as well, and it has only 32-bit floats to do it in, where these equations want 64. Taking the equations apart instead (`strain/solve/springs.rs`) needs one or two rounds on one thread. For some 4000 bricks (1000 for the arm), on the same machine with others at work:
+
+  | | Before | As it is |
+  |---|---|---|
+  | An arm of 1000 bricks that falls | 8 s | 5 ms |
+  | One of 1000, 4 bricks high | 23 s (`fast` build), and left standing | 0.07 s |
+  | A wall on one brick | 1.2 s | 0.3 s |
+  | A wall of 64 × 64 that stands | 0.14 s | 0.17 s |
+  | A tower of 4000 | 1.9 s | 12 ms |
+  | One 8 high and 10 wide that sticks out 50 (17 times some give way) | not measured | 8 s |
+
+- *Physics* asks for an answer in each of a tick's four substeps, for forces of our own (floating, wheels, ropes): four trips are 2 ms at best and 7 now and then, more than most ticks' physics. It would take all of those forces on the card. What's slow is a crowd in one yard, which one thread does: 200 builds of 50 bricks take 18 ms a tick 9 studs apart and 5 ms 24 apart. Rapier's own `parallel` feature is the cheaper thing to try for that.
+
+If something turns up that suits it: it would be a feature of the server's crate. The server people download can't have it, as what's linked with musl can't load a graphics driver; ours could, built from source by Nix with that feature (`buildFeatures`) and `vulkan-loader` in its library path, and with leave to open the card's devices.
+
 What makes single ticks long is measured by `server/src/tests/long_ticks.rs` (ignored tests, run by hand; they also say how long the ticking thread itself was at work, which counts on a busy machine). With 40 players about, on a busy machine: 59 joining at once at a town 55 (890 when what's built was encoded for each of them); a tornado in a town of huts 15 every tick, for which storms tear nothing more off while 80 things are moving (`MOST_MOVING`: with no such limit it was 55 to 90).
 
 **Storms that damage** (`server/src/tearing.rs`). `what_tornadoes_cost` (`tests/twisters.rs`) has 40 players over a generated city, with a tornado where nobody's been and then in their midst for 40 seconds. Release build, on a machine that others kept busy (load 25 to 65), each way twice, in turn. The ticking thread's own time counts there:

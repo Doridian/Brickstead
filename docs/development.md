@@ -130,7 +130,7 @@ Those that name something with a `?` can be given in the page's address there. `
 | `BRICKSTEAD_GPU_TIMES=1` | Log how long the GPU spends on each render pass, every second |
 | `BRICKSTEAD_SHOW_HIDDEN=1` | Draw the sections that others hide as well (`hidden.rs`), to compare |
 | `BRICKSTEAD_FRAME_TIMES=1` | The same for each step of a frame on the main thread and for jobs on worker threads, and how many meshes are drawn and uploaded. `?frame_times=1` in the browser |
-| `BRICKSTEAD_TICK_TIMES=1` | The same for the steps of a server's tick, every ten seconds; also in singleplayer |
+| `BRICKSTEAD_TICK_TIMES=1` | The same for the steps of a server's tick, every ten seconds (`=60`: every 60): mean, 99% and longest of each; also in singleplayer |
 
 This makes a town to measure in, and prints where to put the camera:
 
@@ -138,7 +138,15 @@ This makes a town to measure in, and prints where to put the camera:
 BRICKSTEAD_SAVES=DIR cargo test --release -p brickstead-server -- --ignored --nocapture town_world
 ```
 
-`torn_city_world` in its place makes a city a tornado's been over (seed 154415763).
+`tools/load.py` puts a server under load and says how long each step of its ticks takes, and how busy its threads are. Build both of what it runs first. Bots fly apart, or with `--how home` stay together and build; `--world` has them in a copy of a world such as that town:
+
+```sh
+cargo build --release -p brickstead-server --bins --example bots
+tools/load.py -p 40
+tools/load.py -p 40 --how home --world DIR/seed-2
+```
+
+`torn_city_world` in `town_world`'s place makes a city a tornado's been over (seed 154415763).
 
 ## Actions
 

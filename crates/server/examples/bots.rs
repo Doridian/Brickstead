@@ -1,7 +1,10 @@
 //! Load for a dedicated server: players that join, fly about, look round
 //! and build, to see how many it keeps up with (it warns when it can't).
 //!
-//! cargo run --release -p brickstead-server --example bots -- URL [players] [seconds] [deep|far|meek]
+//! cargo run --release -p brickstead-server --example bots -- URL [players] [seconds] [deep|far|meek|home]
+//!
+//! With `home` they stay within some 40 m of the start, walking in circles and
+//! each building towers a brick at a time: what a server with a town has most.
 //!
 //! With `deep` they're spread through the hard rock over hell instead, each
 //! digging its own shaft down, two bricks a second (the world has to be a
@@ -138,13 +141,81 @@ impl Digger {
     }
 }
 
+/// One that stays round the start and builds: where its tower's going up, and
+/// how high the land and that are.
+struct Settler {
+    wg: WorldGen,
+    spots: u32,
+    at: I64Vec3,
+    high: u32,
+}
+
+impl Settler {
+    fn new(seed: u64, reg: &ShapeRegistry) -> Self {
+        Self {
+            wg: WorldGen::new(seed, reg),
+            spots: 0,
+            at: I64Vec3::ZERO,
+            high: 0,
+        }
+    }
+
+    /// The next brick of a tower of ten, or of another beside it.
+    fn next(&mut self, from: DVec3, n: usize) -> I64Vec3 {
+        if self.spots == 0 || self.high == 10 {
+            // (Spread evenly over a circle, all bots' together.)
+            let k = (self.spots as usize * 97 + n) as f64;
+            let (out, way) = (1200.0 * (k * 0.618034).fract().sqrt(), k * 2.399963);
+            let at = from + DVec3::new(way.cos(), 0.0, way.sin()) * out;
+            let (x, z) = (
+                (at.x as i64).div_euclid(10) * 10,
+                (at.z as i64).div_euclid(10) * 10,
+            );
+            let high = (0..=4).flat_map(|i| (0..=2).map(move |k| (i * 10, k * 10)));
+            let high = high.map(|(dx, dz)| self.wg.surface_height(x + dx, z + dz));
+            let up = high.max().unwrap_or(0) as f64;
+            self.at = I64Vec3::new(x, (up / 4.0).ceil() as i64 * 4, z);
+            (self.spots, self.high) = (self.spots + 1, 0);
+        }
+        self.high += 1;
+        self.at + I64Vec3::Y * 12 * (self.high - 1) as i64
+    }
+}
+
 struct Bot {
+    settler: Option<Settler>,
     joined: Joined,
     digger: Option<Digger>,
     stander: Option<Stander>,
     from: DVec3,
     heading: f64,
     edits: u32,
+}
+
+impl Bot {
+    /// Walk on round the start, as the `i`th after `t` seconds, and put down
+    /// the next `brick` if there's one. Whether it did.
+    fn settle(&mut self, i: usize, t: f64, brick: Option<u16>) -> anyhow::Result<bool> {
+        let (out, way) = (100.0 + 20.0 * (i % 50) as f64, self.heading + t * 0.2);
+        let to = DVec3::new(way.cos(), 0.0, way.sin()) * out;
+        let end = &self.joined.end;
+        end.send(ClientMsg::Position(self.from + to))?;
+        let yaw = (t + i as f64) as f32 % 6.0;
+        end.send(ClientMsg::Look { yaw, pitch: 0.0 })?;
+        let (Some(shape), Some(s)) = (brick, &mut self.settler) else {
+            return Ok(false);
+        };
+        self.edits += 1;
+        let op = EditOp::Place(WireBrick {
+            shape,
+            colour: 0,
+            pos: s.next(self.from, i).to_array(),
+            orient: 0,
+            state: 0,
+        });
+        end.send(ClientMsg::Edit(self.edits, op))?;
+        Ok(true)
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -156,6 +227,7 @@ fn main() -> anyhow::Result<()> {
     let deep = how.as_deref() == Some("deep");
     let meek = how.as_deref() == Some("meek");
     let far = meek || how.as_deref() == Some("far");
+    let home = how.as_deref() == Some("home");
     let rt = tokio::runtime::Runtime::new()?;
     let reg = ShapeRegistry::builtin();
     let brick = reg.by_name("brick_2x4").context("no brick to build with")?;
@@ -180,6 +252,7 @@ fn main() -> anyhow::Result<()> {
         })?;
         bots.push(Bot {
             joined,
+            settler: None,
             digger: None,
             stander: None,
             from: DVec3::ZERO,
@@ -228,7 +301,10 @@ fn main() -> anyhow::Result<()> {
                             ..Default::default()
                         });
                     }
-                    ServerMsg::Welcome { spawn, .. } => b.from = spawn,
+                    ServerMsg::Welcome { spawn, seed, .. } => {
+                        b.from = spawn;
+                        b.settler = home.then(|| Settler::new(seed, &reg));
+                    }
                     ServerMsg::Section { .. } => sections += 1,
                     ServerMsg::Edit { seq: Some(_), .. } | ServerMsg::Rejected { .. } => {
                         if matches!(msg, ServerMsg::Rejected { .. }) {
@@ -275,6 +351,12 @@ fn main() -> anyhow::Result<()> {
                         None => b.from.y -= 24.0,
                     }
                 }
+                continue;
+            }
+            if b.settler.is_some() {
+                let turn = (beat + i as u64).is_multiple_of(5) && asked[i].is_none();
+                let built = b.settle(i, t, turn.then_some(brick.0))?;
+                asked[i] = asked[i].or(built.then(Instant::now));
                 continue;
             }
             let ahead = DVec3::new(b.heading.cos(), 0.0, b.heading.sin());

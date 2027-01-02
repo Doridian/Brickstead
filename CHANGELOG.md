@@ -16,6 +16,7 @@ Players and servers have to update together: this version and older ones can't p
 - **Water dries up** where it has run off: stairs, slides and floors no longer stay wet for ever once nothing feeds them. Puddles stay.
 - **Water under lamps** shows its ripples, and which way it runs, where there's no sky to reflect.
 - **Pools without a bottom**: some in the backrooms go down further than you can see.
+- **Builds that are too heavy give way sooner**, where the rule `collapse` is on: long arms took up to many seconds to fall, and a very long one that was several bricks thick never did.
 - **Light comes through gaps**: behind a slot a brick high it's no longer pitch black.
 - **Fixed: streams in caves seemed to run the wrong way**, that of the river over them.
 - **Fixed: joining could fail without saying why**: in the browser you might not be asked for a server's password, or not hear why you were kicked. And a server too busy to let you in says so, where it said "not connected".

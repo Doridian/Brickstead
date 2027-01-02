@@ -1,6 +1,7 @@
 //! What's changed is told to whoever could see it from afar.
 
 use brickstead_common::far::{LEVELS, Shown, level_at};
+use brickstead_common::times::Steps;
 
 use super::*;
 
@@ -237,4 +238,132 @@ fn a_town_from_afar_costs() {
         );
         server.clients.clear();
     }
+}
+
+/// What looking at a town's sections from afar takes one thread, and what of
+/// that is making the coarser levels from the finest. Run as the next.
+#[test]
+#[ignore = "a measurement"]
+fn a_towns_sections_cost() {
+    use crate::far::cubes::{One, Store, Task, look};
+    use crate::ground::Given;
+    let root = std::path::PathBuf::from(std::env::var("BRICKSTEAD_SAVES").unwrap());
+    let mut town = RegionStore::new(FsBackend::new(root.join("seed-2")).unwrap());
+    let reg = ShapeRegistry::builtin();
+    let wg = WorldGen::new(2, &reg);
+    let mut task = Task::default();
+    for (x, z) in (-2..2).flat_map(|x| (-2..2).map(move |z| (x, z))) {
+        for pos in town.saved_in(x, z).unwrap() {
+            let blob = town.load(pos).unwrap().expect("saved");
+            task.given.insert(pos, Given::Saved(blob));
+            let (opened, lit) = (true, None);
+            task.todo.push(One { pos, opened, lit });
+        }
+    }
+    let store = Store::default();
+    let n = task.todo.len() as f64;
+    let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0 / n;
+    let start = std::time::Instant::now();
+    look(&wg, &reg, &store, task.clone());
+    println!("{n} sections, each {:.2} ms the first time", ms(start));
+    let start = std::time::Instant::now();
+    let found = look(&wg, &reg, &store, task);
+    println!(
+        "  {:.2} ms again, with the land beside them made",
+        ms(start)
+    );
+    let finest = |f: &crate::far::cubes::Found| {
+        let levels = f.levels.as_ref().expect("opened");
+        Shown::unpack(&levels[0]).expect("whole")
+    };
+    let finest: Vec<Shown> = found.iter().map(finest).collect();
+    let start = std::time::Instant::now();
+    let coarser = |s: &Shown| (1..LEVELS).fold(s.clone(), |s, _| s.halved());
+    let all: Vec<Shown> = finest.iter().map(coarser).collect();
+    println!("  {:.3} ms of it the coarser levels", ms(start));
+    let start = std::time::Instant::now();
+    std::hint::black_box((all, finest.iter().map(Shown::pack).collect::<Vec<_>>()));
+    println!("  {:.3} ms of it packing the finest", ms(start));
+}
+
+/// How long a server that's just been started takes to work out how a world
+/// with a great deal built looks from afar: `town_world`'s town many times
+/// over. Run with `BRICKSTEAD_SAVES=DIR cargo test --release -p
+/// brickstead-server -- --ignored --nocapture a_land_full_of_towns_costs`.
+/// (What's on the windmills isn't copied, and is tried to start again and
+/// again: "machines" says nothing here.)
+#[test]
+#[ignore = "a measurement"]
+fn a_land_full_of_towns_costs() {
+    for across in [1, 3, 6] {
+        land_of_towns(across);
+    }
+}
+
+/// So many towns along each side.
+fn land_of_towns(across: i32) {
+    let root = std::path::PathBuf::from(std::env::var("BRICKSTEAD_SAVES").unwrap());
+    let open = |dir: &std::path::Path| RegionStore::new(FsBackend::new(dir).unwrap());
+    let mut town = open(&root.join("seed-2"));
+    let mut all = Vec::new();
+    for (x, z) in (-2..2).flat_map(|x| (-2..2).map(move |z| (x, z))) {
+        for pos in town.saved_in(x, z).unwrap() {
+            all.push((pos, town.load(pos).unwrap().expect("saved")));
+        }
+    }
+    let of = |k: fn(&SectionPos) -> i32| all.iter().map(move |(p, _)| k(p));
+    let wide = 2 + of(|p| p.0.x).max().unwrap() - of(|p| p.0.x).min().unwrap();
+    let (dir, _) = temp_saves("land-of-towns");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut land = open(&dir);
+    for k in 0..across * across {
+        let by = IVec3::new(k % across - across / 2, 0, k / across - across / 2) * wide;
+        let moved = all
+            .iter()
+            .map(|(p, b)| (SectionPos(p.0 + by), b.clone(), 1));
+        Saves::save(&mut land, &moved.collect::<Vec<_>>()).unwrap();
+    }
+    let mut server = Server::new(2, Some(Box::new(land)));
+    server.work_ahead();
+    server.times = Steps::new(true, std::time::Duration::MAX);
+    let at = off(&server, 0.0);
+    let end = join(&mut server, at);
+    let start = std::time::Instant::now();
+    let (mut bytes, mut times, mut idle) = (0, Vec::new(), 0);
+    while idle < 30 && start.elapsed().as_secs() < 60 {
+        let since = std::time::Instant::now();
+        server.show_far();
+        times.push(since.elapsed().as_secs_f64() * 1000.0);
+        server.tick();
+        for msg in drain(&end) {
+            if let ServerMsg::Far { shown, .. } = msg {
+                bytes += shown.map_or(0, |s| s.len());
+            }
+        }
+        let (known, left) = server.far.so_far();
+        idle = if known > 0 && left == 0 { idle + 1 } else { 0 };
+        std::thread::sleep(std::time::Duration::from_millis(33).saturating_sub(since.elapsed()));
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "{} towns: {} sections saved, {} looked at in {:.1?}; {} kB told; ms a tick: {:.3}, 99% {:.2}, longest {:.2}",
+        across * across,
+        all.len() * (across * across) as usize,
+        server.far.so_far().0,
+        start.elapsed(),
+        bytes / 1000,
+        times.iter().sum::<f64>() / times.len() as f64,
+        times[times.len() * 99 / 100],
+        times[times.len() - 1],
+    );
+    println!("  meanwhile {}", server.times.sum_up());
+    for _ in 0..600 {
+        let since = std::time::Instant::now();
+        server.tick();
+        drain(&end);
+        std::thread::sleep(std::time::Duration::from_millis(33).saturating_sub(since.elapsed()));
+    }
+    println!("  from then on {}", server.times.sum_up());
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
 }
