@@ -85,6 +85,10 @@ fn whole(sent: Sent) -> VsOut {
 // How big the wind's waves are on small waters, of the open sea's.
 const SMALL_WATER = 0.3;
 
+// How big a part of a stud of it running down may be (`SIZES` in
+// mesh/reach.rs).
+const PARTS = array<f32, 8>(10.0, 8.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0);
+
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
 
 // The face of a quad that isn't drawn, but says how the water of the one
@@ -128,6 +132,14 @@ fn slanted(tops: vec2<f32>, wide: f32, c: vec2<f32>, up: bool) -> vec4<f32> {
     return vec4(c.x * wide, c.y * mix(tops.x, tops.y, c.x), wide, tall);
 }
 
+// How big a part of a stud of water running down is (`Quad::part` in
+// mesh/water.rs).
+fn stud_part(q: Quad) -> vec2<f32> {
+    let along = (q.size >> 23u) & 7u;
+    let across = ((q.size >> 26u) & 1u) | (((q.colour >> 29u) & 3u) << 1u);
+    return vec2(PARTS[along], PARTS[across]);
+}
+
 // (Four vertices a face, see `Corners` in renderer/meshes.rs.)
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> Sent {
@@ -150,7 +162,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     // A stud of water running down (`Quad::slope` in mesh.rs).
     let runs = (q.size & 0x8000000u) != 0u && face == 2u;
     if runs {
-        size = vec2(10.0);
+        size = stud_part(q);
     }
     let u = AXES[(axis + 1u) % 3u];
     let v = AXES[(axis + 2u) % 3u];
@@ -194,7 +206,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         ) - 128.0;
         rel.y += mix(mix(r.x, r.y, c.x), mix(r.w, r.z, c.x), c.y);
         // (u is z, v is x.)
-        slope = vec2(mix(r.w - r.x, r.z - r.y, c.x), mix(r.y - r.x, r.z - r.w, c.y)) / 10.0;
+        slope = vec2(mix(r.w - r.x, r.z - r.y, c.x), mix(r.y - r.x, r.z - r.w, c.y)) / size.yx;
         // Where it comes down to the sea it moves with it.
         if water && abs(rel.y - g.shore.x) < 0.5 {
             rel.y += surge(rel.xz, 0.0);
