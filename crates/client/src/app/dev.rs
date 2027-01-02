@@ -98,6 +98,10 @@ pub(super) struct Dev {
     /// (`BRICKSTEAD_ACTIONS`), and till when they wait.
     pub actions: VecDeque<String>,
     wait_until: Option<Instant>,
+    /// Pictures of frames right after each other still to take: what they're called,
+    /// which is next and how many there are.
+    #[cfg(not(target_arch = "wasm32"))]
+    burst: Option<(String, u32, u32)>,
     /// Keys they hold, and till when.
     pub keys: u64,
     keys_until: Option<Instant>,
@@ -274,6 +278,10 @@ impl App {
             self.dev.keys = 0;
             self.dev.keys_until = None;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.dev_burst() {
+            return;
+        }
         if !self.session.is_loaded() || self.dev.waiting(now) {
             return;
         }
@@ -381,6 +389,19 @@ impl App {
         }
     }
 
+    /// The next picture of `burst`. Whether there was one.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn dev_burst(&mut self) -> bool {
+        let Some((name, k, n)) = self.dev.burst.take_if(|b| b.1 < b.2) else {
+            return false;
+        };
+        if let (Some(path), Some(r)) = (&self.dev.picture, &mut self.renderer) {
+            r.save_in_passing(path.with_file_name(format!("{name}-{k}.png")));
+        }
+        self.dev.burst = Some((name, k + 1, n));
+        true
+    }
+
     /// Those that say with what.
     fn dev_action_with(&mut self, what: &str, with: &str, now: Instant) {
         let key = |name: &str| Key::all().find(|k| k.name().eq_ignore_ascii_case(name));
@@ -451,6 +472,13 @@ impl App {
                 if let (Some(path), Some(r)) = (&self.dev.picture, &mut self.renderer) {
                     r.save_next_frame(path.with_file_name(format!("{with}.png")));
                 }
+            }
+            // SHOTS=name;n: of so many frames right after each other, which
+            // SHOT, for waiting till all's settled, isn't.
+            #[cfg(not(target_arch = "wasm32"))]
+            "SHOTS" => {
+                let (name, n) = with.split_once(';').unwrap_or((with, "8"));
+                self.dev.burst = Some((name.to_string(), 0, n.parse().unwrap_or(8)));
             }
             "REPORT" => self.ask_report(false, with.to_string()),
             // MAKE=name: that page, with that chosen; or a ; after it to

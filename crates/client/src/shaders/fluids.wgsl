@@ -32,6 +32,16 @@ fn open_edge_distance(in: VsOut, which: u32) -> f32 {
     return min(min(d.x, d.y), min(d.z, d.w));
 }
 
+// Which way (x and z) the open edge lies that top `in` is nearest to.
+fn nearest_open_edge(in: VsOut) -> vec2<f32> {
+    let x = vec2(open_edge_distance(in, 1u), open_edge_distance(in, 2u));
+    let y = vec2(open_edge_distance(in, 4u), open_edge_distance(in, 8u));
+    if min(x.x, x.y) < min(y.x, y.y) {
+        return in.tu.xz * select(1.0, -1.0, x.x < x.y);
+    }
+    return in.tv.xz * select(1.0, -1.0, y.x < y.y);
+}
+
 // How far (units) water's edges curve round.
 const ROUND = 5.0;
 
@@ -404,7 +414,7 @@ fn far_water(in: VsOut, footprint: f32) -> FarWater {
 
 fn far_water_colour(w: FarWater, reflected: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let sea = w.deep * (1.0 - w.fresnel) + reflected * w.fresnel + w.glint;
-    return fogged(mix(sea, vec3(0.9) * (g.sun.w + 0.3), w.foam), rel);
+    return fogged(mix(sea, 0.9 * foam_light(), w.foam), rel);
 }
 
 // Far terrain's water again, over itself, with what it reflects of the
@@ -587,14 +597,18 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
     // Running down steeply it falls: white, streaked as a wall of it is.
     let steep = length(in.waters.zw);
     if steep > 0.05 || in.at.x > 0.0 {
-        let down = in.rel.y + g.refract.y + 140.0 * g.water.x;
+        // (As far along as down: by its height alone, what's nearly level would be
+        // white and clear by turns, all of it at once.)
+        // (Where it's level yet, it goes the way it runs.)
+        let up = select(-flow, in.waters.zw, steep > 0.05);
+        let down = in.rel.y + g.refract.y + sign(up) * xz + 140.0 * g.water.x;
         fall = smoothstep(0.0, 0.8, in.at.x);
         // (Streaked the way it slopes: down x, they lie beside one another
         // along z.)
-        let along = in.waters.z * in.waters.z / max(steep * steep, 1e-4);
+        let along = up.x * up.x / max(dot(up, up), 1e-4);
         // (Running down a bowl it's streaked the way it goes round that.)
         let runs_on = swift * (1.0 - smoothstep(1.2, 2.5, steep));
-        let streaks = mix(mix(falling(xz.x, down), falling(xz.y, down), along), streaked, runs_on);
+        let streaks = mix(mix(falling(xz.x, down.y), falling(xz.y, down.x), along), streaked, runs_on);
         churn = max(churn, fall * streaks);
         // (Too broken up to shine: the studs it's made of would show.)
         // (Levels are whole units: one of them down a stud is next to none, and
@@ -617,7 +631,11 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
         } else {
             froth = foam_noise(xz * 0.2 + vec2(0.0, 1.5 * g.water.x)) * 0.5 + 0.5;
         }
-        churn = max(churn, lip * lip * froth);
+        // (Coming down already, it has the streaks of the fall below by then.)
+        let out = nearest_open_edge(in);
+        let across = select(xz.x, xz.y, abs(out.x) > 0.5);
+        let down = in.rel.y + g.refract.y - dot(out, xz) + 140.0 * g.water.x;
+        churn = mix(max(churn, lip * lip * froth), falling(across, down), lip * fall);
     }
     // Where it has just come: white at its front, breaking up into lace.
     churn = max(churn, lace(xz, in.at.z * (2.0 - in.at.z), footprint));
@@ -674,8 +692,10 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
         // A wall of water facing the open is falling: white water,
         // streaks of it running down.
         wall = true;
-        let across = xz.x + xz.y;
-        let down = in.rel.y + g.refract.y + 140.0 * g.water.x;
+        // (Across it and down as on the sheet that comes over the edge above it,
+        // so they go on from there.)
+        let across = select(xz.x, xz.y, abs(in.normal.x) > 0.5);
+        let down = in.rel.y + g.refract.y - dot(in.normal.xz, xz) + 140.0 * g.water.x;
         churn = falling(across, down);
         fall = 1.0;
         // A low one is only the edge of a film or a step, not a fall.
@@ -692,12 +712,16 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     if !front && wall {
         n = -n;
     }
+    // From under water its foam is a bright patch of bubbles in the surface, and
+    // what falls in there a part of that, or it would be a bar of light.
+    if !front && g.water.w > 0.5 && !stands {
+        let lit = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin, in.part);
+        let under = from_under(in, select(n, vec3(0.0, 1.0, 0.0), wall), to_eye);
+        let bubbles = vec3(0.65, 0.83, 0.86) * (foam_light() * open_here + glow_of(lit));
+        return vec4(mix(under, fogged(bubbles, in.rel), 0.5 * churn), 1.0);
+    }
     // Seen from underneath (falling water looks the same from behind).
     if !front && !wall {
-        if g.water.w > 0.5 {
-            _ = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin, in.part);
-            return vec4(from_under(in, n, to_eye), 1.0);
-        }
         // (What's lit from over it shows through: where it runs close over
         // rock there's no light under it at all.)
         let there = max(light_at(lying_still(in), vec3(0.0, -1.0, 0.0), in.origin, in.part),
@@ -798,7 +822,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     let foam = max((1.0 - smoothstep(0.0, 1.5, thick))
         * (0.35 + 0.25 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x)), churn);
     // (As white as what's round it: by lamps most of that is off the walls.)
-    let foam_colour = vec3(0.9) * ((g.sun.w + 0.3) * open_here + glow + BOUNCE * round_glow);
+    let foam_colour = 0.9 * (foam_light() * open_here + glow + BOUNCE * round_glow);
 
     if g.refract.x > 0.5 {
         // What's behind, bent, absorbed and filled in by the water's own

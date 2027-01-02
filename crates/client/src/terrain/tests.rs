@@ -4,6 +4,8 @@ use web_time::Instant;
 
 use super::*;
 
+mod wet;
+
 /// What each kind of job costs, on one thread, round the start of a few
 /// worlds. Run with `cargo test --release -p brickstead-client --
 /// --ignored --nocapture job_costs`.
@@ -1192,7 +1194,6 @@ fn walking_lands_steps_up_ledges_and_stops_at_walls() {
     assert!((cam.pos.y - 174.0).abs() < 1e-6, "on the wall: {}", cam.pos);
 }
 
-/// The sea wets what its waves reach as they stand, and carries it.
 #[test]
 fn the_sea_is_as_high_as_its_waves() {
     use brickstead_worldgen::SEA_LEVEL;

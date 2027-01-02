@@ -55,6 +55,7 @@ mod storm;
 mod terrain;
 mod times;
 mod tools;
+mod trails;
 mod trickle;
 mod ui;
 #[cfg(not(target_arch = "wasm32"))]

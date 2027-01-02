@@ -1,6 +1,6 @@
 //! The land from afar: a height field, with towns, trees and rocks on it.
 
-use brickstead_common::colour::{ROCK, SOIL, WATER};
+use brickstead_common::colour::{ROCK, SOIL, WATER, WHITE};
 use brickstead_common::far::Shown;
 use brickstead_common::quick::Map;
 use brickstead_worldgen::{Tree, biome, city, railways, rocks_in, towns, tree_boxes_in, trees_in};
@@ -10,6 +10,9 @@ use super::*;
 
 /// Cells per node side, with a one-cell border.
 const B: usize = CELLS + 2;
+
+/// How much lower (fifths of a cell) a river's water is beside one where it falls.
+const FALLS: i64 = 3;
 
 /// A node's cells, those in it from (0, 0) and a border of one round it.
 struct Land {
@@ -37,6 +40,8 @@ impl Land {
         let mut shares = [None::<f64>; B * B];
         // As much of it as the land leaves the sea beside it, elsewhere.
         let mut land = [0.0f64; B * B];
+        // How high a river's water stands in it.
+        let mut rivers = [None::<i64>; B * B];
         for j in 0..B {
             for i in 0..B {
                 let x = ox + (i as i64 - 1) * cell + cell / 2;
@@ -48,8 +53,23 @@ impl Land {
                 if far.water == Some(SEA_LEVEL) && far.colour == WATER {
                     shares[j * B + i] = Some(swell::calm((SEA_LEVEL - far.height) as f64));
                 }
+                if far.colour == WATER && top != SEA_LEVEL {
+                    rivers[j * B + i] = Some(top);
+                }
                 land[j * B + i] = swell::against((top - SEA_LEVEL).min(swell::BANK) as f64);
                 heights[j * B + i] = (top + cell / 2).div_euclid(cell);
+            }
+        }
+        // Where it comes down steeply it's white, as it is from near.
+        for j in 1..B - 1 {
+            for i in 1..B - 1 {
+                let k = j * B + i;
+                let Some(top) = rivers[k] else { continue };
+                let beside = [k - 1, k + 1, k - B, k + B];
+                let drop = (beside.iter().filter_map(|&k| rivers[k])).map(|low| top - low);
+                if drop.max().is_some_and(|d| d * 5 >= cell * FALLS) {
+                    (tops[k], sides[k]) = (WHITE.0, WHITE.0);
+                }
             }
         }
         raise_towns(wg, key, &mut heights, &mut tops, &mut sides);

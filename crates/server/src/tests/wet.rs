@@ -44,8 +44,7 @@ impl<'a> Site<'a> {
     fn put(&mut self, name: &str, colour: Colour, turn: u8, at: [i64; 3]) -> bool {
         let min = self.world(at);
         let orient = Orientation::yaw(turn);
-        let mut b = piece(&self.server.reg, name, colour, orient, min);
-        b.flags = BrickFlags::NATURAL;
+        let b = piece(&self.server.reg, name, colour, orient, min);
         self.server.load_around(WorldBox {
             min: min - 400,
             max: min + 400,
@@ -60,7 +59,7 @@ impl<'a> Site<'a> {
     }
 
     /// Fill a box with bricks as large as fit.
-    fn fill(&mut self, colour: Colour, ([x, y, z], [w, h, d]): Cells) {
+    pub fn fill(&mut self, colour: Colour, ([x, y, z], [w, h, d]): Cells) {
         let mut up = 0;
         while up < h {
             let (kind, tall) = if h - up >= 3 {
@@ -83,7 +82,7 @@ impl<'a> Site<'a> {
     }
 
     /// Walls a stud thick round a box (outside it), from a plate under it.
-    fn walls(&mut self, colour: Colour, ([x, y, z], [w, h, d]): Cells) {
+    pub fn walls(&mut self, colour: Colour, ([x, y, z], [w, h, d]): Cells) {
         for (at, size) in [
             ([x - 1, y - 1, z - 1], [1, h + 1, d + 2]),
             ([x + w, y - 1, z - 1], [1, h + 1, d + 2]),
@@ -95,30 +94,56 @@ impl<'a> Site<'a> {
     }
 
     /// A floor under a box and walls round it.
-    fn basin(&mut self, colour: Colour, inside: Cells) {
+    pub fn basin(&mut self, colour: Colour, inside: Cells) {
         let ([x, y, z], [w, _, d]) = inside;
         self.fill(colour, ([x, y - 1, z], [w, 1, d]));
         self.walls(colour, inside);
     }
 
-    fn pour(&mut self, fluid: Fluid, ([x, y, z], [w, h, d]): Cells) {
+    fn pour(&mut self, fluid: Fluid, all: Cells) {
+        self.pour_as(fluid, false, all);
+    }
+
+    /// Water as the land has it, which is its own source.
+    fn lake(&mut self, all: Cells) {
+        self.pour_as(Fluid::Water, true, all);
+    }
+
+    fn pour_as(&mut self, fluid: Fluid, natural: bool, all: Cells) {
+        self.hold(Some((natural, fluid)), all);
+    }
+
+    /// Take out what water there is.
+    pub fn empty(&mut self, all: Cells) {
+        self.hold(None, all);
+    }
+
+    fn hold(&mut self, what: Option<(bool, Fluid)>, ([x, y, z], [w, h, d]): Cells) {
         let q = brickstead_common::water::Q;
         let (lo, hi) = (self.world([x, y, z]), self.world([x + w, y + h, z + d]));
+        let spans = what.map(|(natural, fluid)| (lo.y * q, hi.y * q, natural, fluid));
         for (cx, cz) in (0..d).flat_map(|k| (0..w).map(move |i| (i, k))) {
             let (cx, cz) = (lo.x.div_euclid(10) + cx, lo.z.div_euclid(10) + cz);
-            let spans = [(lo.y * q, hi.y * q, false, fluid)];
-            let changed = (self.server.world).set_fluid(cx, cz, lo.y * q, hi.y * q, &spans);
+            let all = spans.as_slice();
+            let changed = (self.server.world).set_fluid(cx, cz, lo.y * q, hi.y * q, all);
             self.server.water_changed(cx, cz, changed);
         }
         self.server.stir(WorldBox { min: lo, max: hi });
     }
 
-    fn water(&mut self, all: Cells) {
+    pub fn water(&mut self, all: Cells) {
         self.pour(Fluid::Water, all);
     }
 
     fn spring(&mut self, at: [i64; 3]) {
         self.put("spring", c::MEDIUM_BLUE, 0, at);
+    }
+
+    /// Something that isn't held by anything.
+    fn loose(&mut self, name: &str, colour: Colour, at: [i64; 3]) {
+        let id = Orientation::IDENTITY;
+        let b = piece(&self.server.reg, name, colour, id, self.world(at));
+        self.server.lift_out(vec![b], None);
     }
 
     fn drain(&mut self, at: [i64; 3]) {
@@ -579,6 +604,55 @@ const SCENES: &[Scene] = &[
     ("heap-3", |s| heap(s, 3)),
     ("heap-4", |s| heap(s, 4)),
     // (What a drain looks like by itself: dark blue, with a grid in it.)
+    // A lake's wall opened, with another lake right below.
+    ("lake-opened", |s| {
+        s.basin(c::DARK_GREY, ([0, -12, 8], [10, 4, 10]));
+        s.lake(([0, -12, 8], [10, 3, 10]));
+        s.fill(c::TAN, ([0, -12, 0], [10, 11, 8]));
+        s.fill(c::DARK_GREY, ([0, -1, 0], [10, 1, 8]));
+        for at in [([-1, -1, -1], [1, 5, 9]), ([10, -1, -1], [1, 5, 9])] {
+            s.fill(c::DARK_GREY, at);
+        }
+        s.fill(c::DARK_GREY, ([0, -1, -1], [10, 5, 1]));
+        for at in [([0, 0, 7], [3, 4, 1]), ([7, 0, 7], [3, 4, 1])] {
+            s.fill(c::DARK_GREY, at);
+        }
+        s.lake(([0, 0, 0], [10, 3, 7]));
+        s.lake(([3, 0, 7], [4, 3, 1]));
+    }),
+    // Loose things in a stream and in the pool it ends in.
+    ("floats", |s| {
+        s.head([0, 0, -2], 6);
+        for k in 0..6 {
+            s.fill(c::TAN, ([0, -1 - k, 4 * k], [6, 1, 4]));
+            for x in [-1, 6] {
+                s.fill(c::DARK_TAN, ([x, -1 - k, 4 * k], [1, 6, 4]));
+            }
+        }
+        s.basin(c::DARK_GREY, ([-3, -16, 25], [12, 9, 12]));
+        s.water(([-3, -16, 25], [12, 6, 12]));
+        for (name, colour, at) in [
+            ("plate_2x2", c::RED, [2, 4, 2]),
+            ("plate_4x4", c::YELLOW, [0, -6, 27]),
+            ("round_brick_2x2", c::BLUE, [5, -6, 30]),
+            ("brick_2x4", c::WHITE, [0, -6, 33]),
+        ] {
+            s.loose(name, colour, at);
+        }
+    }),
+    // A hall with no daylight, lit by what glows: a fall into a pool.
+    ("dark-hall", |s| {
+        s.basin(c::DARK_GREY, ([0, 0, 0], [20, 30, 24]));
+        s.fill(c::DARK_GREY, ([-1, 30, -1], [22, 1, 26]));
+        s.water(([0, 0, 0], [20, 5, 24]));
+        s.fill(c::DARK_GREY, ([7, 18, 0], [6, 1, 4]));
+        for x in 7..13 {
+            s.spring([x, 19, 0]);
+        }
+        s.fill(c::MAGMA, ([2, 14, 0], [1, 3, 1]));
+        s.fill(c::MAGMA, ([18, 8, 23], [1, 3, 1]));
+        s.drain([19, 5, 0]);
+    }),
     ("drains-dry", |s| {
         s.fill(c::TAN, ([-4, -1, -4], [10, 1, 10]));
         (0..4).for_each(|i| s.drain([i, 0, 0]));
@@ -590,7 +664,7 @@ fn heap(s: &mut Site, seed: u64) {
     heap_of(s, seed, true);
 }
 
-fn heap_of(s: &mut Site, seed: u64, spring: bool) {
+pub(super) fn heap_of(s: &mut Site, seed: u64, spring: bool) {
     const NAMES: [&str; 22] = [
         "brick_2x2",
         "plate_2x2",
@@ -667,7 +741,7 @@ fn wet_scenes() {
 }
 
 /// All the water there is in a box, by cell.
-fn held_in(server: &Server, lo: I64Vec3, hi: I64Vec3) -> HashMap<(i64, i64, i64), i64> {
+pub(super) fn held_in(server: &Server, lo: I64Vec3, hi: I64Vec3) -> HashMap<(i64, i64, i64), i64> {
     use brickstead_common::water::CELL;
     let q = brickstead_common::water::Q;
     let mut out = HashMap::new();

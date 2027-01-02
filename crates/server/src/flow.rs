@@ -699,7 +699,11 @@ impl Server {
 
     /// Send the water changed since the last time, a section at a time.
     pub(crate) fn send_water(&mut self) {
-        for (pos, mut cols) in std::mem::take(&mut self.flow.changed) {
+        let changed = std::mem::take(&mut self.flow.changed);
+        if !changed.is_empty() {
+            self.lift_sleepers(&changed);
+        }
+        for (pos, mut cols) in changed {
             let Some(section) = self.world.section(pos) else {
                 continue;
             };
