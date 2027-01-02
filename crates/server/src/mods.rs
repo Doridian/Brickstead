@@ -26,7 +26,7 @@ use brickstead_mod::wire::{Block, Event, Wish};
 
 use crate::saving::{Saves, read_saved_as};
 use crate::{Server, TICK_HZ};
-use engine::Machine;
+use engine::{Machine, Pool};
 
 /// The largest module that's read.
 pub(crate) const MODULE: usize = 2 << 20;
@@ -321,6 +321,8 @@ pub(crate) struct Mods {
     unsaved: bool,
     /// What players did since mods were last told.
     heard: Vec<(PlayerId, Event)>,
+    /// The memory they have between them.
+    pool: Pool,
     read: (Sender<Read>, Receiver<Read>),
     reads: u64,
 }
@@ -337,6 +339,7 @@ impl Mods {
                 all: BTreeMap::new(),
             }),
             heard: Vec::new(),
+            pool: Pool::default(),
             read: channel(),
             reads: 0,
         }
@@ -357,8 +360,9 @@ impl Mods {
         let n = self.reads;
         let is = if self.allows(&it.code) {
             let (wasm, send) = (it.code.wasm.clone(), self.read.0.clone());
+            let pool = self.pool.clone();
             let read = move || {
-                let _ = send.send((n, Machine::new(&wasm, asks::QUESTIONS)));
+                let _ = send.send((n, Machine::new(&wasm, asks::QUESTIONS, &pool)));
             };
             match std::thread::Builder::new().name("mod".into()).spawn(read) {
                 Ok(_) => Is::Loading(n),

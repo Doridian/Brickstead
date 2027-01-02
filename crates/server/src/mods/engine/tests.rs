@@ -28,7 +28,7 @@ pub(crate) fn module(body: &str) -> Vec<u8> {
 }
 
 fn machine(body: &str) -> Machine {
-    Machine::new(&module(body), &["ask"]).unwrap()
+    Machine::new(&module(body), &["ask"], &Pool::default()).unwrap()
 }
 
 fn answer(ask: &Ask) -> i64 {
@@ -148,7 +148,7 @@ fn a_call_that_waits_goes_on_as_if_nothing_had_been() {
             chance(&mut d, 2)
         );
         let (code, n) = (module(&body), k as u32);
-        let new = || Machine::new(&code, &["ask"]).unwrap();
+        let new = || Machine::new(&code, &["ask"], &Pool::default()).unwrap();
         let mut one = new();
         one.begin(n);
         // (In one go, as far as what it asks.)
@@ -217,6 +217,37 @@ fn a_module_gets_no_more_memory_than_there_is() {
     assert!(dies(too_much).contains("at once"));
 }
 
+#[test]
+fn all_mods_have_so_much_memory_between_them() {
+    let pool = Pool::default();
+    let takes_all = module(
+        "(block $full (loop $more
+           (br_if $full (i32.eq (memory.grow (i32.const 20)) (i32.const -1)))
+           (br $more)))
+         (i64.extend_i32_s (memory.size))",
+    );
+    let new = || Machine::new(&takes_all, &["ask"], &pool);
+    let has = || pool.0.load(Ordering::Relaxed);
+    // (It often hasn't the fuel for it at first, and so asks twice.)
+    let grow = |m: &mut Machine| match run(m, 0, PORTION, WHOLE).0 {
+        Step::Done(pages) => pages as usize,
+        other => panic!("{other:?}"),
+    };
+    let mut all: Vec<Machine> = (0..5).map(|_| new().unwrap()).collect();
+    let got: Vec<_> = all.iter_mut().map(grow).collect();
+    assert_eq!(got, [1022, 1022, 1022, 1022, 2]);
+    assert_eq!(has(), got.iter().sum::<usize>() * PAGE);
+    // What's left is taken by little ones, and then there's none to begin with.
+    while let Ok(m) = new() {
+        all.push(m);
+    }
+    assert!(has() <= ALL && has() + 2 * PAGE > ALL);
+    assert!(new().err().unwrap().contains("256"));
+    drop(all);
+    assert_eq!(has(), 0);
+    assert_eq!(grow(&mut new().unwrap()), 1022);
+}
+
 /// For Miri, which sees whether the two `unsafe` hold (docs/development.md).
 #[test]
 fn the_room_a_mod_had_is_given_back_however_it_ends() {
@@ -239,7 +270,7 @@ fn the_room_a_mod_had_is_given_back_however_it_ends() {
     moved.join().unwrap();
     // And by one that's refused once it was lent.
     let none = "(module (import \"env\" \"memory\" (memory 1)))";
-    assert!(Machine::new(&wat::parse_str(none).unwrap(), &["ask"]).is_err());
+    assert!(Machine::new(&wat::parse_str(none).unwrap(), &["ask"], &Pool::default()).is_err());
 }
 
 #[test]
@@ -266,7 +297,7 @@ fn what_a_module_says_of_its_memory_is_checked() {
 fn modules_that_arent_mods_are_refused() {
     let wrong = |text: &str| {
         let code = wat::parse_str(text).unwrap();
-        Machine::new(&code, &["ask"]).err().unwrap()
+        Machine::new(&code, &["ask"], &Pool::default()).err().unwrap()
     };
     assert!(wrong("(module)").contains("import-memory"));
     assert!(wrong("(module (memory 1))").contains("import-memory"));
@@ -288,8 +319,8 @@ fn modules_that_arent_mods_are_refused() {
     }
     let large = "(import \"env\" \"memory\" (memory 2000))";
     wrong(&format!("(module {large} {hear})"));
-    assert!(Machine::new(&vec![0; MODULE + 1], &[]).is_err());
-    assert!(Machine::new(b"\0asm", &[]).is_err());
+    assert!(Machine::new(&vec![0; MODULE + 1], &[], &Pool::default()).is_err());
+    assert!(Machine::new(b"\0asm", &[], &Pool::default()).is_err());
 }
 
 /// Real modules with bytes of theirs changed: most are refused, and the others
@@ -319,7 +350,7 @@ fn spoilt_modules_are_refused_or_run_within_their_bounds() {
             };
         }
         let names = [&["ask"][..], super::super::asks::QUESTIONS].concat();
-        if let Ok(mut m) = Machine::new(&code, &names) {
+        if let Ok(mut m) = Machine::new(&code, &names, &Pool::default()) {
             ran += 1;
             run(&mut m, 40, PORTION, 20 * PORTION);
         }

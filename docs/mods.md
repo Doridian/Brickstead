@@ -74,7 +74,7 @@ So what it asks is as things were before any of that. `carries` doesn't know of 
 | | |
 |---|---|
 | The file | 2 MB |
-| Memory | 64 MB, and at most 1.5 MB more at a time |
+| Memory | 64 MB, at most 1.5 MB more at a time, and 256 MB for all mods together |
 | Steps | Some 2 million a tick, saved up to 20 million; 200 million in one call |
 | Wishes | 4096 and 512 kB a call |
 | Bricks placed and taken | 200 a tick |

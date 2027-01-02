@@ -1,13 +1,16 @@
 //! In the browser there are no folders for packs, and so no mods to run.
 
-use super::run::{Ask, Step};
+use super::run::Step;
 
 pub(super) const PORTION: u64 = 1;
 
 pub(super) enum Machine {}
 
+#[derive(Clone, Default)]
+pub(super) struct Pool;
+
 impl Machine {
-    pub fn new(_: &[u8], _: &[&str]) -> Result<Self, String> {
+    pub fn new(_: &[u8], _: &[&str], _: &Pool) -> Result<Self, String> {
         Err("there are no mods in the browser".into())
     }
 

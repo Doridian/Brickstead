@@ -9,11 +9,13 @@
 
 use std::fmt;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::AtomicPtr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
+use wasmi::errors::LimiterError;
 use wasmi::{
     Caller, CompilationMode, Config, CustomFuelCosts, EnforcedLimits, Engine, ExternType, Linker,
-    Memory, MemoryType, Module, OperatorCost, Store, StoreLimits, StoreLimitsBuilder, TypedFunc,
+    Memory, MemoryType, Module, OperatorCost, ResourceLimiter, Store, TypedFunc,
     TypedResumableCall, TypedResumableCallHostTrap, TypedResumableCallOutOfFuel, Val,
 };
 
@@ -34,6 +36,8 @@ const BYTES_PER_FUEL: u32 = 32;
 const MAKING: u64 = 4_000_000;
 /// What it may have in memory, and in tables.
 const MEMORY: usize = 64 << 20;
+/// What all of a world's may have in memory between them.
+const ALL: usize = 256 << 20;
 const PAGE: usize = 1 << 16;
 const TABLE: usize = 10_000;
 
@@ -80,11 +84,65 @@ impl Drop for Room {
     }
 }
 
+/// How much memory a world's mods have.
+#[derive(Clone, Default)]
+pub(super) struct Pool(Arc<AtomicUsize>);
+
+/// What a mod may have, and how much of the pool that is so far.
+struct Limits {
+    pool: Pool,
+    has: usize,
+}
+
+impl ResourceLimiter for Limits {
+    fn memory_growing(
+        &mut self,
+        _: usize,
+        wants: usize,
+        _: Option<usize>,
+    ) -> Result<bool, LimiterError> {
+        // (Asked again of the same once there's fuel for it, it's counted once.)
+        let more = wants.saturating_sub(self.has);
+        let fits = |n: usize| (n + more <= ALL).then_some(n + more);
+        let of = Ordering::Relaxed;
+        let may = wants <= MEMORY && self.pool.0.try_update(of, of, fits).is_ok();
+        self.has += if may { more } else { 0 };
+        Ok(may)
+    }
+
+    fn table_growing(
+        &mut self,
+        _: usize,
+        wants: usize,
+        _: Option<usize>,
+    ) -> Result<bool, LimiterError> {
+        Ok(wants <= TABLE)
+    }
+
+    fn instances(&self) -> usize {
+        1
+    }
+
+    fn tables(&self) -> usize {
+        100
+    }
+
+    fn memories(&self) -> usize {
+        1
+    }
+}
+
+impl Drop for Limits {
+    fn drop(&mut self) {
+        self.pool.0.fetch_sub(self.has, Ordering::Relaxed);
+    }
+}
+
 /// A mod's code with its memory.
 pub(super) struct Machine {
     // (Dropped in this order: the store has the room.)
     at: At,
-    store: Store<StoreLimits>,
+    store: Store<Limits>,
     _room: Room,
     memory: Memory,
     hear: TypedFunc<u32, u64>,
@@ -157,29 +215,27 @@ fn held<T>(run: impl FnOnce() -> T) -> Result<T, String> {
 }
 
 impl Machine {
-    /// Read a module, which may ask `questions`. (It takes a while: some
+    /// Read a module, which may ask `questions`, and has its memory of `pool`. (It takes a while: some
     /// 100 ms for a large one.)
-    pub fn new(wasm: &[u8], questions: &[&str]) -> Result<Self, String> {
-        held(|| Self::made(wasm, questions))?
+    pub fn new(wasm: &[u8], questions: &[&str], pool: &Pool) -> Result<Self, String> {
+        held(|| Self::made(wasm, questions, pool))?
     }
 
-    fn made(wasm: &[u8], questions: &[&str]) -> Result<Self, String> {
+    fn made(wasm: &[u8], questions: &[&str], pool: &Pool) -> Result<Self, String> {
         if wasm.len() > MODULE {
             return Err(format!("it's larger than {} MB", MODULE >> 20));
         }
         let engine = engine();
         let module = Module::new(&engine, wasm).map_err(|e| e.to_string())?;
-        let limits = StoreLimitsBuilder::new()
-            .memory_size(MEMORY)
-            .table_elements(TABLE)
-            .build();
+        let (pool, has) = (pool.clone(), 0);
+        let limits = Limits { pool, has };
         // (Before the store: it has to be there till that's gone.)
         let mut room = Room::new();
         let mut store = Store::new(&engine, limits);
         store.limiter(|limits| limits);
         let mut linker = Linker::new(&engine);
         for (k, name) in questions.iter().enumerate() {
-            let ask = move |_: Caller<'_, StoreLimits>, a: i64, b: i64, c: i64, d: i64| {
+            let ask = move |_: Caller<'_, Limits>, a: i64, b: i64, c: i64, d: i64| {
                 Err::<i64, _>(wasmi::Error::host(Ask(k, [a, b, c, d])))
             };
             linker
@@ -197,7 +253,11 @@ impl Machine {
         let ty = MemoryType::new(pages, Some(most.max(pages)));
         // SAFETY: it's lent this once, to a store that goes before it does.
         let lent = unsafe { &mut *room.all() };
-        let memory = Memory::new_static(&mut store, ty, lent).map_err(|e| e.to_string())?;
+        let memory = Memory::new_static(&mut store, ty, lent);
+        let memory = memory.map_err(|_| {
+            let (one, all) = (MEMORY >> 20, ALL >> 20);
+            format!("there's no memory for it: {one} MB for each mod, and {all} for all of them")
+        })?;
         linker
             .define("env", "memory", memory)
             .map_err(|e| e.to_string())?;
