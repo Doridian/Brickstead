@@ -232,8 +232,9 @@ impl Section {
         x: usize,
         z: usize,
         cells: &[(u16, u16, crate::water::Fluid)],
+        new: &mut Vec<crate::water::Span>,
     ) -> bool {
-        self.water.refill(x, z, cells)
+        self.water.refill(x, z, cells, new)
     }
 
     /// The same with `Water::set_runs`.

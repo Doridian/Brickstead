@@ -28,11 +28,12 @@ use crate::saving::{Saves, read_with};
 const MAGIC: &[u8] = b"BSB1";
 /// How often it's looked whether there are more to know (ticks).
 const EVERY: u64 = 15;
-/// Sections whose lamps are listed in a tick at most, and lamps looked at: at
-/// most 0.4 ms (`looking_at_sixty_four_lamps`), where the land's there and the
-/// seed's lighthouses are known, which threads see to.
-const SECTIONS: usize = 8;
-const LAMPS: usize = 64;
+/// Sections whose lamps are listed in a tick at most, and lamps looked at:
+/// some 0.2 ms (`looking_at_sixty_four_lamps`), and in a town, where there's
+/// more about each, up to 2. The land's there and the seed's lighthouses are
+/// known by then, which threads see to.
+const SECTIONS: usize = 4;
+const LAMPS: usize = 24;
 /// How far from a lamp's place what matters to it may be (units).
 const NEAR: i64 = 60;
 
@@ -360,12 +361,16 @@ impl Server {
             let near = SectionPos(pos.0 + IVec3::new(k % 3, k / 3 % 3, k / 9) - 1);
             let known = beams.lamps.get(&near).into_iter().flat_map(Map::keys);
             let known: Vec<I64Vec3> = known.copied().collect();
-            let there = (self.world.section(near)).filter(|_| !self.grid.is_bare(near));
-            let there = there.into_iter().flat_map(|s| {
-                (s.iter())
+            // (The grid has listed them, mostly: a section has thousands of
+            // bricks.)
+            let there: Vec<I64Vec3> = match (self.world.section(near), self.grid.lamps_in(near)) {
+                (None, _) => Vec::new(),
+                (_, Some(lamps)) => lamps.collect(),
+                (Some(s), None) => (s.iter())
                     .filter(|(_, b)| b.kind.colour == colour::LAMP)
                     .map(|(_, b)| near.origin() + b.pos.get().as_i64vec3())
-            });
+                    .collect(),
+            };
             let all = known.into_iter().chain(there);
             all.filter(|p| p.cmpge(lo).all() && p.cmplt(hi).all())
                 .for_each(|p| beams.queue.push(p));

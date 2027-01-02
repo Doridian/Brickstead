@@ -462,3 +462,162 @@ fn belts_turn_pulleys() {
     let large = w([-10, 100, -30]).expect("the belt turns the large one");
     assert!((large - small / 2.0).abs() < 1e-4, "{small} {large}");
 }
+
+/// A part that fills `size` cells from `at`.
+fn part(role: Role, at: [i64; 3], size: [i64; 3]) -> Part {
+    let lo = I64Vec3::from_array(at);
+    Part {
+        pos: lo * power::CELL,
+        lo,
+        hi: lo + I64Vec3::from_array(size),
+        role,
+        link: None,
+    }
+}
+
+/// A battery with a lamp on it, `k` of them apart.
+fn lantern(k: i64, holds: f32) -> Vec<Part> {
+    let x = k * 4;
+    vec![
+        part(Role::Battery(holds), [x, 0, 0], [2, 3, 2]),
+        part(Role::Lamp, [x, 3, 0], [2, 3, 2]),
+    ]
+}
+
+fn at(k: i64) -> SectionPos {
+    SectionPos(IVec3::new(k as i32, 0, 0))
+}
+
+/// As each goes the last takes its place in the list they're all kept in.
+#[test]
+fn a_battery_runs_down_as_it_would_alone_whatever_goes_and_comes_beside_it() {
+    let reg = ShapeRegistry::builtin();
+    let new = || Grid::new(&reg, Map::default(), Map::default());
+    let day = |t: i64| t as f64 * 1e-4;
+    let holds = |k: i64| 0.05 + k as f32 * 0.01;
+    let mut grid = new();
+    for k in 0..40 {
+        grid.set_parts(at(k), lantern(k, holds(k)));
+    }
+    for t in 0..300 {
+        if t > 0 && t % 7 == 0 {
+            // One that's come to stay goes, one that isn't watched comes back.
+            let k = t / 7 * 11 % 40;
+            if k % 3 != 0 {
+                grid.set_parts(at(k), Vec::new());
+                grid.set_parts(at(k - 1), lantern(k - 1, holds(k - 1)));
+            }
+        }
+        grid.update(day(t), true);
+    }
+    let fills: Map<I64Vec3, f32> = grid.saved_fills().into_iter().collect();
+    for k in (0..40).step_by(3) {
+        let mut alone = new();
+        alone.set_parts(at(k), lantern(k, holds(k)));
+        for t in 0..300 {
+            alone.update(day(t), true);
+        }
+        let (p, fill) = alone.saved_fills()[0];
+        assert_eq!(fills.get(&p), Some(&fill), "battery {k}");
+        assert!(fill < 1.0);
+        assert_eq!(grid.levels().get(&p), alone.levels().get(&p));
+    }
+}
+
+#[test]
+fn logic_at_rest_isnt_worked_through_till_the_sun_or_its_power_changes() {
+    let reg = ShapeRegistry::builtin();
+    let mut grid = Grid::new(&reg, Map::default(), Map::default());
+    // A sensor lights a pipe by day, and its battery runs flat.
+    let circuit = |k: i64, holds: f32| {
+        let x = k * 20;
+        vec![
+            part(Role::Battery(holds), [x, 0, 0], [2, 3, 2]),
+            part(Role::Sensor, [x, 3, 0], [2, 3, 2]),
+            part(Role::Fiber, [x + 2, 3, 0], [2, 3, 2]),
+        ]
+    };
+    let flat_by_night = power::LOGIC * 0.55;
+    for k in 0..50 {
+        let holds = if k == 0 { flat_by_night } else { 1e6 };
+        grid.set_parts(at(k), circuit(k, holds));
+    }
+    let lit = |grid: &Grid| grid.lit_pipes().len();
+    for _ in 0..5 {
+        grid.update(0.5, true);
+    }
+    assert_eq!(lit(&grid), 50);
+    let before = grid.stepped;
+    for t in 0..100 {
+        grid.update(0.5 + f64::from(t) * 1e-5, true);
+    }
+    assert_eq!(grid.stepped, before, "at rest");
+    grid.update(0.99, true);
+    grid.update(0.99, true);
+    assert_eq!(lit(&grid), 0, "it's night");
+    grid.update(0.5, true);
+    grid.update(0.5, true);
+    assert_eq!(lit(&grid), 49, "one's battery is flat");
+    let worked = grid.stepped - before;
+    assert!(worked < 50 * 8, "{worked}");
+}
+
+/// Otherwise a city that's found makes one long tick.
+#[test]
+fn much_thats_found_at_once_is_put_together_over_some_ticks() {
+    let reg = ShapeRegistry::builtin();
+    let mut grid = Grid::new(&reg, Map::default(), Map::default());
+    for k in 0..2000 {
+        grid.set_parts(at(k), lantern(k, 1e3));
+    }
+    grid.update(0.5, true);
+    let first = grid.regrouped;
+    assert!((FOUND_PER_TICK..FOUND_PER_TICK + 10).contains(&first));
+    let known = (0..2000).filter(|k| grid.has(at(*k))).count();
+    assert_eq!(known, grid.lit_lamps().len(), "what's known is lit");
+    // What changes doesn't wait, nor does what it touches.
+    let mut more = lantern(0, 1e3);
+    more.extend(lantern(1, 1e3).into_iter().map(|p| Part {
+        pos: p.pos + I64Vec3::Z * 10 * power::CELL,
+        lo: p.lo + I64Vec3::Z * 10,
+        hi: p.hi + I64Vec3::Z * 10,
+        ..p
+    }));
+    let wire = part(Role::Connector, [1999 * 4, 6, 0], [2, 1, 2]);
+    more.push(wire);
+    assert!(!grid.has(at(1999)));
+    grid.set_parts(at(0), more);
+    grid.update(0.5, true);
+    assert!(grid.has(at(1999)));
+    let new = I64Vec3::new(4, 3, 10) * power::CELL;
+    assert!(grid.lit_lamps().contains(&new));
+    for _ in 0..4000 / FOUND_PER_TICK {
+        grid.update(0.5, true);
+    }
+    assert_eq!(grid.lit_lamps().len(), 2001);
+}
+
+/// The rest of its section is joined to who knows what.
+#[test]
+fn a_part_that_comes_or_goes_only_has_what_it_touched_worked_out_again() {
+    let reg = ShapeRegistry::builtin();
+    let mut grid = Grid::new(&reg, Map::default(), Map::default());
+    let all: Vec<Part> = (0..100).flat_map(|k| lantern(k, 1e3)).collect();
+    grid.set_parts(at(0), all.clone());
+    grid.update(0.5, true);
+    assert_eq!(grid.lit_lamps().len(), 100);
+    let mut less = all.clone();
+    let gone = less.remove(0);
+    // (As they come out of a section whose last brick took the gap.)
+    let last = less.pop().unwrap();
+    less.insert(0, last);
+    for (parts, lit) in [(less, 99), (all, 100)] {
+        let before = grid.regrouped;
+        grid.set_parts(at(0), parts);
+        let told = grid.update(0.5, true);
+        assert!(grid.regrouped - before <= 2);
+        assert!(told.lamps.0.len() + told.lamps.1.len() <= 1, "{told:?}");
+        assert!(told.batteries.iter().all(|b| b.0 == gone.pos));
+        assert!(grid.lit_lamps().len() >= lit);
+    }
+}

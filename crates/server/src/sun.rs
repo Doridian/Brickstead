@@ -17,22 +17,26 @@ use glam::{DVec3, IVec2};
 use crate::Server;
 use crate::ahead::{Panels, Skywards};
 
-/// Sections whose panels are looked at per tick.
-const PER_TICK: usize = 16;
+/// Sections with something over panels that are looked through per tick, if
+/// one's panels don't take more: a saved one has to be unpacked, which takes
+/// some 0.1 ms, and a town has hundreds over its roofs as somebody comes.
+const PER_TICK: usize = 24;
 /// Ticks between looks at what's over a vehicle being driven.
 const VEHICLE_TICKS: u64 = 30;
 
 impl Server {
     pub(crate) fn sunshine(&mut self) {
-        for _ in 0..PER_TICK {
+        let mut looked = 0;
+        while looked < PER_TICK {
             let Some((pos, points)) = self.grid.next_unseen() else {
                 break;
             };
-            if !self.look_up(Panels::Section(pos), points) {
+            let Some(n) = self.look_up(Panels::Section(pos), points) else {
                 // Being looked at already, or no room: later.
                 self.grid.look_up(pos);
                 break;
-            }
+            };
+            looked += n.max(1);
         }
         if !self.ticks.is_multiple_of(VEHICLE_TICKS) {
             return;
@@ -66,12 +70,14 @@ impl Server {
     }
 
     /// Find what's over `of`'s panels: at once (`seen`), or as soon as a
-    /// thread has. False if it can't be done now.
-    fn look_up(&mut self, of: Panels, mut points: Vec<Point>) -> bool {
+    /// thread has. Returns how many sections were looked through for it, or
+    /// none if it can't be done now.
+    fn look_up(&mut self, of: Panels, mut points: Vec<Point>) -> Option<usize> {
         if (self.ahead.as_ref()).is_some_and(|a| !a.has_room_for_sun(of)) {
-            return false;
+            return None;
         }
         let skip = self.look_past_changes(&mut points);
+        let looked = skip.len();
         if points.iter().all(|p| p.shaded) {
             self.seen(of, &points);
         } else if let Some(ahead) = &mut self.ahead {
@@ -80,7 +86,7 @@ impl Server {
             self.wg.shade(&self.reg, &mut points, &skip);
             self.seen(of, &points);
         }
-        true
+        Some(looked)
     }
 
     /// Mark those of `points` that something changed, or loaded, is over.

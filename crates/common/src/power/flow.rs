@@ -52,18 +52,14 @@ impl Flow {
     /// power; `sun` says how strongly the sun shines at a time of day.
     /// Over a long time it goes slot by slot, as the sun changes.
     pub fn advance(&mut self, from: f64, to: f64, demand: f32, sun: impl Fn(f64) -> f32) {
-        let mut left = (to - from).rem_euclid(1.0);
-        let mut t = from.rem_euclid(1.0);
-        if left == 0.0 {
-            self.run(0.0, self.panels * sun(t), demand);
-            return;
-        }
-        while left > 1e-12 {
-            let edge = ((t * SLOTS as f64).floor() + 1.0) / SLOTS as f64;
-            let dt = (edge - t).min(left);
-            self.run(dt as f32, self.panels * sun(t), demand);
-            t = (t + dt).rem_euclid(1.0);
-            left -= dt;
+        self.pass(&stretches(from, to, sun), demand);
+    }
+
+    /// The same, with that time's [`stretches`] worked out: they're the same
+    /// for every network there is.
+    pub fn pass(&mut self, stretches: &[(f32, f32)], demand: f32) {
+        for &(dt, sun) in stretches {
+            self.run(dt, self.panels * sun, demand);
         }
     }
 
@@ -95,6 +91,25 @@ impl Flow {
     }
 }
 
+/// The time of day from `from` to `to` in pieces through each of which the
+/// sun shines as strongly: how long each is (days), and how strongly (`sun`).
+pub fn stretches(from: f64, to: f64, sun: impl Fn(f64) -> f32) -> Vec<(f32, f32)> {
+    let mut left = (to - from).rem_euclid(1.0);
+    let mut t = from.rem_euclid(1.0);
+    if left == 0.0 {
+        return vec![(0.0, sun(t))];
+    }
+    let mut out = Vec::new();
+    while left > 1e-12 {
+        let edge = ((t * SLOTS as f64).floor() + 1.0) / SLOTS as f64;
+        let dt = (edge - t).min(left);
+        out.push((dt as f32, sun(t)));
+        t = (t + dt).rem_euclid(1.0);
+        left -= dt;
+    }
+    out
+}
+
 /// What each of `nets` power networks would draw now if it had power
 /// (`of`: each part's network): every gate, switch, sensor and amplifier,
 /// lamps the circuit switches on (or nothing switches), and motors
@@ -106,36 +121,72 @@ pub fn demand(
     circuit: &Circuit,
     signals: &[f32],
 ) -> Vec<f32> {
-    let mut out = vec![0.0; nets];
-    let on = |n: &[usize]| n.is_empty() || level(signals, n) > 0.0;
-    let switched: std::collections::HashMap<usize, &Vec<usize>> =
-        circuit.lamps.iter().map(|(i, n)| (*i, n)).collect();
-    let drive = circuit.motor_drive(signals);
-    let pumps = circuit.asked(signals);
-    for (i, p) in parts.iter().enumerate() {
-        let draw = match p.role {
-            r if r.is_logic() => LOGIC,
-            Role::Lamp if switched.get(&i).is_none_or(|n| on(n)) => LAMP,
-            Role::Turning(t)
-                if t.kind == crate::kinetic::KineticKind::Motor
-                    && drive.get(&i).copied().unwrap_or(1.0) != 0.0 =>
-            {
-                t.motor.power() * drive.get(&i).copied().unwrap_or(1.0).abs()
-            }
-            Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Servo => {
-                crate::kinetic::SERVO_LOAD
-            }
-            Role::Turning(t) if t.kind == crate::kinetic::KineticKind::Jet => {
-                crate::kinetic::JET_LOAD * drive.get(&i).copied().unwrap_or(1.0).abs()
-            }
-            Role::Plumb(Fixture::Pump { .. }, _) => {
-                plumb::PUMP_LOAD * pumps.get(&i).copied().unwrap_or(1.0).abs()
-            }
-            _ => 0.0,
+    Draws::new(parts, of, circuit).now(nets, signals)
+}
+
+/// What draws power among some parts, found once: [`demand`] is asked for
+/// again whenever a signal changes.
+#[derive(Clone, Debug, Default)]
+pub struct Draws(Vec<Draw>);
+
+#[derive(Clone, Debug)]
+struct Draw {
+    net: usize,
+    most: f32,
+    /// The signal networks that say how much of it (none: all).
+    by: Vec<usize>,
+    /// It's on or off, rather than as much as it's asked.
+    switched: bool,
+}
+
+impl Draws {
+    /// `of`: each part's network.
+    pub fn new(parts: &[Part], of: &[usize], circuit: &Circuit) -> Self {
+        use crate::kinetic::{JET_LOAD, KineticKind, SERVO_LOAD};
+        let by = |all: &[(usize, Vec<usize>)]| -> Map<usize, Vec<usize>> {
+            all.iter().cloned().collect()
         };
-        out[of[i]] += draw;
+        let (mut lamps, mut motors) = (by(&circuit.lamps), by(&circuit.motors));
+        let mut pumps = by(&circuit.valves);
+        let draw = |(i, p): (usize, &Part)| {
+            let (most, by, switched) = match p.role {
+                r if r.is_logic() => (LOGIC, None, true),
+                Role::Lamp => (LAMP, lamps.remove(&i), true),
+                Role::Turning(t) => match t.kind {
+                    KineticKind::Motor => (t.motor.power(), motors.remove(&i), false),
+                    KineticKind::Servo => (SERVO_LOAD, None, true),
+                    KineticKind::Jet => (JET_LOAD, motors.remove(&i), false),
+                    _ => return None,
+                },
+                Role::Plumb(Fixture::Pump { .. }, _) => (plumb::PUMP_LOAD, pumps.remove(&i), false),
+                _ => return None,
+            };
+            Some(Draw {
+                net: of[i],
+                most,
+                by: by.unwrap_or_default(),
+                switched,
+            })
+        };
+        Self(parts.iter().enumerate().filter_map(draw).collect())
     }
-    out
+
+    /// What each of `nets` networks would draw given `signals`.
+    pub fn now(&self, nets: usize, signals: &[f32]) -> Vec<f32> {
+        let mut out = vec![0.0; nets];
+        for d in &self.0 {
+            let asked = match d.by.is_empty() {
+                true => 1.0,
+                false => level(signals, &d.by),
+            };
+            out[d.net] += match d.switched {
+                true if asked > 0.0 => d.most,
+                true => 0.0,
+                false => d.most * asked.abs(),
+            };
+        }
+        out
+    }
 }
 
 /// How strongly the sun shines on a panel at a time of day, 0 to 1: its
