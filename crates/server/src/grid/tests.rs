@@ -596,3 +596,28 @@ fn much_thats_found_at_once_is_put_together_over_some_ticks() {
     }
     assert_eq!(grid.lit_lamps().len(), 2001);
 }
+
+/// The rest of its section is joined to who knows what.
+#[test]
+fn a_part_that_comes_or_goes_only_has_what_it_touched_worked_out_again() {
+    let reg = ShapeRegistry::builtin();
+    let mut grid = Grid::new(&reg, Map::default(), Map::default());
+    let all: Vec<Part> = (0..100).flat_map(|k| lantern(k, 1e3)).collect();
+    grid.set_parts(at(0), all.clone());
+    grid.update(0.5, true);
+    assert_eq!(grid.lit_lamps().len(), 100);
+    let mut less = all.clone();
+    let gone = less.remove(0);
+    // (As they come out of a section whose last brick took the gap.)
+    let last = less.pop().unwrap();
+    less.insert(0, last);
+    for (parts, lit) in [(less, 99), (all, 100)] {
+        let before = grid.regrouped;
+        grid.set_parts(at(0), parts);
+        let told = grid.update(0.5, true);
+        assert!(grid.regrouped - before <= 2);
+        assert!(told.lamps.0.len() + told.lamps.1.len() <= 1, "{told:?}");
+        assert!(told.batteries.iter().all(|b| b.0 == gone.pos));
+        assert!(grid.lit_lamps().len() >= lit);
+    }
+}

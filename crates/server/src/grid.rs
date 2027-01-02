@@ -575,8 +575,24 @@ impl Grid {
         } else if column.is_empty() {
             self.panels.remove(&(pos.0.x, pos.0.z));
         }
-        // The old parts go, and their groups are worked out again.
-        for id in old {
+        // What's in both stays as it is: nearly all of it, when a brick comes
+        // or goes, and what it's joined to may go on through half a town.
+        let mut stay: Map<I64Vec3, Vec<PartId>> = Map::default();
+        for &id in &old {
+            let part = self.slots[id as usize].as_ref().expect("live").part;
+            stay.entry(part.pos).or_default().push(id);
+        }
+        let kept: Vec<Option<PartId>> = (parts.iter())
+            .map(|p| {
+                let there = stay.get_mut(&p.pos)?;
+                let same =
+                    |id: &PartId| (self.slots[*id as usize].as_ref()).is_some_and(|s| s.part == *p);
+                Some(there.swap_remove(there.iter().position(same)?))
+            })
+            .collect();
+        let gone: Set<PartId> = stay.into_values().flatten().collect();
+        // The others go, and their groups are worked out again.
+        for id in old.into_iter().filter(|id| gone.contains(id)) {
             let Some(slot) = self.slots[id as usize].take() else {
                 continue;
             };
@@ -600,7 +616,12 @@ impl Grid {
         }
         // The new ones join, with the groups they touch.
         let mut ids = Vec::with_capacity(parts.len());
-        for part in parts {
+        let mut new = Vec::new();
+        for (part, kept) in parts.into_iter().zip(kept) {
+            if let Some(id) = kept {
+                ids.push(id);
+                continue;
+            }
             let id = self.free_slots.pop().unwrap_or_else(|| {
                 self.slots.push(None);
                 (self.slots.len() - 1) as PartId
@@ -617,10 +638,11 @@ impl Grid {
                 self.loose.insert(id);
             }
             ids.push(id);
+            new.push(id);
         }
         // (What touches does so both ways.)
-        let mut joined: Vec<PartId> = ids.clone();
-        for &id in &ids {
+        let mut joined: Vec<PartId> = new.clone();
+        for &id in &new {
             let part = self.slots[id as usize].as_ref().expect("just put").part;
             let near = self.touch.of(id, &part);
             for &j in &near {
