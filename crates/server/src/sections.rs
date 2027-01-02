@@ -20,6 +20,15 @@ pub(crate) fn pack(reg: &ShapeRegistry, section: Option<&Section>, meta: Section
     compress::compress(&encode::encode(section.unwrap_or(&empty), reg, meta))
 }
 
+/// The section saved at `pos` as `blob`. None if it can't be read, or it was
+/// saved so long ago that the land round it has to be looked at too
+/// (`Server::read_section` does, and says what's wrong).
+pub(crate) fn read(reg: &ShapeRegistry, pos: SectionPos, blob: &[u8]) -> Option<Section> {
+    let raw = compress::decompress(blob).ok()?;
+    let (section, meta) = encode::decode(&raw, reg).ok()?;
+    (!crate::old_void::had_no_rock(pos, meta.gen_version)).then_some(section)
+}
+
 impl Server {
     /// Take in the terrain made since the last tick.
     pub(crate) fn take_ahead(&mut self) {
@@ -38,6 +47,7 @@ impl Server {
                         self.grid.set_parts(pos, parts);
                     }
                 }
+                Done::Saved(pos, parts) => self.learn_saved(pos, parts),
                 Done::Whole(pos, section, parts) => {
                     if fresh(self, &pos) {
                         self.loaded.insert(pos);
