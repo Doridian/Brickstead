@@ -252,6 +252,7 @@
         default = pkgs.mkShell {
           packages = with pkgs; [
             rustup
+            cargo-deny
             # cpal (sound) links ALSA, gilrs (gamepads) libudev.
             pkg-config
             alsa-lib

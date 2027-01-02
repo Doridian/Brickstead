@@ -1,0 +1,6 @@
+# Known faults in what we use, looked up in the RustSec database by
+# tools/check.sh. One that can't be helped yet goes in `ignore`, with why.
+[advisories]
+version = 2
+unmaintained = "workspace"
+ignore = []

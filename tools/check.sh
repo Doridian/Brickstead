@@ -17,6 +17,9 @@ step sizes python3 tools/sizes.py
 step versions python3 tools/versions.py
 step sounds python3 tools/sounds.py --check
 step lints "${nix[@]}" cargo clippy --workspace --all-targets -- -D warnings
+# (They're a workspace of their own, for another kind of machine.)
+step mods "${nix[@]}" bash -c 'cd mods && cargo fmt --check && cargo clippy --release -- -D warnings'
+step advisories "${nix[@]}" cargo deny check advisories
 step tests "${nix[@]}" cargo test --workspace
 if [ "${1:-}" != quick ]; then
   step browser "${nix[@]}" ./web/build.sh
