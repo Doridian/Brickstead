@@ -328,7 +328,7 @@ fn sweep_past(
 mod tests {
     use brickstead_common::colour;
     use brickstead_common::orientation::Orientation;
-    use brickstead_common::protocol::{ServerMsg, WireBrick};
+    use brickstead_common::protocol::{Moved, ServerMsg, WireBrick};
     use brickstead_common::shape::BrickKind;
     use brickstead_common::world::Brick;
     use glam::I64Vec3;
@@ -384,11 +384,11 @@ mod tests {
         assert_eq!(by, Some(7));
         // Moved 50 along +x: it stops the box that much later.
         t.handle(
-            ServerMsg::ConstructMove {
+            ServerMsg::ConstructsMove(vec![Moved {
                 id: 7,
                 offset: DVec3::new(50.0, 0.0, 0.0),
                 rot: glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array(),
-            },
+            }]),
             &mut |_| {},
         );
         let (moved, _, by) = sweep_by(&t, body, DVec3::new(200.0, 0.0, 0.0));

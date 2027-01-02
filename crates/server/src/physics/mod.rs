@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use brickstead_common::footing::Footing;
 use brickstead_common::lattice::{SectionPos, WorldBox};
-use brickstead_common::protocol::{Push, ServerMsg};
+use brickstead_common::protocol::{Moved, Push};
 use brickstead_common::quick::{Map, Set};
 use brickstead_common::rail::Rails;
 use brickstead_common::shape::ShapeRegistry;
@@ -453,10 +453,10 @@ impl Physics {
         self.yard(h).origin.pose_of(self.body(h))
     }
 
-    /// The message telling clients where construct `id` is now.
-    pub fn motion(&self, id: u32, h: BodyId, centre: I64Vec3) -> ServerMsg {
+    /// Where construct `id` is now, to tell clients.
+    pub fn motion(&self, id: u32, h: BodyId, centre: I64Vec3) -> Moved {
         let (moved, rot) = self.pose(h);
-        ServerMsg::ConstructMove {
+        Moved {
             id,
             offset: moved - centre.as_dvec3(),
             rot: rot.as_quat().to_array(),
