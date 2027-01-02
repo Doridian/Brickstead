@@ -45,6 +45,8 @@ const HOTTEST: f32 = 190.0;
 /// How far (units) under what it lies on a thin sheet is drawn at its edge:
 /// less than a plate, or it would be seen under a floor of those.
 const DIVES: i64 = 3;
+/// Water drawn off its level by less than this (units) lies still.
+const STILL: f32 = 0.25;
 /// How far up and down (units) the water meeting at a corner is looked at.
 const SLOPE_SEEN: i64 = 3 * SLOPE;
 /// In the upper bits of a top that isn't the sea's: it has a current
@@ -269,7 +271,7 @@ struct Corner {
 impl Corner {
     /// Whether that's to be seen.
     fn moves(&self) -> bool {
-        self.lift.abs() >= 0.25 || self.foam > 0.0
+        self.lift != 0.0 || self.foam > 0.0
     }
 }
 
@@ -307,7 +309,7 @@ pub(super) fn fit_walls(quads: &mut Vec<Quad>, slopes: &Slopes, stamp: u32) {
         } else {
             [0.0, 0.0, b, a]
         };
-        (a.abs() >= 0.25 || b.abs() >= 0.25).then(|| Quad::moves(lift, [0.0; 4], stamp))
+        (a != 0.0 || b != 0.0).then(|| Quad::moves(lift, [0.0; 4], stamp))
     };
     let mut out = Vec::with_capacity(quads.len() + quads.len() / 4);
     let mut slanted = Vec::new();
@@ -477,7 +479,13 @@ impl WaterFaces<'_> {
         let fell: Vec<(i64, i64)> = (fell.into_iter().flatten())
             .filter(|&&(a, b, foot, drops)| {
                 let under = unit(foot) as i64 - 1;
-                let hung = || !self.solid(x, z, under, |_| true);
+                // (A pool goes on below the section's border, where it's cut.)
+                let (w, at) = (self.world, self.base + foot);
+                let wet = || {
+                    !w.fluid_spans(self.sx + x, self.sz + z, at - 1, at)
+                        .is_empty()
+                };
+                let hung = || !self.solid(x, z, under, |_| true) && !wet();
                 (drops && b - a >= 2 * CELL || hung()) && clear(a, b)
             })
             .map(|&(a, b, ..)| (a, b))
@@ -814,7 +822,11 @@ impl WaterFaces<'_> {
                 lift += l;
                 foam += if lava { self.heat(x, z, r.1.hi) } else { f };
             }
-            (lift / one.len() as f32, foam / one.len() as f32)
+            let (lift, foam) = (lift / one.len() as f32, foam / one.len() as f32);
+            // (Each corner says for itself whether it moves enough to be seen: by
+            // the whole tile, one would move and the flat one beside it not, with
+            // a crack between them to be seen from under water.)
+            (if lift.abs() < STILL { 0.0 } else { lift }, foam)
         };
         let apart = |lo: i64, hi: i64| {
             let (lift, foam) = moving(&[own]);
@@ -1053,6 +1065,23 @@ impl WaterFaces<'_> {
         });
     }
 
+    /// How high what's in column (x, z) is drawn at the corners `at`, whatever of it
+    /// is near `lo` to `hi` (steps).
+    fn edges(
+        &mut self,
+        (x, z): (i64, i64),
+        at: [(i64, i64); 2],
+        (lo, hi): (i64, i64),
+    ) -> Vec<[i64; 2]> {
+        let near = self.pieces(self.of, x, z, lo - LEAP * Q, hi + LEAP * Q);
+        (near.iter())
+            .map(|r| {
+                let top = unit(r.hi) as i64;
+                at.map(|(gx, gz)| self.corner(gx, gz, top).height.unwrap_or(top))
+            })
+            .collect()
+    }
+
     /// The sides of a run, where the column beside it isn't wet.
     fn sides(&mut self, run: Run) {
         let stud = UNITS_PER_STUD;
@@ -1103,6 +1132,14 @@ impl WaterFaces<'_> {
                     let under = edges.iter().flatten().min().copied().unwrap_or(top);
                     ua = ua.min(under as i32).max(unit(lo));
                 }
+                // (A flat one may be what the water beside it slopes up to.)
+                if b == hi && slope.is_none() && !fluid.rises() {
+                    let own = unit(hi) as i64;
+                    let edges = self.edges((x + dx, z + dz), ends, (lo, hi));
+                    if edges.contains(&[own, own]) {
+                        continue;
+                    }
+                }
                 if b == hi
                     && let Some(c) = slope
                 {
@@ -1113,21 +1150,14 @@ impl WaterFaces<'_> {
                         4 => ([c[1], c[2]], [(x, z + 1), (x + 1, z + 1)]),
                         _ => ([c[0], c[3]], [(x, z), (x + 1, z)]),
                     };
-                    if ends.iter().any(|c| c.lift.abs() >= 0.5) {
+                    if ends.iter().any(|c| c.lift.abs() >= 0.25) {
                         let half = |v: f32| (v * 2.0).round().clamp(-31.0, 31.0) as i32 as u16 & 63;
                         bits = MOVING | half(ends[0].lift) | half(ends[1].lift) << 6;
                     }
                     if let [Some(c0), Some(c1)] = ends.map(|c: Corner| c.height) {
                         // One sheet with the water beside it, if that comes
                         // to the same edge. (Under a ledge it may not.)
-                        let (from, to) = (lo - LEAP * Q, hi + LEAP * Q);
-                        let near = self.pieces(fluid, x + dx, z + dz, from, to);
-                        let edges: Vec<_> = (near.iter())
-                            .map(|r| {
-                                let top = unit(r.hi) as i64;
-                                at.map(|(gx, gz)| self.corner(gx, gz, top).height.unwrap_or(top))
-                            })
-                            .collect();
+                        let edges = self.edges((x + dx, z + dz), at, (lo, hi));
                         if edges.contains(&[c0, c1]) {
                             continue;
                         }
