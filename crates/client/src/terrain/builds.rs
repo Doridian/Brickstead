@@ -56,6 +56,12 @@ impl Builds {
         }
     }
 
+    /// How many sections there are, and how many bytes they take.
+    pub fn size(&self) -> (usize, usize) {
+        let all = || self.all.values().flat_map(|s| s.values());
+        (all().count(), all().map(|data| data.len()).sum())
+    }
+
     pub fn forget(&mut self, plot: (Layer, IVec2)) {
         self.all.remove(&plot);
         if is_empty(plot.0) {
