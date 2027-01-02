@@ -6,11 +6,12 @@ use glam::DVec3;
 use wasm_bindgen::JsValue;
 use web_sys::{
     AudioBuffer, AudioContext, AudioContextState, AudioNode, BiquadFilterNode, DelayNode, GainNode,
+    WaveShaperNode,
 };
 use web_time::{Duration, Instant};
 
 use super::ears::{Ears, LATER};
-use super::{AMBIENCES, Ambience, Clip, EASE, Key, Mix, Voice};
+use super::{AMBIENCES, Ambience, Clip, EASE, Key, MAX_VOICES, Mix, Voice, pressed};
 
 /// How much of a clip is copied at a time (moments): well under a
 /// millisecond's worth.
@@ -20,6 +21,11 @@ const STARTING: Duration = Duration::from_secs(1);
 /// How sharp the filters are, in decibels: a half, which is what the native
 /// mixer's two simple ones in a row make. (0 would ring.)
 const Q: f32 = -6.02;
+/// How loud a sum `press` still tells from a louder one, and at how many
+/// places it knows what comes of it (between them it's a straight line, as it
+/// is anyway for all that isn't loud).
+const LOUDEST: f32 = 8.0;
+const PRESSED_AT: usize = (1 << 14) + 1;
 
 /// A clip on its way into a buffer of the browser's.
 struct Loading {
@@ -110,6 +116,21 @@ impl Placed {
     }
 }
 
+/// What sounds go into to come out of `ctx` `pressed`, all together.
+fn press(ctx: &AudioContext) -> Result<GainNode, JsValue> {
+    // (A shaper takes what's from -1 to 1.)
+    let (all, shaper): (_, WaveShaperNode) = (ctx.create_gain()?, ctx.create_wave_shaper()?);
+    all.gain().set_value(1.0 / LOUDEST);
+    let half = (PRESSED_AT / 2) as f32;
+    let at = |k: usize| pressed((k as f32 - half) / half * LOUDEST);
+    let curve: Vec<f32> = (0..PRESSED_AT).map(at).collect();
+    // (Copied first, as in `Loading::piece`.)
+    shaper.set_curve_opt_f32_array(Some(&js_sys::Float32Array::from(&curve[..])));
+    all.connect_with_audio_node(&shaper)?;
+    shaper.connect_with_audio_node(&ctx.destination())?;
+    Ok(all)
+}
+
 /// Browsers only let audio start after a click or key press, so the
 /// context is made at the first `wake`.
 #[derive(Default)]
@@ -117,6 +138,8 @@ pub struct Output {
     ctx: Option<AudioContext>,
     /// When it was last told to start or go on.
     woken: Option<Instant>,
+    /// All there is goes through this, to come out `pressed`.
+    all: Option<GainNode>,
     /// What's outdoors goes through this.
     muffle: Option<BiquadFilterNode>,
     /// What it's to let through, if that's been said.
@@ -126,6 +149,8 @@ pub struct Output {
     loading: VecDeque<Loading>,
     /// What's playing that's somewhere.
     placed: Vec<Placed>,
+    /// When each that's playing is over, by the context's clock.
+    ends: Vec<f64>,
     /// The ambiences going round, and how loud each is.
     rounds: [Option<(web_sys::AudioBufferSourceNode, web_sys::GainNode)>; AMBIENCES],
 }
@@ -152,6 +177,7 @@ impl Output {
         match &self.ctx {
             None => match AudioContext::new() {
                 Ok(c) => {
+                    self.all = press(&c).inspect_err(|e| log::warn!("audio: {e:?}")).ok();
                     self.muffle = self.filter(&c).ok();
                     self.ctx = Some(c);
                     self.woken = Some(Instant::now());
@@ -184,14 +210,15 @@ impl Output {
         f.frequency()
             .set_value(self.through.unwrap_or(super::cutoff(0.0)));
         f.q().set_value(Q);
-        f.connect_with_audio_node(&ctx.destination())?;
+        f.connect_with_audio_node(&self.to(ctx, false))?;
         Ok(f)
     }
 
     /// Where a sound goes from its own controls.
     fn to(&self, ctx: &AudioContext, outside: bool) -> web_sys::AudioNode {
-        match &self.muffle {
-            Some(f) if outside => f.clone().into(),
+        match (&self.muffle, &self.all) {
+            (Some(f), _) if outside => f.clone().into(),
+            (_, Some(all)) => all.clone().into(),
             _ => ctx.destination().into(),
         }
     }
@@ -267,6 +294,12 @@ impl Output {
         let (Some(ctx), Some(buffer)) = (&self.ctx, self.clips.get(&key)) else {
             return;
         };
+        let now = ctx.current_time();
+        self.ends.retain(|&e| e > now);
+        if self.ends.len() >= MAX_VOICES {
+            return;
+        }
+        let ends = now + voice.delay as f64 + buffer.duration() / voice.pitch.max(0.1) as f64;
         let play = || -> Result<Option<Placed>, JsValue> {
             let source = ctx.create_buffer_source()?;
             source.set_buffer(Some(buffer));
@@ -277,9 +310,6 @@ impl Output {
             source.connect_with_audio_node(&gain)?;
             let placed = match voice.from {
                 Some(from) => {
-                    let ends = ctx.current_time()
-                        + voice.delay as f64
-                        + buffer.duration() / voice.pitch.max(0.1) as f64;
                     let placed = Placed::new(ctx, &gain, &to, from, ends)?;
                     placed.hear(ears, None);
                     Some(placed)
@@ -293,7 +323,10 @@ impl Output {
             Ok(placed)
         };
         match play() {
-            Ok(placed) => self.placed.extend(placed),
+            Ok(placed) => {
+                self.placed.extend(placed);
+                self.ends.push(ends);
+            }
             Err(e) => log::warn!("audio: {e:?}"),
         }
     }
