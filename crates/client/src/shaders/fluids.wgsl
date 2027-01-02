@@ -587,14 +587,18 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
     // Running down steeply it falls: white, streaked as a wall of it is.
     let steep = length(in.waters.zw);
     if steep > 0.05 || in.at.x > 0.0 {
-        let down = in.rel.y + g.refract.y + 140.0 * g.water.x;
+        // (As far along as down: by its height alone, what's nearly level would be
+        // white and clear by turns, all of it at once.)
+        // (Where it's level yet, it goes the way it runs.)
+        let up = select(-flow, in.waters.zw, steep > 0.05);
+        let down = in.rel.y + g.refract.y + sign(up) * xz + 140.0 * g.water.x;
         fall = smoothstep(0.0, 0.8, in.at.x);
         // (Streaked the way it slopes: down x, they lie beside one another
         // along z.)
-        let along = in.waters.z * in.waters.z / max(steep * steep, 1e-4);
+        let along = up.x * up.x / max(dot(up, up), 1e-4);
         // (Running down a bowl it's streaked the way it goes round that.)
         let runs_on = swift * (1.0 - smoothstep(1.2, 2.5, steep));
-        let streaks = mix(mix(falling(xz.x, down), falling(xz.y, down), along), streaked, runs_on);
+        let streaks = mix(mix(falling(xz.x, down.y), falling(xz.y, down.x), along), streaked, runs_on);
         churn = max(churn, fall * streaks);
         // (Too broken up to shine: the studs it's made of would show.)
         // (Levels are whole units: one of them down a stud is next to none, and
@@ -674,8 +678,10 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
         // A wall of water facing the open is falling: white water,
         // streaks of it running down.
         wall = true;
-        let across = xz.x + xz.y;
-        let down = in.rel.y + g.refract.y + 140.0 * g.water.x;
+        // (Across it and down as on the sheet that comes over the edge above it,
+        // so they go on from there.)
+        let across = select(xz.x, xz.y, abs(in.normal.x) > 0.5);
+        let down = in.rel.y + g.refract.y - dot(in.normal.xz, xz) + 140.0 * g.water.x;
         churn = falling(across, down);
         fall = 1.0;
         // A low one is only the edge of a film or a step, not a fall.
