@@ -201,14 +201,19 @@ fn drawn_solid(
 
 /// The colour each of a brick's solid boxes is drawn in, or None for one
 /// not drawn (a logic part's shutter moved away): a brick of colour
-/// `colour`, with setting `state`.
-fn box_colours(sh: &BrickShape, colour: Colour, state: u32) -> Vec<Option<Colour>> {
-    let Some(p) = &sh.paint else {
-        return vec![Some(colour); sh.solid.len()];
-    };
+/// `colour`, with setting `state`. (No list of them: it's asked of each brick
+/// in and round a section.)
+fn box_colours(
+    sh: &BrickShape,
+    colour: Colour,
+    state: u32,
+) -> impl Iterator<Item = Option<Colour>> + '_ {
     let look = look_of(colour, state);
-    (0..sh.solid.len())
-        .map(|i| match p.gauge.iter().position(|&g| g == i) {
+    (0..sh.solid.len()).map(move |i| {
+        let Some(p) = &sh.paint else {
+            return Some(colour);
+        };
+        match p.gauge.iter().position(|&g| g == i) {
             // A battery's gauge, lit as far as it's full.
             Some(k) => Some(
                 if brickstead_common::colour::gauge_level(colour).is_some_and(|l| (k as u8) < l) {
@@ -219,8 +224,8 @@ fn box_colours(sh: &BrickShape, colour: Colour, state: u32) -> Vec<Option<Colour
             ),
             None if p.boxes[i] == brickstead_common::colour::LAMP => Some(p.as_lit(i, colour)),
             None => p.colour_of(i, look),
-        })
-        .collect()
+        }
+    })
 }
 
 /// Which axis (as in [`Quad`]) the grain of a brick of colour `colour`
@@ -328,8 +333,8 @@ impl Collected {
         let colours = box_colours(sh, brick.kind.colour, brick.state);
         let grain = grain_axis(sh, base, brick.orient);
         let boxes = drawn_solid(sh, brick.orient, brick.kind.colour, brick.state);
-        for (i, b) in boxes.enumerate() {
-            let Some(colour) = colours[i] else { continue };
+        for (i, (b, colour)) in boxes.zip(colours).enumerate() {
+            let Some(colour) = colour else { continue };
             // A glass case and what's inside it each go with their kind.
             let planes = &mut self.layers[layer(if drawn_as_boxes { colour } else { base })];
             for (face, plane, rect) in faces(b.translate(origin)) {

@@ -176,8 +176,14 @@ fn find_road(seed: u64, tx: i64, tz: i64, city: bool) -> Option<Draft> {
     if !city && by_freeway(a.kind, b.kind) {
         return None;
     }
+    // (Both ways are looked at once at most, and mostly only the first.)
+    let surveys = [true, false].map(|x_first| (x_first, std::cell::OnceCell::new()));
     let way = |bored: bool| {
-        let plan = |x_first| plan(seed, a, b, x_first, bored);
+        let plan = |x_first: bool| {
+            let (x_first, survey) = &surveys[!x_first as usize];
+            let survey = survey.get_or_init(|| route::survey(seed, a, b, *x_first));
+            plan(seed, (a, b), survey.as_ref()?, bored)
+        };
         // (Into a city only the way its boulevard there goes.)
         let x_first = (ways_a[0] && ways_b[1]).then(|| plan(true)).flatten();
         x_first.or_else(|| (ways_a[1] && ways_b[0]).then(|| plan(false)).flatten())
