@@ -32,6 +32,16 @@ fn open_edge_distance(in: VsOut, which: u32) -> f32 {
     return min(min(d.x, d.y), min(d.z, d.w));
 }
 
+// Which way (x and z) the open edge lies that top `in` is nearest to.
+fn nearest_open_edge(in: VsOut) -> vec2<f32> {
+    let x = vec2(open_edge_distance(in, 1u), open_edge_distance(in, 2u));
+    let y = vec2(open_edge_distance(in, 4u), open_edge_distance(in, 8u));
+    if min(x.x, x.y) < min(y.x, y.y) {
+        return in.tu.xz * select(1.0, -1.0, x.x < x.y);
+    }
+    return in.tv.xz * select(1.0, -1.0, y.x < y.y);
+}
+
 // How far (units) water's edges curve round.
 const ROUND = 5.0;
 
@@ -621,7 +631,11 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
         } else {
             froth = foam_noise(xz * 0.2 + vec2(0.0, 1.5 * g.water.x)) * 0.5 + 0.5;
         }
-        churn = max(churn, lip * lip * froth);
+        // (Coming down already, it has the streaks of the fall below by then.)
+        let out = nearest_open_edge(in);
+        let across = select(xz.x, xz.y, abs(out.x) > 0.5);
+        let down = in.rel.y + g.refract.y - dot(out, xz) + 140.0 * g.water.x;
+        churn = mix(max(churn, lip * lip * froth), falling(across, down), lip * fall);
     }
     // Where it has just come: white at its front, breaking up into lace.
     churn = max(churn, lace(xz, in.at.z * (2.0 - in.at.z), footprint));
