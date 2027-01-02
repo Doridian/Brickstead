@@ -166,19 +166,29 @@ impl Cells {
         }
     }
 
-    /// Others changed the fluids of column (x, z) of section `pos`.
+    /// Others changed the fluids of column (x, z) of section `pos`. What they
+    /// put there was at rest: or a spring's water would be as fast as what ran
+    /// off, and faster each tick, as from no height at all.
     pub fn reread(&mut self, world: &World, pos: SectionPos, (x, z): (usize, usize)) {
         let Some(&t) = self.at.get(&pos) else {
             return;
         };
         for k in (0..BLOCKS).filter(|&k| self.of[t][k] != NONE) {
             let block = &mut self.blocks[self.of[t][k] as usize];
-            for y in 0..LAYERS {
+            let mut had = [0; LAYERS];
+            for (y, had) in had.iter_mut().enumerate() {
                 let cell = block.at_mut(x + z * SIDE + y * SIDE * SIDE);
-                cell.amount = 0;
+                *had = i32::from(std::mem::take(&mut cell.amount));
                 cell.kind &= !(FLUID | NATURAL);
             }
             block.read(world, (pos, k), (x, z));
+            for (y, had) in had.into_iter().enumerate() {
+                let cell = block.at_mut(x + z * SIDE + y * SIDE * SIDE);
+                let has = i32::from(cell.amount);
+                if has > had {
+                    cell.speed = cell.speed.map(|v| (i32::from(v) * had / has) as i16);
+                }
+            }
         }
     }
 

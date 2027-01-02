@@ -372,9 +372,15 @@ fn funnel() -> BrickShape {
             let top = FUNNEL_IN as f64 + if side { 6.0 } else { -14.0 };
             return (BOWL[5].1 as f64 - 20.0..top).contains(&q.y);
         }
-        let (top, _) = bowl(r);
         let out = (rim.0 + THICK) as f64;
-        (BOWL[0].0 as f64..out).contains(&r) && (top - 20.0..top).contains(&q.y)
+        // (Its outermost studs reach as far as the rim is high, and a plate
+        // more: what goes round fast up there would run over it.)
+        let edge = [(S, 0), (-S, 0), (0, S), (0, -S)]
+            .iter()
+            .any(|&(x, z)| (q.x + x as f64 - FUNNEL_MID).hypot(q.z + z as f64 - FUNNEL_MID) >= out);
+        let low = bowl(r).0;
+        let top = if edge { (rim.1 + P) as f64 } else { low };
+        (BOWL[0].0 as f64..out).contains(&r) && (low - 20.0..top).contains(&q.y)
     });
     let mut holds = vec![joint(IVec3::new(FUNNEL_SIDE, FUNNEL_IN, 0), DVec3::NEG_Z)];
     let mut solid = vec![bx(
