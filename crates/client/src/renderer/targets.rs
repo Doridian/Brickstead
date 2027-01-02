@@ -126,7 +126,9 @@ impl Targets {
         };
         let shown_view = shown.create_view(&Default::default());
         let water_near = view(texture("water near", NEAR_FORMAT, Use::empty()));
-        let ao = view(texture("ao", AO_FORMAT, Use::empty()));
+        // (Found for every other pixel: `found_at` in ao.wgsl.)
+        let half = extent((drawn.0.div_ceil(2).max(1), drawn.1));
+        let ao = view(sized("ao", half, AO_FORMAT, Use::empty()));
         let glow = view(texture("glow mask", GLOW_FORMAT, Use::empty()));
         let small = extent((
             drawn.0.div_ceil(HEAT_PART).max(1),
