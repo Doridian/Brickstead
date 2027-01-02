@@ -146,9 +146,9 @@ impl Canvas {
         }
     }
 
-    /// Set a piece in it that's all in this section, in place of what's in
-    /// its own `spans`: columns (x and z in studs), and from how low to how
-    /// high. What's round it stays, however far its box reaches.
+    /// Set a piece in place of what's in its own `spans`: columns (x and z in
+    /// studs), and from how low to how high. What's round it stays, however far
+    /// its box reaches. If that's out of this section, as with [`Canvas::set`].
     pub(super) fn set_hollow(&mut self, p: &Piece, spans: &[(i64, i64, i64, i64)]) {
         let &(at, shape, orient, colour) = p;
         for &(x, z, lo, hi) in spans {
@@ -156,13 +156,16 @@ impl Canvas {
             let corner = |x: i64, y: i64, z: i64| I64Vec3::new(x * STUD, y, z * STUD);
             self.block(corner(x, lo, z), corner(x + 1, hi, z + 1));
         }
-        self.set.push(SectionBrick {
-            kind: BrickKind { shape, colour },
-            pos: LocalPos::new((at - self.origin).as_ivec3()),
-            orient,
-            flags: BrickFlags::NATURAL,
-            state: 0,
-        });
+        let lo = at - self.origin;
+        if lo.min_element() >= 0 && lo.max_element() < SIZE {
+            self.set.push(SectionBrick {
+                kind: BrickKind { shape, colour },
+                pos: LocalPos::new(lo.as_ivec3()),
+                orient,
+                flags: BrickFlags::NATURAL,
+                state: 0,
+            });
+        }
     }
 
     /// Mark what's in column (x, z) from `lo` to `hi` as built: it falls when

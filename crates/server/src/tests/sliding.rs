@@ -516,25 +516,34 @@ fn a_whirlpool_carries_what_floats_and_is_told_to_all() {
     );
 }
 
-/// What the slides of the pools cost a tick, with somebody beside a funnel. To
-/// measure: `cargo test --release -p brickstead-server
+/// What the slides of the pools cost a tick, with somebody at each of nine
+/// places there. To measure: `cargo test --release -p brickstead-server
 /// what_slides_in_the_pools_cost -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]
 fn what_slides_in_the_pools_cost() {
-    let mut server = Server::new(192071750, None);
-    let _a = join(&mut server, DVec3::new(-2797.0, -28507.0, -4876.0));
-    for _ in 0..30 * 40 {
-        server.tick();
+    let (mut all, mut means) = (Vec::new(), Vec::new());
+    for (x, z) in (0..9).map(|k| (k % 3, k / 3)) {
+        let mut server = Server::new(192071750, None);
+        let at = DVec3::new(x as f64, 0.0, z as f64) * 1900.0;
+        let _a = join(&mut server, DVec3::new(-2797.0, -28507.0, -4876.0) + at);
+        for _ in 0..30 * 40 {
+            server.tick();
+        }
+        let mut ms = Vec::new();
+        for _ in 0..300 {
+            let began = std::time::Instant::now();
+            server.flow();
+            ms.push(began.elapsed().as_secs_f64() * 1e3);
+        }
+        means.push(ms.iter().sum::<f64>() / ms.len() as f64);
+        all.extend(ms);
     }
-    let mut ms = Vec::new();
-    for _ in 0..600 {
-        let began = std::time::Instant::now();
-        server.flow();
-        ms.push(began.elapsed().as_secs_f64() * 1e3);
-    }
-    let mean = ms.iter().sum::<f64>() / ms.len() as f64;
-    ms.sort_by(f64::total_cmp);
-    let (near, worst) = (ms[ms.len() * 99 / 100], ms[ms.len() - 1]);
-    println!("the pools: mean {mean:.2} ms, 99% {near:.2}, worst {worst:.2}");
+    let mean = means.iter().sum::<f64>() / means.len() as f64;
+    let most = means.iter().copied().fold(0.0, f64::max);
+    all.sort_by(f64::total_cmp);
+    let (near, worst) = (all[all.len() * 99 / 100], all[all.len() - 1]);
+    println!(
+        "the pools: mean {mean:.2} ms, {most:.2} at the busiest place, 99% {near:.2}, worst {worst:.2}"
+    );
 }
