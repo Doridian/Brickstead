@@ -521,6 +521,13 @@ pub enum ServerMsg {
     },
     /// The thing didn't fire: it's too hot.
     Spent(u8),
+    /// The sounds the packs' mods may make, sent after `Packs`.
+    PackSounds(Vec<crate::pack::Sounds>),
+    /// One of those is heard at a place.
+    Sound {
+        which: u8,
+        at: DVec3,
+    },
 }
 
 /// Whose beam it is.

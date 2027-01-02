@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use brickstead_common::auth::Key;
 use brickstead_common::colour::{is_crystal, is_glass};
-use brickstead_common::pack::{BYTES, Bolt, Hash, Held, PIECE, THINGS, hash, model};
+use brickstead_common::pack::{BYTES, Bolt, Hash, Held, PIECE, Sounds, THINGS, hash, model};
 use brickstead_common::shape::Colour;
 use glam::Vec3;
 use web_time::Instant;
@@ -34,6 +34,12 @@ pub struct Piece {
     pub at: u32,
     pub all: u32,
     pub bytes: Vec<u8>,
+}
+
+/// Every file that's wanted for these.
+fn files(things: &[Arc<Held>], sounds: &[Sounds]) -> impl Iterator<Item = Hash> {
+    let takes = sounds.iter().flat_map(|s| s.takes.iter().copied());
+    things.iter().flat_map(|t| t.files()).chain(takes)
 }
 
 /// How often packs that change are taken, and how many of their things' models
@@ -92,20 +98,20 @@ impl Files {
     }
 
     /// The next one to ask for of what `things` want, if it's time to.
-    fn next(&mut self, things: &[Arc<Held>]) -> Option<Hash> {
+    fn next(&mut self, things: &[Arc<Held>], sounds: &[Sounds]) -> Option<Hash> {
         if self.coming.is_some() {
             return None;
         }
         // (What's seen comes before what's heard.)
         let models = things.iter().map(|t| t.model);
-        let mut wanted = models.chain(things.iter().flat_map(|t| t.files()));
+        let mut wanted = models.chain(files(things, sounds));
         let next = wanted.find(|h| !self.all.contains_key(h) && !self.spoilt.contains(h))?;
         self.coming = Some((next, Vec::new()));
         Some(next)
     }
 
     /// A piece of the one that's coming. Anything else isn't wanted.
-    fn take(&mut self, p: &Piece, things: &[Arc<Held>]) {
+    fn take(&mut self, p: &Piece, things: &[Arc<Held>], sounds: &[Sounds]) {
         let Some((of, so_far)) = self.coming.as_mut().filter(|c| c.0 == p.of) else {
             return;
         };
@@ -130,7 +136,7 @@ impl Files {
             return;
         }
         if room(&self.all) + file.len() > HERE {
-            let wanted: Vec<Hash> = things.iter().flat_map(|t| t.files()).collect();
+            let wanted: Vec<Hash> = files(things, sounds).collect();
             self.all.retain(|h, _| wanted.contains(h));
         }
         if room(&self.all) + file.len() <= HERE {
@@ -148,6 +154,8 @@ fn room(all: &All) -> usize {
 #[derive(Default)]
 pub struct Packs {
     pub things: Vec<Arc<Held>>,
+    /// Those their mods make.
+    pub sounds: Vec<Sounds>,
     pub files: Files,
     /// What the renderer has for each thing: its model, and its bolt.
     drawn: Vec<Option<Drawn>>,
@@ -166,6 +174,7 @@ impl Packs {
     /// The world's left, and so is all its server had.
     pub fn leave(&mut self) {
         self.things.clear();
+        self.sounds.clear();
         self.files.leave();
         self.changed = None;
         name_them(&[]);
@@ -177,20 +186,23 @@ impl Packs {
         self.files.meet(session.server.get().copied());
         let waits = self.changed.is_some_and(|t| t.elapsed() < EVERY);
         let new = if waits { None } else { session.take_things() };
-        let same = |new: &Vec<Held>| new.iter().eq(self.things.iter().map(|t| &**t));
+        let same = |(new, sounds): &(Vec<Held>, Vec<Sounds>)| {
+            new.iter().eq(self.things.iter().map(|t| &**t)) && *sounds == self.sounds
+        };
         let new = new.filter(|n| !same(n));
         let changed = new.is_some();
-        if let Some(new) = new {
+        if let Some((new, sounds)) = new {
             name_them(&new);
+            self.sounds = sounds;
             self.things = new.into_iter().map(Arc::new).collect();
             self.files.coming = None;
             self.changed = Some(Instant::now());
         }
         for piece in session.take_pieces() {
-            self.files.take(&piece, &self.things);
+            self.files.take(&piece, &self.things, &self.sounds);
         }
         if session.has_loaded()
-            && let Some(of) = self.files.next(&self.things)
+            && let Some(of) = self.files.next(&self.things, &self.sounds)
         {
             session.want(of);
         }

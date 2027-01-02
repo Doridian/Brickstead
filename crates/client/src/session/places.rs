@@ -157,6 +157,7 @@ pub(super) fn within(mut msg: ServerMsg) -> Option<ServerMsg> {
         }
         ServerMsg::Shot { from, to, .. } => there(*from) && there(*to),
         ServerMsg::Fired { from, .. } => there(*from),
+        ServerMsg::Sound { at, .. } => there(*at),
         ServerMsg::Beams(all) => {
             all.retain(|(_, s)| !matches!(s, Shining::Beam(b) if !b.sane() || !of(b.at)));
             true

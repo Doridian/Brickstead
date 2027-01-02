@@ -273,6 +273,17 @@ const FROM_SERVER: &[(&str, Dense<ServerMsg>)] = &[
         all: 0,
         bytes: vec![0; n],
     }),
+    ("PackSounds", |n| {
+        ServerMsg::PackSounds(vec![
+            crate::pack::Sounds {
+                takes: Vec::new(),
+                loud: 0.0,
+                varies: 0.0,
+                heard: 0.0,
+            };
+            n
+        ])
+    }),
 ];
 const FROM_CLIENT: &[(&str, Dense<ClientMsg>)] = &[
     ("Chat", |n| ClientMsg::Chat("a".repeat(n))),
@@ -384,6 +395,15 @@ fn the_longest_there_can_be_in_a_game_are_let_in() {
     let mut all = kept(0);
     all.hotbar.pages = vec![vec![slot(); 8]; 10];
     fits(&ClientMsg::Keep(all.clone()));
+    // (Hashes don't pack.)
+    let take = |k: usize| crate::pack::hash(&k.to_le_bytes());
+    let sounds = (0..crate::pack::SOUNDS).map(|k| crate::pack::Sounds {
+        takes: (0..crate::pack::TAKES).map(|t| take(k * 8 + t)).collect(),
+        loud: 1.0 / (k + 2) as f32,
+        varies: 0.3 / (k + 1) as f32,
+        heard: 900.0 / (k + 1) as f32,
+    });
+    fits(&ServerMsg::PackSounds(sounds.collect()));
     // 1000 players.
     let ids = 0..1000u32;
     fits(&ServerMsg::Names(

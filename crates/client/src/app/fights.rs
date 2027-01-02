@@ -170,6 +170,11 @@ impl App {
             self.leaves(held.clone(), muzzle, f.dir, Some(f.from));
         }
         self.session.fired = fired;
+        for (which, at) in self.session.made.drain(..) {
+            if let Some(sound) = self.packs.sounds.get(which as usize) {
+                self.audio.play_given(sound, &self.packs.files, Some(at));
+            }
+        }
     }
 
     /// A bolt of `held` leaves `muzzle`: heard at `at`, or else by who fires.

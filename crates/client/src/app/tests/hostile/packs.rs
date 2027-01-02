@@ -1,6 +1,6 @@
 //! What a server that means harm can't do to a game with its packs.
 
-use brickstead_common::pack::model;
+use brickstead_common::pack::{self, Sounds, model};
 
 use super::*;
 
@@ -47,6 +47,44 @@ fn nothing_of_one_servers_packs_is_left_on_the_next() {
     let asked = wanted(&second);
     assert!(app.packs.things.is_empty(), "the first one's things");
     assert!(asked.is_empty(), "told the second what the first had");
+}
+
+/// What mods play is the server's word for it, as all else.
+#[test]
+fn sounds_of_mods_are_bounded_and_gone_with_their_server() {
+    let sounds = |n: usize, loud| ServerMsg::PackSounds(vec![Sounds { loud, ..a_sound() }; n]);
+    let mut app = app();
+    let first = joined(&mut app);
+    for (n, loud) in [(pack::SOUNDS + 1, 0.5), (1, f32::NAN), (1, 9.0)] {
+        first.send(sounds(n, loud)).unwrap();
+        app.hear_server();
+        assert!(app.packs.sounds.is_empty());
+    }
+    first.send(sounds(2, 0.5)).unwrap();
+    for which in [0, 2, 255] {
+        for at in [SPAWN, DVec3::NAN, DVec3::splat(1e300)] {
+            for _ in 0..100 {
+                first.send(ServerMsg::Sound { which, at }).unwrap();
+            }
+        }
+    }
+    app.hear_server();
+    assert!(app.session.made.len() <= 64);
+    assert!(app.session.made.iter().all(|m| m.1 == SPAWN));
+    assert_eq!(app.packs.sounds.len(), 2);
+    assert_eq!(wanted(&first), a_sound().takes);
+    let second = joined(&mut app);
+    assert!(app.packs.sounds.is_empty() && app.session.made.is_empty());
+    assert!(wanted(&second).is_empty());
+}
+
+pub(super) fn a_sound() -> Sounds {
+    Sounds {
+        takes: vec![[7; 32]],
+        loud: 0.5,
+        varies: 0.0,
+        heard: 100.0,
+    }
 }
 
 #[test]

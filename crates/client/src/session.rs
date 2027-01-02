@@ -180,6 +180,9 @@ pub struct Session {
     pub spent: Vec<u8>,
     /// The packs' things, and whether they're new.
     things: Vec<Held>,
+    /// Sounds their mods may make, and those that are to be heard.
+    sounds: Vec<pack::Sounds>,
+    pub made: Vec<(u8, DVec3)>,
     things_new: bool,
     pieces: Vec<Piece>,
     /// Where the server's put us, till it's taken.
@@ -319,6 +322,8 @@ impl Session {
             fired: Vec::new(),
             spent: Vec::new(),
             things: Vec::new(),
+            sounds: Vec::new(),
+            made: Vec::new(),
             things_new: false,
             pieces: Vec::new(),
             put: None,
@@ -737,9 +742,14 @@ impl Session {
             }
             ServerMsg::EmptyRifle(skin) => self.empty_rifles[skin as usize] = true,
             ServerMsg::Packs(things) => return self.take_packs(things),
+            ServerMsg::PackSounds(sounds) => match pack::checked_sounds(&sounds) {
+                Ok(()) => (self.sounds, self.things_new) = (sounds, true),
+                Err(why) => log::error!("the packs' sounds can't be taken: {why}"),
+            },
             msg @ (ServerMsg::Shot { .. }
             | ServerMsg::Fired { .. }
             | ServerMsg::Spent(_)
+            | ServerMsg::Sound { .. }
             | ServerMsg::Piece { .. }) => self.hear_fired(msg),
             ServerMsg::Blows(b) => {
                 self.blows.add(b, said, 1 << 6);
@@ -849,6 +859,7 @@ impl Session {
                 }
             }
             ServerMsg::Spent(thing) if self.spent.len() < 8 => self.spent.push(thing),
+            ServerMsg::Sound { which, at } if self.made.len() < 64 => self.made.push((which, at)),
             _ => {}
         }
     }
@@ -877,8 +888,9 @@ impl Session {
     }
 
     /// The packs' things, if they've changed since last asked.
-    pub fn take_things(&mut self) -> Option<Vec<Held>> {
-        std::mem::take(&mut self.things_new).then(|| self.things.clone())
+    pub fn take_things(&mut self) -> Option<(Vec<Held>, Vec<pack::Sounds>)> {
+        let new = std::mem::take(&mut self.things_new);
+        new.then(|| (self.things.clone(), self.sounds.clone()))
     }
 
     pub fn take_pieces(&mut self) -> Vec<Piece> {

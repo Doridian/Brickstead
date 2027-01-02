@@ -214,6 +214,16 @@ fn messages_round_trip_on_the_wire() {
             dir: DVec3::X,
         },
         ServerMsg::Spent(1),
+        ServerMsg::PackSounds(vec![crate::pack::Sounds {
+            takes: vec![[3; 32]],
+            loud: 0.5,
+            varies: 0.1,
+            heard: 90.0,
+        }]),
+        ServerMsg::Sound {
+            which: 2,
+            at: DVec3::Y,
+        },
         ServerMsg::Welcome {
             seed: u64::MAX,
             gen_version: 1,

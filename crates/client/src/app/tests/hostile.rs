@@ -444,6 +444,11 @@ fn a_server_talking_rubbish_breaks_nothing() {
             dir: DVec3::X,
         },
         ServerMsg::Spent(1),
+        ServerMsg::PackSounds(vec![packs::a_sound(); 3]),
+        ServerMsg::Sound {
+            which: 1,
+            at: SPAWN,
+        },
         ServerMsg::Place(SPAWN),
         ServerMsg::Shove([1.0, 2.0, 3.0]),
         ServerMsg::Dropped(vec![SPAWN; 3]),

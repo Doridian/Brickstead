@@ -91,6 +91,9 @@ impl Weigh for ServerMsg {
             ServerMsg::Packs(things) => {
                 all(things) + things.iter().map(|t| t.room()).sum::<usize>()
             }
+            ServerMsg::PackSounds(sounds) => {
+                all(sounds) + sounds.iter().map(|s| all(&s.takes)).sum::<usize>()
+            }
             // (There are no lists in the others.)
             _ => 0,
         };

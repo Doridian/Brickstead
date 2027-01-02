@@ -31,8 +31,8 @@ fn with(file: &[u8]) -> Vec<Arc<Held>> {
 fn files_come_one_at_a_time_and_models_first() {
     let all = things();
     let mut files = Files::default();
-    assert_eq!(files.next(&all), Some(all[0].model));
-    assert_eq!(files.next(&all), None);
+    assert_eq!(files.next(&all, &[]), Some(all[0].model));
+    assert_eq!(files.next(&all, &[]), None);
 }
 
 #[test]
@@ -40,10 +40,10 @@ fn a_file_is_put_together_from_its_pieces_in_their_order() {
     let file: Vec<u8> = (0..40_000u32).map(|k| (k * 7) as u8).collect();
     let all = with(&file);
     let mut files = Files::default();
-    let of = files.next(&all).unwrap();
+    let of = files.next(&all, &[]).unwrap();
     for at in (0..file.len()).step_by(PIECE) {
         assert!(files.get(&of).is_none());
-        files.take(&piece(of, at, &file), &all);
+        files.take(&piece(of, at, &file), &all, &[]);
     }
     assert_eq!(&files.get(&of).unwrap()[..], &file[..]);
 }
@@ -78,16 +78,16 @@ fn what_isnt_what_it_says_is_neither_kept_nor_asked_for_again() {
         },
     ] {
         let mut files = Files::default();
-        let of = files.next(&all).unwrap();
+        let of = files.next(&all, &[]).unwrap();
         // (Nobody asked for that one.)
-        files.take(&piece(hash(&other), 0, &other), &all);
+        files.take(&piece(hash(&other), 0, &other), &all, &[]);
         assert!(files.get(&hash(&other)).is_none());
-        files.take(&bad, &all);
+        files.take(&bad, &all, &[]);
         assert!(files.get(&of).is_none());
-        assert_ne!(files.next(&all), Some(of));
+        assert_ne!(files.next(&all, &[]), Some(of));
         // Another server may have it.
         files.leave();
-        assert_eq!(files.next(&all), Some(of));
+        assert_eq!(files.next(&all, &[]), Some(of));
     }
 }
 
@@ -97,9 +97,9 @@ fn packs_that_change_make_room_for_their_new_files() {
     for k in 0..40u8 {
         let file = vec![k; BYTES / 2];
         let all = with(&file);
-        let of = files.next(&all).unwrap();
+        let of = files.next(&all, &[]).unwrap();
         for at in (0..file.len()).step_by(PIECE) {
-            files.take(&piece(of, at, &file), &all);
+            files.take(&piece(of, at, &file), &all, &[]);
         }
         assert!(files.get(&of).is_some() && room(&files.all) <= HERE);
     }
@@ -113,9 +113,9 @@ fn files_are_known_to_the_server_that_sent_them_and_no_other() {
     let file = vec![7; BYTES];
     let all = with(&file);
     let fetch = |files: &mut Files| {
-        let of = files.next(&all).unwrap();
+        let of = files.next(&all, &[]).unwrap();
         for at in (0..file.len()).step_by(PIECE) {
-            files.take(&piece(of, at, &file), &all);
+            files.take(&piece(of, at, &file), &all, &[]);
         }
         assert!(files.get(&of).is_some());
     };

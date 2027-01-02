@@ -550,6 +550,8 @@ impl Terrain {
             | ServerMsg::Piece { .. }
             | ServerMsg::Fired { .. }
             | ServerMsg::Spent(_)
+            | ServerMsg::PackSounds(_)
+            | ServerMsg::Sound { .. }
             | ServerMsg::Animals(..)
             | ServerMsg::Bands(_)
             | ServerMsg::Line(_)

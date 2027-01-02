@@ -22,7 +22,7 @@ pub const BYTES: usize = 1 << 20;
 pub const PIECE: usize = 16 << 10;
 /// Longest title, in characters.
 pub const TITLE: usize = 32;
-/// Most sounds in a pack, and takes of one.
+/// Most sounds in a pack or made by mods, and takes of one.
 pub const SOUNDS: usize = 64;
 pub const TAKES: usize = 8;
 /// Most colours in a recipe.
@@ -267,6 +267,14 @@ pub fn checked(things: &[Held]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The same of the sounds that mods may make.
+pub fn checked_sounds(sounds: &[Sounds]) -> Result<(), String> {
+    if sounds.len() > SOUNDS {
+        return Err(format!("there are more than {SOUNDS} sounds"));
+    }
+    sounds.iter().try_for_each(|s| s.check("a mod's sound"))
 }
 
 /// How hot a thing is, as it's fired. The server counts as well as the

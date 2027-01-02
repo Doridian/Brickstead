@@ -57,6 +57,7 @@ impl Bounded for ServerMsg {
         (46, MB),       // Far: 14,878
         (48, 128 * KB), // Packs: as many as there can be, 94,000
         (49, 20 * KB),  // Piece: `pack::PIECE`
+        (52, 32 * KB),  // PackSounds: as many as there can be, 17,165
     ];
     const OTHERS: usize = 16 * KB;
 }
