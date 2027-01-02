@@ -84,15 +84,25 @@ pub fn take_frame<M: bitcode::DecodeOwned>(
 /// left is the start of a frame still arriving. Stops at the first frame
 /// that's too large or doesn't decode: the stream can't be trusted past it.
 pub fn take_frames<M: Bounded>(buf: &mut Vec<u8>) -> Vec<Result<M, String>> {
-    let (mut out, mut at) = (Vec::new(), 0);
-    while let Some((msg, len)) = first(&buf[at..], M::most) {
+    let mut out = Vec::new();
+    take_frames_while(buf, || true, |msg| out.push(msg));
+    out
+}
+
+/// The same one by one, each for `take`, as long as there's `room`.
+pub fn take_frames_while<M: Bounded>(
+    buf: &mut Vec<u8>,
+    room: impl Fn() -> bool,
+    mut take: impl FnMut(Result<M, String>),
+) {
+    let (mut at, mut bad) = (0, false);
+    while !bad
+        && room()
+        && let Some((msg, len)) = first(&buf[at..], M::most)
+    {
         at += len;
-        let bad = msg.is_err();
-        out.push(msg);
-        if bad {
-            break;
-        }
+        bad = msg.is_err();
+        take(msg);
     }
     buf.drain(..at);
-    out
 }

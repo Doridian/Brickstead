@@ -46,6 +46,11 @@ impl News {
         }
     }
 
+    /// How many bytes say where they are.
+    pub fn told(&self) -> usize {
+        self.moves.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.here.is_empty() && self.gone.is_empty() && self.moves.is_empty()
     }

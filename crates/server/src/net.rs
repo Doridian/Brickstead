@@ -127,11 +127,22 @@ const TOO_MANY: &str = "too many wrong passwords: try again in a few minutes";
 
 /// Most messages of a player's that wait to be heard; and most that do when
 /// one joins them that may take up a few MB (`Bounded::GROWS`).
-const MOST_WAITING: usize = 2000;
+const UNHEARD: protocol::Most = protocol::Most {
+    messages: 2000,
+    room: usize::MAX,
+};
 const MOST_BEFORE_GROWN: usize = 16;
 /// Messages are written together till they come to so many bytes: the rest
 /// stay where they can be counted (`Tx::waiting`).
 const AT_ONCE: usize = 1 << 15;
+/// Most of a server's that wait for the game. (Tests have less to send.)
+const UNTAKEN: protocol::Most = match cfg!(test) {
+    false => protocol::Most::FOR_GAME,
+    true => protocol::Most {
+        messages: 20_000,
+        room: 16 << 20,
+    },
+};
 /// Whoever hasn't taken what was written after so long never will. (Tests can't
 /// wait that long.)
 const TAKES: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
@@ -150,14 +161,14 @@ const ON_ITS_WAY: u64 = 256 << 10;
 /// Copy messages between `end` and a stream pair: what arrives on `recv`
 /// is sent into `end`, what `end` receives is written to `send`. Returns
 /// once either side is done. Messages longer than their kind may be aren't
-/// taken, and none while `waiting` of them wait to be heard, or `grown` for
+/// taken, and none while the `most` of them wait to be heard, or `grown` for
 /// one that grows: the sender's own computer keeps the rest. What's copied is
 /// counted in `traffic`.
 async fn pump<In, Out>(
     end: Endpoint<In, Out>,
     mut send: SendStream,
     mut recv: RecvStream,
-    (waiting, grown): (usize, usize),
+    (most, grown): (protocol::Most, usize),
     traffic: Option<&Traffic>,
 ) where
     In: protocol::Weigh + Bounded + Send + 'static,
@@ -205,7 +216,7 @@ async fn pump<In, Out>(
     };
     let reader = async move {
         loop {
-            while tx.waiting() >= waiting {
+            while tx.is_full(most) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             let msg: In = match read_frame(&mut recv, In::most).await {
@@ -561,7 +572,7 @@ async fn serve(
         }
     };
     tokio::select! {
-        () = pump(end, send, recv, (MOST_WAITING, MOST_BEFORE_GROWN), Some(&door.traffic)) => {}
+        () = pump(end, send, recv, (UNHEARD, MOST_BEFORE_GROWN), Some(&door.traffic)) => {}
         () = measure => {}
     }
     // For who was kicked to read why: see `part`. (Most have hung up already.)
@@ -839,7 +850,7 @@ pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
     }
     let (end, net) = protocol::in_process();
     let task = tokio::spawn(async move {
-        pump(net, send, recv, (usize::MAX, usize::MAX), None).await;
+        pump(net, send, recv, (UNTAKEN, usize::MAX), None).await;
         connection.abort(0u32.into(), b"bye"); // (As in `probe`.)
         let _ = tokio::time::timeout(Duration::from_millis(500), endpoint.wait_idle()).await;
     });
@@ -853,7 +864,7 @@ pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
 
 #[cfg(test)]
 mod tests {
-    use brickstead_common::protocol::{ClientMsg, EditOp, ServerMsg, WireBrick};
+    use brickstead_common::protocol::{ClientMsg, EditOp, ServerMsg, Weigh, WireBrick};
     use brickstead_worldgen::GEN_VERSION;
 
     use super::*;
@@ -1107,6 +1118,48 @@ mod tests {
         }
         assert!(!h.server.has_clients());
         assert!(since.elapsed() >= TAKES, "{:?}", since.elapsed());
+    }
+
+    /// It's loading, or its window's hidden: then the server keeps the rest, or
+    /// what it's fallen behind by. And nothing's lost.
+    #[test]
+    fn a_game_that_takes_nothing_for_a_while_has_only_so_much_to_keep() {
+        let mut h = host(Some(Accept::Keys));
+        let joined = h.join(h.target(), &login("Hidden")).unwrap();
+        joined.end.send(hello()).unwrap();
+        assert!(h.until(&joined.end, |m| matches!(m, ServerMsg::Welcome { .. })));
+        let long = "x".repeat(5000);
+        let (n, since) = (8000, Instant::now());
+        for k in 0..n {
+            h.server.chat(format!("{k} {long}"));
+        }
+        // (Not as long as it takes to be taken for gone.)
+        while since.elapsed() < TAKES / 2 {
+            h.server.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (mut next, mut first) = (0, 0);
+        while let Ok(Some(msg)) = joined.end.try_recv() {
+            first += msg.room();
+            if let ServerMsg::Chat(l) = &msg
+                && l.ends_with('x')
+            {
+                assert!(l.starts_with(&format!("{next} ")));
+                next += 1;
+            }
+        }
+        assert!(next > 1000 && next < n, "{next}");
+        assert!(first < UNTAKEN.room + (4 << 20), "{first}");
+        let all = h.until(&joined.end, |m| {
+            if let ServerMsg::Chat(l) = m
+                && l.ends_with('x')
+            {
+                assert!(l.starts_with(&format!("{next} ")));
+                next += 1;
+            }
+            next == n
+        });
+        assert!(all && h.server.has_clients(), "{next}");
     }
 
     /// Whoever's hung up on has only so long for all that's left, though they

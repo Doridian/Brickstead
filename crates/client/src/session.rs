@@ -598,7 +598,13 @@ impl Session {
             }
             // (In one's own world there's nobody to tell.)
             ServerMsg::Chat(line) if self.is_own && line.ends_with(" joined") => {}
-            ServerMsg::Chat(line) => self.chat.push(line),
+            ServerMsg::Chat(line) => {
+                // (Nobody's looking: the last are what matters.)
+                if self.chat.len() >= 1 << 9 {
+                    self.chat.remove(0);
+                }
+                self.chat.push(line);
+            }
             ServerMsg::Names(names) => self.names.extend(names),
             ServerMsg::Kicked(why) => {
                 self.ended = Some(why);
@@ -621,7 +627,9 @@ impl Session {
             }
             ServerMsg::Health(halves, harm) => {
                 self.halves = halves;
-                self.harms.extend(harm);
+                if self.harms.len() < 1 << 6 {
+                    self.harms.extend(harm);
+                }
             }
             ServerMsg::Goals(all) => {
                 self.goals = Progress::default();
@@ -645,7 +653,12 @@ impl Session {
                 self.weather = Some((sane(secs), forced, Instant::now()));
             }
             ServerMsg::Riding(ride) => self.riding = ride,
-            ServerMsg::Crash(c) => self.crashes.push(c),
+            ServerMsg::Crash(c) => {
+                if self.crashes.len() > 1 << 8 {
+                    self.crashes.clear();
+                }
+                self.crashes.push(c);
+            }
             // (Nobody's drawing: those are long gone.)
             ServerMsg::Bolt(b) => {
                 if self.bolts.len() > 1 << 8 {

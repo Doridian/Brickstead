@@ -19,6 +19,7 @@ mod moving;
 mod pipe;
 mod player;
 pub mod running;
+mod weigh;
 pub mod works;
 
 pub use bounds::Bounded;
@@ -27,6 +28,7 @@ pub use frames::*;
 pub use moving::*;
 pub use pipe::*;
 pub use player::*;
+pub use weigh::*;
 
 /// A player's lasting identity (unlike the per-connection ids in
 /// [`PlayerState`]): over the network, a UUID, an account's or following

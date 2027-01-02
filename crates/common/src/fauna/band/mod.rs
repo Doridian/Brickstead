@@ -135,6 +135,20 @@ pub struct BandNews {
     pub news: Vec<(u16, Change)>,
 }
 
+impl BandNews {
+    /// Some how many bytes of memory the lists in it take up.
+    pub fn room(&self) -> usize {
+        let of = |b: &Band| {
+            let fears = b.fears.iter().map(|f| size_of_val(&f[..]));
+            size_of_val(&b.knots[..]) + size_of_val(&b.seats[..]) + fears.sum::<usize>()
+        };
+        size_of_val(&self.come[..])
+            + size_of_val(&self.gone[..])
+            + size_of_val(&self.news[..])
+            + self.come.iter().map(|(_, b)| of(b)).sum::<usize>()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
 pub struct Band {
     pub species: Species,
