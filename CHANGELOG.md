@@ -19,6 +19,7 @@ Players and servers have to update together: this version and older ones can't p
 - **Pools without a bottom**: some in the backrooms go down further than you can see.
 - **Builds that are too heavy give way sooner**, where the rule `collapse` is on: long arms took up to many seconds to fall, and a very long one that was several bricks thick never did.
 - **Light comes through gaps**: behind a slot a brick high it's no longer pitch black.
+- **Faster pictures**: a frame takes the graphics card about a sixth less time at high resolutions, and up to a third less in a town with water behind its houses and lamps on its vehicles.
 - **Fixed: streams in caves seemed to run the wrong way**, that of the river over them.
 - **Fixed: joining could fail without saying why**: in the browser you might not be asked for a server's password, or not hear why you were kicked. And a server too busy to let you in says so, where it said "not connected".
 
