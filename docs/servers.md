@@ -104,7 +104,7 @@ service:
 | `brickstead_ticks_late_total` | Ticks that took longer than that |
 | `brickstead_tick_step_seconds_total{step}` | What they spent it on |
 | `brickstead_players`, `brickstead_players_max` | Players there, and how many there may be |
-| `brickstead_joins_total`, `brickstead_refusals_total{reason}` | Who got in, and who didn't: `banned`, `not_allowed` (not on the allowlist), `full`, `name` (taken, or no good), `account`, `no_hub` (accounts can't be confirmed yet), `password` (a wrong one, or none, as when a player's game first finds out it takes one), `version`, `busy` (too many joining at once), `failed` (hung up, took too long, or not a game) or `other` |
+| `brickstead_joins_total`, `brickstead_refusals_total{reason}` | Who got in, and who didn't: `banned`, `not_allowed` (not on the allowlist), `full`, `name` (taken, or no good), `account`, `no_hub` (accounts can't be confirmed yet), `password` (a wrong one, or none, as when a player's game first finds out it takes one), `version`, `busy` (too many joining at once, or the game took too long to let them in), `failed` (hung up, took too long, or not a game) or `other` |
 | `brickstead_messages_total{direction}`, `brickstead_message_bytes_total{direction}` | What's said to players (`out`) and by them (`in`), without what the network adds |
 | `brickstead_ping_seconds` | Everybody's ping once a second, a histogram |
 | `brickstead_sections_loaded`, `brickstead_sections_unsaved` | Sections of the world in memory, and those changed since the last save |

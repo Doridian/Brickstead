@@ -18,6 +18,7 @@ Players and servers have to update together: this version and older ones can't p
 - **Pools without a bottom**: some in the backrooms go down further than you can see.
 - **Light comes through gaps**: behind a slot a brick high it's no longer pitch black.
 - **Fixed: streams in caves seemed to run the wrong way**, that of the river over them.
+- **Fixed: joining could fail without saying why**: in the browser you might not be asked for a server's password, or not hear why you were kicked. And a server too busy to let you in says so, where it said "not connected".
 
 ## 0.5.4 (2026-12-31)
 

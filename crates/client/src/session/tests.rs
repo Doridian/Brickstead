@@ -19,6 +19,11 @@ fn worlds_open_to_the_local_network() {
         mode: None,
     };
     let mut host = Session::singleplayer(&world);
+    // (Guests who come before it's under way may be told that it's too busy:
+    // on a slow computer its first tick takes longer than they're kept.)
+    while host.pace().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let at = |host: &Session| host.lan().map(|o| o.port);
     assert_eq!(at(&host), Some(None));
     // Not to the internet without a password.

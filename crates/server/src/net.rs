@@ -53,6 +53,9 @@ pub enum Word {
 impl Server {
     /// Let in whoever's at the door, or say why not.
     pub fn admit(&mut self, r: ConnectRequest) {
+        if r.reply.is_closed() {
+            return; // They've been sent away, as we took too long.
+        }
         // (Those the lists keep out hear of that, whatever they know.)
         let needs_word = !self.access.has_allowlist() && self.access.check(&r.player, r.ip).is_ok();
         let refused = match r.word {
@@ -100,6 +103,13 @@ impl Server {
 const MEASURED: Duration = Duration::from_secs(1);
 /// How long the two ends have to say who they are.
 const HANDSHAKE_TIME: Duration = Duration::from_secs(10);
+/// By when after they came the game has to have said whether they may come in:
+/// if it's too slow they hear that, while they're still there to. (Their own
+/// game gives up after 10 seconds.)
+const ANSWERED: Duration = Duration::from_secs(7);
+/// How long whoever's sent away has to read why, and hang up. It's within
+/// [`HANDSHAKE_TIME`], as they're still at the door.
+const FAREWELL: Duration = Duration::from_secs(2);
 /// How many may be at that at once, in all and from one network (for IPv6 a
 /// /64, and eight times as many from a /48): they're anyone at all.
 const HANDSHAKES: usize = 128;
@@ -109,6 +119,8 @@ const HANDSHAKES_EACH: usize = 8;
 /// six letters at that rate takes centuries.
 const GUESSES: usize = 10;
 const GUESSES_IN: Duration = Duration::from_secs(5 * 60);
+const TOO_BUSY: &str = "the server is too busy to let you in: try again in a moment";
+const STOPPED: &str = "the server is stopping";
 const TOO_MANY: &str = "too many wrong passwords: try again in a few minutes";
 
 /// Largest message taken from a player, in bytes.
@@ -234,6 +246,13 @@ async fn hear<M: bitcode::DecodeOwned>(recv: &mut RecvStream) -> anyhow::Result<
         return Ok(None);
     };
     Ok(Some(protocol::from_wire(&body)?))
+}
+
+const GONE: &str = "the server hung up";
+
+/// The server's next handshake message, which it owes us.
+async fn answer<M: bitcode::DecodeOwned>(recv: &mut RecvStream) -> anyhow::Result<M> {
+    hear(recv).await.context(GONE)?.context(GONE)
 }
 
 /// One length-prefixed frame, or `None` at a clean end of stream.
@@ -520,6 +539,8 @@ async fn serve(
         () = pump(end, send, recv, MAX_FROM_PLAYER, MOST_WAITING, Some(&door.traffic)) => {}
         () = measure => {}
     }
+    // For who was kicked to read why: see `part`. (Most have hung up already.)
+    let _ = tokio::time::timeout(FAREWELL, connection.closed()).await;
     drop(connection);
     log::info!("{ip} disconnected");
     Ok(())
@@ -532,6 +553,17 @@ type Met = (
     (ClientEnd, SendStream, RecvStream),
 );
 
+/// That was all, on `send`: wait a moment for them to have read it and hang up.
+/// Once it's hung up on them, browsers forget what hasn't been read, though it
+/// got there.
+async fn part(connection: &Connection, send: &mut SendStream) {
+    let _ = tokio::time::timeout(FAREWELL, async {
+        let _ = send.finish().await;
+        connection.closed().await
+    })
+    .await;
+}
+
 /// Say who we are and hear who they are: a player let in, or none if they
 /// only asked, or were refused.
 async fn meet(
@@ -540,6 +572,7 @@ async fn meet(
     door: &Door,
     ip: IpAddr,
 ) -> anyhow::Result<Option<Met>> {
+    let answered = tokio::time::Instant::now() + ANSWERED;
     let connection = incoming.await?.accept().await?;
     let (mut send, mut recv) = connection.accept_bi().await?;
     // Ours goes out whatever theirs is, so that they can tell too.
@@ -547,7 +580,7 @@ async fn meet(
     let mut theirs = [0; auth::PRELUDE];
     recv.read_exact(&mut theirs).await?;
     if let Err(err) = auth::check_prelude(&theirs) {
-        let _ = send.finish().await;
+        part(&connection, &mut send).await;
         return Err(anyhow::Error::new(err).context(ip));
     }
     let Some(knock) = hear::<Knock>(&mut recv).await? else {
@@ -593,17 +626,22 @@ async fn meet(
             let (reply, end) = oneshot::channel();
             let word = door.word(ip, &knock, &hello, &proof);
             let line = line.clone();
-            connect
-                .send(ConnectRequest {
-                    player,
-                    ip,
-                    line,
-                    word,
-                    reply,
-                })
-                .ok()
-                .context("server stopped")?;
-            end.await.context("server stopped")?
+            // (If the game's over, so is `reply`, and that's heard below.)
+            let _ = connect.send(ConnectRequest {
+                player,
+                ip,
+                line,
+                word,
+                reply,
+            });
+            match tokio::time::timeout_at(answered, end).await {
+                Ok(Ok(said)) => said,
+                Ok(Err(_)) => Err((Refusal::Other, Verdict::Refused(STOPPED.into()))),
+                Err(_) => {
+                    log::warn!("{ip} was sent away: the game took too long to let them in");
+                    Err((Refusal::Busy, Verdict::Refused(TOO_BUSY.into())))
+                }
+            }
         }
         Err((kind, why)) => {
             log::info!("{ip} was refused: {why}");
@@ -620,7 +658,7 @@ async fn meet(
             door.traffic.refused(kind);
             // (Hanging up on it isn't one more that failed.)
             if say(&mut send, &verdict).await.is_ok() {
-                let _ = send.finish().await; // Once they have it.
+                part(&connection, &mut send).await;
             }
             Ok(None)
         }
@@ -706,7 +744,7 @@ async fn reach(target: &Target) -> anyhow::Result<Reached> {
         .await
         .map_err(|_| auth::AuthError::NotOurs)?;
     auth::check_prelude(&theirs)?;
-    let hello: Hello = hear(&mut recv).await?.context("the server hung up")?;
+    let hello: Hello = answer(&mut recv).await?;
     let status = knock.check(&hello, target.key.as_ref())?;
     Ok(Reached {
         endpoint,
@@ -758,13 +796,18 @@ pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
     let mut proof = knock.prove(&hello, &login.identity, &login.name, account);
     let password = login.password.as_deref();
     proof.password = password.map(|p| knock.knows(&hello, &proof.key, p));
-    say(&mut send, &proof).await?;
-    match hear::<Verdict>(&mut recv).await? {
-        Some(Verdict::Welcome) => {}
-        Some(Verdict::Refused(why)) => bail!("{why}"),
-        Some(Verdict::NeedsPassword) => bail!(auth::AuthError::NeedsPassword),
-        Some(Verdict::WrongPassword) => bail!(auth::AuthError::WrongPassword),
-        None => bail!("the server hung up"),
+    say(&mut send, &proof).await.context(GONE)?;
+    let refused = match answer(&mut recv).await? {
+        Verdict::Welcome => None,
+        Verdict::Refused(why) => Some(anyhow::anyhow!(why)),
+        Verdict::NeedsPassword => Some(auth::AuthError::NeedsPassword.into()),
+        Verdict::WrongPassword => Some(auth::AuthError::WrongPassword.into()),
+    };
+    if let Some(why) = refused {
+        // It waits for that. (Said before the runtime goes away.)
+        connection.close(0u32.into(), b"bye");
+        let _ = tokio::time::timeout(Duration::from_millis(100), endpoint.wait_idle()).await;
+        return Err(why);
     }
     let (end, net) = protocol::in_process();
     let task = tokio::spawn(async move {
@@ -786,6 +829,8 @@ mod tests {
     use brickstead_worldgen::GEN_VERSION;
 
     use super::*;
+
+    mod parting;
 
     /// A server listening on localhost, ticked by the test.
     struct Hosted {
