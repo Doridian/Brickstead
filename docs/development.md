@@ -60,6 +60,8 @@ cargo run --release -p brickstead-worldgen --example worldgen_stats       # bric
 tools/picture.sh sea.png 1280 720 BRICKSTEAD_SEED=55 BRICKSTEAD_DAY=0.5
 ```
 
+`tools/wet.py` takes many of places with water at once, built and the land's, and puts them together in sheets; how is at its top.
+
 `web/shot.py` does it for the browser build, in headless Chromium with software WebGPU, so it needs no GPU or display. It prints the console as well:
 
 ```sh

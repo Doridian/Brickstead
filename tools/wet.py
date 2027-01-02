@@ -4,16 +4,17 @@ several moments and from several sides, and puts them together in sheets.
 
 usage: tools/wet.py OUT SCENES [--world DIR] [--only WORD,...] [--at 1,6]
            [--views front,back,low,under] [--jobs 3] [--size 640x400]
-           [--each 4] [NAME=VALUE...]
+           [--each 4] [--then ACTIONS] [NAME=VALUE...]
 
 SCENES has a place a line, "name x y z radius", or "name x y z radius seed" for
 one of the land's own, or "... seed yaw pitch" to look from (x, y, z) that way
 only. Those people might build come from
   BRICKSTEAD_DEMO=DIR cargo test --release -p brickstead-server wet_scenes -- --ignored
 which makes DIR/wet (--world) and DIR/scenes.txt, and the land's from wet_places,
-which makes DIR/places.txt. GAME is the program to run (default: the release
-build). NAME=VALUE go to it. Needs Nix, for ImageMagick and
-Xvfb.
+which makes DIR/places.txt. ACTIONS (as in docs/development.md, with {x}, {y}
+and {z} for where the place is) are done after the first pictures. GAME is the
+program to run (default: the release build). NAME=VALUE go to it. Needs Nix, for
+ImageMagick and Xvfb.
 """
 import argparse
 import concurrent.futures
@@ -74,6 +75,9 @@ def run(job, args, out):
                 shot = f"{name}.{view}.{at:g}"
                 actions += [f"SHOT={shot}", "W=60"]
                 names.append(shot)
+            if args.then and at == args.at[0]:
+                x, y, z = v[:3]
+                actions.append(args.then.format(x=x, y=y, z=z))
     saves = pathlib.Path(tempfile.mkdtemp(prefix=f"wet{n}-", dir=out))
     env = dict(os.environ, BRICKSTEAD_SAVES=str(saves), BRICKSTEAD_NO_HUD="1",
                BRICKSTEAD_NO_GHOST="1", BRICKSTEAD_MUTE="1", MESA_VK_WSI_DEBUG="sw", BRICKSTEAD_HIDDEN=args.size,
@@ -90,10 +94,12 @@ def run(job, args, out):
     env.update(v.split("=", 1) for v in args.env)
     with open(out / f"run{n}.log", "w") as log:
         try:
-            # (A moment apart, as each looks for a display of its own.)
+            # (Each looks for a free display from its own number on, or several
+            # may take the same, and the first to end takes it from the others.)
             time.sleep(n % args.jobs)
+            display = str(99 + 10 * (n % args.jobs))
             shell = ["nix", "shell", "--inputs-from", str(ROOT), "nixpkgs#xvfb-run", "-c"]
-            game = ["xvfb-run", "-a", "env", "-u", "WAYLAND_DISPLAY", str(args.game)]
+            game = ["xvfb-run", "-n", display, "-a", "env", "-u", "WAYLAND_DISPLAY", str(args.game)]
             subprocess.run(shell + game, env=env, stdout=log, stderr=log,
                            timeout=60 + 25 * len(places) + 1.2 * len(names))
         except subprocess.TimeoutExpired:
@@ -114,6 +120,7 @@ def main():
     p.add_argument("--jobs", type=int, default=3)
     p.add_argument("--size", default="640x400")
     p.add_argument("--each", type=int, default=4, help="places a sheet")
+    p.add_argument("--then")
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     p.add_argument("--game", default=os.environ.get("GAME", target / "release/brickstead"))
     p.add_argument("env", nargs="*")
