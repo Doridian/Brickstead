@@ -419,8 +419,9 @@ fn funnel() -> BrickShape {
         let edge = [(S, 0), (-S, 0), (0, S), (0, -S)]
             .iter()
             .any(|&(x, z)| (q.x + x as f64 - FUNNEL_MID).hypot(q.z + z as f64 - FUNNEL_MID) >= out);
-        // (Those two sixteenths `has_lip` leaves out, either side of the corner.)
-        let gap = 2.0 * FUNNEL_MID - q.x - q.z > 1.3066 * r;
+        // (Within 20 degrees of the corner: `has_lip` leaves out 22.5, and a stud
+        // partly under the lip is as high as that.)
+        let gap = 2.0 * FUNNEL_MID - q.x - q.z > 1.329 * r;
         let low = bowl(r).0;
         // (Not in the pipe's mouth, where it would dam it.)
         let mouth = q.z < FUNNEL_PIPE as f64 && (q.x - FUNNEL_SIDE as f64).abs() < BORE;
