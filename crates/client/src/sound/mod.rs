@@ -43,8 +43,8 @@ const LATE: Duration = Duration::from_millis(400);
 
 /// Overall loudness.
 const OVERALL: f32 = 0.5;
-/// At most this many sounds play at once (natively); more are dropped.
-#[cfg(not(target_arch = "wasm32"))]
+/// At most this many sounds play at once, and wait to be unpacked; more are
+/// dropped.
 const MAX_VOICES: usize = 32;
 
 /// A small xorshift generator.
@@ -85,6 +85,14 @@ struct Voice {
     steady: bool,
     /// Heard from outdoors (`Audio::muffle`).
     outside: bool,
+}
+
+/// `v` as it is up to 0.8, and pressed together from there to 1, so that
+/// much at once is only loud and doesn't rattle.
+fn pressed(v: f32) -> f32 {
+    const FREE: f32 = 0.8;
+    let over = (v.abs() - FREE).max(0.0) / (1.0 - FREE);
+    v.clamp(-FREE, FREE) + v.signum() * (1.0 - FREE) * over.tanh()
 }
 
 /// The highest pitch (Hz) that comes through from outdoors when one's `much`
@@ -386,7 +394,9 @@ impl Audio {
                 out.play(key(file), voice, &self.ears);
                 continue;
             }
-            self.waiting.push((key(file), voice, Instant::now()));
+            if self.waiting.len() < MAX_VOICES {
+                self.waiting.push((key(file), voice, Instant::now()));
+            }
             if self.unpacking.insert(key(file)) {
                 self.unpacker.ask(file, true);
             } else {

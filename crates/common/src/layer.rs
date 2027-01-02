@@ -156,6 +156,11 @@ impl Layer {
         }
     }
 
+    /// Whether there is one: a peer may say any number.
+    pub fn exists(self) -> bool {
+        Self::of(self.span().0) == self
+    }
+
     pub fn is_deep(self) -> bool {
         matches!(self, Layer::Deep(_))
     }

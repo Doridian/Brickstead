@@ -24,7 +24,9 @@ mod far;
 mod holds;
 mod lamps;
 mod look;
+pub(crate) mod made;
 mod steam;
+mod totals;
 mod turns;
 
 use std::collections::VecDeque;
@@ -64,6 +66,7 @@ use turns::Turns;
 
 pub use beams::Thrown;
 pub use holds::SETTLE_GLIDE;
+pub use totals::Total;
 
 pub enum TerrainEvent {
     Upload(SectionPos, SectionMesh),
@@ -156,6 +159,8 @@ pub struct Terrain {
     going: Set<Slab>,
     /// Sections received but not yet handed to a job.
     incoming: VecDeque<(SectionPos, SectionData)>,
+    /// The same by where they are.
+    coming: Set<SectionPos>,
     /// Generate or decode jobs in flight.
     loading: Set<SectionPos>,
     /// Sections whose bricks are in `world` (or which are empty).
@@ -219,6 +224,11 @@ pub struct Terrain {
     outbox: Vec<ClientMsg>,
     /// Constructs: their bricks as spawned, and where they are now.
     constructs: Map<u32, Loose>,
+    /// Those to be meshed (again), and how many have come so far.
+    unmade: Set<u32>,
+    came: u64,
+    /// Those that came since the last update.
+    fresh: Set<u32>,
     /// Which lamps and light pipes are lit, as the server says.
     power: Power,
     /// Turning parts that turn, and how fast (§5.5).
@@ -293,12 +303,16 @@ impl Terrain {
             builds: Default::default(),
             outbox: Vec::new(),
             constructs: Map::default(),
+            unmade: Set::default(),
+            came: 0,
+            fresh: Set::default(),
             world: World::new(),
             columns: Map::default(),
             buried: Map::default(),
             bared: Set::default(),
             going: Set::default(),
             incoming: VecDeque::new(),
+            coming: Set::default(),
             loading: Set::default(),
             known: Set::default(),
             roofs: Map::default(),
@@ -351,6 +365,7 @@ impl Terrain {
             && self.incoming.is_empty()
             && self.loading.is_empty()
             && self.meshing.is_empty()
+            && self.all_made()
             && !self.dirty
             && self.lod_queue.is_empty()
             && self.lod_meshing.is_empty()
@@ -379,6 +394,7 @@ impl Terrain {
             } => self.announced((layer, IVec2::new(x, z)), top, buried),
             ServerMsg::Section { pos, data } => {
                 self.unearthed(pos, &data);
+                self.coming.insert(pos);
                 self.incoming.push_back((pos, data));
             }
             ServerMsg::Far { section, shown } => self.seen_afar(section, shown),
@@ -466,7 +482,7 @@ impl Terrain {
                 centre,
                 cables,
             } => {
-                self.spawn(id, bricks, centre, cables, emit);
+                self.spawn(id, bricks, centre, cables);
             }
             ServerMsg::ConstructLit {
                 id,
@@ -477,21 +493,15 @@ impl Terrain {
                 looks,
             } => {
                 if let Some(c) = self.constructs.get_mut(&id) {
-                    c.crewed = crewed;
-                    c.shining = lamps.into_iter().map(I64Vec3::from_array).collect();
-                    c.lit = pipes
-                        .into_iter()
-                        .map(|(p, l)| (I64Vec3::from_array(p), l))
-                        .collect();
-                    c.looks = looks
-                        .into_iter()
-                        .map(|(p, l)| (I64Vec3::from_array(p), l))
-                        .collect();
-                    c.levels = batteries
-                        .into_iter()
-                        .map(|(p, l)| (I64Vec3::from_array(p), l))
-                        .collect();
-                    self.mesh_construct(id, emit);
+                    let at = I64Vec3::from_array;
+                    c.said = Arc::new(made::Said {
+                        shining: lamps.into_iter().map(at).collect(),
+                        crewed,
+                        lit: pipes.into_iter().map(|(p, l)| (at(p), l)).collect(),
+                        levels: batteries.into_iter().map(|(p, l)| (at(p), l)).collect(),
+                        looks: looks.into_iter().map(|(p, l)| (at(p), l)).collect(),
+                    });
+                    self.mesh_construct(id);
                 }
             }
             ServerMsg::Moored { id, ropes } => {
@@ -503,6 +513,9 @@ impl Terrain {
             ServerMsg::ConstructsMove(all) => {
                 for m in all {
                     let (id, offset, rot) = (m.id, m.offset(), m.rot());
+                    if !self.constructs.contains_key(&id) {
+                        continue;
+                    }
                     self.moved(id, offset, rot);
                     self.out(TerrainEvent::ConstructMove(id, offset, rot), emit)
                 }
@@ -605,6 +618,7 @@ impl Terrain {
         self.whole.retain(|col| !going.contains(col));
         let here = |p: &SectionPos| going.contains(&column(*p));
         self.incoming.retain(|(p, _)| !here(p));
+        self.coming.retain(|p| !here(p));
         self.bared.retain(|p| !here(p));
         // In-flight jobs for it are discarded when they finish.
         self.loading.retain(|p| !here(p));
@@ -755,11 +769,14 @@ impl Terrain {
                     self.show(pos, mesh, turners, &mut emit);
                 }
                 Done::Again(pos, mesh, light) => self.shown_again(pos, mesh, light, &mut emit),
+                Done::Construct(id, nth, made) => self.construct_made(id, nth, *made, &mut emit),
                 Done::Sight(traced) => self.sights.traced(traced),
                 Done::Lights(at, all) => self.beams.seeded(at, all),
             }
         }
 
+        self.join_broken();
+        self.make_constructs();
         self.release(&mut emit);
 
         // (No use looking for what's ready while there's no room for it.)
@@ -773,6 +790,7 @@ impl Terrain {
             let Some((pos, data)) = self.incoming.pop_front() else {
                 break;
             };
+            self.coming.remove(&pos);
             let job = match data {
                 SectionData::Pristine { gen_version } if gen_version == GEN_VERSION => {
                     Job::Generate(pos)

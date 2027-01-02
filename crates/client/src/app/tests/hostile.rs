@@ -1,5 +1,7 @@
-//! What a server that means harm can't do to a game with its packs, and what
-//! its messages cost. Measuring and fuzzing are ignored.
+//! What a server that means harm can't do to a game, and how long its longest
+//! messages hold one up.
+
+mod packs;
 
 use std::time::Duration;
 
@@ -7,7 +9,8 @@ use brickstead_common::cable::Cable;
 use brickstead_common::fauna::band::BandNews;
 use brickstead_common::fauna::{Info, News, Species};
 use brickstead_common::lattice::SectionPos;
-use brickstead_common::pack::{Held, PIECE, THINGS, model};
+use brickstead_common::pack::{Held, PIECE, THINGS};
+use brickstead_common::protocol::bounds::UNPACKED;
 use brickstead_common::protocol::{
     BeamOf, Bounded, Holding, Moved, PlayerNews, PlayerState, SectionData, ServerEnd, Shining,
     Sighting, from_wire, to_wire,
@@ -27,8 +30,13 @@ fn welcome() -> ServerMsg {
     }
 }
 
-/// Into a server with packs of `things`, as far as having loaded.
-fn joined(app: &mut App, things: &[Held]) -> ServerEnd {
+/// On a server, as far as having loaded.
+fn joined(app: &mut App) -> ServerEnd {
+    joined_with(app, &[])
+}
+
+/// The same, with packs of `things`.
+fn joined_with(app: &mut App, things: &[Held]) -> ServerEnd {
     let (end, server) = in_process();
     app.start(Session::blank(Some(end)), None);
     if !things.is_empty() {
@@ -41,103 +49,37 @@ fn joined(app: &mut App, things: &[Held]) -> ServerEnd {
     server
 }
 
-fn wanted(server: &ServerEnd) -> Vec<brickstead_common::pack::Hash> {
-    let of = |m| match m {
-        ClientMsg::Want(h) => Some(h),
-        _ => None,
-    };
-    said(server).into_iter().filter_map(of).collect()
-}
-
-#[test]
-fn a_server_that_sends_rubbish_for_a_file_doesnt_keep_the_next_from_sending_it() {
-    let mut app = app();
-    let things = crate::packs::tests::blasters().things;
-    let bad = joined(&mut app, &things);
-    let asked = wanted(&bad);
-    assert_eq!(asked, [things[0].model]);
-    let rubbish = ServerMsg::Piece {
-        of: asked[0],
-        at: 0,
-        all: 3,
-        bytes: vec![1, 2, 3],
-    };
-    bad.send(rubbish).unwrap();
-    app.hear_server();
-    // Another, honest, with the same pack.
-    let good = joined(&mut app, &things);
-    let asked = wanted(&good);
-    assert!(
-        asked.contains(&things[0].model),
-        "the honest server is never asked for the model the other spoilt"
-    );
-}
-
-#[test]
-fn nothing_of_one_servers_packs_is_left_on_the_next() {
-    let mut app = app();
-    let things = crate::packs::tests::blasters().things;
-    let first = joined(&mut app, &things);
-    assert_eq!(app.packs.things.len(), things.len());
-    drop(first);
-    let second = joined(&mut app, &[]);
-    let asked = wanted(&second);
-    assert!(app.packs.things.is_empty(), "the first one's things");
-    assert!(asked.is_empty(), "told the second what the first had");
-}
-
-#[test]
-fn a_name_as_long_as_a_message_isnt_shown_to_the_player() {
-    let mut app = app();
-    let mut things = crate::packs::tests::blasters().things;
-    things[0].name = "\u{1}".repeat(100_000);
-    let msg = ServerMsg::Packs(things);
-    let wire = to_wire(&msg);
-    assert!(wire.len() <= ServerMsg::most(wire[0]));
-    let (end, server) = in_process();
-    app.start(Session::blank(Some(end)), None);
-    server.send(from_wire(&wire).unwrap()).unwrap();
-    app.hear_server();
-    let why = app.session.take_ended().unwrap();
-    assert!(why.len() < 1000, "{} bytes to show", why.len());
-}
-
-/// Packs that are others each frame are taken now and then, and the same ones
-/// not at all.
-#[test]
-fn packs_that_change_all_the_time_are_taken_once_a_second() {
-    let mut app = app();
-    let mut things = crate::packs::tests::blasters().things;
-    let server = joined(&mut app, &things);
-    let title = |app: &App| app.packs.things[0].title.clone();
-    for k in 0..100 {
-        things[0].title = format!("Pistol {k}");
-        server.send(ServerMsg::Packs(things.clone())).unwrap();
+/// Have the app hear the so many longest messages of a kind, a frame each,
+/// till it leaves: why, if it does. Says how long the longest took, and how much
+/// more memory was in use at most (by all the process: it's to be run alone).
+fn hears(app: &mut App, kind: &str, n: u32) -> Option<String> {
+    let server = joined(app);
+    let make = KINDS.iter().find(|k| k.0 == kind).unwrap().1;
+    let before = resident();
+    let (mut worst, mut most, mut sent) = (Duration::ZERO, 0, 0);
+    for k in 1..=n {
+        let (msg, len, _) = longest(make, k);
+        sent += len;
+        if server.send(msg).is_err() {
+            break;
+        }
+        let since = Instant::now();
         app.hear_server();
+        worst = worst.max(since.elapsed());
+        // (Else it's with the card, which a test hasn't got.)
+        app.early = Default::default();
+        most = most.max(resident().saturating_sub(before));
+        if app.lost {
+            break;
+        }
     }
-    assert_eq!(title(&app), crate::packs::tests::blasters().things[0].title);
-    std::thread::sleep(Duration::from_millis(1050));
-    app.hear_server();
-    assert_eq!(title(&app), "Pistol 99");
-    let known = app.packs.things[0].clone();
-    std::thread::sleep(Duration::from_millis(1050));
-    server.send(ServerMsg::Packs(things)).unwrap();
-    app.hear_server();
-    let kept = std::sync::Arc::ptr_eq(&known, &app.packs.things[0]);
-    assert!(kept, "the same ones were taken again");
-}
-
-#[test]
-fn a_face_has_a_side_it_faces() {
-    // Its first three corners in a line, and the fourth beside it: there's
-    // something to see, and the shader makes its normal of the first three.
-    let at = |x: u32, y: u32| x | y << 10;
-    let face = model::Face {
-        corners: [at(0, 0), at(100, 0), at(200, 0), at(100, 300)],
-        colour: RED.0,
-    };
-    let taken = model::faces(&model::file(&[face])).is_some();
-    assert!(!taken, "a face whose normal is NaN");
+    let why = app.session.take_ended();
+    println!(
+        "{kind}: {} kB, {worst:?}, {} MB, {why:?}",
+        sent >> 10,
+        most >> 20
+    );
+    why
 }
 
 /// How much memory the process has, in bytes.
@@ -325,74 +267,96 @@ fn longest(make: Dense, k: u32) -> (ServerMsg, usize, Duration) {
 #[test]
 #[ignore = "a measurement"]
 fn how_long_a_message_holds_the_game_up_and_what_stays_of_it() {
-    use brickstead_common::protocol::Weigh;
     let only = std::env::var("KIND").ok();
-    for (name, make) in KINDS {
-        if only.as_ref().is_some_and(|o| o != name) {
-            continue;
+    for (name, _) in KINDS {
+        if only.as_ref().is_none_or(|o| o == name) {
+            hears(&mut app(), name, 10);
         }
-        let mut app = app();
-        let server = joined(&mut app, &[]);
-        let before = resident();
-        let (mut worst, mut sent, mut room) = (Duration::ZERO, 0, 0);
-        let (mut read, all) = (Duration::ZERO, Instant::now());
-        let mut n = 0;
-        for k in 1..=10 {
-            let (msg, len, took) = longest(*make, k);
-            (sent, read, room) = (sent + len, read.max(took), room.max(msg.room()));
-            if server.send(msg).is_err() {
-                break;
-            }
-            let since = Instant::now();
-            app.hear_server();
-            worst = worst.max(since.elapsed());
-            // (Else it's with the card, which a test hasn't got.)
-            app.early = Default::default();
-            n = k;
-            if all.elapsed() > Duration::from_secs(20) || resident() > 3 << 30 {
-                break;
-            }
-        }
-        println!(
-            "{name}: {n} of {} kB ({} MB each once read, in {read:?}) hold it up {worst:?} at \
-             worst, and {} MB more are in use",
-            (sent / n.max(1) as usize) >> 10,
-            room >> 20,
-            resident().saturating_sub(before) >> 20
-        );
     }
 }
 
-/// What the main thread does for packs that are said to have changed, every
-/// frame: the meshes of as much as there can be.
+/// Its window's hidden, so what's said is heard and nothing of it is drawn.
 #[test]
-#[ignore = "a measurement"]
-fn what_packs_that_change_every_frame_cost() {
-    let mut all = Vec::new();
-    for k in 0..model::FACES as u32 {
-        let at = |x: u32, y: u32| x | y << 10 | (k % 1024) << 20;
-        all.push(model::Face {
-            corners: [at(0, 0), at(1023, 0), at(1023, 1023), at(0, 1023)],
-            colour: RED.0,
-        });
-    }
-    let file = model::file(&all);
-    let since = Instant::now();
-    for _ in 0..THINGS {
-        assert_eq!(crate::packs::model_of(&file).free.len(), model::FACES);
-    }
-    println!(
-        "{} models of {} faces: {:?}",
-        THINGS,
-        model::FACES,
-        since.elapsed()
-    );
-    println!("{} pieces of a file", file.len().div_ceil(PIECE));
+fn what_waits_to_be_drawn_has_an_end_in_bytes() {
+    let mut app = app();
+    assert_eq!(hears(&mut app, "Bands", 20), None, "it's let be");
+    let room: usize = app.session.take_bands().iter().map(|b| b.room()).sum();
+    assert!(room < UNPACKED / 10, "{} MB", room >> 20);
 }
 
-/// How many threads the process has.
-fn threads() -> usize {
-    std::fs::read_dir("/proc/self/task").unwrap().count()
+#[test]
+fn a_server_with_more_constructs_than_there_can_be_is_left_and_the_player_told() {
+    for (kind, n) in [("Spawn cables", 12), ("Spawn wide", 12)] {
+        let why = hears(&mut app(), kind, n).expect("it's left");
+        assert!(why.contains("more than this game has room for"), "{why}");
+    }
+}
+
+/// A train, a crane or a bridge: long, and wired from end to end.
+#[test]
+fn a_construct_as_long_as_any_plan_comes_to_be_shown() {
+    let mut app = app();
+    let server = joined(&mut app);
+    let bricks = (0..20_000)
+        .map(|i| WireBrick {
+            pos: [i % 320 * 20, 500 + i / 320 * 8, 0],
+            ..plate()
+        })
+        .collect();
+    let spawn = ServerMsg::ConstructSpawn {
+        id: 1,
+        bricks,
+        centre: [3200, 700, 0],
+        cables: Vec::new(),
+    };
+    server.send(spawn).unwrap();
+    let since = Instant::now();
+    let shown = |e: &TerrainEvent| matches!(e, TerrainEvent::Construct(1, _, meshes, ..) if !meshes.is_empty());
+    while !app.early.iter().any(shown) {
+        app.hear_server();
+        assert!(!app.lost, "{:?}", app.session.take_ended());
+        assert!(since.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Each world has a generator, and threads of its own.
+#[test]
+fn a_server_that_welcomes_over_and_over_gets_one_world() {
+    let mut app = app();
+    let server = joined(&mut app);
+    let again = ServerMsg::Welcome {
+        seed: 2,
+        gen_version: brickstead_worldgen::GEN_VERSION,
+        spawn: SPAWN,
+        yaw: None,
+        kept: None,
+        day: 0.5,
+    };
+    server.send(again).unwrap();
+    app.hear_server();
+    assert_eq!(app.session.terrain().unwrap().seed(), 1);
+}
+
+/// What's said too fast to be heard is heard in the next frames, all of it and
+/// in order, and none of them takes long.
+#[test]
+fn much_said_at_once_is_heard_over_some_frames() {
+    let mut app = app();
+    let server = joined(&mut app);
+    let (_, many) = KINDS.iter().find(|k| k.0 == "Lit").unwrap();
+    for k in 0..400 {
+        server.send(many(4000, k)).unwrap();
+    }
+    server.send(ServerMsg::Chat("over".into())).unwrap();
+    let mut frames = 0;
+    while app.session.take_chat().is_empty() {
+        app.hear_server();
+        frames += 1;
+        assert!(frames < 100_000);
+    }
+    println!("{frames} frames");
+    assert!(frames > 3, "{frames}");
 }
 
 struct Dice(u64);
@@ -439,7 +403,7 @@ fn a_server_talking_rubbish_breaks_nothing() {
     };
     let (secs, seed) = (told("SECS", 20), told("SEED", 1));
     let packs = crate::packs::tests::blasters();
-    let files: Vec<_> = packs.files.clone().into_iter().collect();
+    let (things, files) = (packs.things.clone(), packs.files.clone());
     let mut server = brickstead_server::Server::with_packs(1, None, packs);
     let end = server.connect();
     let hello = ClientMsg::Hello {
@@ -495,9 +459,6 @@ fn a_server_talking_rubbish_breaks_nothing() {
     }
     let kinds: std::collections::BTreeSet<u8> = real.iter().map(|w| w[0]).collect();
     println!("{} messages of kinds {kinds:?}", real.len());
-    let base = app().packs.things.len();
-    assert_eq!(base, 0);
-    let things = crate::packs::tests::blasters().things;
     let (since, mut dice) = (Instant::now(), Dice(seed));
     let (mut rounds, mut heard, mut slow) = (0u64, 0u64, Duration::ZERO);
     let mut broke: std::collections::BTreeMap<String, String> = Default::default();
@@ -517,11 +478,8 @@ fn a_server_talking_rubbish_breaks_nothing() {
     let mut app = app();
     while since.elapsed() < Duration::from_secs(secs) {
         rounds += 1;
-        if rounds.is_multiple_of(500) {
-            println!("{rounds} games, {} threads", threads());
-        }
         app.lost = false;
-        let server = joined(&mut app, &things);
+        let server = joined_with(&mut app, &things);
         for _ in 0..40 {
             let mut wire = real[dice.next(real.len())].clone();
             mutate(&mut wire, &mut dice);

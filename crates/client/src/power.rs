@@ -88,6 +88,16 @@ impl Power {
         }
     }
 
+    /// How many things the server's said of how they are, and how many
+    /// circuits are dead.
+    pub fn len(&self) -> usize {
+        self.lamps.len() + self.pipes.len() + self.levels.len() + self.looks.len()
+    }
+
+    pub fn dead(&self) -> usize {
+        self.dead.len()
+    }
+
     /// Circuit `c` is back `on`, or dead. Returns whether it wasn't.
     pub fn switch(&mut self, c: Circuit, on: bool) -> bool {
         let changed = if on {
@@ -206,6 +216,7 @@ impl Power {
         PartLook(self.looks.get(&p).copied().unwrap_or(0))
     }
 
+    #[cfg(test)]
     pub fn roles(&self) -> &Roles {
         &self.roles
     }

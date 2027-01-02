@@ -7,7 +7,7 @@ use glam::{DVec3, I64Vec3, IVec3};
 use thiserror::Error;
 
 use crate::cable::{Cable, LocalCable};
-use crate::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, split};
+use crate::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox, exists, split};
 use crate::orientation::{Dir, Orientation};
 use crate::quick::Map;
 use crate::section::{BrickFlags, Section, SectionBrick, Slot};
@@ -518,6 +518,10 @@ impl World {
         hits: impl Fn(&Brick) -> bool,
     ) -> Option<RayHit> {
         let mut best: Option<RayHit> = None;
+        // (From there on nothing can be hit, and sums overflow.)
+        if !origin.is_finite() || !exists(origin.as_i64vec3()) || !dir.is_finite() {
+            return None;
+        }
         let mut t0 = 0.0;
         while t0 < max {
             let t1 = (t0 + RAY_STEP).min(max);

@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Condvar};
 
 use brickstead_common::lattice::SectionPos;
+use brickstead_common::power::Roles;
 use brickstead_common::section::Section;
 use brickstead_common::shape::ShapeRegistry;
 use brickstead_common::threads::{self, Mutex};
@@ -25,6 +26,7 @@ use crate::lit_air::Levels;
 use crate::lod::{self, LodKey, LodMesh};
 use crate::mesh::{SectionMesh, Turner};
 use crate::sight::{self, Ask, Traced};
+use crate::terrain::made::{self, Made};
 
 /// At most this many workers, however many cores: in the browser each is
 /// a whole worker.
@@ -46,6 +48,8 @@ pub enum Job {
     Again(SectionPos, World, bool, Relit),
     /// Build a far-terrain node, with what's changed in it.
     Lod(LodKey, Vec<(SectionPos, Arc<[u8]>)>),
+    /// Mesh a loose construct: which, and the how-manieth to come it is.
+    Construct(u32, u64, made::Ask),
     /// How far a light sees.
     Sight(Box<Ask>),
     /// The seed's lighthouses in a square (`lighthouses::SQUARE`).
@@ -82,6 +86,7 @@ pub enum Done {
         Option<(Lamps, Arc<Lights>)>,
     ),
     Lod(LodKey, LodMesh),
+    Construct(u32, u64, Box<Made>),
     Sight(Traced),
     Lights(IVec2, Vec<Lighthouse>),
 }
@@ -90,6 +95,8 @@ pub enum Done {
 pub struct Context {
     pub reg: ShapeRegistry,
     pub wg: WorldGen,
+    /// What of the shapes does what in power and logic.
+    pub roles: Roles,
     pub times: crate::times::Jobs,
     /// What of the sections lately traced through stops light.
     pub solids: sight::Cache,
@@ -102,7 +109,7 @@ impl Context {
         let kind = match &job {
             Job::Generate(..) => Some(0),
             Job::Decode(..) => Some(1),
-            Job::Mesh(..) | Job::Again(..) => Some(2),
+            Job::Mesh(..) | Job::Again(..) | Job::Construct(..) => Some(2),
             Job::Lod(..) => Some(3),
             Job::Sight(..) | Job::Lights(..) => None,
         };
@@ -144,6 +151,9 @@ impl Context {
                 Done::Again(pos, mesh, light)
             }
             Job::Lod(key, changed) => Done::Lod(key, lod::mesh(&self.wg, key, &changed)),
+            Job::Construct(id, nth, ask) => {
+                Done::Construct(id, nth, Box::new(made::make(self, &ask)))
+            }
             Job::Sight(ask) => Done::Sight(sight::trace(&self.reg, &self.solids, *ask)),
             Job::Lights(at) => Done::Lights(at, lighthouses::in_square(&self.wg, at)),
         }
@@ -335,8 +345,10 @@ fn unpacked(blob: &[u8], reg: &ShapeRegistry) -> Result<Section, String> {
 pub fn context(seed: u64, things: &[brickstead_common::pack::Held]) -> Arc<Context> {
     let reg = ShapeRegistry::with(things);
     let wg = WorldGen::new(seed, &reg);
+    let roles = Roles::new(&reg);
     Arc::new(Context {
         reg,
+        roles,
         wg,
         times: Default::default(),
         solids: Default::default(),

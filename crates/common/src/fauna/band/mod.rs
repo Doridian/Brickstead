@@ -387,6 +387,11 @@ impl Band {
         glam::I64Vec3::from_array(self.home).as_dvec3()
     }
 
+    /// Whether they live anywhere there is: a server may say anything.
+    pub fn exists(&self) -> bool {
+        crate::lattice::exists(self.home.into()) && self.wide.is_finite()
+    }
+
     pub fn wide(&self) -> f64 {
         self.wide as f64
     }

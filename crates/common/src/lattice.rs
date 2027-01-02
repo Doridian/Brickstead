@@ -36,6 +36,12 @@ impl SectionPos {
         ))
     }
 
+    /// Whether any of it is somewhere there can be anything ([`exists`]).
+    pub fn exists(self) -> bool {
+        const LAST: i32 = (FURTHEST / SECTION_SIZE as i64) as i32;
+        self.0.cmpge(IVec3::splat(-LAST - 1)).all() && self.0.cmple(IVec3::splat(LAST)).all()
+    }
+
     /// World-space position of this section's minimum corner.
     pub fn origin(self) -> I64Vec3 {
         self.0.as_i64vec3() * SECTION_SIZE as i64

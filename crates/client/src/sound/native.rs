@@ -9,7 +9,7 @@ use web_time::Instant;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use super::ears::{Ears, Heard, LATER, OPEN};
-use super::{AMBIENCES, Ambience, Clip, EASE, Key, MAX_VOICES, Mix, Voice};
+use super::{AMBIENCES, Ambience, Clip, EASE, Key, MAX_VOICES, Mix, Voice, pressed};
 
 /// How fast an ear comes to hear a sound as it's to (a share of the way in a
 /// second): so that turning round doesn't crackle.
@@ -186,14 +186,6 @@ impl Playing {
         }
         [near[0] + far[0], near[1] + far[1]].map(pressed)
     }
-}
-
-/// `v` as it is up to 0.8, and pressed together from there to 1, so that
-/// much at once is only loud and doesn't rattle.
-fn pressed(v: f32) -> f32 {
-    const FREE: f32 = 0.8;
-    let over = (v.abs() - FREE).max(0.0) / (1.0 - FREE);
-    v.clamp(-FREE, FREE) + v.signum() * (1.0 - FREE) * over.tanh()
 }
 
 type Voices = Arc<Mutex<Playing>>;

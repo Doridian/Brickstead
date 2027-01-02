@@ -255,9 +255,9 @@ impl Player {
         let loose = (t.constructs.iter())
             .map(|(id, c)| {
                 let ropes = &c.ropes;
-                let mut said: Vec<String> = (c.lit.iter().map(|p| format!("lit {p:?}")))
-                    .chain(c.levels.iter().map(|p| format!("battery {p:?}")))
-                    .chain(c.looks.iter().map(|p| format!("looks {p:?}")))
+                let mut said: Vec<String> = (c.said.lit.iter().map(|p| format!("lit {p:?}")))
+                    .chain(c.said.levels.iter().map(|p| format!("battery {p:?}")))
+                    .chain(c.said.looks.iter().map(|p| format!("looks {p:?}")))
                     .collect();
                 said.sort_unstable();
                 format!(
