@@ -1349,3 +1349,19 @@ fn propellers_turn_as_their_fibres_say() {
     };
     assert!((back + ahead / 2.0).abs() < 1e-3, "{ahead} {back}");
 }
+
+/// A section that has just come isn't taken for solid rock before it's meshed:
+/// what's lit by where it is there isn't black for a moment.
+#[test]
+fn whats_in_a_section_that_just_came_is_lit() {
+    let mut t = Terrain::new(1);
+    let at = I64Vec3::new(0, 4000, 0);
+    t.put("brick_1x1", brickstead_common::colour::RED, at);
+    let pos = SectionPos::containing(at);
+    t.known.insert(pos);
+    let over = at.as_dvec3() + DVec3::new(100.0, 100.0, 100.0);
+    let sky = |t: &Terrain| crate::lit_air::LitAir::new(t).at(over).map(|l| l[0]);
+    assert_eq!(sky(&t), Some(1.0));
+    t.meshed.insert(pos);
+    assert_eq!(sky(&t), None);
+}
