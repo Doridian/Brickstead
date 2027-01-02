@@ -695,55 +695,11 @@ impl Session {
                 self.bolts.push(b);
             }
             ServerMsg::EmptyRifle(skin) => self.empty_rifles[skin as usize] = true,
-            ServerMsg::Shot {
-                who,
-                from,
-                to,
-                hit,
-                of,
-            } => {
-                if self.shots.len() < 128
-                    && from.is_finite()
-                    && to.is_finite()
-                    && from.distance(to) <= brickstead_common::protocol::SHOT_RANGE + 1.0
-                {
-                    self.shots.push(Shot {
-                        who,
-                        from,
-                        to,
-                        hit,
-                        of,
-                    });
-                }
-            }
             ServerMsg::Packs(things) => return self.take_packs(things),
-            ServerMsg::Piece { of, at, all, bytes } => {
-                // (They come one at a time, as they're asked for.)
-                if self.pieces.len() < 128 {
-                    self.pieces.push(Piece { of, at, all, bytes });
-                }
-            }
-            ServerMsg::Fired {
-                who,
-                thing,
-                from,
-                dir,
-            } => {
-                let dir = dir.try_normalize().filter(|_| from.is_finite());
-                if let Some(dir) = dir.filter(|_| self.fired.len() < 128) {
-                    self.fired.push(Fired {
-                        who,
-                        thing,
-                        from,
-                        dir,
-                    });
-                }
-            }
-            ServerMsg::Spent(thing) => {
-                if self.spent.len() < 8 {
-                    self.spent.push(thing);
-                }
-            }
+            msg @ (ServerMsg::Shot { .. }
+            | ServerMsg::Fired { .. }
+            | ServerMsg::Spent(_)
+            | ServerMsg::Piece { .. }) => self.hear_fired(msg),
             ServerMsg::Blows(b) => {
                 if self.blows.fell.len() + self.blows.gave.len() > 1 << 6 {
                     self.blows = Default::default();
@@ -814,6 +770,57 @@ impl Session {
             },
         }
         Ok(())
+    }
+
+    /// What's fired, and the files of what packs have to fire.
+    fn hear_fired(&mut self, msg: ServerMsg) {
+        match msg {
+            ServerMsg::Shot {
+                who,
+                from,
+                to,
+                hit,
+                of,
+            } => {
+                if self.shots.len() < 128
+                    && from.is_finite()
+                    && to.is_finite()
+                    && from.distance(to) <= brickstead_common::protocol::SHOT_RANGE + 1.0
+                {
+                    self.shots.push(Shot {
+                        who,
+                        from,
+                        to,
+                        hit,
+                        of,
+                    });
+                }
+            }
+            ServerMsg::Piece { of, at, all, bytes } => {
+                // (They come one at a time, as they're asked for.)
+                if self.pieces.len() < 128 {
+                    self.pieces.push(Piece { of, at, all, bytes });
+                }
+            }
+            ServerMsg::Fired {
+                who,
+                thing,
+                from,
+                dir,
+            } => {
+                let dir = dir.try_normalize().filter(|_| from.is_finite());
+                if let Some(dir) = dir.filter(|_| self.fired.len() < 128) {
+                    self.fired.push(Fired {
+                        who,
+                        thing,
+                        from,
+                        dir,
+                    });
+                }
+            }
+            ServerMsg::Spent(thing) if self.spent.len() < 8 => self.spent.push(thing),
+            _ => {}
+        }
     }
 
     /// The server's packs have these things.
