@@ -224,3 +224,23 @@ fn a_turn_of_a_beam_over_a_city() {
         );
     }
 }
+
+#[test]
+fn a_gap_has_the_directions_round_it_over_the_edges_too() {
+    // (Each direction's number for how far it is there.)
+    let map: Map = Box::new(std::array::from_fn(|i| i as f32));
+    let goes = |i: f32, beam| way(i as usize % SIDE, i as usize / SIDE, beam);
+    for beam in [None, Some((Vec3::X, 1.0))] {
+        let gaps = gaps(&map, beam.is_some());
+        assert_eq!(gaps.len(), GAPS);
+        for (k, round) in gaps.iter().enumerate() {
+            let ways = round.map(|i| goes(i, beam));
+            let wide = ways.iter().map(|w| w.angle_between(ways[0]));
+            let wide = wide.fold(0.0, f32::max);
+            assert!(wide < 0.1, "gap {k}: {wide} radians between {round:?}");
+        }
+        // The first one within the map.
+        let side = SIDE as f32;
+        assert_eq!(gaps[SIDE + 2], [0.0, 1.0, side, side + 1.0]);
+    }
+}

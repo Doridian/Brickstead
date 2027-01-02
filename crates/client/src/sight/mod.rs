@@ -33,6 +33,33 @@ const OPEN: f32 = 1e9;
 /// Distances, row by row.
 pub type Map = Box<[f32; SIDE * SIDE]>;
 
+/// How many gaps there are between them, those past its edges too.
+pub const GAPS: usize = (SIDE + 1) * (SIDE + 1);
+
+/// `map` as the shader has it: for each gap the distances in the four
+/// directions round it, so that it's looked up once for every light and not
+/// four times. (`sight_cell` there says which they are over the edges, for a
+/// `beam` or for what shines all round.)
+pub fn gaps(map: &Map, beam: bool) -> Vec<[f32; 4]> {
+    let last = SIDE as i32 - 1;
+    let on = |v: i32| (0..=last).contains(&v);
+    let cell = |mut x: i32, mut y: i32| {
+        if !beam {
+            if !on(x) {
+                (x, y) = (x.clamp(0, last), last - y);
+            }
+            if !on(y) {
+                (x, y) = (last - x, y.clamp(0, last));
+            }
+        }
+        (x.clamp(0, last) + SIDE as i32 * y.clamp(0, last)) as usize
+    };
+    (-1..=last)
+        .flat_map(|y| (-1..=last).map(move |x| (x, y)))
+        .map(|(x, y)| [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| map[cell(x + i, y + j)]))
+        .collect()
+}
+
 /// Whose light it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Whose {
