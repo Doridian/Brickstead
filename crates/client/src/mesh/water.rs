@@ -823,13 +823,21 @@ impl WaterFaces<'_> {
                 };
             }
         }
+        // Where there's only what's on its way down it's white: from the edge it
+        // came over it gets so by here, and not at once at its side.
+        let down = !lava
+            && n < 4
+            && one.iter().all(|&(k, p)| {
+                let deep = p.loose && p.hi - p.lo > THICK;
+                deep && (p.falls || self.comes_down(at(k).0, at(k).1, p.hi - THICK))
+            });
         // (Clear of what it runs over.)
         let bed = one.iter().map(|r| r.1.lo).max().unwrap_or(lo);
         let mean = (one.iter().map(|r| r.1.hi).sum::<i64>() + n / 2).div_euclid(n);
         let (lift, foam) = moving(&one);
         Corner {
             height: Some(mean.max((bed + 3).min(hi))),
-            falls: if lava { n < 4 } else { hi - lo > FALLS },
+            falls: if lava { n < 4 } else { down || hi - lo > FALLS },
             lift,
             foam,
         }
@@ -902,7 +910,8 @@ impl WaterFaces<'_> {
             });
             if c.iter()
                 .any(|c| c.height.is_some_and(|h| h != own || c.falls) || c.moves())
-                || tongue
+                // (Flat quads can't say that they're thin. A puddle shows its bed anyway.)
+                || thin && !(shallow && fluid == Fluid::Water)
             {
                 slope = Some(c);
             }

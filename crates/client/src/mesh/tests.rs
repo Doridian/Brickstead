@@ -76,6 +76,18 @@ fn areas(quads: &[Quad]) -> [i64; 6] {
     a
 }
 
+/// How far over its place a sheet's corners are (`Quad::slope`).
+fn rises(q: &Quad) -> [i32; 4] {
+    let top = q.colour >> 16;
+    [
+        q.size & 255,
+        q.size >> 8 & 255,
+        q.size >> 16 & 15 | (top & 15) << 4,
+        top >> 4 & 255,
+    ]
+    .map(|r| r as i32 - 128)
+}
+
 #[test]
 fn lone_brick_has_six_faces() {
     let reg = ShapeRegistry::builtin();
@@ -342,9 +354,18 @@ fn a_fall_stands_on_its_pool() {
         let pos = SectionPos::containing(I64Vec3::new(100, y, 100));
         let base = pos.origin().y as i32;
         let quads = mesh_section(&reg, &world, pos).quads;
-        assert!(quads.iter().all(|q| q.size >> 27 & 1 == 0), "all level");
+        // (The fall's own top says how white it is, and is level like the others.)
+        let sheet = |q: &Quad| q.size >> 27 & 1 == 1;
+        let level = quads
+            .iter()
+            .filter(|q| sheet(q))
+            .all(|q| rises(q) == [0; 4]);
+        assert!(level, "all level");
         let up = quads.iter().filter(|q| q.face() == 2);
-        tops.extend(up.map(|q| (base + (q.pos >> 10 & 1023) as i32, q.size >> 10 & 1023)));
+        tops.extend(up.map(|q| {
+            let wide = if sheet(q) { 10 } else { q.size >> 10 & 1023 };
+            (base + (q.pos >> 10 & 1023) as i32, wide)
+        }));
     }
     let one = CELL / Q;
     let (ledge, floor) = ((340 * one + 1) as i32, (300 * one + 1) as i32);
@@ -847,14 +868,7 @@ fn a_sheets_edge_stays_inside_a_floor_of_one_plate() {
         .collect();
     assert_eq!(sheets.len(), 5);
     for q in sheets {
-        let top = q.colour >> 16;
-        let rise = [
-            q.size & 255,
-            q.size >> 8 & 255,
-            q.size >> 16 & 15 | (top & 15) << 4,
-            top >> 4 & 255,
-        ];
-        let lowest = rise.iter().min().unwrap() + (q.pos >> 10 & 1023) - 128;
+        let lowest = rises(q).iter().min().unwrap() + (q.pos >> 10 & 1023) as i32;
         assert!(lowest > 96, "{lowest}");
     }
 }
@@ -865,7 +879,8 @@ fn a_sheets_edge_stays_inside_a_floor_of_one_plate() {
 fn a_full_column_that_falls_is_no_deep_pool() {
     use brickstead_common::water::Q;
     let reg = ShapeRegistry::builtin();
-    // Whether the top of the column at (8, 8) is drawn as a sheet: in a pool
+    // Whether the top of the column at (8, 8) is drawn as a sheet, and which of
+    // its corners fall: in a pool
     // two studs long with walls all round it, or off a floor that ends there.
     let thin = |pool: bool| {
         let mut world = World::new();
@@ -887,11 +902,12 @@ fn a_full_column_that_falls_is_no_deep_pool() {
         (m.quads.iter())
             .filter(|q| q.face() == 2 && q.size >> 27 & 1 == 1)
             .filter(|q| q.pos & 1023 == 80 && q.pos >> 10 & 1023 == 195)
-            .map(|q| q.colour >> 28 & 1 == 1)
+            .map(|q| (q.colour >> 28 & 1 == 1, q.size >> 28))
             .collect::<Vec<_>>()
     };
-    assert_eq!(thin(false), [true]);
-    assert_eq!(thin(true), [false]);
+    // (White at the two corners away from the floor, so it gets so bit by bit.)
+    assert_eq!(thin(false), [(true, 0b1100)]);
+    assert_eq!(thin(true), [(false, 0)]);
 }
 
 /// Water that falls thin, with cells left empty between its drops, is drawn as
