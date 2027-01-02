@@ -87,10 +87,11 @@ fn make_up<B: Backend>(store: &mut RegionStore<B>, backend: &mut B) -> std::io::
     };
     log::warn!("the world was being saved when it was last stopped: finishing that");
     for (name, data) in &note.files {
-        // (Those there are: it's a file from the disk, which says where to
-        // write.)
-        if SAVED.contains(&name.as_str()) || (0..FILES).any(|k| away_file(k) == *name) {
+        // (It's a file from the disk, which says where to write.)
+        if is_saved(name) {
             backend.write_file(name, data)?;
+        } else {
+            log::error!("the last save has a file {name:?}, which a world hasn't: it's left out");
         }
     }
     let sections = note.sections.iter();
@@ -100,12 +101,18 @@ fn make_up<B: Backend>(store: &mut RegionStore<B>, backend: &mut B) -> std::io::
     backend.write_file(NOTE, &[])
 }
 
+/// Whether a world has a file called `name`.
+fn is_saved(name: &str) -> bool {
+    SAVED.contains(&name) || (0..FILES).any(|k| away_file(k) == name)
+}
+
 /// All the files there are beside the regions and those of [`away_file`].
-const SAVED: [&str; 9] = [
+const SAVED: [&str; 10] = [
     BEAMS_FILE,
     BREAKERS_FILE,
     CLOCK_FILE,
     CONSTRUCTS_FILE,
+    HOT_FILE,
     LIVES_FILE,
     PETS_FILE,
     PLAYERS_FILE,
@@ -196,6 +203,7 @@ where
     }
 
     fn save_file(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        debug_assert!(is_saved(name), "{name} wouldn't be made up for");
         let mut w = self.shared.waiting();
         w.files.insert(name.into(), data.to_vec());
         drop(w);
@@ -705,6 +713,7 @@ mod tests {
         s.save_lives(&[v]).unwrap();
         s.save_constructs(&[v]).unwrap();
         s.save_away(7, &[v]).unwrap();
+        s.save_hot(&[v]).unwrap();
         // (The thread doesn't start on half of it.)
         std::thread::sleep(Duration::from_millis(5));
         s.save(&[(at(1), vec![v], v as u64), (at(99), vec![v], v as u64)])
@@ -717,7 +726,7 @@ mod tests {
     fn a_world_stopped_while_it_is_saved_is_all_before_or_all_after() {
         let dir = std::env::temp_dir().join(format!("brickstead-halfway-{}", std::process::id()));
         let mut after = 0;
-        for writes in 0..10 {
+        for writes in 0..11 {
             let _ = std::fs::remove_dir_all(&dir);
             save_as(&mut Behind::open(&dir).unwrap(), 1);
             let left = Arc::new(std::sync::atomic::AtomicI32::new(writes));
@@ -734,6 +743,7 @@ mod tests {
                 s.load_lives().unwrap(),
                 s.load_constructs().unwrap(),
                 s.load_away(7).unwrap(),
+                s.load_hot().unwrap(),
                 s.load(at(1)).unwrap(),
                 s.load(at(99)).unwrap(),
             ];
@@ -742,7 +752,7 @@ mod tests {
             assert!(all(2) || after == 0);
             after += u32::from(all(2));
         }
-        assert!((1..10).contains(&after), "{after}");
+        assert!((1..11).contains(&after), "{after}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
