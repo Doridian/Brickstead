@@ -29,6 +29,8 @@ impl Weigh for ServerMsg {
                 data: SectionData::Full(blob),
                 ..
             } => blob.len(),
+            // (Files wait for land, and a slow line has one piece at a time.)
+            ServerMsg::Piece { bytes, .. } => bytes.len(),
             ServerMsg::Far { shown, .. } => shown.as_ref().map_or(0, Vec::len),
             _ => 0,
         }
@@ -36,7 +38,9 @@ impl Weigh for ServerMsg {
 
     fn room(&self) -> usize {
         let more = match self {
-            ServerMsg::Section { .. } | ServerMsg::Far { .. } => self.land(),
+            ServerMsg::Section { .. } | ServerMsg::Far { .. } | ServerMsg::Piece { .. } => {
+                self.land()
+            }
             ServerMsg::Players(p) => all(&p.here) + all(&p.gone),
             ServerMsg::Edits { ops, .. } => all(ops),
             ServerMsg::Water { columns, .. } => {
@@ -84,6 +88,9 @@ impl Weigh for ServerMsg {
             ServerMsg::Dropped(bags) => all(bags),
             ServerMsg::Dedicated(rules) => all(rules),
             ServerMsg::Blows(blows) => blows.room(),
+            ServerMsg::Packs(things) => {
+                all(things) + things.iter().map(|t| t.room()).sum::<usize>()
+            }
             // (There are no lists in the others.)
             _ => 0,
         };

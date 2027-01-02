@@ -24,6 +24,7 @@ pub mod ldraw;
 pub mod machine;
 pub mod migrate;
 pub mod orientation;
+pub mod pack;
 pub mod pieces;
 pub mod plan;
 pub mod plumb;

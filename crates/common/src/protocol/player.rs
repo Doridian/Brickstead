@@ -74,6 +74,11 @@ pub enum Holding {
         aiming: bool,
         reloading: bool,
     },
+    /// A thing of a pack's: which of those there are (`ServerMsg::Packs`).
+    Given {
+        thing: u8,
+        aiming: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]

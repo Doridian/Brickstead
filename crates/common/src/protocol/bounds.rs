@@ -55,6 +55,8 @@ impl Bounded for ServerMsg {
         (44, MB),       // Beams: 1,041
         (45, MB),       // Circuits: 39
         (46, MB),       // Far: 14,878
+        (48, 128 * KB), // Packs: as many as there can be, 94,000
+        (49, 20 * KB),  // Piece: `pack::PIECE`
     ];
     const OTHERS: usize = 16 * KB;
 }

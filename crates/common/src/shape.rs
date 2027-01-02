@@ -127,6 +127,18 @@ pub struct BrickShape {
     /// but isn't all drawn over: it hides nothing there, or there'd be a
     /// hole to see through. Worked out as the shape is registered.
     pub gaps: u8,
+    /// What a pack says of it, if it's from one.
+    pub given: Option<Given>,
+}
+
+/// A thing that a pack adds (`pack`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Given {
+    /// Which of them.
+    pub thing: u8,
+    pub title: String,
+    /// What it's made with; if nothing, it's only found.
+    pub recipe: Vec<(Colour, u32)>,
 }
 
 /// Which way a plant grows from where it's held: how far each part of it
@@ -327,6 +339,7 @@ impl BrickShape {
             kinetic: None,
             sway: None,
             gaps: 0,
+            given: None,
         }
     }
 
@@ -690,6 +703,43 @@ impl ShapeRegistry {
     pub fn builtin() -> Self {
         static BUILTIN: OnceLock<ShapeRegistry> = OnceLock::new();
         BUILTIN.get_or_init(Self::make_builtin).clone()
+    }
+
+    /// The same with `things` of packs after them, so that the game's own have
+    /// the numbers they have anywhere. They've been checked (`pack::checked`).
+    pub fn with(things: &[crate::pack::Held]) -> Self {
+        let mut reg = Self::builtin();
+        for (k, t) in things.iter().enumerate() {
+            let corner = |p: [u8; 3]| IVec3::from_array(p.map(i32::from));
+            let lo = t.boxes.iter().map(|b| corner(b.0)).reduce(IVec3::min);
+            let hi = t.boxes.iter().map(|b| corner(b.1)).reduce(IVec3::max);
+            let (Some(lo), Some(hi)) = (lo, hi) else {
+                continue;
+            };
+            // Like the game's own tools it's never built, so it connects to
+            // nothing.
+            let size = UnitBox::new(IVec3::ZERO, hi - lo);
+            let mut shape = BrickShape::new(t.name.clone(), vec![size], Vec::new());
+            let boxes = t.boxes.iter();
+            shape.solid = (boxes.clone())
+                .map(|b| UnitBox::new(corner(b.0) - lo, corner(b.1) - lo))
+                .collect();
+            shape.paint = Some(Paint {
+                boxes: boxes.map(|b| Colour(b.2)).collect(),
+                studs: Colour(t.boxes[0].2),
+                gauge: Vec::new(),
+                label: None,
+                looks: Vec::new(),
+            });
+            shape.given = Some(Given {
+                thing: k as u8,
+                title: t.title.clone(),
+                recipe: t.recipe.iter().map(|&(c, n)| (Colour(c), n)).collect(),
+            });
+            reg.register(shape)
+                .expect("no two are called the same, and none's too large");
+        }
+        reg
     }
 
     fn make_builtin() -> Self {

@@ -143,6 +143,9 @@ pub enum ClientMsg {
     Work(works::Work),
     /// Feed, catch, hit or hold on to an animal, fish, or let one go.
     Touch(crate::fauna::Touch),
+    /// Send the file with this in it: a model or a sound of a pack's. One at a
+    /// time.
+    Want(crate::pack::Hash),
 }
 
 /// How far a player's hands reach from their eye, in units.
@@ -452,6 +455,9 @@ pub enum ServerMsg {
         from: DVec3,
         to: DVec3,
         hit: Impact,
+        /// The pack's thing it's from, if it is from one: that it was fired was
+        /// told before (`Fired`).
+        of: Option<u8>,
     },
     /// What you may do here: sent on joining and when it changes.
     Standing(running::Standing),
@@ -495,6 +501,26 @@ pub enum ServerMsg {
         z: i32,
         layer: Layer,
     },
+    /// What the world's packs add, all of it: before `Welcome`, if there are
+    /// any, and again when they've changed (the same things, with other numbers
+    /// and files).
+    Packs(Vec<crate::pack::Held>),
+    /// Some of a file asked for (`ClientMsg::Want`), from byte `at` on, of `all`.
+    Piece {
+        of: crate::pack::Hash,
+        at: u32,
+        all: u32,
+        bytes: Vec<u8>,
+    },
+    /// Somebody else fired a pack's thing: a bolt's on its way.
+    Fired {
+        who: u32,
+        thing: u8,
+        from: DVec3,
+        dir: DVec3,
+    },
+    /// The thing didn't fire: it's too hot.
+    Spent(u8),
 }
 
 /// Whose beam it is.

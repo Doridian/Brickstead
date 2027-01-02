@@ -164,6 +164,14 @@ fn messages_round_trip_on_the_wire() {
             HandLight::None,
         ),
         ClientMsg::Shoot(DVec3::NEG_Z),
+        ClientMsg::Want([9; 32]),
+        ClientMsg::Hold(
+            Holding::Given {
+                thing: 2,
+                aiming: true,
+            },
+            HandLight::None,
+        ),
         ClientMsg::Hold(Holding::Compass, HandLight::Torch),
         ClientMsg::Admin(Admin::Look(Some(Look::new(Show::One([3; 16]), "", 0)))),
         ClientMsg::Admin(Admin::Do {
@@ -190,7 +198,22 @@ fn messages_round_trip_on_the_wire() {
                 colour: 3,
                 strength: 0.8,
             },
+            of: None,
         },
+        ServerMsg::Packs(vec![crate::pack::tests::blaster("a:b")]),
+        ServerMsg::Piece {
+            of: [3; 32],
+            at: 16,
+            all: 19,
+            bytes: vec![1, 2, 3],
+        },
+        ServerMsg::Fired {
+            who: 3,
+            thing: 1,
+            from: DVec3::Y,
+            dir: DVec3::X,
+        },
+        ServerMsg::Spent(1),
         ServerMsg::Welcome {
             seed: u64::MAX,
             gen_version: 1,

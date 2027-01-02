@@ -259,6 +259,20 @@ const FROM_SERVER: &[(&str, Dense<ServerMsg>)] = &[
         section: SectionPos(IVec3::ZERO),
         shown: Some(vec![0; n]),
     }),
+    ("Packs", |n| {
+        let mut one = crate::pack::tests::blaster("a:b");
+        one.recipe.clear();
+        one.boxes.clear();
+        one.fires = None;
+        (one.name, one.title) = Default::default();
+        ServerMsg::Packs(vec![one; n])
+    }),
+    ("Piece", |n| ServerMsg::Piece {
+        of: [0; 32],
+        at: 0,
+        all: 0,
+        bytes: vec![0; n],
+    }),
 ];
 const FROM_CLIENT: &[(&str, Dense<ClientMsg>)] = &[
     ("Chat", |n| ClientMsg::Chat("a".repeat(n))),

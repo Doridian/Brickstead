@@ -182,10 +182,10 @@ impl PlayerNews {
 /// they've only moved. Clients ease them along as much slower, so they go as
 /// smoothly: from where it's two they're some 30 pixels tall, from where it's
 /// sixteen four. But who has a rifle in hand, and its sight to look through,
-/// has to hit them.
+/// or what a pack has that fires, has to hit them.
 pub fn sighted_every(far: f64, in_hand: Holding) -> u32 {
     match far {
-        _ if matches!(in_hand, Holding::Rifle { .. }) => 1,
+        _ if matches!(in_hand, Holding::Rifle { .. } | Holding::Given { .. }) => 1,
         f if f < 1800.0 => 1,
         f if f < 3600.0 => 2,
         f if f < 7200.0 => 4,

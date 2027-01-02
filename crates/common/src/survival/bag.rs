@@ -195,10 +195,17 @@ pub fn makes_once(name: &str) -> bool {
         "belt_spool",
         "hose_spool",
     ];
-    HELD.contains(&name) || super::gear::of(name).is_some()
+    // (All that's from packs is held.)
+    HELD.contains(&name) || super::gear::of(name).is_some() || name.contains(':')
 }
 
 pub fn cost(shape: &BrickShape) -> Cost {
+    if let Some(given) = &shape.given {
+        return match &given.recipe[..] {
+            [] => Cost::Found,
+            all => Cost::Recipe(all.to_vec()),
+        };
+    }
     match shape.name.as_str() {
         "coin" | "gold_bar" | HEARTSTONE => Cost::Found,
         name if Kind::of_piece(name).is_some() => Cost::Found,
