@@ -22,6 +22,9 @@ const DEEP: i64 = 18;
 const FOOT: i64 = 48;
 /// A pillar's in the middle of what goes round so many quarters.
 const ROUND: usize = 4;
+/// How high (plates) the basin is that it's fed from: as the chute's sides.
+/// (Lower, now and then a little would slop over.)
+const HIGH: i32 = 6;
 /// What's no higher than this (units) over the lower floor isn't hung up.
 const LOW: i64 = 100;
 
@@ -420,9 +423,9 @@ fn feed(c: &mut Canvas, wg: &WorldGen, top: &Piece) {
         of_piece(wg, top, UnitBox::new(lo, hi))
     };
     for b in [
-        part((from - 1, to + 1), (0, 4), (-2, -1)),
-        part((from - 1, from), (0, 4), (-1, 0)),
-        part((to, to + 1), (0, 4), (-1, 0)),
+        part((from - 1, to + 1), (0, HIGH), (-2, -1)),
+        part((from - 1, from), (0, HIGH), (-1, 0)),
+        part((to, to + 1), (0, HIGH), (-1, 0)),
         part((from, to), (0, 2), (-1, 0)),
     ] {
         for (x, z) in studs(patch(b)) {
@@ -466,20 +469,38 @@ pub(super) fn ride(wg: &WorldGen, floors: (&Floor, &Floor), b: (i64, i64)) -> Op
     })
 }
 
-/// The springs of slides in the section at `origin`.
-pub(in crate::realms) fn springs(wg: &WorldGen, origin: I64Vec3) -> Vec<Piece> {
+/// The slide that's in or goes through the section at `origin`.
+fn ride_at(wg: &WorldGen, origin: I64Vec3) -> Option<Arc<Ride>> {
     let block = (origin.x.div_euclid(SIZE), origin.z.div_euclid(SIZE));
     if depth(origin.y) <= 0 {
-        return Vec::new();
+        return None;
     }
     let floors: Vec<Floor> = Floor::all(wg.seed, depth(origin.y)).collect();
-    let [upper, lower] = &floors[..] else {
+    match &floors[..] {
+        [upper, lower] => ride(wg, (upper, lower), block),
+        _ => None,
+    }
+}
+
+/// `WorldGen::course`, of a spring at `p` in the section at `origin`.
+pub(in crate::realms) fn course(wg: &WorldGen, origin: I64Vec3, p: I64Vec3) -> Vec<DVec3> {
+    let Some(ride) = ride_at(wg, origin).filter(|r| r.springs(wg).any(|s| s.0 == p)) else {
         return Vec::new();
     };
+    // (Its corner too: a piece is its section's that that's in.)
+    let of = |(slide, p): &(Slide, Piece)| {
+        let at = slide.way(slide.long()).at.round().as_ivec3();
+        let end = origin_of(wg, p) + p.2.apply(at).as_i64vec3();
+        [p.0.as_dvec3(), end.as_dvec3()]
+    };
+    ride.pieces().flat_map(of).collect()
+}
+
+/// The springs of slides in the section at `origin`.
+pub(in crate::realms) fn springs(wg: &WorldGen, origin: I64Vec3) -> Vec<Piece> {
     let here = SectionPos::containing(origin);
     let is_here = |p: &Piece| SectionPos::containing(p.0) == here;
-    ride(wg, (upper, lower), block)
-        .map_or_else(Vec::new, |r| r.springs(wg).filter(is_here).collect())
+    ride_at(wg, origin).map_or_else(Vec::new, |r| r.springs(wg).filter(is_here).collect())
 }
 
 #[cfg(test)]

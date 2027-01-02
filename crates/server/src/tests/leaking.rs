@@ -53,6 +53,11 @@ fn pieces(server: &Server, top: DVec3) -> Vec<Placed> {
     while let Some((p, _)) = slide::next(&server.reg, &server.world, &all[all.len() - 1], false) {
         all.push(p);
     }
+    let last = all[all.len() - 1].slide;
+    assert!(
+        matches!(last, Slide::Chute | Slide::Funnel),
+        "all of it's loaded"
+    );
     all
 }
 
@@ -129,8 +134,24 @@ fn out(server: &Server, all: &[Placed]) -> Vec<(DVec3, f64)> {
     found
 }
 
-/// How one slide fared: what of its water was out, in the mean and at most.
+/// Which of its pieces have no water running in the middle of them.
+fn dry(server: &Server, all: &[Placed]) -> Vec<(usize, Slide)> {
+    let is_dry = |p: &Placed| {
+        let at = p.way(p.slide.long() / 2.0).at;
+        let (x, z) = ((at.x / 10.0).floor() as i64, (at.z / 10.0).floor() as i64);
+        let (lo, hi) = (at.y as i64 - 32, at.y as i64);
+        let round = (-2..=2).flat_map(|v| (-2..=2).map(move |u| (x + u, z + v)));
+        let mut spans = round.flat_map(|(x, z)| server.world.water_spans(x, z, lo * Q, hi * Q));
+        !spans.any(|s| !s.2)
+    };
+    let all = all.iter().enumerate().filter(|(_, p)| is_dry(p));
+    all.map(|(k, p)| (k, p.slide)).collect()
+}
+
+/// How one slide fared: what of its water was out, in the mean and at most, and
+/// where it hadn't got to in the end.
 struct Fared {
+    dry: Vec<(usize, Slide)>,
     way: String,
     mean: f64,
     most: f64,
@@ -143,7 +164,8 @@ fn fares(seed: u64, top: DVec3, ticks: usize) -> Fared {
     const LOOKS: usize = 50;
     let mut server = Server::new(seed, None);
     let a = join(&mut server, top - DVec3::Y * 200.0);
-    for _ in 0..60 {
+    // (All of it's loaded by itself: one section in so many ticks.)
+    for _ in 0..90 {
         server.tick();
     }
     let all = pieces(&server, top);
@@ -171,6 +193,7 @@ fn fares(seed: u64, top: DVec3, ticks: usize) -> Fared {
     }
     at.sort_by(|a, b| b.1.total_cmp(&a.1));
     Fared {
+        dry: dry(&server, &all),
         way,
         mean,
         most,
@@ -192,14 +215,14 @@ fn leaks_of_many_slides() {
     let (from, seeds) = (env("FROM", 192071750), env("SEEDS", 2));
     let jobs: Vec<(u64, DVec3)> = (from..from + seeds)
         .flat_map(|s| {
-            tops(s, env("BLOCKS", 8) as i32)
+            tops(s, env("BLOCKS", 9) as i32)
                 .into_iter()
                 .map(move |t| (s, t))
         })
         .collect();
     println!("{} slides", jobs.len());
     let jobs = std::sync::Mutex::new(jobs);
-    let kinds = std::sync::Mutex::new(BTreeMap::<String, [f64; 4]>::new());
+    let kinds = std::sync::Mutex::new(BTreeMap::<String, [f64; 5]>::new());
     let work = || {
         loop {
             let Some((seed, top)) = jobs.lock().unwrap().pop() else {
@@ -218,16 +241,23 @@ fn leaks_of_many_slides() {
             };
             let some: Vec<String> = f.at.iter().take(4).map(show).collect();
             println!(
-                "{seed} {top:.0} {} out {:.1} most {:.1} in {} {some:?}",
+                "{seed} {top:.0} {} dry {:?} out {:.1} most {:.1} in {} {some:?}",
                 f.way,
+                f.dry,
                 f.mean,
                 f.most,
                 f.at.len()
             );
             let mut k = kinds.lock().unwrap();
-            let e = k.entry(f.way).or_default();
+            // (The long ones are hardly ever the same.)
+            let way = match f.way.contains(['L', 'R']) {
+                true => f.way,
+                false => format!("straight, to {}", &f.way[f.way.len() - 1..]),
+            };
+            let e = k.entry(way).or_default();
             e[0] += 1.0;
             e[1] += f64::from(u8::from(f.most > 0.0));
+            e[4] += f64::from(u8::from(!f.dry.is_empty()));
             e[2] += f.mean;
             e[3] = e[3].max(f.most);
         }
@@ -237,9 +267,11 @@ fn leaks_of_many_slides() {
             s.spawn(work);
         });
     });
-    for (w, [n, l, mean, most]) in &*kinds.lock().unwrap() {
+    for (w, [n, l, mean, most, dry]) in &*kinds.lock().unwrap() {
         let mean = mean / n;
-        println!("{w}: {l} of {n} leak, {mean:.1} in the mean, {most:.1} at most");
+        println!(
+            "{w}: {l} of {n} leak, {dry} are dry somewhere, {mean:.1} in the mean, {most:.1} at most"
+        );
     }
 }
 
@@ -255,6 +287,7 @@ fn water_stays_in_the_slides_of_the_pools() {
             .collect();
         for f in all.into_iter().map(|j| j.join().unwrap()) {
             println!("{}", f.way);
+            assert!(f.dry.is_empty(), "{}: dry in {:?}", f.way, f.dry);
             assert!(
                 f.most == 0.0,
                 "{}: {:.1} at {:?}",

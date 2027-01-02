@@ -6,8 +6,8 @@ use glam::DVec3;
 
 use super::*;
 use crate::slide::{
-    BORE, BOWL, FUNNEL, FUNNEL_IN, FUNNEL_MID, FUNNEL_PIPE, FUNNEL_SIDE, MID, SWAY, Slide, TURN,
-    bowl,
+    BORE, BOWL, FUNNEL, FUNNEL_IN, FUNNEL_MID, FUNNEL_PIPE, FUNNEL_SIDE, LIP, MID, SWAY, Slide,
+    TURN, bowl,
 };
 
 /// A pipe from behind, twelve-sided, a side flat on the ground: its corners
@@ -349,6 +349,11 @@ fn funnel() -> BrickShape {
             .iter()
             .map(|&(r, y)| (r + THICK, (y - DEEP).max(0))),
     );
+    // (Not by where the pipe comes in.)
+    let has_lip = |i: usize| {
+        let m = (p(rim, i) + p(rim, i + 1)) / 2;
+        m.z > 80 || (m.x - FUNNEL_SIDE).abs() > 45
+    };
     for i in 0..n {
         for w in BOWL.windows(2) {
             let quad = [p(w[0], i), p(w[0], i + 1), p(w[1], i + 1), p(w[1], i)];
@@ -360,10 +365,26 @@ fn funnel() -> BrickShape {
             let m = (quad[0] + quad[2]) / 2;
             d.face(quad, 0, IVec3::new(m.x - mid, -100, m.z - mid));
         }
-        let edge = (rim.0 + THICK, rim.1);
+        let up = if has_lip(i) { LIP } else { 0 };
+        let (rim, edge) = ((rim.0, rim.1 + up), (rim.0 + THICK, rim.1 + up));
+        if up > 0 {
+            let foot = (rim.0, rim.1 - up);
+            let side = [p(foot, i), p(foot, i + 1), p(rim, i + 1), p(rim, i)];
+            let m = (side[0] + side[2]) / 2;
+            d.face(side, 0b0100, IVec3::new(mid - m.x, 0, mid - m.z));
+            // (Its ends.)
+            for (next, at) in [((i + n - 1) % n, i), ((i + 1) % n, i + 1)] {
+                if !has_lip(next) {
+                    let out = (foot.0 + THICK, foot.1);
+                    let end = [p(foot, at), p(out, at), p(edge, at), p(rim, at)];
+                    let m = |k: usize| p(rim, k) + p(rim, k + 1);
+                    d.face(end, 0b1111, m(next) - m(i));
+                }
+            }
+        }
         let brim = [p(rim, i), p(rim, i + 1), p(edge, i + 1), p(edge, i)];
         d.face(brim, 0b0101, IVec3::Y);
-        let low = (edge.0, rim.1 - DEEP);
+        let low = (edge.0, rim.1 - up - DEEP);
         let side = [p(low, i), p(low, i + 1), p(edge, i + 1), p(edge, i)];
         let m = (side[0] + side[2]) / 2;
         d.face(side, 0b0101, IVec3::new(m.x - mid, 0, m.z - mid));
@@ -393,8 +414,8 @@ fn funnel() -> BrickShape {
             return (BOWL[5].1 as f64 - 20.0..top).contains(&q.y);
         }
         let out = (rim.0 + THICK) as f64;
-        // (Its outermost studs reach as far as the rim is high, and a plate
-        // more: what goes round fast up there would run over it.)
+        // (Its outermost studs are as high as the lip. By the pipe there's none,
+        // but what goes round fast there would run over the rim: a plate more.)
         let edge = [(S, 0), (-S, 0), (0, S), (0, -S)]
             .iter()
             .any(|&(x, z)| (q.x + x as f64 - FUNNEL_MID).hypot(q.z + z as f64 - FUNNEL_MID) >= out);
@@ -402,7 +423,7 @@ fn funnel() -> BrickShape {
         // (Not in the pipe's mouth, where it would dam it.)
         let mouth = q.z < FUNNEL_PIPE as f64 && (q.x - FUNNEL_SIDE as f64).abs() < BORE;
         let top = if edge && !mouth {
-            (rim.1 + P) as f64
+            (rim.1 + if beside { P } else { LIP }) as f64
         } else {
             low
         };

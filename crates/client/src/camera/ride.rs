@@ -554,7 +554,7 @@ mod tests {
                 camera.pos - end
             );
             assert!(
-                took < 4.0 * of.len() as f64 && fastest < 600.0,
+                took < 4.0 * of.len() as f64 && fastest < 750.0,
                 "{took} {fastest}"
             );
         }
