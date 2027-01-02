@@ -264,3 +264,46 @@ fn killed_after_a_reload_a_mod_remembers_no_more_than_the_world() {
     assert_eq!(found(), (true, 9));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_mod_thats_stopped_keeps_no_note_of_what_it_never_gave() {
+    let base = Block {
+        shape: 0,
+        colour: 0,
+        orient: 0,
+        state: 0,
+        pos: [0; 3],
+    };
+    for (long, all) in [(Duration::from_secs(9), true), (Duration::ZERO, false)] {
+        let mut s = running(with(vec![code("a", plain("(i64.const 0)"), &ALL)]), None);
+        s.rules.mode = Mode::Survival;
+        let (i, _end) = comes(&mut s, EYE);
+        settle(&mut s);
+        let secret = s.mods.allowed.secret;
+        let p = s.clients[i].player.unwrap();
+        let it = &mut s.mods.all[0];
+        let player = it.id_of(&secret, p);
+        let note = |key: &str| Wish::Save {
+            key: key.into(),
+            value: vec![9],
+        };
+        it.wishes.push_back(note("before"));
+        // (More bricks than it may place in a tick.)
+        it.wishes
+            .extend((0..300).map(|tag| Wish::Place { tag, block: base }));
+        it.wishes.extend([
+            Wish::Give {
+                tag: 9,
+                player,
+                what: "red".into(),
+                count: 9,
+            },
+            note("given"),
+        ]);
+        s.finish_mod(0, long);
+        let kept = &s.mods.all[0].kept.all;
+        assert!(kept.contains_key("before"));
+        assert_eq!(kept.contains_key("given"), all);
+        assert_eq!(has(&mut s, i, "red"), if all { 9 } else { 0 });
+    }
+}

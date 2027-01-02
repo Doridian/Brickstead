@@ -273,21 +273,21 @@ impl Server {
             let (began, mut told) = (Instant::now(), false);
             it.waiting.clear();
             it.fuel = SAVED_UP;
-            it.bricks = BRICKS;
             while began.elapsed() < long {
+                // (What it still wants built has to be done now.)
+                it.bricks = BRICKS;
                 let idle = matches!(&it.is, Is::Runs(m) if m.is_idle()) && it.wishes.is_empty();
                 if idle && !std::mem::replace(&mut told, true) {
                     it.waiting.push_back((None, Event::Stopping {}));
                 }
-                if !self.turn(it) {
+                if !self.turn(it) && it.bricks > 0 {
                     break;
                 }
             }
-            // (Notes don't wait for bricks that come before them.)
-            for wish in std::mem::take(&mut it.wishes) {
-                if let Wish::Save { key, value } = wish {
-                    self.keep(it, key, value);
-                }
+            // (Notes are of what was done before them: if that isn't, they
+            // aren't kept either.)
+            while let Some(Wish::Save { key, value }) = it.wishes.pop_front() {
+                self.keep(it, key, value);
             }
         }
         it.forget();

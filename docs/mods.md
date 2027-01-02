@@ -92,6 +92,8 @@ What's over is left out, and the log says so.
 
 If a call panics or never ends, nothing it wished for is done, and the mod begins anew with what it had saved. Ops are told why. If it was over something one player did, the mod doesn't hear that player for ten minutes, so that nobody can turn it off for everybody. After three times in ten minutes it's off until an op restarts it.
 
+A mod that's stopped, by an op, a change of its pack or the server's end, has a moment to do what it still has wished for and to hear `Stopping`. If that isn't enough the rest is left out, from the first thing that wasn't done: what it saved after that isn't kept either.
+
 ### What there isn't yet
 
 Saying no to what a player's about to do; areas that tell who comes and goes; mods that talk to each other; harm; weather and time; things of its own that a mod hears the use of; anything on players' screens but chat lines. If you need one, [open an issue](https://git.foxden.network/FoxDen/Brickstead/issues).
