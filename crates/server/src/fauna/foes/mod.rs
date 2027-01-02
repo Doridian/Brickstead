@@ -1,7 +1,8 @@
 //! Those that mean harm (docs/survival.md §8): rust hounds, cinders and
 //! wreckers in hell, witches over the sky islands; and where the rules have
 //! it harder further out (docs/progression.md §1), brambles, scarecrows,
-//! snowmen and colossi on the land; and grins and wiremen in the backrooms.
+//! snowmen and colossi on the land; and in the backrooms grins and wiremen,
+//! who keep to the dark, and papercuts, who don't.
 //!
 //! They're animals as far as getting about, being told of and being gone
 //! when nobody's there go; what's theirs is a [`Fight`]: how much they can
@@ -13,8 +14,9 @@
 //! handed to the server as [`Deed`]s (`crate::foes`).
 //!
 //! A group shares what it sees and whom it's after (`plan_foes`); each then
-//! goes about it its own way (`ways.rs`, `land.rs`, `dark.rs`). When and where they come is in
-//! `coming.rs`.
+//! goes about it its own way (`ways.rs`, `land.rs`, `dark.rs`, `paper.rs`).
+//! When and where they come is in `coming.rs`, and for the backrooms in
+//! `dark.rs`.
 //!
 //! **To add one**: a `Species` with `hostile` set, its `Nature` and its way
 //! here, where it comes in `coming.rs`, and its looks as any animal's.
@@ -34,6 +36,7 @@ mod coming;
 mod dark;
 mod flying;
 mod land;
+mod paper;
 #[cfg(test)]
 mod tests;
 mod ways;
@@ -131,6 +134,11 @@ pub fn nature(species: Species) -> Nature {
             flinches: false,
             ..it
         },
+        Species::Papercut => Nature {
+            health: 10,
+            sees: 1000.0,
+            ..it
+        },
         Species::Colossus => Nature {
             health: 48,
             sees: 1700.0,
@@ -191,6 +199,8 @@ pub struct Fight {
     futile: u64,
     /// How it moves, in the air (units a second).
     going: DVec3,
+    /// When it last had somebody to go for (a tick).
+    last: u64,
 }
 
 impl Fight {
@@ -209,15 +219,22 @@ impl Fight {
             spent: 0,
             futile: 0,
             going: DVec3::ZERO,
+            last: 0,
         }
     }
 
     /// How much of a blow of `halves` gets to it: little of it through a
-    /// colossus's stone, and twice as much where that's open.
+    /// colossus's stone, and twice as much where that's open; and the same
+    /// for a papercut, which is open when it's unfolded.
     fn takes(&self, species: Species, halves: u8, now: Now) -> u8 {
         match species {
             Species::Colossus if now.tick < self.spent => halves.saturating_mul(2),
             Species::Colossus => halves.div_ceil(2),
+            // (There's little to hit of a sheet of paper, edge on.)
+            Species::Papercut if self.strike.is_some() || now.tick < self.spent => {
+                halves.saturating_mul(2)
+            }
+            Species::Papercut => halves.div_ceil(2),
             _ => halves,
         }
     }
@@ -555,8 +572,8 @@ impl Fauna {
         // (On the land they've no place of their own, and drift towards
         // people: or whoever stands still would never meet those who come.)
         // (It's the same in the backrooms.)
-        let rooms = Self::in_the_rooms(at);
-        let on_land = rooms || way::tile_of(at).0 == brickstead_common::layer::Layer::Ground;
+        let layer = way::tile_of(at).0;
+        let on_land = layer.is_rooms() || layer == brickstead_common::layer::Layer::Ground;
         if on_land {
             g.home = at;
         }
@@ -580,7 +597,7 @@ impl Fauna {
         let to = self.somewhere(g.species, from, dir, (150.0, 700.0), |_| true);
         // (On the land they don't go to see what people have built.)
         let ours = |p: &DVec3| !self.foes.wilds || !self.is_built_at(*p);
-        let dark = |p: &DVec3| !rooms || !self.in_light(*p);
+        let dark = |p: &DVec3| !dark::is_dark(g.species) || !self.in_light(*p);
         if let Some(p) = to.filter(ours).filter(dark) {
             g.goal = p;
         }
@@ -616,9 +633,14 @@ impl Fauna {
             w.filter(|w| w.prey).cloned()
         });
         let Some(w) = w else {
-            self.wanders(i, g, now);
+            if !self.is_bored(i, now) {
+                self.wanders(i, g, now);
+            }
             return;
         };
+        if let Some(f) = &mut self.animals[i].fight {
+            f.last = now.tick;
+        }
         self.animals[i].think_at = now.tick + 3;
         match self.animals[i].species {
             Species::RustHound => self.hound(i, g, &w, now),
@@ -630,6 +652,7 @@ impl Fauna {
             Species::Colossus => self.colossus(i, g, &w, now),
             Species::Grin => self.grin(i, g, &w, now),
             Species::Wireman => self.wireman(i, g, &w, now),
+            Species::Papercut => self.papercut(i, g, &w, now),
             _ => self.witch(i, g, &w, now),
         }
     }
@@ -750,9 +773,13 @@ impl Fauna {
                 let rake = at + way::ahead(a.yaw) * 26.0 + DVec3::Y * 30.0;
                 let (halves, hard) = match by.0 {
                     Species::Wireman => (6, 380.0),
+                    Species::Papercut => (3, 180.0),
                     _ => (4, 240.0),
                 };
                 self.hits(by, How::Rake, (rake, 40.0), halves, hard);
+                if by.0 == Species::Papercut {
+                    self.is_spent(i, now.tick + paper::FOLDS, now);
+                }
             }
             Blow::Stomp => self.stomps(i, now),
         }

@@ -201,6 +201,13 @@ const fn foe(species: Species) -> Kind {
             body: body(16.0, 11.0, 11.0, 14.0, 14.0, 24.0),
             ..FOE
         },
+        // (As it goes about, edge on.)
+        Species::Papercut => Kind {
+            variants: &["papercut", "hotel papercut"],
+            traits: traits(57.0, 9.0, 40.0, 112.0, (13, 40, 0), 0.0),
+            body: body(14.0, 14.0, 14.0, 2.0, 2.0, 25.0),
+            ..FOE
+        },
         _ => Kind {
             variants: &["witch", "wizard"],
             traits: traits(44.0, 24.0, 90.0, 190.0, (0, 0, 0), 0.0),
@@ -420,6 +427,7 @@ const fn kind(species: Species) -> Kind {
             foe(species)
         }
         Species::Grin | Species::Wireman => foe(species),
+        Species::Papercut => foe(species),
         Species::Unicorn | Species::Fairy | Species::Moth => skyborn(species),
     }
 }

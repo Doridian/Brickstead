@@ -33,7 +33,7 @@ const STUCK: u64 = 100;
 impl Fauna {
     /// Whether `i` is out of breath, or dizzy: it stays where it is, and
     /// that's when it's got at.
-    fn rests(&mut self, i: usize, now: Now) -> bool {
+    pub(super) fn rests(&mut self, i: usize, now: Now) -> bool {
         let a = &mut self.animals[i];
         let spent = a.fight.as_ref().is_some_and(|f| now.tick < f.spent);
         if spent {
@@ -45,7 +45,7 @@ impl Fauna {
         spent
     }
 
-    fn is_spent(&mut self, i: usize, till: u64, now: Now) {
+    pub(super) fn is_spent(&mut self, i: usize, till: u64, now: Now) {
         let a = &mut self.animals[i];
         a.way.clear();
         halt(a);

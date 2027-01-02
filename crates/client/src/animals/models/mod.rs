@@ -18,6 +18,7 @@ mod foes;
 mod grades;
 mod lurkers;
 mod others;
+mod papercut;
 mod roamers;
 mod skyborn;
 mod small;
@@ -382,6 +383,7 @@ pub fn shape(species: Species, look: u8, lit: bool) -> Shape {
         Species::Colossus => roamers::colossus(look),
         Species::Grin => lurkers::grin(),
         Species::Wireman => lurkers::wireman(),
+        Species::Papercut => papercut::papercut(look),
         Species::Unicorn => skyborn::unicorn(look, lit),
         Species::Fairy => skyborn::fairy(look, lit),
         Species::Moth => skyborn::moth(look, lit),

@@ -77,7 +77,7 @@ impl Animal {
         } else {
             0.0
         };
-        let mut root = y(self.yaw + spun) * x(self.lean);
+        let mut root = y(self.yaw + spun) * x(self.lean) * y(FRAC_PI_2 * h.edge);
         // On a slope its legs stay nearly upright, unless it's lying down.
         // Its feet would be off the ground so: it's that much lower.
         let upright = 0.75 * self.lean * ((h.hips - 0.4) / 0.5).clamp(0.0, 1.0);
@@ -278,6 +278,13 @@ impl Animal {
             Gait::Hover => self.wand(),
             // The slabs over its heart.
             _ if self.info.species == Species::Colossus => y(-1.9 * side * h.open.clamp(0.0, 1.0)),
+            // Out to its sides and up, in the sheet it's cut from; and one of
+            // them folded down at somebody.
+            _ if self.info.species == Species::Papercut => {
+                let up = 0.1 + 0.03 * (t * 1.9 + side).sin() + 2.0 * h.open.max(0.0);
+                let cut = if right { 1.5 } else { 0.3 };
+                x(-cut * h.open.min(0.0)) * z(side * up)
+            }
             // They hang, reach for one, and come down from over its head.
             _ if self.info.species == Species::Wireman => {
                 let sway = 0.06 * (t * 1.7 + side).sin();
@@ -399,6 +406,10 @@ impl Animal {
                 let wide = (0.42 + 0.33 * g) * self.stride;
                 let swing = wide * (walk * (1.0 - g) + run * g);
                 let own = if front { h.front } else { h.back };
+                if self.info.species == Species::Papercut {
+                    // (It doesn't bend but in its sheet.)
+                    return *root * DQuat::from_rotation_z(0.7 * swing);
+                }
                 if self.act == Act::Climb {
                     return *body * x(own + 1.2 * swing);
                 }

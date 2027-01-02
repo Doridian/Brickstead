@@ -410,7 +410,7 @@ impl Fauna {
             Sea | Flock => return None,
             RustHound => (vec![variant; two(rng, 3, 4)], 0),
             Cinder => (vec![variant; two(rng, 1, 3)], 0),
-            Wrecker | Witch | Colossus | Wireman => (vec![variant], 0),
+            Wrecker | Witch | Colossus | Wireman | Papercut => (vec![variant], 0),
             Grin => (vec![variant; two(rng, 2, 3)], 0),
             Bramble | Snowman => (vec![variant; two(rng, 2, 3)], 0),
             Scarecrow => (vec![variant; two(rng, 1, 3)], 0),
@@ -431,7 +431,7 @@ impl Fauna {
         let hive = matches!(species, Bee | Hive);
         let many = old.len() + young + hive as usize;
         let room = if species.hostile() {
-            self.room_for_foes(p, many)
+            self.room_for_foes(species, p, many)
         } else {
             self.room(p, many)
         };

@@ -56,18 +56,23 @@ impl Fauna {
         }
     }
 
-    /// Whether `more` foes may come to be near `p`.
-    pub(in super::super) fn room_for_foes(&self, p: DVec3, more: usize) -> bool {
+    /// Whether `more` foes of a kind may come to be near `p`.
+    pub(in super::super) fn room_for_foes(&self, species: Species, p: DVec3, more: usize) -> bool {
         let far = |w: &&Watcher| w.feet.distance_squared(p) as i64;
         let Some(w) = self.watchers.iter().min_by_key(far) else {
             return false;
         };
-        let near = |a: &&Animal| a.fight.is_some() && a.at.distance(w.feet) < GONE;
+        // (In the backrooms those who wait in the dark don't count against
+        // those who don't mind light, nor the other way round.)
+        let rooms = tile_of(w.feet).0.is_rooms();
+        let counts = |a: &Animal| !rooms || dark::is_dark(a.species) == dark::is_dark(species);
+        let near = |a: &&Animal| a.fight.is_some() && counts(a) && a.at.distance(w.feet) < GONE;
         // (Where nobody has it harder further out they're only called up.)
         let round = match tile_of(w.feet).0 {
             Layer::Ground if self.foes.wilds && w.danger > 0 => ON_LAND[w.danger as usize],
             // (As many as a dev run asks for.)
             _ if self.foes.staged => MOST,
+            _ if rooms && !dark::is_dark(species) => dark::BOLD,
             _ => ROUND,
         };
         self.foes_about() + more <= MOST && self.animals.iter().filter(near).count() + more <= round
@@ -127,7 +132,7 @@ impl Fauna {
             return;
         }
         if layer.is_rooms() {
-            self.come_in_the_dark(w, now);
+            self.come_in_the_rooms(w, now);
             return;
         }
         if now.tick < w.since + SETTLES {

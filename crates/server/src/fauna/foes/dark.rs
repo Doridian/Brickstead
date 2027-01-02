@@ -1,12 +1,14 @@
 //! Those of the backrooms, who keep to the dark there: grins, which come at
 //! one from behind and shy from a flashlight, and wiremen, who see nothing
-//! at all but hear whoever moves. Neither goes where a lamp shines.
+//! at all but hear whoever moves. Neither goes where a lamp shines. And who
+//! comes in the backrooms, and when, the others there too.
 
-use brickstead_common::layer::Layer;
+use brickstead_common::colour::{FLAME, MAGMA};
 use brickstead_common::protocol::HandLight;
-use brickstead_worldgen::realms::rooms::Floor;
+use brickstead_worldgen::realms::rooms::{Floor, Kind};
 
 use super::*;
+use crate::ground::Lamp;
 
 /// How far (units) from a lamp it's light, across and up.
 const SHINES: (f64, f64) = (165.0, 300.0);
@@ -39,6 +41,18 @@ const WIREMEN: f64 = 0.28;
 /// How loud somebody is, by how fast (units a second) they go: from
 /// standing still to a run.
 const LOUD: (f64, f64) = (25.0, 200.0);
+/// Those that don't mind light come so seldom (of the places looked at,
+/// three a second), and not so soon after one's come down (ticks); and then
+/// it's quiet for so long (seconds).
+const BY_LIGHT: f64 = 0.02;
+const SETTLES_BY_LIGHT: u64 = 35 * TICK_HZ as u64;
+const QUIET_BY_LIGHT: (f64, f64) = (50.0, 90.0);
+/// So many of them at most round one player, and how long (ticks) one stays
+/// that has nobody to go for and isn't seen.
+pub(super) const BOLD: usize = 3;
+const BORED: u64 = 60 * TICK_HZ as u64;
+/// None comes nearer than this (units) to another that's by itself.
+const ALONE: f64 = 2500.0;
 
 /// Whether `species` keeps to the dark.
 pub(super) fn is_dark(species: Species) -> bool {
@@ -59,13 +73,23 @@ pub(super) fn heard(w: &Watcher) -> f64 {
 impl Fauna {
     /// Whether a lamp shines on who stands at `p`.
     pub(in super::super) fn in_light(&self, p: DVec3) -> bool {
+        self.is_lit_by(p, |_| true)
+    }
+
+    /// Whether something burns by whoever stands at `p`.
+    pub(super) fn by_fire(&self, p: DVec3) -> bool {
+        self.is_lit_by(p, |l| [FLAME, MAGMA].contains(&l.colour))
+    }
+
+    /// Whether one of the lamps `which` says shines on who stands at `p`.
+    fn is_lit_by(&self, p: DVec3, which: impl Fn(&Lamp) -> bool) -> bool {
         if !way::tile_of(p).0.is_rooms() {
             return false;
         }
         let look = Look::new(&self.map, p.y);
         let from = p + DVec3::Y * 40.0;
         let lamps = self.map.near(p, 1).flat_map(|t| &t.lamps);
-        let mut near = lamps.filter(|l| l.on).filter_map(|l| {
+        let mut near = lamps.filter(|l| l.on && which(l)).filter_map(|l| {
             let d = l.at.as_dvec3() - p;
             let flat = d.with_y(0.0);
             let there = (-50.0..SHINES.1).contains(&d.y) && flat.length() < SHINES.0;
@@ -241,8 +265,56 @@ impl Fauna {
         go(a, w.feet, pace);
     }
 
-    /// Some of them, somewhere dark near `w`, who's in the backrooms.
-    pub(super) fn come_in_the_dark(&mut self, w: &Watcher, now: Now) {
+    /// Whether `i`, who's one of those who don't mind light and has nobody to
+    /// go for, has had enough of it: then it's gone, once nobody sees it, and
+    /// there's room for another.
+    pub(super) fn is_bored(&mut self, i: usize, now: Now) -> bool {
+        let a = &self.animals[i];
+        let Some(f) = &a.fight else { return false };
+        if is_dark(a.species)
+            || !way::tile_of(a.at).0.is_rooms()
+            || now.tick < f.last.max(a.born) + BORED
+            || self
+                .watchers
+                .iter()
+                .any(|w| self.in_sight(a.species, a.at, w))
+        {
+            return false;
+        }
+        if let Some(f) = &mut self.animals[i].fight {
+            f.gone = Some(now.tick);
+        }
+        true
+    }
+
+    /// Who'd come to be at a place in a storey of `kind`, and its variant:
+    /// where it's lit, only those who don't mind.
+    fn who_lurks(&mut self, now: Now, w: &Watcher, kind: Kind, lit: bool) -> Option<(Species, u8)> {
+        let at_ease = now.tick >= w.since + SETTLES_BY_LIGHT;
+        if at_ease && self.rng.chance(BY_LIGHT) {
+            match kind {
+                Kind::Lobby => return Some((Species::Papercut, 0)),
+                Kind::Hotel => return Some((Species::Papercut, 1)),
+                _ => {}
+            }
+        }
+        if lit {
+            return None;
+        }
+        let blind = self.rng.chance(WIREMEN);
+        Some((
+            if blind {
+                Species::Wireman
+            } else {
+                Species::Grin
+            },
+            0,
+        ))
+    }
+
+    /// Some of them, somewhere near `w`, who's in the backrooms: in the dark,
+    /// if they're of those.
+    pub(super) fn come_in_the_rooms(&mut self, w: &Watcher, now: Now) {
         if now.tick < w.since + SETTLES {
             return;
         }
@@ -250,34 +322,33 @@ impl Fauna {
         let nobody = |o: &Watcher| o.feet.distance(p) > 0.95 * COME.0;
         let Some(s) = self.map.at(p) else { return };
         let p = p.with_y(s.ground);
-        let floor = |y: f64| Floor::at(now.seed, y.floor() as i64);
-        let species = if self.rng.chance(WIREMEN) {
-            Species::Wireman
-        } else {
-            Species::Grin
+        let Some(floor) = Floor::at(now.seed, p.y.floor() as i64 + 1) else {
+            return;
+        };
+        let lit = self.in_light(p);
+        let Some((species, variant)) = self.who_lurks(now, w, floor.kind, lit) else {
+            return;
         };
         let seen = |o: &Watcher| self.in_sight(species, p, o);
         // (Not up on the shelves, nor where somebody lives.)
-        if floor(p.y + 1.0).is_none_or(|f| p.y - f.floor as f64 > 13.0)
+        let alone = !matches!(species, Species::Grin);
+        if p.y - floor.floor as f64 > 13.0
             || !medium(species).holds(&s)
             || !self.watchers.iter().all(nobody)
             || self.is_built_at(p)
-            || self.in_light(p)
             || self.watchers.iter().any(seen)
-            || species == Species::Wireman && self.peeks.near(species, p, 2500.0).next().is_some()
+            || alone && self.peeks.near(species, p, ALONE).next().is_some()
         {
             return;
         }
-        if self.settle(now, species, 0, p).is_some() {
-            let lit = self.in_light(w.feet);
-            let quiet = now.tick + self.rng.secs(QUIET[lit as usize].0, QUIET[lit as usize].1);
+        if self.settle(now, species, variant, p).is_some() {
+            let (least, most) = if is_dark(species) {
+                QUIET[self.in_light(w.feet) as usize]
+            } else {
+                QUIET_BY_LIGHT
+            };
+            let quiet = now.tick + self.rng.secs(least, most);
             self.foes.rest.insert(w.client, quiet);
         }
-    }
-
-    /// Whether `at` is where those who keep to the dark live, and have no
-    /// place of their own.
-    pub(super) fn in_the_rooms(at: DVec3) -> bool {
-        matches!(way::tile_of(at).0, Layer::Rooms(_))
     }
 }

@@ -51,6 +51,8 @@ pub(super) struct Held {
     pub side: f64,
     /// How far its tail's wrapped round it, to one side.
     pub wrap: f64,
+    /// How far it's turned edge on, if it's flat: 0 to 1.
+    pub edge: f64,
 }
 
 impl Held {
@@ -68,6 +70,7 @@ impl Held {
             (&mut self.over, to.over),
             (&mut self.side, to.side),
             (&mut self.wrap, to.wrap),
+            (&mut self.edge, to.edge),
         ] {
             *v += (to - *v) * k;
         }
@@ -131,7 +134,12 @@ impl Animal {
         match rig.gait {
             Gait::Beast => {
                 let Ways { reach, tail, .. } = self.info.species.ways();
-                let stand = Held { tail, ..stand };
+                let edge = self.is_edge_on() as u8 as f64;
+                let stand = Held {
+                    tail,
+                    edge,
+                    ..stand
+                };
                 Beast {
                     a: self,
                     rig,
@@ -156,6 +164,14 @@ impl Animal {
             },
             _ => stand,
         }
+    }
+
+    /// Whether it's flat, and keeps its edge to whoever it goes for: all but
+    /// when it's at them, or struck.
+    fn is_edge_on(&self) -> bool {
+        use Act::{Crumble, Flinch, Huddle, Strike, Warn};
+        self.info.species == Species::Papercut
+            && !matches!(self.act, Warn | Strike | Huddle | Flinch | Crumble)
     }
 
     /// To and fro, once in `every` seconds.
@@ -491,6 +507,25 @@ impl Beast<'_> {
                     }
                 }
             }
+            // Unfolded, both arms up; down with one; and folding up again.
+            Act::Warn if species == Species::Papercut => Held {
+                head: 0.05 * a.slow(0.09),
+                turn: 0.0,
+                open: 1.0,
+                ..stand
+            },
+            Act::Strike if species == Species::Papercut => Held {
+                pitch: -0.35,
+                turn: 0.0,
+                open: -1.0,
+                ..stand
+            },
+            Act::Huddle if species == Species::Papercut => Held {
+                pitch: -0.25 + 0.05 * a.slow(0.5),
+                head: -0.5,
+                turn: 0.0,
+                ..stand
+            },
             Act::Flinch => Held {
                 pitch: 0.35,
                 head: 0.5,

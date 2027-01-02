@@ -10,6 +10,7 @@ use brickstead_common::protocol::HandLight;
 
 mod dark;
 mod land;
+mod rooms;
 
 /// Foes on made land and one player there, who stands where `feet` says.
 struct Fighting {
@@ -89,7 +90,7 @@ fn plain() -> Map {
     land(|_, _| (0, None))
 }
 
-const FOES: [Species; 10] = [
+const FOES: [Species; 11] = [
     Species::RustHound,
     Species::Cinder,
     Species::Wrecker,
@@ -100,6 +101,7 @@ const FOES: [Species; 10] = [
     Species::Colossus,
     Species::Grin,
     Species::Wireman,
+    Species::Papercut,
 ];
 
 /// Whoever stands there is found, warned and then hit: never without at
@@ -227,9 +229,9 @@ fn they_are_beaten_blow_by_blow() {
             blows += s.f.strike_foe(1, id, 3, 220.0, now) as u32;
             assert!(blows < 30);
         }
-        // (A colossus is another matter.)
+        // (A colossus is another matter, and so is paper.)
         let health = nature(species).health as u32;
-        if species != Species::Colossus {
+        if !matches!(species, Species::Colossus | Species::Papercut) {
             assert_eq!(blows, health.div_ceil(3));
         }
         let beaten = |d: &&(u64, Deed)| matches!(d.1, Deed::Beaten { client: 1, .. });

@@ -85,6 +85,9 @@ pub enum Species {
     Grin,
     /// Cables, twisted into something tall. It's blind, and hears.
     Wireman,
+    // And those there who don't mind the light.
+    /// Somebody cut out of the wallpaper, who comes edge on.
+    Papercut,
 }
 
 /// How many grades there are of each foe: plain, hardened and dread ones.
@@ -165,7 +168,7 @@ impl Body {
 }
 
 impl Species {
-    pub const ALL: [Species; 40] = [
+    pub const ALL: [Species; 41] = [
         Self::Bear,
         Self::Wolf,
         Self::Coyote,
@@ -206,6 +209,7 @@ impl Species {
         Self::Flock,
         Self::Grin,
         Self::Wireman,
+        Self::Papercut,
     ];
 
     /// What its variants are called, in order.

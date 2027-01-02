@@ -2,7 +2,8 @@
 //! players to them. How they come by it is in `fauna/foes/`.
 
 use brickstead_common::colour::{
-    BARK, COLOURS, COPPER, DARK_TAN, GLASS, GOLD, LAMP, METAL, PLANKS, ROCK, SNOW, TAN,
+    BARK, COLOURS, COPPER, CREAM, DARK_TAN, GLASS, GOLD, LAMP, METAL, PLANKS, ROCK, SNOW, TAN,
+    WALLPAPER,
 };
 use brickstead_common::fauna::{Blow, Blows, GIVES, GRADES, Given, Species};
 use brickstead_common::goals::Feat;
@@ -60,6 +61,7 @@ fn loot(species: Species, variant: u8) -> Loot {
         Species::Snowman => of(&[(SNOW, 32), (GLASS, 8)], &[], 0),
         Species::Grin => of(&[(LAMP, 12), (GLASS, 8)], &[("coin", 2)], 0),
         Species::Wireman => of(&[(COPPER, 64), (GOLD, 24)], &[("gold_bar", 1)], 20),
+        Species::Papercut => of(&[(WALLPAPER, 24), (CREAM, 8)], &[("coin", 1)], 0),
         Species::Colossus => of(
             &[(ROCK, 200), (METAL, 80), (GOLD, 24)],
             &[("gold_bar", 2), ("coin", 6)],
