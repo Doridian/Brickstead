@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use brickstead_common::colour::is_clear;
 use brickstead_common::lattice::{SectionPos, UNITS_PER_STUD, UnitBox};
 use brickstead_common::shape::ShapeRegistry;
-use brickstead_common::water::{CELL, COLS, FILM, Fluid, HEIGHT, Q, Water};
+use brickstead_common::water::{CELL, COLS, FILM, Fluid, HEIGHT, LEAP, Q, Water};
 use brickstead_common::world::{Brick, World};
 use brickstead_worldgen::{SEA_LEVEL, swell};
 use glam::I64Vec3;
@@ -22,10 +22,7 @@ pub static RIVER_SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 /// How far down (units) from one of the columns at a corner to another
 /// water still runs as a smooth sheet. Past that it falls free.
 const SLOPE: i64 = 160;
-/// How far (units) over a column's water that beside it may end and still run
-/// on into it, over the edge of its bed.
-const LEAP: i64 = 60;
-/// The same for what has run there: as it falls over an edge the cells under
+/// Like `LEAP`, for what has run there: as it falls over an edge the cells under
 /// that are wet too, so there's no more of a gap than a step or two.
 const STEP: i64 = 24;
 /// Water with air in it (`Piece::falls`) for more than this far (units) is a

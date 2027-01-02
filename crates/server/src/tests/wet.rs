@@ -3,9 +3,10 @@
 //! they are, for `tools/wet.py` to take pictures of.
 
 use super::*;
+use crate::flow::Cell;
 use brickstead_common::colour as c;
 use brickstead_common::orientation::Orientation;
-use brickstead_common::shape::Colour;
+use brickstead_common::shape::{BrickKind, Colour};
 use brickstead_common::water::Fluid;
 
 /// How far apart (units) scenes are, and how many are in a row.
@@ -577,6 +578,11 @@ const SCENES: &[Scene] = &[
     ("heap-2", |s| heap(s, 2)),
     ("heap-3", |s| heap(s, 3)),
     ("heap-4", |s| heap(s, 4)),
+    // (What a drain looks like by itself: dark blue, with a grid in it.)
+    ("drains-dry", |s| {
+        s.fill(c::TAN, ([-4, -1, -4], [10, 1, 10]));
+        (0..4).for_each(|i| s.drain([i, 0, 0]));
+    }),
 ];
 
 /// Any bricks anyhow, with a spring on top.
@@ -760,6 +766,133 @@ fn leaks(server: &Server, lo: I64Vec3, hi: I64Vec3) -> Vec<[(i64, i64, i64); 2]>
     }
     out.sort_unstable();
     out
+}
+
+/// The land's own water coming down a step stays as it was made, whoever stirs
+/// it, and nothing runs out there. Into what's dug beside it, it runs.
+#[test]
+fn a_brook_keeps_to_its_steps_but_fills_what_is_dug() {
+    use brickstead_common::water::{CELL, Q};
+    for (drop, dug) in [(1, false), (2, false), (8, false), (14, false), (8, true)] {
+        let mut server = Server::new(1, None);
+        let at = I64Vec3::new(0, 4000, 0);
+        let _a = join(&mut server, at.as_dvec3());
+        let mut site = Site::new(&mut server, at);
+        site.fill(c::DARK_GREY, ([0, -drop - 1, 0], [4, drop + 1, 4]));
+        site.fill(c::DARK_GREY, ([4, -drop - 1, 0], [4, 1, 4]));
+        // (Walls all round, but for what's dug on the upper one's other side.)
+        for z in [-1, 4] {
+            site.fill(c::TAN, ([-6, -drop - 1, z], [15, drop + 4, 1]));
+        }
+        site.fill(c::TAN, ([8, -drop - 1, 0], [1, drop + 4, 4]));
+        site.fill(c::TAN, ([-6, -drop - 1, 0], [1, drop + 4, 4]));
+        site.fill(c::TAN, ([-5, -drop - 1, 0], [5, 1, 4]));
+        if !dug {
+            site.fill(c::TAN, ([-1, -drop, 0], [1, drop + 3, 4]));
+        }
+        for (x, z) in (0..8).flat_map(|x| (0..4).map(move |z| (x, z))) {
+            let y = (at.y / 4 - if x < 4 { 0 } else { drop }) * CELL;
+            (server.world).set_water(x, z, y, y + CELL, &[(y, y + CELL, true)]);
+        }
+        let all = WorldBox {
+            min: at + I64Vec3::new(-60, -4 * drop - 8, -10),
+            max: at + I64Vec3::new(90, 20, 50),
+        };
+        server.stir(all);
+        (0..600).for_each(|_| server.tick());
+        let loose = |from: i64, to: i64| {
+            (from..to)
+                .flat_map(|x| (0..4).map(move |z| (x, z)))
+                .flat_map(|(x, z)| server.world.water_spans(x, z, all.min.y * Q, all.max.y * Q))
+                .filter(|s| !s.2)
+                .map(|s| s.1 - s.0)
+                .sum::<i64>()
+        };
+        assert_eq!(loose(0, 8), 0, "{drop} plates down, dug: {dug}");
+        // (Up to the brook's own height.)
+        let pit = loose(-5, 0);
+        let full = 5 * 4 * (drop - 1) * CELL;
+        assert!(if dug { pit >= full } else { pit == 0 }, "{pit} of {full}");
+    }
+}
+
+/// What a player does in a brook: a plate put down in the first of `wet` that
+/// lies on its bed, and taken up again. Returns where, if there's such a one.
+fn plate_in(server: &mut Server, a: &mut ClientEnd, wet: &[Cell]) -> Option<Cell> {
+    let mut solid = Default::default();
+    let on_bed = |c: &&Cell| server.blocked(&mut solid, (c.0, c.1 - 1, c.2));
+    let &(x, y, z) = wet.iter().find(on_bed)?;
+    let brick = WireBrick::new(&Brick {
+        kind: BrickKind {
+            shape: server.reg.by_name("plate_1x1")?,
+            colour: c::RED,
+        },
+        pos: I64Vec3::new(x * 10, y * 4, z * 10),
+        orient: Orientation::IDENTITY,
+        flags: BrickFlags::default(),
+        state: 0,
+    });
+    for (k, op) in [EditOp::Place(brick), EditOp::Remove(brick)]
+        .into_iter()
+        .enumerate()
+    {
+        a.send(ClientMsg::Edit(k as u32, op)).unwrap();
+        (0..5).for_each(|_| server.tick());
+        let there = server.blocked(&mut Default::default(), (x, y, z));
+        assert_eq!(there, k == 0, "the edit wasn't taken");
+    }
+    Some((x, y, z))
+}
+
+/// What the land's own water does when somebody builds by it: one plate put
+/// down and taken up again in every place of `wet_places` (`BRICKSTEAD_DEMO`).
+#[test]
+#[ignore = "a survey (reads places.txt)"]
+fn what_the_lands_water_does_after_one_plate() {
+    let root = std::path::PathBuf::from(std::env::var("BRICKSTEAD_DEMO").unwrap());
+    let list = std::fs::read_to_string(root.join("places.txt")).unwrap();
+    for line in list.lines().filter(|l| l.contains("river")) {
+        let v: Vec<f64> = (line.split(' ').skip(1))
+            .map(|v| v.parse().unwrap())
+            .collect();
+        let at = DVec3::new(v[0], v[1], v[2]);
+        let mut server = Server::new(v[4] as u64, None);
+        let mut a = join(&mut server, at);
+        let (yaw, pitch) = (v[5].to_radians(), v[6].to_radians());
+        let way = DVec3::new(
+            -yaw.sin() * pitch.cos(),
+            pitch.sin(),
+            -yaw.cos() * pitch.cos(),
+        );
+        let mid = (at + way * 100.0).as_i64vec3();
+        let (lo, hi) = (mid - 320, mid + 320);
+        server.load_around(WorldBox {
+            min: lo - 640,
+            max: hi + 640,
+        });
+        (0..30).for_each(|_| server.tick());
+        let before = held_in(&server, lo, hi);
+        // (The nearest first, as that's where somebody builds.)
+        let mut wet: Vec<Cell> = before.keys().copied().collect();
+        wet.sort_by_key(|&(x, y, z)| {
+            let d = I64Vec3::new(x * 10, y * 4, z * 10) - mid;
+            (d.length_squared(), x, y, z)
+        });
+        let put = plate_in(&mut server, &mut a, &wet);
+        let mut sent = 0;
+        for t in 0..900 {
+            let was = server.flow.sent;
+            server.tick();
+            sent += if t >= 600 { server.flow.sent - was } else { 0 };
+        }
+        let after = held_in(&server, lo, hi);
+        let new = after.keys().filter(|c| !before.contains_key(c)).count();
+        let name = line.split(' ').next().unwrap();
+        println!(
+            "{name}: {} cells, put at {put:?}, {new} new, sent late {sent}",
+            before.len()
+        );
+    }
 }
 
 /// What the land's own water does when something stirs it: how much of it runs

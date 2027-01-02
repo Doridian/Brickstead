@@ -24,7 +24,9 @@
 //!   it goes round and round in a funnel. Falling it keeps it too.
 //! - Natural water (seas, lakes) never runs dry: what leaves it is made
 //!   good, as in a sandbox game's infinite sea. So a hole dug beside the
-//!   sea floods up to the sea's level, but the sea stays put.
+//!   sea floods up to the sea's level, but the sea stays put. Nor does it run
+//!   out over more of it a little lower down (`water::LEAP`): a brook comes down
+//!   its steps as the land made it, whoever stirs it.
 //!
 //! Springs and drains (`power::Tap`) work the cell on top of them each
 //! tick they run (`Grid::taps` keeps those, so nothing else is looked
