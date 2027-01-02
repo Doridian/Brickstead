@@ -2,10 +2,8 @@
 //!
 //! Bricks are kept as a struct-of-arrays with slot reuse. A section owns
 //! the bricks whose origin (bounding box minimum corner) lies inside it;
-//! those bricks may reach up to [`MAX_BRICK_EXTENT`] units past its far
+//! those bricks may reach up to [`crate::lattice::MAX_BRICK_EXTENT`] units past its far
 //! faces. Overlap rules across sections are enforced by [`crate::world`].
-
-use glam::IVec3;
 
 use crate::cable::LocalCable;
 use crate::lattice::{LocalPos, UnitBox};
@@ -393,6 +391,8 @@ impl Section {
 
 #[cfg(test)]
 mod tests {
+    use glam::IVec3;
+
     use super::*;
     use crate::shape::Colour;
 
