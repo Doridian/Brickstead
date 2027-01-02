@@ -257,7 +257,18 @@ impl Terrain {
         };
         const OFF: i64 = 6 * CELL as i64;
         let round = [(0, 0), (OFF, 0), (-OFF, 0), (0, OFF), (0, -OFF)];
-        let covered = round.map(|(dx, dz)| own_top(at.x + dx, at.z + dz));
+        // (Past a wall it may well be open: none of that gets here.)
+        let walled = |dx: i64, dz: i64| {
+            let to = at + I64Vec3::new(dx, 0, dz);
+            let line = brickstead_common::lattice::WorldBox {
+                min: at.min(to),
+                max: at.max(to) + 1,
+            };
+            let mut any = false;
+            self.solid_boxes(line, |_| any = true);
+            any
+        };
+        let covered = round.map(|(dx, dz)| own_top(at.x + dx, at.z + dz) || walled(dx, dz));
         (round.into_iter().zip(covered))
             .all(|((dx, dz), own)| own || self.roofed(pos, at.x + dx, at.z + dz))
     }

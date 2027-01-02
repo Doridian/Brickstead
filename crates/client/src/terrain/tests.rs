@@ -4,6 +4,8 @@ use web_time::Instant;
 
 use super::*;
 
+mod wet;
+
 /// What each kind of job costs, on one thread, round the start of a few
 /// worlds. Run with `cargo test --release -p brickstead-client --
 /// --ignored --nocapture job_costs`.
@@ -130,6 +132,50 @@ fn joining_costs() {
     println!("  {}", t.ctx.times.tell().unwrap_or_default());
     println!("  {meshes} meshes of {} MB", bytes >> 20);
     println!("  memory: {}, {} at most", of("VmRSS:"), of("VmHWM:"));
+}
+
+/// What meshing the sections of the backrooms' pools costs while the slides in
+/// them run, on one thread, round nine places. Run like `job_costs`.
+#[test]
+#[ignore]
+fn meshing_the_pools_costs() {
+    let (mut wet, mut ms, mut quads, mut most) = (0, 0.0, 0, 0.0f64);
+    for (x, z) in (0..9).map(|k| (k % 3, k / 3)) {
+        let mut server = Server::new(192071750, None);
+        let end = server.connect();
+        let mut t = Terrain::new(192071750);
+        let at = DVec3::new(x as f64, 0.0, z as f64) * 1900.0;
+        let cam = DVec3::new(-2797.0, -28507.0, -4876.0) + at;
+        let hello = ClientMsg::Hello {
+            gen_version: GEN_VERSION,
+            player: [0; 16],
+        };
+        end.send(hello).unwrap();
+        for _ in 0..900 {
+            end.send(ClientMsg::Position(cam)).unwrap();
+            server.tick();
+            while let Some(msg) = end.try_recv().unwrap() {
+                t.handle(msg, &mut |_| {});
+            }
+            t.update(cam, &mut |_| {});
+        }
+        let near = |p: &SectionPos| (p.origin().as_dvec3() + 320.0 - cam).length() < 1400.0;
+        let all: Vec<_> = (t.world.sections().map(|(p, _)| p)).filter(near).collect();
+        for p in all {
+            let took = (0..5).map(|_| {
+                let start = Instant::now();
+                let m = crate::mesh::mesh_section_with(&t.ctx.reg, &t.world, p, true);
+                (start.elapsed().as_secs_f64() * 1000.0, m.quads.len())
+            });
+            let (best, n) = took.fold((f64::MAX, 0), |a, b| (a.0.min(b.0), b.1));
+            (wet, ms, quads, most) = (wet + 1, ms + best, quads + n, most.max(best));
+        }
+    }
+    println!(
+        "{wet} sections, {:.2} ms each, {most:.2} at most, {} quads each",
+        ms / wet as f64,
+        quads / wet
+    );
 }
 
 /// What a frame has to do when 200 bricks go at once, as when part of a
@@ -1148,7 +1194,6 @@ fn walking_lands_steps_up_ledges_and_stops_at_walls() {
     assert!((cam.pos.y - 174.0).abs() < 1e-6, "on the wall: {}", cam.pos);
 }
 
-/// The sea wets what its waves reach as they stand, and carries it.
 #[test]
 fn the_sea_is_as_high_as_its_waves() {
     use brickstead_worldgen::SEA_LEVEL;

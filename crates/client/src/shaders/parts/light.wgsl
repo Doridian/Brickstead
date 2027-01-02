@@ -212,6 +212,13 @@ fn day_round() -> vec3<f32> {
     return 0.4 * g.sun.w * realm_tint() + 0.65 * length(g.sun.xyz) * g.shine.rgb;
 }
 
+// What foam, which is white, gets of the sky and the sun or the moon. (Of the
+// realms' own light there's as much at any hour.)
+fn foam_light() -> vec3<f32> {
+    let realm = min(g.realm.x + g.realm.y, 1.0);
+    return vec3(g.sun.w) + 0.3 * max(min(length(g.sun.xyz), 1.0) * g.shine.rgb, vec3(realm));
+}
+
 // What lamps, crystals and lava give by `light` (`light_at`).
 fn glow_of(light: vec4<f32>) -> vec3<f32> {
     return mix(LAMP_LIGHT, TUBE_LIGHT, g.beyond.y) * light.y * light.y + CRYSTAL_LIGHT * light.z * light.z + LAVA_LIGHT * light.w * light.w;

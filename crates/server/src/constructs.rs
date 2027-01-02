@@ -38,6 +38,9 @@ pub(crate) struct Construct {
     pub body: BodyId,
     /// Whether clients were last told where it is as it fell asleep.
     pub asleep: bool,
+    /// How high the water at its middle stood as it did, if there was any, once
+    /// that's been looked at (`lifted.rs`).
+    pub water: Option<Option<i64>>,
     /// Who's driving it, if it's a vehicle being driven.
     pub ride: Option<Driving>,
     /// The turntable it turns on, if it's a turning structure (§5.5).
@@ -246,6 +249,7 @@ impl Construct {
             centre,
             body,
             asleep: true,
+            water: None,
             ride: None,
             rotor,
             cables: s.cables,
@@ -443,6 +447,7 @@ impl Server {
             centre,
             body,
             asleep: false,
+            water: None,
             ride: None,
             rotor: None,
             cables,
@@ -629,6 +634,9 @@ impl Server {
             self.constructs_unsaved |= c.berth.is_none() && c.crumb.is_none();
             let moved = self.physics.motion(c.id, c.body, c.centre);
             let (at, _) = self.physics.pose(c.body);
+            if asleep {
+                c.water = Some(crate::lifted::water_at(&self.world, at));
+            }
             let driver = c.ride.as_ref().map(|r| r.client);
             // (Not all in the same tick.)
             let turn = self.ticks.wrapping_add(c.id as u64);

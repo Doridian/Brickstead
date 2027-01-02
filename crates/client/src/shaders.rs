@@ -36,13 +36,20 @@ pub const TERRAIN: &str = surface!(
     "parts/lava",
     "parts/aether",
     "parts/glass",
+    "parts/glass_layers",
     "parts/ice",
     "parts/hulls",
     "terrain",
     "fluids",
 );
-pub const STUDS: &str = surface!("parts/lava", "parts/glass", "parts/ice", "studs");
-pub const FREE: &str = surface!("parts/glass", "free");
+pub const STUDS: &str = surface!(
+    "parts/lava",
+    "parts/glass",
+    "parts/glass_layers",
+    "parts/ice",
+    "studs"
+);
+pub const FREE: &str = surface!("parts/glass", "parts/glass_layers", "free");
 pub const CABLE: &str = surface!("cable");
 pub const CLOUDS: &str = surface!("space", "layers", "clouds");
 pub const CLOUDS_BLEND: &str = wgsl!(
@@ -65,6 +72,12 @@ pub const BEAMS: &str = wgsl!(
     "beams",
 );
 pub const AO: &str = wgsl!("parts/globals", "ao");
+pub const DEEP_GLASS: &str = wgsl!(
+    "parts/globals",
+    "parts/behind",
+    "parts/glass_layers",
+    "deep_glass"
+);
 pub const DOF: &str = wgsl!("parts/globals", "parts/behind", "dof");
 pub const HEAT: &str = wgsl!("parts/globals", "parts/noise", "parts/behind", "heat");
 pub const OVERLAY: &str = wgsl!("parts/globals", "overlay");

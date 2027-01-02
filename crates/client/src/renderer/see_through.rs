@@ -47,7 +47,13 @@ impl<'a> SeeThrough<'a> {
         !self.glass.is_empty()
     }
 
-    fn draw_glass(&self, pass: &mut wgpu::RenderPass, drawn: &Drawn, with: &Bricks) {
+    /// How many faces it has, counting a stud as one.
+    pub(super) fn glass_faces(&self) -> u32 {
+        let of = |g: &GpuSection| g.glass_quads + g.glass_studs + g.glass_free;
+        self.glass.iter().map(|(_, g)| of(g)).sum()
+    }
+
+    pub(super) fn draw_glass(&self, pass: &mut wgpu::RenderPass, drawn: &Drawn, with: &Bricks) {
         pass.set_pipeline(&with.faces);
         for &(i, g) in self.glass.iter().filter(|(_, g)| g.glass_quads > 0) {
             let from = g.quads + g.clear_quads;
@@ -205,6 +211,7 @@ impl Renderer {
         begin(&mut pass);
         clear.draw_glass(&mut pass, drawn, &self.pipelines.glass_depth);
         drop(pass);
+        self.end_deep_glass(frame, drawn, clear);
         let depth = (&targets.depth, LoadOp::Load, StoreOp::Store);
         let mut pass = frame.pass("glass behind", &[over(&targets.scene_view)], Some(depth));
         begin(&mut pass);

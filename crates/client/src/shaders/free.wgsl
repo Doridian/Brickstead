@@ -196,15 +196,40 @@ fn steel_sheen(at: vec3<f32>, refl: vec3<f32>, sky: f32, px: f32) -> vec3<f32> {
     return mix(grey, along, 0.22) * (shows_much * worn * sky * sky * g.sun.w);
 }
 
-fn colour(in: VsOut) -> vec3<f32> {
-    let px = max(length(fwidth(in.at)) * 0.7, 1e-3);
+// How far it is to each of its edges that shows.
+fn edges_from(in: VsOut) -> vec4<f32> {
     let edges = in.colour_edges >> 16u;
-    let d0 = edge_distance(in.rel, in.c0, in.c1, (edges & 1u) != 0u);
-    let d1 = edge_distance(in.rel, in.c1, in.c2, (edges & 2u) != 0u);
-    let d2 = edge_distance(in.rel, in.c2, in.c3, (edges & 4u) != 0u);
-    let d3 = edge_distance(in.rel, in.c3, in.c0, (edges & 8u) != 0u);
+    return vec4(
+        edge_distance(in.rel, in.c0, in.c1, (edges & 1u) != 0u),
+        edge_distance(in.rel, in.c1, in.c2, (edges & 2u) != 0u),
+        edge_distance(in.rel, in.c2, in.c3, (edges & 4u) != 0u),
+        edge_distance(in.rel, in.c3, in.c0, (edges & 8u) != 0u),
+    );
+}
+
+// How big a pixel is there (units), and how much the distance to the nearest
+// edge changes by from one to the next, as in terrain.wgsl.
+fn pixel_size(in: VsOut) -> vec2<f32> {
+    let d = edges_from(in);
+    return vec2(
+        max(length(fwidth(in.at)) * 0.7, 1e-3),
+        fwidth(min(min(d.x, d.y), min(d.z, d.w))),
+    );
+}
+
+fn colour(in: VsOut) -> vec3<f32> {
+    return colour_by(in, pixel_size(in));
+}
+
+fn colour_by(in: VsOut, pixel: vec2<f32>) -> vec3<f32> {
+    let px = pixel.x;
+    let aa = pixel.y;
+    let to = edges_from(in);
+    let d0 = to.x;
+    let d1 = to.y;
+    let d2 = to.z;
+    let d3 = to.w;
     let d = min(min(d0, d1), min(d2, d3));
-    let aa = fwidth(d);
     let base_a = colours[in.colour_edges & 0xffffu];
     let gap = 1.0 - smoothstep(GAP - aa, GAP + aa, d);
     let bevel = 1.0 - smoothstep(0.0, BEVEL + aa, d);
@@ -293,12 +318,20 @@ fn fs_glass_behind(sent: Sent) -> @location(0) vec4<f32> {
 }
 
 fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
-    let c = colour(in);
+    let pixel = pixel_size(in);
     if is_crystal(colours[in.colour_edges & 0xffffu]) || blended_out(in.side, in.rel, in.clip.xy) || nearest_glass(in.clip) != nearest {
         discard;
+        return vec4(0.0);
     }
+    let c = colour_by(in, pixel);
     let n = normalize(in.normal);
     return glass(c, in.rel, n, 1e6, vec3(0.0), light_at(in.rel, n, in.origin, in.part), in.clip.xy, nearest);
+}
+
+// One more layer, to be counted.
+@fragment
+fn fs_layers(sent: Sent) -> Counted {
+    return counted(sent.clip);
 }
 
 // Crystal, as in terrain.wgsl, its facets' edges catching the light.

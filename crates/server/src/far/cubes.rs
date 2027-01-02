@@ -14,7 +14,7 @@ use brickstead_common::quick::{Map, Set};
 use brickstead_common::section::{Section, SectionBrick};
 use brickstead_common::shape::{Colour, ShapeRegistry};
 use brickstead_common::threads::Mutex;
-use brickstead_common::water::Q;
+use brickstead_common::water::{Fluid, Q, Span};
 use brickstead_common::{colour, compress, encode};
 use brickstead_worldgen::WorldGen;
 use glam::{I64Vec3, IVec3};
@@ -132,6 +132,7 @@ pub fn look(wg: &WorldGen, reg: &ShapeRegistry, store: &Store, task: Task) -> Ve
             }
         }
         canvas.pour(&own);
+        canvas.froth();
         out.push(Found {
             pos,
             levels: Some(levels(canvas.grid(), merged(&lamps.lights, 1))),
@@ -284,6 +285,9 @@ fn reaching(reg: &ShapeRegistry, section: &Section, f: &mut impl FnMut(UnitBox, 
     }
 }
 
+/// Water shallower than this (steps, a plate) is only a wet floor.
+const FILM: u16 = 4 * Q as u16;
+
 /// The cubes of a section being filled: how much of each the largest part in
 /// it takes up, and that one's colour and one more.
 struct Canvas(Vec<(u16, u16)>);
@@ -333,9 +337,8 @@ impl Canvas {
 
     /// Fill what's left with the section's water.
     fn pour(&mut self, section: &Section) {
-        // (Shallower than a plate it's only a wet floor.)
-        const FILM: u16 = 4 * Q as u16;
         for (x, z, spans) in section.water().columns() {
+            self.drip((x, z), spans);
             for s in spans.iter().filter(|s| s.hi - s.lo >= FILM) {
                 let units = |v: u16| (v as i64 / Q) as i32;
                 let (lo, hi) = cubes(units(s.lo), units(s.hi));
@@ -346,6 +349,64 @@ impl Canvas {
                     }
                 }
             }
+        }
+    }
+
+    /// A thin fall comes in drops, which stand for all of it.
+    fn drip(&mut self, (x, z): (usize, usize), spans: &[Span]) {
+        // How far apart (units) they may be.
+        const APART: i64 = 160;
+        let loose = |s: &Span| s.fluid == Fluid::Water && !s.natural;
+        for two in spans.windows(2).filter(|w| w.iter().all(loose)) {
+            let gap = two[1].lo as i64 - two[0].hi as i64;
+            if gap >= APART * Q {
+                continue;
+            }
+            // (From what it stands on up, if it's that; and where it lands and comes
+            // from there may be bricks in the same cubes.)
+            let low = match two[0] {
+                s if s.hi - s.lo < FILM => s.lo,
+                s => s.hi,
+            };
+            let units = |v: u16| (v as i64 / Q) as i32;
+            let (lo, hi) = cubes(units(low), units(two[1].hi));
+            let from = SIDE * (x + SIDE * z);
+            let all = &mut self.0[from + lo.max(0) as usize..from + hi.min(SIDE as i32) as usize];
+            let n = all.len();
+            if (all.iter().enumerate()).all(|(k, c)| c.0 <= 1 || k == 0 || k + 1 == n) {
+                for c in all.iter_mut().filter(|c| c.0 == 0) {
+                    *c = (1, colour::WHITE.0 + 1);
+                }
+            }
+        }
+    }
+
+    /// What falls is white, as it is from near: water that's open to a side, where
+    /// it couldn't stand, in two cubes over each other.
+    fn froth(&mut self) {
+        let water = Fluid::Water.colour().0 + 1;
+        let at = |x: usize, y: usize, z: usize| y + SIDE * (x + SIDE * z);
+        let open = |x: usize, y: usize, z: usize| {
+            let air = |x: usize, z: usize| x < SIDE && z < SIDE && self.0[at(x, y, z)].1 == 0;
+            self.0[at(x, y, z)].1 == water
+                && (air(x + 1, z)
+                    || air(x.wrapping_sub(1), z)
+                    || air(x, z + 1)
+                    || air(x, z.wrapping_sub(1)))
+        };
+        let mut falls = Vec::new();
+        for (z, x) in (0..SIDE).flat_map(|z| (0..SIDE).map(move |x| (z, x))) {
+            let mut under = false;
+            for y in 0..SIDE {
+                let it = open(x, y, z);
+                if it && under {
+                    falls.extend([at(x, y - 1, z), at(x, y, z)]);
+                }
+                under = it;
+            }
+        }
+        for k in falls {
+            self.0[k].1 = colour::WHITE.0 + 1;
         }
     }
 
@@ -367,6 +428,53 @@ mod tests {
         }
         let (lo, hi) = cubes(11, 13);
         assert_eq!((lo, hi), (1, 2), "a thin thing is a cube thick");
+    }
+
+    #[test]
+    fn what_falls_is_white_from_afar_and_a_pool_isnt() {
+        let span = |lo: i64, hi: i64| Span {
+            lo: (lo * Q) as u16,
+            hi: (hi * Q) as u16,
+            natural: false,
+            fluid: Fluid::Water,
+        };
+        let (white, blue) = (colour::WHITE.0 + 1, Fluid::Water.colour().0 + 1);
+        let seen = |fill: &dyn Fn(&mut Section)| {
+            let mut section = Section::default();
+            fill(&mut section);
+            let mut canvas = Canvas::new();
+            canvas.pour(&section);
+            canvas.froth();
+            move |x: usize, y: usize, z: usize| canvas.0[y + SIDE * (x + SIDE * z)].1
+        };
+        let fall = seen(&|s| {
+            s.set_water(5, 5, vec![span(0, 300)]);
+        });
+        assert_eq!(
+            [fall(5, 0, 5), fall(5, 29, 5), fall(5, 30, 5)],
+            [white, white, 0]
+        );
+        // In drops, each too thin to be seen alone.
+        let drops = (0..5)
+            .map(|k| span(100 + 60 * k, 102 + 60 * k))
+            .collect::<Vec<_>>();
+        let thin = seen(&|s| {
+            s.set_water(5, 5, drops.clone());
+        });
+        assert!((10..34).all(|y| thin(5, y, 5) == white) && thin(5, 50, 5) == 0);
+        // As it falls from a spring, each cell part full, on to a brick.
+        let cells: Vec<_> = (0..20).map(|k| span(12 + 4 * k, 14 + 4 * k)).collect();
+        let full = seen(&|s| {
+            s.set_water(5, 5, cells.clone());
+        });
+        assert!((1..9).all(|y| full(5, y, 5) == white));
+        // A pool has more of itself, or a wall, on all sides (but for the box's).
+        let pool = seen(&|s| {
+            for (x, z) in (0..SIDE).flat_map(|z| (0..SIDE).map(move |x| (x, z))) {
+                s.set_water(x, z, vec![span(0, 60)]);
+            }
+        });
+        assert!((0..6).all(|y| pool(0, y, 9) == blue && pool(30, y, 30) == blue));
     }
 
     #[test]

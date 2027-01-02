@@ -166,6 +166,64 @@ fn one_can_walk_everywhere_and_down_and_up() {
     }
 }
 
+type Patch = ((i64, i64), (i64, i64));
+
+/// Where a long slide goes through, one still gets to every room on both floors,
+/// to where one gets in, and to the edge of the water one comes out in.
+#[test]
+fn slides_shut_no_ways() {
+    let mut looked = HashSet::new();
+    for seed in [SEED, 7, 55] {
+        let pools = (1..=6).find(|&d| kind(seed, d) == Kind::Pools);
+        let floors: Vec<Floor> = Floor::all(seed, pools.expect("one")).collect();
+        let (upper, lower) = (&floors[0], &floors[1]);
+        let mut solid = Solid::new(seed);
+        for b in (0..36).map(|k| (k % 6, k / 6)) {
+            let Some(ride) = rides::ride(&solid.wg, (upper, lower), b) else {
+                continue;
+            };
+            let (lo, hi) = ride.bounds(&solid.wg);
+            if (hi.0 - lo.0).max(hi.1 - lo.1) < 80 {
+                continue;
+            }
+            // (From the block itself: the way may be round by the next.)
+            let x = lines(upper.seed, 0, b.0)[0] + 3;
+            let z = lines(upper.seed, 1, b.1)[0] + 3;
+            let y = upper.floor / PLATE;
+            let start = solid.step(x, y + STEP, z).expect("room to stand");
+            let low = lower.under(seed).floor / PLATE;
+            let seen = solid.walk((x, start, z), b, 1, (low, y + 12));
+            let gets_to = |(lo, hi): Patch, f: &Floor, by: i64| {
+                seen.iter().any(|&(x, y, z)| {
+                    (lo.0..hi.0).contains(&x)
+                        && (lo.1..hi.1).contains(&z)
+                        && (y * PLATE - f.floor).abs() <= by * PLATE
+                })
+            };
+            for f in [upper, lower] {
+                let plan = Plan::of(seed, *f, b);
+                for m in plan.modules.iter().filter(|m| !m.solid) {
+                    let room = ((m.lo.0 + 1, m.lo.1 + 1), m.hi);
+                    assert!(gets_to(room, f, 26), "{seed} {b:?}, floor {}: {m:?}", f.nth);
+                }
+            }
+            for (p, f, by) in [(ride.door, upper, 8), (ride.pool, lower, 4)] {
+                let round = ((p.0.0 - 3, p.0.1 - 3), (p.1.0 + 3, p.1.1 + 3));
+                if (p.0.0.div_euclid(N), p.0.1.div_euclid(N)) == b {
+                    assert!(
+                        gets_to(round, f, by),
+                        "{seed} {b:?}, floor {}: {p:?}",
+                        f.nth
+                    );
+                    looked.insert((seed, f.nth, p));
+                }
+            }
+        }
+    }
+    println!("{} ends of slides looked at", looked.len());
+    assert!(looked.len() > 25, "{}", looked.len());
+}
+
 #[test]
 fn stairs_can_be_walked_up() {
     let seed = SEED;

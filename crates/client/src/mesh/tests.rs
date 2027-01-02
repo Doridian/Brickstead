@@ -803,6 +803,102 @@ fn water_that_came_is_drawn_growing() {
     assert!(first > 0 && !m.quads[first - 1].is_moves());
 }
 
+/// The tiles of a pool that goes up and down here and there have the corners
+/// they share in one place: what one draws a little over its level, the next
+/// does too, or there's a crack.
+#[test]
+fn tiles_of_moving_water_share_their_corners() {
+    use crate::glide::Glides;
+    use brickstead_common::water::Q;
+    let reg = ShapeRegistry::builtin();
+    let pos = SectionPos(IVec3::ZERO);
+    let studs = || (4..20usize).flat_map(|x| (4..20usize).map(move |z| (x, z)));
+    // (Much the same all over, a little wavy, and with steps.)
+    for (rough, rises) in [(0, 12), (6, 0), (6, 12), (20, 40)] {
+        let mut world = World::new();
+        let mut glides = Glides::default();
+        for (x, z) in studs() {
+            place(
+                &mut world,
+                &reg,
+                "plate_1x1",
+                [x as i64 * 10, 96, z as i64 * 10],
+                0,
+            );
+            let k = (x * 7 + z * 13) as i64 % 29;
+            let level = 106 * Q + (x * z) as i64 % 7 * rough / 6;
+            let rose = match k {
+                0 => 4 * rises,
+                1 => rises,
+                2 => -rises,
+                _ => 0,
+            };
+            let mut column = |top: i64| {
+                world.set_water(x as i64, z as i64, 0, 400 * Q, &[(100 * Q, top, false)]);
+                world.section(pos).unwrap().water().column(x, z).to_vec()
+            };
+            let (old, new) = (column(level - rose), column(level));
+            glides.note(pos, (x, z), (&old, &new), 5.0);
+        }
+        let m = mesh_gliding(&reg, &world, pos, true, &glides.by(pos, 5.0));
+        // How high (quarter units) each stud's tile has its corners.
+        let mut tops = std::collections::BTreeMap::new();
+        for (i, q) in m.quads.iter().enumerate().filter(|(_, q)| q.face() == 2) {
+            let (x, y, z) = (q.pos & 1023, q.pos >> 10 & 1023, q.pos >> 20 & 1023);
+            let (x, y, z) = (x as i32 / 10, y as i32 * 4, z as i32 / 10);
+            if q.size >> 27 & 1 == 0 {
+                let (deep, wide) = (q.size & 1023, q.size >> 10 & 1023);
+                let all =
+                    (0..wide as i32 / 10).flat_map(|a| (0..deep as i32 / 10).map(move |b| (a, b)));
+                tops.extend(all.map(|(a, b)| ((x + a, z + b), [y; 4])));
+                continue;
+            }
+            let over = [
+                q.size & 255,
+                q.size >> 8 & 255,
+                q.size >> 16 & 15 | (q.colour >> 16 & 15) << 4,
+                q.colour >> 20 & 255,
+            ];
+            let moves = m.quads.get(i + 1).filter(|q| q.is_moves());
+            let top = |k: usize| {
+                let lift = moves.map_or(0, |m| (m.pos >> (8 * k) & 255) as i32 - 128);
+                y + 4 * (over[k] as i32 - 128) + lift
+            };
+            tops.insert((x, z), [0, 1, 2, 3].map(top));
+        }
+        assert_eq!(tops.len(), 16 * 16);
+        // (Nor is there a wall between two of them.)
+        let inside = |q: &&Quad| {
+            let (x, z) = ((q.pos & 1023) as i32, (q.pos >> 20 & 1023) as i32);
+            let at = if q.face() < 2 { x } else { z };
+            q.colour as u16 == brickstead_common::colour::WATER.0
+                && [0, 1, 4, 5].contains(&q.face())
+                && (41..199).contains(&at)
+        };
+        let walls: Vec<_> = (m.quads.iter().filter(inside))
+            .map(|q| {
+                (
+                    q.face(),
+                    q.pos & 1023,
+                    q.pos >> 10 & 1023,
+                    q.pos >> 20 & 1023,
+                    q.size & 1023,
+                    q.size >> 10 & 1023,
+                )
+            })
+            .collect();
+        assert!(walls.is_empty(), "{rough}, {rises}: {walls:?}");
+        for (x, z) in (5..20).flat_map(|x| (5..20).map(move |z| (x, z))) {
+            let all = [(0, 0, 0), (0, 1, 1), (1, 1, 2), (1, 0, 3)];
+            let all = all.map(|(dx, dz, k)| tops[&(x - dx, z - dz)][k]);
+            assert!(
+                all.iter().all(|&l| l == all[0]),
+                "{rough}, {rises}: at {x}, {z}: {all:?}"
+            );
+        }
+    }
+}
+
 /// Lava that has run down a slope is one sheet, cold at its edges; the land's
 /// own has the flat tops it always does.
 #[test]
@@ -941,4 +1037,58 @@ fn a_thin_fall_has_no_holes() {
     assert!(low == 0 && sum == high && high > 40, "{low} {high} {sum}");
     let (_, _, sum) = side(true, 0);
     assert!(sum < 130, "{sum}");
+}
+
+/// What goes over an edge in drops, far apart, is drawn as one fall through where
+/// there was some a moment ago. A pool that's let out isn't: it's as high as
+/// it is.
+#[test]
+fn a_fall_in_drops_goes_on_where_it_fell_a_moment_ago() {
+    use crate::glide::Glides;
+    use brickstead_common::water::Q;
+    let reg = ShapeRegistry::builtin();
+    // How much of the column's side is drawn, and up to where, so long after the
+    // last of what was in it, 1/15 s each, if that's told.
+    let side = |all: &[Vec<[i64; 2]>], told: bool, after: f64| {
+        let mut world = World::new();
+        place(&mut world, &reg, "plate_1x1", [80, 0, 80], 0);
+        let pos = SectionPos(IVec3::ZERO);
+        let mut glides = Glides::default();
+        let (mut old, mut now) = (Vec::new(), 5.0);
+        for spans in all {
+            let spans: Vec<_> = (spans.iter())
+                .map(|s| (s[0] * Q, s[1] * Q, false))
+                .collect();
+            world.set_water(8, 8, 4 * Q, 640 * Q, &spans);
+            let new = world.section(pos).unwrap().water().column(8, 8).to_vec();
+            now += 1.0 / 15.0;
+            if told {
+                glides.note(pos, (8, 8), (&old, &new), now);
+            }
+            old = new;
+        }
+        let m = mesh_gliding(&reg, &world, pos, true, &glides.by(pos, now + after));
+        let faces = m
+            .quads
+            .iter()
+            .filter(|q| q.face() == 0 && q.pos >> 10 & 1023 >= 4);
+        faces.fold((0, 0), |(sum, top), q| {
+            let (from, tall) = ((q.pos >> 10 & 1023) as i64, q.area() / 10);
+            (sum + tall, top.max(from + tall))
+        })
+    };
+    // (A drop every three words, each 32 units down.)
+    let drops = |k: i64| {
+        (1..6)
+            .map(|d| [96 * d - 32 * k, 96 * d - 32 * k + 8])
+            .collect()
+    };
+    let fall: Vec<Vec<_>> = (0..3).map(drops).collect();
+    let (holes, _) = side(&fall, false, 0.0);
+    let (whole, top) = side(&fall, true, 0.0);
+    assert!(holes < 60, "{holes}");
+    assert!(whole > 450 && top > 450, "{whole} up to {top}");
+    assert_eq!(side(&fall, true, 1.0).0, holes);
+    let pool = [vec![[4, 60]], vec![[4, 20]]];
+    assert_eq!(side(&pool, true, 0.1), (16, 20));
 }

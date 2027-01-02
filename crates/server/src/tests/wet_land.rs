@@ -141,6 +141,27 @@ fn seen_from(server: &mut Server, p: DVec3, way: Option<DVec3>) -> Option<(DVec3
         min: near - 260,
         max: near + 260,
     });
+    // (What's the middle of several pools may be rock: the nearest surface to it
+    // with air over it, then.)
+    let mut solid = Default::default();
+    let mut open: Vec<(i64, I64Vec3)> = Vec::new();
+    for (dx, dz) in (-24..=24).flat_map(|x| (-24..=24).map(move |z| (x, z))) {
+        let (x, z) = (near.x.div_euclid(10) + dx, near.z.div_euclid(10) + dz);
+        let (lo, hi) = ((near.y - 200) * Q, (near.y + 200) * Q);
+        for s in server.world.fluid_spans(x, z, lo, hi) {
+            let top = s.1 / Q;
+            let over = (top + 3).div_euclid(4);
+            if s.3 != Fluid::Aether && !server.blocked(&mut solid, (x, over, z)) {
+                let to = I64Vec3::new(x * 10 + 5, top, z * 10 + 5);
+                open.push(((to - near).length_squared(), to));
+            }
+        }
+    }
+    let nearest = open.iter().min_by_key(|o| o.0).map(|o| o.1);
+    let (p, near) = match nearest {
+        Some(to) if way.is_none() => (to.as_dvec3(), to),
+        _ => (p, near),
+    };
     // (Onto the water's own surface, if it's near.)
     let (x, z) = (near.x.div_euclid(10), near.z.div_euclid(10));
     let all = server
