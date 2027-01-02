@@ -3,8 +3,9 @@
 //! All of it comes from a stranger: `pack::checked` has been over the list
 //! (`Session::hear`), and every file is what its hash says or isn't kept.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use brickstead_common::auth::Key;
@@ -248,18 +249,21 @@ fn bolt_of(t: &Held) -> SectionMesh {
     m.0
 }
 
-/// What things are called, by their names: the menus only have those.
-static TITLES: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
+thread_local! {
+    /// What things are called, by their names: the menus only have those.
+    // (Packs and menus are both the main thread's.)
+    static TITLES: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
 
 fn name_them(things: &[Held]) {
     let titles = things.iter().map(|t| (t.name.clone(), t.title.clone()));
-    *TITLES.write().unwrap_or_else(PoisonError::into_inner) = titles.collect();
+    TITLES.set(titles.collect());
 }
 
 /// What the thing of a pack's that's `name` is called.
 pub fn title_of(name: &str) -> String {
-    let titles = TITLES.read().unwrap_or_else(PoisonError::into_inner);
-    let title = titles.iter().find(|t| t.0 == name).map(|t| t.1.clone());
+    let named = |all: &Vec<(String, String)>| Some(all.iter().find(|t| t.0 == name)?.1.clone());
+    let title = TITLES.with_borrow(named);
     // (Of a pack that isn't there any more.)
     title.unwrap_or_else(|| name.rsplit(':').next().unwrap_or(name).replace('_', " "))
 }
