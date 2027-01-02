@@ -143,6 +143,39 @@ impl World {
         out
     }
 
+    /// How the water of column (x, z) with its top at `top` (steps) runs
+    /// (units a second along x and z), if that's known and it does.
+    pub fn run_at(&self, x: i64, z: i64, top: i64) -> Option<[f32; 2]> {
+        use crate::water::{CELL, COLS, Q, RUN};
+        let (tall, side) = (SECTION_SIZE as i64 * Q, COLS as i64);
+        let last = top - 1;
+        let pos = SectionPos(IVec3::new(
+            x.div_euclid(side) as i32,
+            last.div_euclid(tall) as i32,
+            z.div_euclid(side) as i32,
+        ));
+        let water = self.section(pos)?.water();
+        let (x, z) = (x.rem_euclid(side) as usize, z.rem_euclid(side) as usize);
+        let layer = (last.rem_euclid(tall) / CELL) as u8;
+        // (What falls on it may reach a little over what lies there.)
+        let near = |r: &&(u8, _)| r.0 <= layer && layer - r.0 < 4;
+        let run = water.runs(x, z).iter().rfind(near)?.1;
+        Some(run.map(|v| v as f32 * RUN))
+    }
+
+    /// Have the water of column (x, z) of section `pos` run like that
+    /// (`Water::set_runs`), if the section's there.
+    pub fn set_runs(
+        &mut self,
+        pos: SectionPos,
+        (x, z): (usize, usize),
+        runs: Vec<(u8, crate::water::Runs)>,
+    ) {
+        if let Some(s) = self.sections.get_mut(&pos) {
+            Arc::make_mut(s).set_runs(x, z, runs);
+        }
+    }
+
     /// Whether the world point `p` (units) is in water.
     pub fn wet_at(&self, p: DVec3) -> bool {
         self.fluid_at(p) == Some(Fluid::Water)

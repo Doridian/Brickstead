@@ -314,6 +314,11 @@ impl Section {
         self.water.refill(x, z, cells)
     }
 
+    /// The same with `Water::set_runs`.
+    pub fn set_runs(&mut self, x: usize, z: usize, runs: Vec<(u8, crate::water::Runs)>) {
+        self.water.set_runs(x, z, runs);
+    }
+
     /// Replace all its water (as generated or loaded).
     pub fn put_water(&mut self, water: Water) {
         self.water = water;

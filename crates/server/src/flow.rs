@@ -10,17 +10,18 @@
 //!   natural water lower down (a river's falls stay put when stirred).
 //! - Water falls into the cell under it, half of what it holds a round
 //!   (as far as that has room), so a stream pouring down holds steady.
-//! - What rests on something (a brick or a full cell) spreads to the
-//!   cells beside it that hold less: a fifth of the difference to each
-//!   (at least a step where it's two or more higher), so a pool levels
+//! - What rests on something (a brick or a full cell) and has no speed
+//!   to speak of spreads to the cells beside it that hold less: a fifth of
+//!   the difference to each (at least a step where it's two or more
+//!   higher), so a pool levels
 //!   out to within a step a column, a spill runs on until it's a film,
 //!   and water running on for ever (out of a river) settles into a
 //!   steady stream. Loose water that would spread onto natural water
 //!   lower down goes straight into it.
-//! - Water that runs gathers speed: the longer it has run one way, the more
-//!   of the difference goes that way (up to `RUNS` of it instead of a
-//!   fifth). Without that it spreads as ink does, slower and slower. A film
-//!   has no speed to gather, so it comes to rest where it would have.
+//! - Water that runs has speed, which it keeps (`flow/running.rs`): it
+//!   gathers that down slopes and loses it to its bed, and runs on by it. The
+//!   faster it is the less it spreads to the sides, and walls turn it, so
+//!   it goes round and round in a funnel. Falling it keeps it too.
 //! - Natural water (seas, lakes) never runs dry: what leaves it is made
 //!   good, as in a sandbox game's infinite sea. So a hole dug beside the
 //!   sea floods up to the sea's level, but the sea stays put.
@@ -40,11 +41,12 @@
 //! one hardens (`quench.rs`).
 //!
 //! A cell that moves water wakes the cells round it; one that doesn't
-//! sleeps. Water never climbs (no pressure), so a dry room under the sea
+//! sleeps. Water at rest never climbs (no pressure), so a dry room under the sea
 //! stays dry until it's breached. Each tick's changes go out to players
 //! a section at a time (`ServerMsg::Water`).
 
 mod cells;
+mod running;
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -75,20 +77,18 @@ const ROUNDS: usize = 4;
 /// Players are told what changed every so many ticks: they draw it moving
 /// on from one to the next.
 const TELL: u32 = 2;
-/// How much of the difference (of 256) goes to a cell beside, and how much
-/// at most once it runs. Thinner than `FILM` (steps) it doesn't.
+/// How much of the difference (of 256) goes to a cell beside.
 const SPREADS: i64 = 51;
-const RUNS: i64 = 180;
-const FILM: i64 = 12;
 /// Water no deeper than this (steps) that has come to rest and that nothing
-/// feeds dries up after so many ticks, and from there on down. Running off anything leaves a film, as
-/// what's less than two steps higher doesn't run: a slide or a stair would
-/// look wet for ever.
+/// feeds dries up after so many ticks, and from there on down. Running off
+/// anything leaves a film, as what's less than two steps higher doesn't run: a
+/// slide or a stair would look wet for ever.
 const DRIES: i64 = 11;
 const DRYING: u32 = 60;
 /// How near (units) somebody has to be for the land's own springs to run. In
-/// the pools there are some five slides within that, which take 2.6 ms of a
-/// tick together (Ryzen 9950X3D).
+/// the pools there are up to some five slides within that; those round one
+/// funnel take 1.1 ms of a tick, 3.4 at worst
+/// (`what_slides_in_the_pools_cost`).
 const WITHIN: f64 = 1600.0;
 /// Every so many ticks a section that a spring near somebody runs in is
 /// loaded, for it to run by the time one gets there.
@@ -550,6 +550,7 @@ impl Server {
             cells: &mut flow.cells,
             next: &mut flow.queue,
             met: Vec::new(),
+            round: flow.tick as i64 * ROUNDS as i64,
         };
         // (Sorted, as what's woken comes out of a set.)
         let mut woken: Vec<Cell> = flow.woken.drain().collect();
@@ -579,6 +580,7 @@ impl Server {
         }
         let mut budget = BUDGET;
         for _ in 0..ROUNDS {
+            run.round += 1;
             for _ in 0..run.next.len().min(budget) {
                 let Some(c) = run.next.pop_front() else {
                     break;
@@ -624,6 +626,16 @@ impl Server {
         if lava {
             self.quench();
             self.send_water();
+        }
+    }
+
+    /// Have how the water of section `pos` runs sent with the next that
+    /// changed: somebody just got the section, which doesn't say.
+    pub(crate) fn tell_runs(&mut self, pos: SectionPos) {
+        let water = self.world.section(pos).map(|s| s.water());
+        if let Some(w) = water.filter(|w| w.running().next().is_some()) {
+            let changed = self.flow.changed.entry(pos).or_default();
+            changed.extend(w.running());
         }
     }
 
@@ -678,6 +690,8 @@ struct Running<'a> {
     next: &'a mut VecDeque<Cell>,
     /// Where two fluids touch.
     met: Vec<((Cell, Held), (Cell, Held))>,
+    /// Counts on from tick to tick.
+    round: i64,
 }
 
 impl Running<'_> {
@@ -759,6 +773,7 @@ impl Running<'_> {
             return false;
         }
         let mut moved = false;
+        let nature = running::nature(fluid);
         let (x, y, z) = c;
         // Which way it falls: "below" is above for what rises.
         let fall = if fluid.rises() { 1 } else { -1 };
@@ -787,7 +802,12 @@ impl Running<'_> {
             // put to look at.
             let m = ((a + 1) / 2).min(CELL - b);
             if m > 0 {
-                self.hold(below, b + m, fluid);
+                if nature.is_some() && !under_natural {
+                    let speed = self.cells.speed(self.land, c);
+                    self.cells.pour(self.land, below, (b, m, fluid), speed);
+                } else {
+                    self.hold(below, b + m, fluid);
+                }
                 if !natural {
                     a -= m;
                     self.hold(c, a, fluid);
@@ -796,8 +816,14 @@ impl Running<'_> {
             }
             b + m >= CELL
         };
+        if nature.is_some() {
+            self.cells.lies(self.land, c, floor);
+        }
         if !floor || a == 0 {
             return moved;
+        }
+        if let Some(by) = nature {
+            return self.run(c, (a, natural, fluid), by) || moved;
         }
         // Spread to the cells beside that hold less, lowest first, each a
         // share of the difference to what's left here.
@@ -826,33 +852,19 @@ impl Running<'_> {
             }
         }
         lower[..n].sort_by_key(|&(_, h, _)| h);
-        let old = self.cells.drift(self.land, c);
-        let mut drift = old.map(|d| d - d.div_ceil(8));
-        let runs = fluid == Fluid::Water;
         let mut left = a;
         for &(way, h, sea) in &lower[..n] {
             let here = if natural { a } else { left };
             if h + 1 >= here {
                 continue;
             }
-            let more = if runs && here >= FILM {
-                (RUNS - SPREADS) * old[way] as i64 / 255
-            } else {
-                0
-            };
             // (At least a step.)
-            let t = ((here - h) * (SPREADS + more) / 256).max(1);
-            if t > 1 {
-                drift[way] = old[way].saturating_add(((255 - old[way]) / 8).max(1));
-            }
+            let t = ((here - h) * SPREADS / 256).max(1);
             if !sea {
                 let to = (x + BESIDE[way].0, y, z + BESIDE[way].1);
                 self.hold(to, h + t, fluid);
             }
             left -= t;
-        }
-        if runs && drift != old {
-            self.cells.set_drift(self.land, c, drift);
         }
         if left != a {
             if !natural {

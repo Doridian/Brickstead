@@ -126,12 +126,14 @@ impl EditOp {
 }
 
 /// A column of a section's water on the wire: its index (x + z × 64) and
-/// its spans (lo, hi, kind; section-local steps of a sixteenth of a unit, `water::Span`).
+/// its spans (lo, hi, kind; section-local steps of a sixteenth of a unit, `water::Span`),
+/// and which of its cells run and how (`Water::runs`).
 /// Peers are untrusted: [`WaterColumn::spans`] checks them.
 #[derive(Clone, Debug, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub struct WaterColumn {
     pub index: u16,
     pub spans: Vec<(u16, u16, u8)>,
+    pub runs: Vec<(u8, crate::water::Runs)>,
 }
 
 impl WaterColumn {
@@ -144,6 +146,7 @@ impl WaterColumn {
                 .iter()
                 .map(|s| (s.lo, s.hi, s.kind()))
                 .collect(),
+            runs: water.runs(x, z).to_vec(),
         }
     }
 
@@ -151,8 +154,11 @@ impl WaterColumn {
     pub fn spans(&self) -> Option<(usize, usize, Vec<crate::water::Span>)> {
         use crate::water::{COLS, HEIGHT, Span};
         let i = self.index as usize;
+        let layers = HEIGHT as i64 / crate::water::CELL;
         if i >= COLS * COLS
             || self.spans.len() > HEIGHT as usize
+            || self.runs.last().is_some_and(|r| r.0 as i64 >= layers)
+            || self.runs.windows(2).any(|r| r[0].0 >= r[1].0)
             || self
                 .spans
                 .iter()

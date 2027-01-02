@@ -172,6 +172,8 @@ const SHORE_BUDGET: usize = 2048;
 const RUNOFF_BUDGET: usize = 256;
 /// How far (units a second) its current changes to be sent again.
 const RUNOFF_SHIFT: f32 = 4.0;
+/// How much of what's found there counts at once.
+const RUNOFF_TAKES: f32 = 0.5;
 /// How far (units) from the rock the lava sea counts as open.
 pub const LAVA_OPEN: f32 = 400.0;
 
@@ -614,6 +616,11 @@ impl Currents {
                 now = (beside.into_iter())
                     .find(|n| matches!(n, Nearest::Loose(_)))
                     .unwrap_or(now);
+            }
+            // (Water that runs fast is never quite the same: the mean of it is
+            // the way one sees it go.)
+            if let (Nearest::Loose(new), Nearest::Loose(old)) = (&mut now, self.runoff[k]) {
+                *new = std::array::from_fn(|a| old[a] + (new[a] - old[a]) * RUNOFF_TAKES);
             }
             let (x, z) = runoff::column(at);
             let foot =

@@ -319,6 +319,13 @@ impl Terrain {
         });
         let cols = cols.collect();
         self.draw_water(section, cols);
+        for c in columns {
+            let at = (
+                c.index as usize % brickstead_common::water::COLS,
+                c.index as usize / brickstead_common::water::COLS,
+            );
+            self.world.set_runs(section, at, c.runs.clone());
+        }
         let version = self.world.section(section).map_or(0, |s| s.version());
         self.world.set_version(section, version + 1);
         true

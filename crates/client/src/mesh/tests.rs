@@ -602,6 +602,40 @@ fn glass_comes_last_and_hides_only_see_through_faces() {
     assert_eq!(m.glass_studs, 2);
 }
 
+/// A thin sheet on a floor ends where it meets that, with no wall round it a
+/// stud wide; what's deeper has one.
+#[test]
+fn a_thin_sheet_runs_out_at_its_edge() {
+    use brickstead_common::water::Q;
+    let reg = ShapeRegistry::builtin();
+    let sides = |deep: i64| {
+        let mut world = World::new();
+        for (x, z) in (0..4).flat_map(|x| (0..4).map(move |z| (x, z))) {
+            let brick = Brick {
+                kind: BrickKind {
+                    shape: reg.by_name("brick_2x2").unwrap(),
+                    colour: brickstead_common::colour::RED,
+                },
+                pos: I64Vec3::new(40 + 20 * x, 88, 40 + 20 * z),
+                orient: Orientation::IDENTITY,
+                flags: BrickFlags::default(),
+                state: 0,
+            };
+            world.place(&reg, brick).unwrap();
+        }
+        let water = [(100 * Q, (100 + deep) * Q, false)];
+        for (x, z) in (6..10).flat_map(|x| (6..10).map(move |z| (x, z))) {
+            world.set_water(x, z, 100 * Q, 120 * Q, &water);
+        }
+        let m = mesh_section(&reg, &world, SectionPos::default());
+        let water = brickstead_common::colour::WATER.0;
+        let all = m.quads.iter().filter(|q| q.colour_index() == water);
+        all.filter(|q| !matches!(q.face(), 2 | 3)).count()
+    };
+    assert_eq!(sides(2), 0);
+    assert!(sides(12) >= 4, "{}", sides(12));
+}
+
 /// One sees the water in an aquarium from the side, through its glass, but
 /// not the side of water that ice stands against.
 #[test]

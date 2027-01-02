@@ -10,7 +10,7 @@ use brickstead_common::colour;
 use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, WorldBox};
 use brickstead_common::quick::{Map, Set};
 use brickstead_common::shape::ShapeRegistry;
-use brickstead_common::water::Q;
+use brickstead_common::water::{Q, RUN};
 use brickstead_common::world::World;
 use brickstead_worldgen::SEA_LEVEL;
 use brickstead_worldgen::swell;
@@ -154,7 +154,10 @@ impl Wet {
             let mut all: Vec<Pool> = Vec::new();
             for p in parts.iter().flat_map(|w| w.pools(k % COLUMNS, k / COLUMNS)) {
                 match all.last_mut() {
-                    Some(l) if l.fluid == p.fluid && p.bottom <= l.top => l.top = l.top.max(p.top),
+                    Some(l) if l.fluid == p.fluid && p.bottom <= l.top => {
+                        l.top = l.top.max(p.top);
+                        l.runs = p.runs;
+                    }
                     _ => all.push(*p),
                 }
             }
@@ -208,6 +211,10 @@ fn wet_in(reg: &ShapeRegistry, world: &World, at: IVec3) -> Option<Arc<Wet>> {
     if !water && banks.is_none() {
         return None;
     }
+    let runs = |x, z, top| {
+        let run = world.run_at(x, z, top).unwrap_or_default();
+        run.map(|v| (v / RUN) as i8)
+    };
     let columns = (0..COLUMNS * COLUMNS).map(|k| {
         if !water {
             return Vec::new();
@@ -218,8 +225,16 @@ fn wet_in(reg: &ShapeRegistry, world: &World, at: IVec3) -> Option<Arc<Wet>> {
             let (bottom, top) = (lo.div_euclid(Q), hi.div_euclid(Q));
             match pools.last_mut() {
                 // Natural and loose, as one.
-                Some(l) if l.fluid == fluid && bottom <= l.top => l.top = l.top.max(top),
-                _ => pools.push(Pool { bottom, top, fluid }),
+                Some(l) if l.fluid == fluid && bottom <= l.top => {
+                    l.top = l.top.max(top);
+                    l.runs = runs(x, z, hi);
+                }
+                _ => pools.push(Pool {
+                    bottom,
+                    top,
+                    fluid,
+                    runs: runs(x, z, hi),
+                }),
             }
         }
         pools

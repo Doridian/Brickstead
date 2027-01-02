@@ -157,6 +157,45 @@ fn carried(xz: vec2<f32>, v: vec2<f32>, cycle: f32, footprint: f32) -> vec3<f32>
     return vec3(slope, blobs * 0.7 + fine * 0.3);
 }
 
+// White water running fast at `rel`, drawn out along the way it runs, so that
+// one sees where it goes: the mean of some noise along the line it takes there
+// and on from there, bends and all, with more of the weight moving along that.
+// (Moved as `carried` does it, it would be torn apart in a whirl, whose way
+// changes within a few studs.)
+// (With a funnel's whirl filling the view the water takes the GPU 0.47 ms, and
+// 0.18 when less of it was wet and none drawn out: RX 7900 XTX, 720p.)
+fn drawn_out(rel: vec2<f32>, footprint: f32) -> f32 {
+    // (The steps are shorter than the noise is coarse, or it isn't drawn out.)
+    const GRAIN = 0.19;
+    const FAR = 8;
+    const STEP = 5.0;
+    // How far it is from one of the heaviest parts to the next, and how many
+    // go by a second.
+    const WAVE = 70.0;
+    const RATE = 2.1;
+    let wrapped = g.water.yz;
+    let moved = TAU * fract(RATE * g.water.x);
+    var sum = foam_noise((rel + wrapped) * GRAIN) * (1.0 + cos(moved));
+    var of_ = 1.0 + cos(moved);
+    let here = current_at(rel).xy;
+    for (var side = -1.0; side <= 1.0; side += 2.0) {
+        var p = rel;
+        var v = here;
+        for (var k = 1; k <= FAR; k++) {
+            // (Its points are far apart next to a step: every second does.)
+            if k % 2 == 1 && k > 1 {
+                v = current_at(p).xy;
+            }
+            p += v * (side * STEP / max(length(v), 1.0));
+            let at = side * STEP * f32(k);
+            let much = (1.0 - f32(k) / f32(FAR + 1)) * (1.0 + cos(TAU * at / WAVE - moved));
+            sum += foam_noise((p + wrapped) * GRAIN) * much;
+            of_ += much;
+        }
+    }
+    return smoothstep(0.43, 0.64, sum / max(of_, 0.1)) * (1.0 - 0.5 * smoothstep(4.0, 20.0, footprint));
+}
+
 // Lava: a sea or pool of it (`lava_surface`), or a fall, drawn out and
 // hotter as it runs down. `contact`: 1 right against rock, to 0.
 fn lava(in: VsOut, contact: f32, footprint: f32) -> vec4<f32> {
@@ -458,6 +497,12 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
     let speed = length(flow);
     var churn = 0.0;
     var fall = 0.0;
+    // Faster than any river, and the streaks it's drawn in then.
+    let swift = smoothstep(90.0, 160.0, speed);
+    var streaked = 0.0;
+    if swift > 0.0 {
+        streaked = drawn_out(in.rel.xz, footprint);
+    }
     // Wakes and splashes: their slope made more of (they're long and
     // low next to the small waves), and foam on their highest crests.
     let wake = waves_at(in.rel.xz);
@@ -473,14 +518,17 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
         // so it doesn't outrun the river. A stand has the still waves.
         let runs = smoothstep(0.0, 15.0, speed);
         let dir = flow / max(speed, 1e-3);
-        let slow = carried(xz, dir * 35.0, 2.4, footprint);
-        let fast = carried(xz, dir * 100.0, 1.2, footprint);
-        let river = mix(slow, fast, smoothstep(35.0, 100.0, speed));
+        var river = carried(xz, dir * 100.0, 1.2, footprint);
+        if speed < 100.0 {
+            let slow = carried(xz, dir * 35.0, 2.4, footprint);
+            river = mix(slow, river, smoothstep(35.0, 100.0, speed));
+        }
         s += mix(wave_slope(xz, g.water.x, footprint) * in.waters.y, river.xy * (1.0 + speed / 60.0), runs);
         let froth = river.z * runs;
         // More of it the faster it runs, and below and above falls.
         let amount = max(smoothstep(40.0, 120.0, speed) * 0.6, cur.z * 0.9);
-        churn = max(churn, smoothstep(1.0 - amount, 1.15 - 0.5 * amount, froth) * 0.9);
+        let blobs = smoothstep(1.0 - amount, 1.15 - 0.5 * amount, froth) * 0.9;
+        churn = max(churn, mix(blobs, streaked * 0.8, swift));
         // A spring boils up: pulsing froth and the surface heaving.
         if cur.w > 0.0 {
             let boil = foam_noise(xz * 0.08 + vec2(0.0, 1.3 * g.water.x))
@@ -520,7 +568,9 @@ fn ruffled(in: VsOut, xz: vec2<f32>, footprint: f32) -> Ruffled {
         // (Streaked the way it slopes: down x, they lie beside one another
         // along z.)
         let along = in.waters.z * in.waters.z / max(steep * steep, 1e-4);
-        let streaks = mix(falling(xz.x, down), falling(xz.y, down), along);
+        // (Running down a bowl it's streaked the way it goes round that.)
+        let runs_on = swift * (1.0 - smoothstep(1.2, 2.5, steep));
+        let streaks = mix(mix(falling(xz.x, down), falling(xz.y, down), along), streaked, runs_on);
         churn = max(churn, fall * streaks);
         // (Too broken up to shine: the studs it's made of would show.)
         // (Levels are whole units: one of them down a stud is next to none, and

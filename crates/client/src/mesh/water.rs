@@ -1,10 +1,10 @@
 //! The water in a section, and the other fluids: their surfaces, and how
 //! much of the swell those have.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use brickstead_common::colour::is_clear;
-use brickstead_common::lattice::{SectionPos, UNITS_PER_STUD};
+use brickstead_common::lattice::{SectionPos, UNITS_PER_STUD, UnitBox};
 use brickstead_common::shape::ShapeRegistry;
 use brickstead_common::water::{CELL, COLS, FILM, Fluid, HEIGHT, Q, Water};
 use brickstead_common::world::{Brick, World};
@@ -35,6 +35,8 @@ const FREE: i64 = 24;
 const THIN: i64 = 8;
 /// How far it goes down there for it to be white.
 const FALLS: i64 = 16;
+/// How far (units) under what it lies on a thin sheet is drawn at its edge.
+const DIVES: i64 = 4;
 /// How far up and down (units) the water meeting at a corner is looked at.
 const SLOPE_SEEN: i64 = 3 * SLOPE;
 /// In the upper bits of a top that isn't the sea's: it has a current
@@ -145,6 +147,7 @@ pub(super) fn water_faces(
         planes,
         glide,
         slopes: none,
+        reaches: BTreeMap::new(),
     };
     let columns = section.water().columns().flat_map(|(x, z, spans)| {
         Fluid::ALL
@@ -157,6 +160,7 @@ pub(super) fn water_faces(
             faces.add(x, z, fluid, piece);
         }
     }
+    faces.fill_reaches();
     faces.slopes
 }
 
@@ -355,6 +359,9 @@ struct WaterFaces<'a> {
     planes: &'a mut Planes,
     glide: &'a Gliding,
     slopes: Slopes,
+    /// Where what runs goes on into what holds it in (`reach`): by column and
+    /// about how high, the heights of its corners that are known.
+    reaches: BTreeMap<(i64, i64, i64), [Option<i64>; 4]>,
 }
 
 impl WaterFaces<'_> {
@@ -509,6 +516,19 @@ impl WaterFaces<'_> {
     /// Whether there's something of a brick in column (x, z) at `y`, of those
     /// that are `of`. (By its boxes: water runs in what's hollow, too.)
     fn solid(&self, x: i64, z: i64, y: i64, of: impl Fn(&Brick) -> bool) -> bool {
+        self.shape_at(x, z, y, of).0
+    }
+
+    /// Whether what's in column (x, z) at `y` may look smaller than the boxes
+    /// it's taken for: it's round, or slopes.
+    fn rounder(&self, x: i64, z: i64, y: i64) -> bool {
+        let (there, full) = self.shape_at(x, z, y, |b| !is_clear(b.kind.colour));
+        there && !full
+    }
+
+    /// Whether there's something of a brick as `solid` has it, and whether
+    /// one is there that fills its boxes.
+    fn shape_at(&self, x: i64, z: i64, y: i64, of: impl Fn(&Brick) -> bool) -> (bool, bool) {
         let stud = UNITS_PER_STUD;
         let (wx, wz) = ((self.sx + x) * stud as i64, (self.sz + z) * stud as i64);
         let y = self.origin.y + y;
@@ -516,14 +536,81 @@ impl WaterFaces<'_> {
             min: I64Vec3::new(wx, y, wz),
             max: I64Vec3::new(wx + stud as i64, y + 1, wz + stud as i64),
         };
-        let mut found = false;
+        let (mut found, mut full) = (false, false);
         self.world.query(self.reg, over, |_, b| {
-            found |= self.reg.get(b.kind.shape).is_some_and(|s| {
-                let boxes = || s.placed_boxes(b.orient).map(|x| x.to_world(b.pos));
-                !s.is_soft() && of(&b) && boxes().any(|x| x.intersects(over))
-            });
+            let shape = self.reg.get(b.kind.shape);
+            if let Some(s) = shape.filter(|s| !s.is_soft() && of(&b)) {
+                let meets = |x: UnitBox| x.to_world(b.pos).intersects(over);
+                found |= s.placed_boxes(b.orient).any(meets);
+                full |= s.placed_solid(b.orient).any(meets);
+            }
         });
-        found
+        (found, full)
+    }
+
+    /// Whether that bit of water in column (x, z) is only on its way down
+    /// beside a fall, which goes on over and under it: there are such now and
+    /// then, and they'd look like bricks of it.
+    fn is_drop(&self, x: i64, z: i64, piece: Piece) -> bool {
+        let Piece { lo, hi, .. } = piece;
+        hi - lo < 2 * CELL
+            && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| {
+                let (lo, hi) = (lo - CELL, hi + CELL);
+                let beside = self.runs(Fluid::Water, x + dx, z + dz, lo, hi);
+                beside == [(lo, hi)]
+            })
+            && (1..=2).all(|under| !self.solid(x, z, unit(lo) as i64 - under, |_| true))
+    }
+
+    /// The surface whose corners `c` has, of what runs in column (x, z) with
+    /// its top at `own`: where what holds it in may look smaller than its
+    /// boxes, it goes on into that, and ends where that's really seen to
+    /// begin. Otherwise it would end a stud at a time, short of it.
+    fn reach(&mut self, (x, z): (i64, i64), own: i64, c: [Corner; 4]) {
+        let n = COLS as i64;
+        let corners = [(0, 0), (0, 1), (1, 1), (1, 0)];
+        for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+            let (bx, bz) = (x + dx, z + dz);
+            if (dx, dz) == (0, 0) || !(0..n).contains(&bx) || !(0..n).contains(&bz) {
+                continue;
+            }
+            let wet = (own * Q - 2 * CELL, own * Q + 2 * CELL);
+            if !self.rounder(bx, bz, own)
+                || !self.runs(Fluid::Water, bx, bz, wet.0, wet.1).is_empty()
+            {
+                continue;
+            }
+            // (Two sheets one over the other in a column are further apart.)
+            let near = (bx, bz, own.div_euclid(2 * STEP));
+            let known = self.reaches.entry(near).or_default();
+            for (k, (ex, ez)) in corners.into_iter().enumerate() {
+                let of_ours = corners
+                    .iter()
+                    .position(|&(cx, cz)| (x + cx, z + cz) == (bx + ex, bz + ez));
+                if let Some(i) = of_ours {
+                    let h = c[i].height.unwrap_or(own);
+                    known[k] = Some(known[k].map_or(h, |o| o.max(h)));
+                }
+            }
+        }
+    }
+
+    /// Draw those.
+    fn fill_reaches(&mut self) {
+        for ((x, z, _), known) in std::mem::take(&mut self.reaches) {
+            let all = || known.iter().flatten().copied();
+            let (Some(top), Some(low)) = (all().max(), all().min()) else {
+                continue;
+            };
+            // (Down at the far side, so that it does end in there.)
+            let far = low - DIVES;
+            let stud = UNITS_PER_STUD;
+            self.slopes.quads.push(Quad::slope(
+                [x as i32 * stud, top as i32, z as i32 * stud],
+                known.map(|h| ((h.unwrap_or(far) - top) as i32, false)),
+                true,
+            ));
+        }
     }
 
     /// How the water with its top at `y` in one of the four columns at a
@@ -644,6 +731,29 @@ impl WaterFaces<'_> {
         {
             return apart(lo, hi);
         }
+        // At its edge a thin sheet runs out: it ends where it meets the floor
+        // that goes on beside it, and has no side a stud wide.
+        let loose = one.iter().all(|r| r.1.loose && r.1.hi - r.1.lo <= THIN);
+        if loose && n < 4 {
+            let here = |k: usize| one.iter().any(|r| r.0 == k);
+            let bed = one.iter().map(|r| r.1.lo).min().unwrap_or(lo);
+            let open = (0..4).any(|k| {
+                // (Columns 1 and 2 on are the ones right beside one.)
+                let beside = here(k ^ 1) || here(k ^ 2);
+                let solid = |y: i64| self.solid(at(k).0, at(k).1, y, |_| true);
+                !here(k) && beside && !solid(lo) && (solid(bed - 1) || solid(bed - 5))
+            });
+            if open {
+                let beds = one.iter().map(|r| r.1.lo).sum::<i64>().div_euclid(n);
+                let (lift, foam) = moving(&one);
+                return Corner {
+                    height: Some(beds - DIVES),
+                    falls: hi - lo > FALLS,
+                    lift,
+                    foam,
+                };
+            }
+        }
         // (Clear of what it runs over.)
         let bed = one.iter().map(|r| r.1.lo).max().unwrap_or(lo);
         let mean = (one.iter().map(|r| r.1.hi).sum::<i64>() + n / 2).div_euclid(n);
@@ -682,6 +792,9 @@ impl WaterFaces<'_> {
         if uh <= ul {
             return;
         }
+        if fluid == Fluid::Water && piece.loose && self.is_drop(x, z, piece) {
+            return;
+        }
         let bits = if fluid == Fluid::Aether {
             self.fade(x, z, hi)
         } else {
@@ -706,6 +819,9 @@ impl WaterFaces<'_> {
         let loose = (self.water.column(cx, cz).iter()).any(|s| {
             s.fluid == Fluid::Water && !s.natural && (lo..hi).contains(&(s.hi as i64 - 1))
         });
+        if loose && open_top && own != self.sea && !piece.falls {
+            self.reach((x, z), own, slope.unwrap_or_default());
+        }
         if let Some(c) = slope {
             let at = self.origin + I64Vec3::new(x0 as i64, uh as i64, z0 as i64);
             let (wx, wz) = (at.x as f64 + 5.0, at.z as f64 + 5.0);

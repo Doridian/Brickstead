@@ -128,6 +128,7 @@ impl Server {
     fn send_section(&mut self, i: usize, pos: SectionPos) {
         let data = self.section_data(pos);
         self.clients[i].send(ServerMsg::Section { pos, data });
+        self.tell_runs(pos);
         self.grid.want(pos);
     }
 

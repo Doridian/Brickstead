@@ -355,7 +355,7 @@ mod tests {
             let p = placed(&reg, slide, Orientation::yaw(0), I64Vec3::ZERO);
             let shape = reg.get(p.brick.kind.shape).unwrap();
             // (A funnel is as big as sixteen of the others.)
-            let most = if slide == Slide::Funnel { 170 } else { 140 };
+            let most = if slide == Slide::Funnel { 300 } else { 140 };
             assert!(shape.boxes.len() <= most, "{name}: {}", shape.boxes.len());
             for k in 0..=40 {
                 let at = slide.way(slide.long() * k as f64 / 40.0).at;

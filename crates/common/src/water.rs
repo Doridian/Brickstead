@@ -117,10 +117,20 @@ impl Span {
     }
 }
 
+/// How what lies in a cell runs along x and z, in [`RUN`]s. Only the server
+/// knows, as it works it out (`flow/running.rs` there), and tells clients.
+pub type Runs = [i8; 2];
+
+/// Units a second one of those is.
+pub const RUN: f32 = 6.0;
+
 /// A section's water.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Water {
     cols: BTreeMap<u16, Vec<Span>>,
+    /// Of each column with water that runs: the cells it does in and how,
+    /// from the bottom up. It isn't saved.
+    runs: BTreeMap<u16, Vec<(u8, Runs)>>,
 }
 
 fn key(x: usize, z: usize) -> u16 {
@@ -165,6 +175,26 @@ impl Water {
     /// Column (x, z)'s spans (section-local studs).
     pub fn column(&self, x: usize, z: usize) -> &[Span] {
         self.cols.get(&key(x, z)).map_or(&[], |v| v.as_slice())
+    }
+
+    /// The cells of column (x, z) whose water runs, and how.
+    pub fn runs(&self, x: usize, z: usize) -> &[(u8, Runs)] {
+        self.runs.get(&key(x, z)).map_or(&[], |v| v.as_slice())
+    }
+
+    /// The columns with such cells.
+    pub fn running(&self) -> impl Iterator<Item = (usize, usize)> {
+        let all = self.runs.keys().map(|&k| k as usize);
+        all.map(|k| (k % COLS, k / COLS))
+    }
+
+    /// Have just those cells of column (x, z) run, in order up.
+    pub fn set_runs(&mut self, x: usize, z: usize, runs: Vec<(u8, Runs)>) {
+        if runs.is_empty() {
+            self.runs.remove(&key(x, z));
+        } else {
+            self.runs.insert(key(x, z), runs);
+        }
     }
 
     /// Every wet column: (x, z, spans).
@@ -303,23 +333,28 @@ pub fn column_of(x: i64, z: i64) -> (i64, i64) {
 }
 
 /// How far (steps of `water::Q` a unit) a water surface may move before
-/// we draw it moved: three quarters of a unit.
-const HOLD: u16 = (Q * 3 / 4) as u16;
+/// we draw it moved: a unit.
+const HOLD: u16 = Q as u16;
 
 /// A column's water as the server sends it (`new`), held steady against
 /// what a client has of it (`old`), so a surface that wobbles a step or two
 /// (water running on for ever settles into a small cycle, not a fixed
 /// point: `flow.rs`) isn't drawn flickering across a unit and meshed
-/// again each tick. Spans less than half a unit apart are one (the gap
-/// wouldn't show); an end within `HOLD` of where an overlapping span of
-/// ours ends stays where ours does. Water that's really rising or
-/// falling still moves, by `HOLD` at a time.
+/// again each tick. Spans less than a cell apart are one (there's nothing
+/// between them but water on its way down); an end within `HOLD` of where an
+/// overlapping span of ours ends stays where ours does. Water that's really
+/// rising or falling still moves, by `HOLD` at a time.
 pub fn steady(old: &[Span], new: &[Span]) -> Vec<Span> {
     let mut joined: Vec<Span> = Vec::with_capacity(new.len());
-    for &s in new {
+    for (k, &s) in new.iter().enumerate() {
         match joined.last_mut() {
-            Some(last) if s.fluid == last.fluid && s.lo < last.hi + (Q / 2) as u16 => {
-                last.hi = last.hi.max(s.hi)
+            Some(last) if s.fluid == last.fluid && (s.lo as i64) < last.hi as i64 + CELL => {
+                // (What's on top and has room to fall isn't the surface yet.)
+                let on_top = k + 1 == new.len() && !s.fluid.rises();
+                let drops = on_top && last.hi + (s.hi - s.lo) <= s.lo;
+                if !drops {
+                    last.hi = last.hi.max(s.hi);
+                }
             }
             _ => joined.push(s),
         }
@@ -450,5 +485,10 @@ mod tests {
             steady(&old, &[span(0, 150), span(300, 310)]),
             vec![span(0, 148), span(300, 310)]
         );
+        // What's over a cell that isn't full is the same water, and a drop
+        // on its way into that isn't its surface.
+        let cell = CELL as u16;
+        assert_eq!(steady(&[], &[span(0, 40), span(cell, 120)]), [span(0, 120)]);
+        assert_eq!(steady(&[], &[span(0, 40), span(cell, 70)]), [span(0, 40)]);
     }
 }

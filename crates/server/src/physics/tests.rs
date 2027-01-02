@@ -50,7 +50,12 @@ impl DerefMut for Scene {
 /// only the pond's is found from in it.
 #[test]
 fn pools_over_one_another_are_apart() {
-    let pool = |bottom, top, fluid| Pool { bottom, top, fluid };
+    let pool = |bottom, top, fluid| Pool {
+        bottom,
+        top,
+        fluid,
+        runs: [0; 2],
+    };
     let (cave, pond) = (pool(-500, -400, Fluid::Water), pool(-20, 0, Fluid::Water));
     let lava = pool(-900, -800, Fluid::Lava);
     let columns = (0..256).map(|k| {

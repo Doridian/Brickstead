@@ -9,7 +9,7 @@ use std::sync::Arc;
 use brickstead_common::lattice::WorldBox;
 use brickstead_common::quick::{Map, Set};
 use brickstead_common::runoff;
-use brickstead_common::water::Fluid;
+use brickstead_common::water::{Fluid, RUN};
 use brickstead_common::weather::Forced;
 use brickstead_worldgen::SEA_LEVEL;
 use brickstead_worldgen::swell::Sea;
@@ -25,7 +25,7 @@ use super::couplings::Hook;
 use super::drive::Driver;
 use super::ground::{self, Blocks, Ground, Missing, Solid, Wet};
 use super::limbs::Limb;
-use super::pools::Pools;
+use super::pools::{Pool, Pools};
 use super::rails::Railed;
 use super::solid::{ICY, face};
 use super::units::{Origin, UNITS_PER_METRE, extents, gv, rv};
@@ -142,7 +142,16 @@ impl Around {
                         .filter(|t| (y - down as f64..=y + up as f64).contains(t))
                         .min_by(|a, b| (a - y).abs().total_cmp(&(b - y).abs()))
                 };
-                let [x, z, _] = runoff::sloping(runoff::column(at), pool.top as f64, top);
+                let column = runoff::column(at);
+                let told = runoff::told(column, |(x, z)| {
+                    let near = |p: &&Pool| p.fluid == Fluid::Water && (p.top - pool.top).abs() < 14;
+                    let p = pools.at(x, z).iter().rfind(near)?;
+                    (p.runs != [0; 2]).then(|| p.runs.map(|v| v as f32 * RUN))
+                });
+                let [x, z] = told.unwrap_or_else(|| {
+                    let [x, z, _] = runoff::sloping(column, pool.top as f64, top);
+                    [x, z]
+                });
                 // (Tops are whole units here: what lies level may differ by
                 // one, and mustn't keep what floats there awake.)
                 let v = DVec2::new(x as f64, z as f64);

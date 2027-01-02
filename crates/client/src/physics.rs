@@ -166,7 +166,11 @@ pub fn current(terrain: &Terrain, p: DVec3) -> DVec3 {
             DVec3::new(r.dir.x * r.speed, 0.0, r.dir.y * r.speed)
         }
         _ => {
-            let [x, z, _] = runoff::sloping(column, here, top);
+            let told = runoff::told_in(terrain.world(), column, here);
+            let [x, z] = told.unwrap_or_else(|| {
+                let [x, z, _] = runoff::sloping(column, here, top);
+                [x, z]
+            });
             DVec3::new(x as f64, 0.0, z as f64)
         }
     }

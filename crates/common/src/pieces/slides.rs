@@ -360,16 +360,17 @@ fn funnel() -> BrickShape {
         if q.z < FUNNEL_PIPE as f64 && in_wall(Slide::Funnel, q) {
             return true;
         }
-        // (Two studs to a step, as a box for each would be hundreds; but one
-        // where what comes out of the pipe runs down, for that to be smooth.)
-        let pours = q.x < FUNNEL_MID && q.z < FUNNEL_MID;
-        let step = if pours { 1.0 } else { 2.0 } * S as f64;
-        let wide = |v: f64| ((v / step).floor() + 0.5) * step - FUNNEL_MID;
-        let r = wide(q.x).hypot(wide(q.z));
+        // (A stud to a step: two would be half as many boxes, but steps too
+        // high for water to go round on.)
+        let r = (q.x - FUNNEL_MID).hypot(q.z - FUNNEL_MID);
         // (The pipe's corners end short of the bowl. Nothing gets out there.)
         let beside = (q.x - FUNNEL_SIDE as f64).abs() < 45.0 && q.z < 80.0;
         if beside && q.z > FUNNEL_PIPE as f64 && (112.0..140.0).contains(&r) {
-            return (BOWL[5].1 as f64 - 20.0..FUNNEL_IN as f64 - 14.0).contains(&q.y);
+            // (A wall to either side: what came to lie on it would be seen to
+            // hang in the air.)
+            let side = (q.x - FUNNEL_SIDE as f64).abs() > 20.0;
+            let top = FUNNEL_IN as f64 + if side { 6.0 } else { -14.0 };
+            return (BOWL[5].1 as f64 - 20.0..top).contains(&q.y);
         }
         let (top, _) = bowl(r);
         let out = (rim.0 + THICK) as f64;

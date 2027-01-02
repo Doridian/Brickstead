@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use brickstead_common::lattice::WorldBox;
 use brickstead_common::quick::Map;
-use brickstead_common::water::Fluid;
+use brickstead_common::water::{Fluid, Runs};
 use brickstead_worldgen::SEA_LEVEL;
 use brickstead_worldgen::swell::{self, Sea};
 use brickstead_worldgen::waves;
@@ -21,6 +21,8 @@ pub struct Pool {
     pub bottom: i64,
     pub top: i64,
     pub fluid: Fluid,
+    /// How what's at its top runs, if it does (`water::Runs`).
+    pub runs: Runs,
 }
 
 /// Shares of the swell worked out: of cells, and of the corners between
