@@ -8,9 +8,9 @@
 //!   cold. Lava players have poured isn't, unless it runs together.
 //! - Lava hardens where it hasn't moved for `COLD`, or where streams have run
 //!   for `CRUSTS`, as it does in rain (`quench.rs`): a plate a cell, two by
-//!   two where it can. Down a slope it runs as a film, `THIN`, and dries up
-//!   if no more comes after it. So rock's left in streaks where streams have
-//!   been, and not on all of the cone; nor does it raise that by more than
+//!   two where it can. It goes down in tongues as thick as a plate or so
+//!   (`flow/creeping.rs`), and rock's left where those have been, not on all
+//!   of the cone; what little comes off their edges, `THIN`, dries up. Nor does it raise that by more than
 //!   `GROWS`, however often it erupts.
 //! - Vents wait while there's `MOST_HOT` of it. That bounds what a tick does,
 //!   whatever erupts (`what_an_eruption_costs`).
@@ -56,8 +56,9 @@ const LOOKS: u64 = TICK_HZ as u64;
 /// This long (ticks) after it last moved lava hardens.
 const COLD: u64 = 9 * TICK_HZ as u64;
 /// This long after the first came to where it is, or the last out of a vent,
-/// it does though it moves: a trickle never lies still.
-const CRUSTS: u64 = 25 * TICK_HZ as u64;
+/// it does though it moves: a trickle never lies still. (Long enough for what
+/// comes out to get down what ran there before it.)
+const CRUSTS: u64 = 70 * TICK_HZ as u64;
 /// Less than this (steps) in a cell dries up (a film is somewhat less).
 const THIN: i64 = 2 * ENOUGH;
 /// What it loses (steps) each time it's looked at.
@@ -67,11 +68,11 @@ const TRIES: u8 = 5;
 /// How far (units) over the land as it was made rock piles up.
 const GROWS: i64 = 60;
 /// How far (studs) from its middle a vent pours.
-const VENT: f64 = 4.0;
+const VENT: f64 = 6.0;
 /// Cells of hot lava at most.
-const MOST_HOT: usize = 6000;
+const MOST_HOT: usize = 10_000;
 /// How many of them are looked at each time lava moves.
-const A_TURN: usize = 160;
+const A_TURN: usize = 300;
 /// And how many of those that have just come, which are looked at first: they
 /// may have to spare something.
 const FRESH: usize = 640;
@@ -210,6 +211,16 @@ impl Hot {
         };
         if (-ASIDE..=ASIDE).any(near) {
             self.add(c, now);
+        }
+    }
+
+    /// Lava goes on through `cells`, though there may be as much in them as
+    /// before.
+    pub fn still_run(&mut self, cells: &[Cell], now: u64) {
+        for c in cells {
+            if let Some(since) = self.cells.get_mut(c) {
+                since.moved = now;
+            }
         }
     }
 
@@ -632,6 +643,10 @@ impl Server {
     /// For tests: how much is hot, where it breaks out, and what's hot too.
     pub(crate) fn hot_cells(&self) -> usize {
         self.hot.cells.len()
+    }
+
+    pub(crate) fn hot_list(&self) -> Vec<Cell> {
+        self.hot.cells.keys().copied().collect()
     }
 
     pub(crate) fn hot_lowest(&self) -> i64 {

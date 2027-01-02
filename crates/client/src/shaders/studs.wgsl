@@ -31,6 +31,8 @@ struct VsOut {
     // From its middle outwards, 1 long at its side; and how far up that is,
     // 1 at its rim. On its top: 2.
     @location(9) out: vec4<f32>,
+    // When it was still lava, or 0 (`still_hot`).
+    @location(10) @interpolate(flat) hardened: u32,
 };
 
 @vertex
@@ -93,7 +95,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
     out.rot = d.rot;
     out.at = unpack_pos(s.pos) + unrotate(d.rot, p) / w;
     out.face = face;
-    out.colour = s.face_colour >> 3u;
+    out.colour = (s.face_colour >> 3u) & 0xffffu;
+    out.hardened = s.face_colour >> 19u;
     return out;
 }
 
@@ -146,7 +149,10 @@ fn colour(in: VsOut) -> vec3<f32> {
         skin = snowed_skin(skin, lies);
     }
     let tip = normalize(tipped(n, rotate(in.rot, skin.slope)) + leaning(in) * edges_show(px));
-    let lit = lapped(lit_surface(base, tip, n, in.rel, light, skin), in.rel, in.side, footprint);
+    var lit = lapped(lit_surface(base, tip, n, in.rel, light, skin), in.rel, in.side, footprint);
+    if in.hardened != 0u {
+        lit += still_hot(in.hardened, in.rel);
+    }
     return fogged(swash(lit, in.rel, n, in.side, footprint), in.rel);
 }
 

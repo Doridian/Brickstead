@@ -20,6 +20,8 @@ use glam::{DVec3, IVec3};
 /// (As in fluids.wgsl.)
 pub const LIFT_FADES: f64 = 0.13;
 pub const FOAM_FADES: f64 = 1.1;
+/// The same for lava, which is told of six times a second.
+pub const LAVA_FADES: f64 = 0.3;
 /// The most of a step that's drawn, in units.
 pub const MOST: f32 = 31.0;
 /// Foam less than this isn't drawn, and a section where nothing has moved for
@@ -43,6 +45,8 @@ struct Moved {
     lift: f32,
     foam: f32,
     at: f64,
+    /// How fast its lift goes: `LIFT_FADES`, or lava's.
+    fades: f64,
 }
 
 type Columns = Vec<Option<Moved>>;
@@ -77,10 +81,10 @@ impl Glides {
     ) -> bool {
         // Of the surfaces in it the one that moved most.
         let moved = (new.iter())
-            .filter(|s| s.fluid == Fluid::Water && (s.hi as i64) < HEIGHT as i64)
+            .filter(|s| !s.fluid.rises() && (s.hi as i64) < HEIGHT as i64)
             .filter_map(|s| {
                 let was =
-                    (old.iter()).rfind(|o| o.fluid == Fluid::Water && o.lo <= s.hi && s.lo <= o.hi);
+                    (old.iter()).rfind(|o| o.fluid == s.fluid && o.lo <= s.hi && s.lo <= o.hi);
                 let from = was.map_or(s.lo, |o| o.hi);
                 let by = (from as f32 - s.hi as f32) / Q as f32;
                 (by != 0.0).then_some((s, was.map(|o| o.hi), by))
@@ -95,11 +99,13 @@ impl Glides {
         let slot = &mut Arc::make_mut(columns)[z * COLS + x];
         let left = slot.filter(|m| Some(m.top) == was).map_or((0.0, 0.0), |m| {
             (
-                faded(m.lift, now - m.at, LIFT_FADES),
+                faded(m.lift, now - m.at, m.fades),
                 faded(m.foam, now - m.at, FOAM_FADES),
             )
         });
+        let lava = s.fluid == Fluid::Lava;
         let foam = match was {
+            _ if lava => 0.0,
             None => 1.0,
             Some(_) => ((by.abs() - CALM) / WILD).clamp(0.0, 1.0),
         };
@@ -108,8 +114,9 @@ impl Glides {
             lift: (left.0 + by).clamp(-MOST, MOST),
             foam: foam.max(left.1),
             at: now,
+            fades: if lava { LAVA_FADES } else { LIFT_FADES },
         });
-        was.is_none()
+        was.is_none() && !lava
     }
 
     /// What there is to draw in `pos` and by it, at `now`.
@@ -124,6 +131,7 @@ impl Glides {
             }
         }
         Gliding {
+            cooled: Default::default(),
             now: (now * TICKS).round() / TICKS,
             sections,
         }
@@ -155,6 +163,8 @@ impl Glides {
 /// What a section's mesher is told of it.
 #[derive(Default)]
 pub struct Gliding {
+    /// And of lava that went cold there.
+    pub cooled: crate::cooling::Cooled,
     now: f64,
     sections: Vec<(SectionPos, Arc<Columns>)>,
 }
@@ -183,7 +193,7 @@ impl Gliding {
             .map_or((0.0, 0.0), |m| {
                 let foam = faded(m.foam, self.now - m.at, FOAM_FADES);
                 (
-                    faded(m.lift, self.now - m.at, LIFT_FADES),
+                    faded(m.lift, self.now - m.at, m.fades),
                     if foam < LEAST_FOAM { 0.0 } else { foam },
                 )
             })

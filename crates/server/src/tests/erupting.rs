@@ -279,6 +279,61 @@ fn what_an_eruption_costs() {
     );
 }
 
+/// How lava lies on the cone as it runs: whether in tongues, or in bits. Run it
+/// before and after changing what it does.
+#[test]
+#[ignore]
+fn how_lava_lies_together() {
+    let (mut server, a, v) = by_a_volcano(Eruptions::Spare);
+    erupt(&mut server);
+    run(&mut server, &a, 30);
+    for k in 1..=9 {
+        run(&mut server, &a, 15);
+        // Each column's top, and how much (plates) is in it.
+        let mut columns: HashMap<(i64, i64), (i64, f64)> = HashMap::new();
+        for c in server.hot_list() {
+            let held = server.held(c).0 as f64 / brickstead_common::water::CELL as f64;
+            // (Those it has run out of are still in the list for a while.)
+            if held == 0.0 {
+                continue;
+            }
+            let it = columns.entry((c.0, c.2)).or_insert((c.1, 0.0));
+            *it = (it.0.max(c.1), it.1 + held);
+        }
+        let out = |c: &(i64, i64)| ((c.0 * 10 - v.x) as f64).hypot((c.1 * 10 - v.z) as f64);
+        let far = 100.0 * columns.keys().map(out).fold(0.0, f64::max) / v.radius() as f64;
+        // (Clients draw it in whole units, a quarter of a plate: of less than
+        // half of one nothing's seen.)
+        let seen = columns.values().filter(|c| c.1 >= 0.125).count();
+        let (all, deep) = (columns.len(), columns.values().map(|c| c.1).sum::<f64>());
+        // Those that touch, a few plates up or down.
+        let mut bits: Vec<usize> = Vec::new();
+        while let Some(&first) = columns.keys().next() {
+            let mut next = vec![(first, columns.remove(&first).unwrap().0)];
+            let mut n = 0;
+            while let Some(((x, z), y)) = next.pop() {
+                n += 1;
+                for to in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (x + dx, z + dz))) {
+                    if columns.get(&to).is_some_and(|c| (c.0 - y).abs() <= 6) {
+                        next.push((to, columns.remove(&to).unwrap().0));
+                    }
+                }
+            }
+            bits.push(n);
+        }
+        bits.sort_unstable_by(|a, b| b.cmp(a));
+        let big: usize = bits.iter().filter(|n| **n >= 40).sum();
+        eprintln!(
+            "{} s: {all} columns, {seen} of them seen, {:.2} plates deep, out to {far:.0}% of the way; in {} bits, {:.0}% in those of 40 or more; the biggest {:?}",
+            15 * k,
+            deep / all.max(1) as f64,
+            bits.len(),
+            100.0 * big as f64 / all.max(1) as f64,
+            &bits[..bits.len().min(4)]
+        );
+    }
+}
+
 /// The server has none of it loaded while somebody only looks on.
 #[test]
 fn lava_runs_on_land_nobody_has_touched_and_on_past_what_was_loaded() {
