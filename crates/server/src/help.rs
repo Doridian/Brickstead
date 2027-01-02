@@ -91,6 +91,11 @@ const ALL: &[Told] = &[
         "[add NAME|remove NAME]",
         "who can use these commands",
     ),
+    for_ops(
+        "packs",
+        "[reload]",
+        "what the world's packs add, and what's wrong with any; reload reads them again",
+    ),
 ];
 
 /// What people may try, from other games or with a list's name in mind, and

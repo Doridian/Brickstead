@@ -38,8 +38,10 @@ fn fire(s: &mut Server, a: &ClientEnd, dir: DVec3) -> Option<Impact> {
 #[test]
 fn two_can_arrive_together_but_no_more_than_750_a_minute_follow() {
     let mut rate = crate::shots::Rate::default();
-    assert!(rate.take(0) && rate.take(0) && !rate.take(0));
-    let many = (1..=60 * TICK_HZ).filter(|&t| rate.take(t as u64)).count();
+    assert!(rate.take(0, 12.5) && rate.take(0, 12.5) && !rate.take(0, 12.5));
+    let many = (1..=60 * TICK_HZ)
+        .filter(|&t| rate.take(t as u64, 12.5))
+        .count();
     assert!((749..=750).contains(&many));
 }
 

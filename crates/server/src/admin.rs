@@ -182,6 +182,7 @@ impl Server {
             ("kick" | "forget", args) => (verb, args),
             ("gamemode", args) => return Some(self.gamemode(by, args)),
             ("give", args) => return Some(self.give(by, args)),
+            ("packs", args) => return Some(self.tell_packs(args)),
             ("ops", []) => return Some(self.access.describe_ops()),
             ("bans", []) => return Some(self.access.describe_bans()),
             ("allowlist", []) => return Some(self.access.describe_allowed()),

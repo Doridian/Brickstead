@@ -1,0 +1,77 @@
+# Two toy blasters that fire bolts of light: an example of a pack. Put a copy
+# of this folder in the folder "packs" in a world's. What all of it means is
+# in docs/packs.md.
+
+format = 1
+version = "1.0"
+title = "Laser blasters"
+about = "Two toy blasters that go pew."
+
+# These are copies of sounds the game has, till the blasters have their own:
+# star_burst, ember_burst, pick_glance and steam.
+[sounds]
+pew = { takes = ["sounds/pew_1.ogg", "sounds/pew_2.ogg", "sounds/pew_3.ogg"], loud = 0.5, varies = 0.05, heard = 90 }
+zap = { takes = ["sounds/zap_1.ogg", "sounds/zap_2.ogg", "sounds/zap_3.ogg"], loud = 0.7, varies = 0.04, heard = 140 }
+fizz = { takes = ["sounds/fizz_1.ogg", "sounds/fizz_2.ogg", "sounds/fizz_3.ogg"], loud = 0.35, varies = 0.1, heard = 40 }
+steam = { takes = ["sounds/steam_1.ogg", "sounds/steam_2.ogg"], loud = 0.35, heard = 30 }
+
+[held.pistol]
+title = "Blaster pistol"
+model = "pistol.model.toml"
+hands = 1
+recipe = { metal = 24, copper = 8, crystal_ruby = 8 }
+
+[held.pistol.fires]
+pace = 4.0              # a second, at most
+auto = false            # once a press
+spread = 0.6            # degrees, from the hip
+aimed = 0.1             # and aimed
+kick = 0.15             # degrees
+sound = "pew"
+heat = { shot = 0.12, cools = 0.35, again = 0.3, sound = "steam" }
+
+[held.pistol.fires.bolt]
+speed = 200             # studs a second
+reach = 300
+long = 2.5
+thick = 0.3
+colour = "crystal_ruby"
+light = 8               # lights what's this near; 0 for none
+
+[held.pistol.fires.hits]
+players = 3             # half hearts, where the rules allow fighting
+foes = 5
+bricks = 0.0            # how hard, in seconds of mining; 0 breaks nothing
+pushes = true
+shows = "sparks"        # or "burst", or "none"
+sound = "fizz"
+
+[held.cannon]
+title = "Blaster cannon"
+model = "cannon.model.toml"
+hands = 2
+recipe = { metal = 72, copper = 24, gold = 4, crystal_blue = 24 }
+
+[held.cannon.fires]
+pace = 1.5
+auto = true
+spread = 1.5
+aimed = 0.3
+kick = 0.8
+sound = "zap"
+heat = { shot = 0.22, cools = 0.2, again = 0.2, sound = "steam" }
+
+[held.cannon.fires.bolt]
+speed = 160
+reach = 400
+long = 4
+thick = 0.6
+colour = "crystal_blue"
+light = 14
+
+[held.cannon.fires.hits]
+players = 6
+foes = 11
+pushes = true
+shows = "burst"
+sound = "fizz"

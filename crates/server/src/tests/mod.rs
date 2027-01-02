@@ -76,7 +76,7 @@ mod whole;
 mod wilds;
 mod works;
 
-fn drain(end: &ClientEnd) -> Vec<ServerMsg> {
+pub(crate) fn drain(end: &ClientEnd) -> Vec<ServerMsg> {
     std::iter::from_fn(|| end.try_recv().unwrap()).collect()
 }
 
@@ -335,7 +335,7 @@ fn lit(msgs: &[ServerMsg], lamps: &mut HashSet<[i64; 3]>, pipes: &mut HashSet<[i
 
 /// Build `name` straight into the world at `p` (in front of spawn, up in
 /// the air), as the demo does.
-fn put(
+pub(crate) fn put(
     server: &mut Server,
     name: &str,
     colour: brickstead_common::shape::Colour,

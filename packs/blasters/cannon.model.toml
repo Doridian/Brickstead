@@ -1,0 +1,42 @@
+# The pistol's big sister, for two hands.
+
+scale = 0.42
+grip = [0, -11, 7]
+fore = [0, -10, -14]        # the other palm
+muzzle = [0, 0, -46]
+sight = [0, 15, 8]
+
+[[part]]
+turned = [[14, 0], [14, 5], [11, 7], [-14, 7], [-26, 12.5], [-29, 12.5], [-29, 11], [-22, 7.5]]
+sides = 20
+colour = "white"
+
+[[part]]
+brick = "round_brick_2x2"
+at = [0, 0, -37]
+turn = [-90, 0, 0]
+colour = "crystal_blue"
+
+[[part]]
+turned = [[4, 7], [4, 8], [0, 8], [0, 7]]
+sides = 20
+colour = "blue"
+
+[[part]]
+turned = [[-6, 7], [-6, 8], [-10, 8], [-10, 7]]
+sides = 20
+colour = "blue"
+
+[[part]]
+box = [[-2.5, -18, 3], [2.5, -5, 10]]
+cut = 1
+colour = "dark_grey"
+
+[[part]]
+box = [[-2, -15, -17], [2, -6, -11]]
+cut = 1
+colour = "dark_grey"
+
+[[part]]
+box = [[-1.2, 6, 5], [1.2, 14, 8]]
+colour = "black"

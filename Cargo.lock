@@ -673,6 +673,7 @@ dependencies = [
  "brickstead-worldgen",
  "env_logger",
  "glam 0.34.4",
+ "lewton",
  "log",
  "mdns-sd",
  "mimalloc",

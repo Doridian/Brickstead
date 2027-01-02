@@ -31,6 +31,8 @@ pub struct Config {
     pub accounts: Option<bool>,
     /// Where to serve how the server's doing (`metrics.rs`), if at all.
     pub metrics: Option<SocketAddr>,
+    /// Whether changes to the world's packs count at once.
+    pub packs_watch: bool,
     /// What players have to know to get in; nothing if it's empty.
     pub password: String,
     /// The world's rules to hold to, by name, whatever it was made with.
@@ -50,6 +52,7 @@ impl Default for Config {
             hub: hub::DEFAULT_URL.map(str::to_string),
             accounts: None,
             metrics: None,
+            packs_watch: false,
             password: String::new(),
             rules: toml::Table::new(),
         }
@@ -88,6 +91,10 @@ public = false
 # for Prometheus or an OpenTelemetry collector, at http://ADDRESS:PORT/metrics.
 # Whoever can reach that can read it: 127.0.0.1 is for this computer alone.
 # metrics = "127.0.0.1:9433"
+
+# Whether changes to the packs in the world's folder (docs/packs.md) count as
+# soon as they're made, or only once an op says /packs reload.
+# packs_watch = false
 
 # A password that players have to type to join. Their game remembers it. With
 # the allowlist on nobody's asked for it: those on the list get in without,

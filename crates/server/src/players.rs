@@ -60,6 +60,8 @@ pub(crate) struct Client {
     /// The tool in their hand.
     pub holding: Holding,
     pub fire: crate::shots::Fire,
+    /// The file of a pack's they've asked for.
+    pub getting: Option<crate::packs::Getting>,
     pub light: HandLight,
     /// Standing, crouched or lying down.
     pub posture: Posture,
@@ -130,6 +132,7 @@ fn does_something(msg: &ClientMsg) -> bool {
     match msg {
         ClientMsg::Hello { .. }
         | ClientMsg::Chat(_)
+        | ClientMsg::Want(_)
         | ClientMsg::Reach(_)
         | ClientMsg::Position(_)
         | ClientMsg::Keep(_)
@@ -176,6 +179,11 @@ impl Client {
     pub(crate) fn send(&mut self, msg: ServerMsg) {
         self.land_out += msg.land();
         self.out.push(msg);
+    }
+
+    /// Whether land, or a piece of a file, is still on its way to them.
+    pub(crate) fn has_any_to_take(&self) -> bool {
+        self.end.land_unsent() + self.land_out > 0 || self.end.unsent() > BEHIND
     }
 
     /// Whether there's no use in sending them more land yet.
@@ -287,6 +295,7 @@ impl Server {
             pitch: 0.0,
             holding: Holding::Nothing,
             fire: Default::default(),
+            getting: None,
             light: HandLight::None,
             posture: Posture::default(),
             players: Vec::new(),
@@ -497,7 +506,11 @@ impl Server {
             ClientMsg::Hold(holding, light) => {
                 let c = &mut self.clients[i];
                 c.light = light;
-                if c.pos.is_some_and(|eye| holding.sane(eye)) {
+                let there = match holding {
+                    Holding::Given { thing, .. } => (thing as usize) < self.packs.now.things.len(),
+                    _ => true,
+                };
+                if there && c.pos.is_some_and(|eye| holding.sane(eye)) {
                     c.fire.hold(holding);
                     c.holding = holding;
                 }
@@ -553,6 +566,7 @@ impl Server {
             ClientMsg::Admin(ask) => self.run(i, ask),
             ClientMsg::Work(said) => self.hear_work(i, said),
             ClientMsg::Touch(touch) => self.touch(i, touch),
+            ClientMsg::Want(file) => self.wants(i, file),
         }
     }
 
@@ -603,6 +617,11 @@ impl Server {
             self.clients[i].yaw = s.yaw;
         }
         let spawn = seen.map_or_else(|| self.free_spawn(i), |s| DVec3::from_array(s.pos));
+        // (Before all else: how they read the rest goes by it.)
+        if !self.packs.now.things.is_empty() {
+            let things = self.packs.now.things.clone();
+            self.clients[i].send(ServerMsg::Packs(things));
+        }
         let freed = seen.and_then(|_| self.out_of_the_rock(i, spawn));
         let spawn = freed.unwrap_or(spawn);
         self.clients[i].send(ServerMsg::Welcome {

@@ -1,0 +1,39 @@
+# Like a toy loudhailer: a bell that widens to the front, with a see-through
+# round brick in its mouth. It points along -z; lengths are the world's units,
+# ten to a stud, drawn so much smaller.
+
+scale = 0.45
+grip = [0, -9, 4]           # where the palm is
+muzzle = [0, 0, -28]        # where bolts leave
+sight = [0, 10, 6]           # where one looks along it, aiming
+
+# Round about the line of the barrel: [z, radius], from the back.
+[[part]]
+turned = [[10, 0], [10, 3.2], [8, 4.6], [-4, 4.6], [-13, 8.2], [-15, 8.2], [-15, 7], [-11, 5]]
+sides = 16
+colour = "light_grey"
+
+[[part]]
+turned = [[3, 4.6], [3, 5.3], [0, 5.3], [0, 4.6]]
+sides = 16
+colour = "red"
+
+# One of the game's own bricks, its studs to the front.
+[[part]]
+brick = "round_brick_1x1"
+at = [0, 0, -20]            # its middle: it sticks out, to be seen from behind
+turn = [-90, 0, 0]
+colour = "crystal_ruby"
+
+[[part]]
+box = [[-2, -14, 1], [2, -3, 7]]
+cut = 0.8                   # off its upright edges
+colour = "dark_grey"
+
+[[part]]
+box = [[-0.8, -7, -3], [0.8, -4, -1.5]]
+colour = "black"
+
+[[part]]
+box = [[-1, 4, 3], [1, 9, 5]]
+colour = "black"

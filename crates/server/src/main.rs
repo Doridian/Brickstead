@@ -182,7 +182,10 @@ fn main() -> anyhow::Result<()> {
     let key = identity.public();
     let saves = Behind::open(&world).with_context(|| format!("opening {}", world.display()))?;
     let saved = saves.saved();
-    let mut server = Server::new(seed, Some(Box::new(saves)));
+    let packs = world.join("packs");
+    let read = brickstead_server::packs::Packs::read(&packs);
+    let mut server = Server::with_packs(seed, Some(Box::new(saves)), read);
+    server.watch_packs(packs, config.packs_watch);
     server.access = access;
     let (rules, upkeep) = config.rules(*server.rules(), server.upkeep())?;
     server.set_rules(rules);

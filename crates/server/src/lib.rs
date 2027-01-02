@@ -79,6 +79,7 @@ mod goals;
 mod gusts;
 mod help;
 mod landing;
+pub mod packs;
 mod players;
 mod plumbing;
 mod post;
@@ -171,6 +172,7 @@ pub struct Server {
     saves: Option<Box<dyn Saves>>,
     clients: Vec<Client>,
     shots: shots::Shots,
+    packs: packs::Desk,
     /// Lights that changed far from somebody.
     untold: lit::Untold,
     /// Column bounds cache, (lo, hi) in sections.
@@ -263,8 +265,13 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn new(seed: u64, mut saves: Option<Box<dyn Saves>>) -> Self {
-        let reg = ShapeRegistry::builtin();
+    pub fn new(seed: u64, saves: Option<Box<dyn Saves>>) -> Self {
+        Self::with_packs(seed, saves, packs::Packs::default())
+    }
+
+    /// The same with what `packs` add.
+    pub fn with_packs(seed: u64, mut saves: Option<Box<dyn Saves>>, packs: packs::Packs) -> Self {
+        let reg = ShapeRegistry::with(&packs.things);
         let players: Vec<SavedPlayer> = read_saved(&mut saves, PLAYERS_FILE, PLAYERS_MAGIC, |s| {
             s.load_players()
         })
@@ -330,6 +337,7 @@ impl Server {
             saves,
             clients: Vec::new(),
             shots: Default::default(),
+            packs: packs::Desk::new(packs),
             columns: Many::default(),
             shown: Many::default(),
             built: Many::default(),
@@ -436,6 +444,7 @@ impl Server {
         }
         self.make_waiting();
         self.resolve_shots();
+        self.send_packs();
         self.times.done("messages");
         self.work();
         self.times.done("works");

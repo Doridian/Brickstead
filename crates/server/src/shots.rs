@@ -1,10 +1,12 @@
-//! Shots start at the eye the server knows. A ray waits at the edge of
+//! Shots, of the rifles and of what packs add (`packs.rs`). They start at the eye
+//! the server knows. A ray waits at the edge of
 //! known land, so it can neither pass through a missing wall nor make the
 //! tick generate one.
 
 use std::collections::VecDeque;
 
 use brickstead_common::lattice::{WorldBox, exists};
+use brickstead_common::pack::{Fires, Heat};
 use brickstead_common::protocol::{
     Holding, Impact, ROUNDS, RifleSkin, SHOT_RANGE as RANGE, ServerMsg,
 };
@@ -22,6 +24,12 @@ const HEARD: f64 = 6000.0;
 const PER_TICK: usize = 24;
 const STRENGTH: f32 = 0.9;
 const A_SECOND: f32 = 48.0;
+/// Most bolts in the air at once, of everybody's.
+const FLYING: usize = 120;
+/// A player's clock runs on where the ticks fall behind, and what they say
+/// comes in bursts: things cool faster here than there, and are too hot later.
+const COOLER: f32 = 1.25;
+const TOO_HOT: f32 = 1.15;
 
 /// The server keeps count too. Changing pieces halfway through a reload
 /// leaves the old magazine in place.
@@ -33,6 +41,8 @@ pub(crate) struct Fire {
     rate: Rate,
     rounds: [u8; 2],
     loading: Option<RifleSkin>,
+    /// How hot each of a pack's things is, and since when.
+    heats: Map<u8, (Heat, u64)>,
 }
 
 impl Default for Fire {
@@ -41,6 +51,7 @@ impl Default for Fire {
             rate: Rate::default(),
             rounds: [ROUNDS; 2],
             loading: None,
+            heats: Map::default(),
         }
     }
 }
@@ -62,7 +73,7 @@ impl Fire {
     }
 }
 
-/// Two on the same tick for packets that came together, then 750 a minute.
+/// So many a second, and for packets that came together up to two at once.
 pub(crate) struct Rate {
     tick: u64,
     left: f64,
@@ -75,8 +86,9 @@ impl Default for Rate {
 }
 
 impl Rate {
-    pub(crate) fn take(&mut self, now: u64) -> bool {
-        self.left = (self.left + (now - self.tick) as f64 * 12.5 / TICK_HZ as f64).min(2.0);
+    pub(crate) fn take(&mut self, now: u64, pace: f64) -> bool {
+        let most = (1.0 + 0.1 * pace).min(2.0);
+        self.left = (self.left + (now - self.tick) as f64 * pace / TICK_HZ as f64).min(most);
         self.tick = now;
         if self.left < 1.0 {
             return false;
@@ -89,17 +101,51 @@ impl Rate {
 #[derive(Default)]
 pub(crate) struct Shots {
     waiting: VecDeque<Shot>,
+    /// Bolts on their way.
+    flying: VecDeque<Shot>,
     damage: Map<BrickKey, (u64, f32)>,
     spare: f32,
     requests: usize,
     reads: usize,
 }
 
+/// What fired it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Of {
+    Rifle(RifleSkin),
+    /// This one of the packs' things.
+    Thing(u8),
+}
+
+/// What a shot of it does.
+struct Gun {
+    /// Half hearts.
+    players: u8,
+    foes: u8,
+    /// In seconds of mining.
+    strength: f32,
+    pushes: bool,
+}
+
+const RIFLE: Gun = Gun {
+    players: 5,
+    foes: 8,
+    strength: STRENGTH,
+    pushes: true,
+};
+/// A second.
+const RIFLE_PACE: f64 = 12.5;
+
 struct Shot {
     who: u32,
-    skin: RifleSkin,
+    of: Of,
+    /// Where the stretch of its way begins that's looked at, and how long that
+    /// is: of a rifle's all of it, of a bolt's as far as it gets in a tick.
     from: DVec3,
     dir: DVec3,
+    reach: f64,
+    /// How far it goes after that.
+    left: f64,
     since: u64,
     travelled: f64,
 }
@@ -123,7 +169,38 @@ impl Shot {
 }
 
 impl Server {
-    fn may_shoot(&self, i: usize, skin: RifleSkin) -> bool {
+    /// How many bolts are in the air.
+    #[cfg(test)]
+    pub(crate) fn shots_flying(&self) -> usize {
+        self.shots.flying.len()
+    }
+
+    /// What a thing of a pack's fires, if it does.
+    fn fires(&self, thing: u8) -> Option<&Fires> {
+        self.packs.now.things.get(thing as usize)?.fires.as_ref()
+    }
+
+    fn gun(&self, of: Of) -> Option<Gun> {
+        let Of::Thing(thing) = of else {
+            return Some(RIFLE);
+        };
+        let hits = &self.fires(thing)?.hits;
+        Some(Gun {
+            players: hits.players,
+            foes: hits.foes,
+            strength: hits.bricks,
+            pushes: hits.pushes,
+        })
+    }
+
+    fn may_shoot(&self, i: usize, of: Of) -> bool {
+        let name = match of {
+            Of::Rifle(skin) => skin.name(),
+            Of::Thing(k) => match self.packs.now.things.get(k as usize) {
+                Some(t) => &t.name,
+                None => return false,
+            },
+        };
         let c = &self.clients[i];
         let Some(id) = c.player else { return false };
         !c.gone
@@ -134,31 +211,38 @@ impl Server {
                     .lives
                     .all
                     .get(&id)
-                    .is_some_and(|l| l.bag.count(skin.name()) > 0))
+                    .is_some_and(|l| l.bag.count(name) > 0))
     }
 
     pub(crate) fn shoot(&mut self, i: usize, dir: DVec3) {
         let c = &self.clients[i];
-        let (
-            Some(from),
+        let of = match c.holding {
             Holding::Rifle {
                 skin,
                 reloading: false,
                 ..
-            },
-            Some(dir),
-        ) = (c.pos, c.holding, dir.try_normalize())
-        else {
+            } => Of::Rifle(skin),
+            Holding::Given { thing, .. } => Of::Thing(thing),
+            _ => return,
+        };
+        let (Some(from), Some(dir)) = (c.pos, dir.try_normalize()) else {
             return;
         };
         let who = c.id;
         if !from.is_finite()
             || !exists(from.as_i64vec3())
             || self.shots.waiting.len() >= PER_TICK * 5
-            || !self.may_shoot(i, skin)
-            || !self.clients[i].fire.rate.take(self.ticks)
+            || self.shots.flying.len() >= FLYING
+            || !self.may_shoot(i, of)
             || self.is_riding(who)
         {
+            return;
+        }
+        let skin = match of {
+            Of::Rifle(skin) => skin,
+            Of::Thing(thing) => return self.fire_thing(i, thing, from, dir),
+        };
+        if !self.clients[i].fire.rate.take(self.ticks, RIFLE_PACE) {
             return;
         }
         let rounds = &mut self.clients[i].fire.rounds[skin as usize];
@@ -170,12 +254,94 @@ impl Server {
         self.attacks(i);
         self.shots.waiting.push_back(Shot {
             who,
-            skin,
+            of,
             from,
             dir,
+            reach: RANGE,
+            left: 0.0,
             since: self.ticks,
             travelled: 0.0,
         });
+    }
+
+    /// Client `i` fires a pack's thing: a bolt's on its way, and those near see
+    /// it go.
+    fn fire_thing(&mut self, i: usize, thing: u8, from: DVec3, dir: DVec3) {
+        let Some(f) = self.packs.now.things.get(thing as usize) else {
+            return;
+        };
+        let Some(f) = &f.fires else { return };
+        let fire = &mut self.clients[i].fire;
+        if !fire.rate.take(self.ticks, f.pace as f64) {
+            return;
+        }
+        if let Some(by) = &f.heat {
+            let (heat, since) = fire.heats.entry(thing).or_insert((Heat::default(), 0));
+            let gone = (self.ticks - *since) as f32 / TICK_HZ as f32;
+            *since = self.ticks;
+            heat.cool(by, gone * COOLER);
+            if !heat.fire(by, TOO_HOT) {
+                self.clients[i].send(ServerMsg::Spent(thing));
+                return;
+            }
+        }
+        let reach = (f.bolt.speed / TICK_HZ as f32) as f64;
+        let left = f.bolt.reach as f64 - reach;
+        self.attacks(i);
+        let who = self.clients[i].id;
+        self.shots.flying.push_back(Shot {
+            who,
+            of: Of::Thing(thing),
+            from,
+            dir,
+            reach: reach + left.min(0.0),
+            left: left.max(0.0),
+            since: self.ticks,
+            travelled: 0.0,
+        });
+        for c in &mut self.clients {
+            if c.id != who && c.pos.is_some_and(|p| p.distance(from) < HEARD) {
+                c.send(ServerMsg::Fired {
+                    who,
+                    thing,
+                    from,
+                    dir,
+                });
+            }
+        }
+    }
+
+    /// Bolts go on, each as far as it gets in a tick.
+    fn fly(&mut self) {
+        for _ in 0..self.shots.flying.len() {
+            let Some(mut s) = self.shots.flying.pop_front() else {
+                break;
+            };
+            let Some(i) = self.clients.iter().position(|c| c.id == s.who) else {
+                continue;
+            };
+            let (mut t, mut target) = self.targets(i, &s);
+            if !self.trace(&mut s, &mut t, &mut target) {
+                // (Where land won't come it's as if it had flown out of sight.)
+                if self.ticks - s.since < 15 && self.ahead.is_some() {
+                    self.shots.flying.push_back(s);
+                }
+                continue;
+            }
+            if !matches!(target, Target::Air) {
+                self.shot_lands(i, &s, t, target);
+            } else if s.left > 0.0 {
+                let next = s.reach.min(s.left);
+                self.shots.flying.push_back(Shot {
+                    from: s.at(s.reach),
+                    reach: next,
+                    left: s.left - next,
+                    since: self.ticks,
+                    travelled: 0.0,
+                    ..s
+                });
+            }
+        }
     }
 
     pub(crate) fn resolve_shots(&mut self) {
@@ -192,7 +358,7 @@ impl Server {
             let Some(i) = self.clients.iter().position(|c| c.id == s.who) else {
                 continue;
             };
-            if !self.may_shoot(i, s.skin) {
+            if !self.may_shoot(i, s.of) {
                 continue;
             }
             let (mut t, mut target) = self.targets(i, &s);
@@ -204,44 +370,64 @@ impl Server {
                 t = s.travelled;
                 target = Target::Air;
             }
-            let to = s.at(t);
-            let hit = match target {
-                Target::Air => Impact::Air,
-                Target::Brick(b) => {
-                    let strength = self.chip(b, to + s.dir * 0.1);
-                    Impact::Brick {
-                        colour: b.kind.colour.0,
-                        strength,
-                    }
+            self.shot_lands(i, &s, t, target);
+        }
+        self.fly();
+    }
+
+    /// Shot `s` of client `i` ends after `t`, at `target`: do what it does there,
+    /// and tell those near.
+    fn shot_lands(&mut self, i: usize, s: &Shot, t: f64, target: Target) {
+        let Some(gun) = self.gun(s.of) else { return };
+        let to = s.at(t);
+        let hit = match target {
+            Target::Air => Impact::Air,
+            Target::Brick(b) => {
+                let strength = match gun.strength > 0.0 {
+                    true => self.chip(b, to + s.dir * 0.1, gun.strength),
+                    false => 0.0,
+                };
+                Impact::Brick {
+                    colour: b.kind.colour.0,
+                    strength,
                 }
-                Target::Player(k) => {
-                    self.hurt(k, Harm::Player, 5);
-                    Impact::Player
+            }
+            Target::Player(k) => {
+                if gun.players > 0 {
+                    self.hurt(k, Harm::Player, gun.players);
                 }
-                Target::Foe(id) => {
-                    self.fauna.strike_foe(s.who, id, 8, RANGE, self.fauna_now());
-                    Impact::Foe
+                Impact::Player
+            }
+            Target::Foe(id) => {
+                if gun.foes > 0 {
+                    let now = self.fauna_now();
+                    self.fauna.strike_foe(s.who, id, gun.foes, RANGE, now);
                 }
-                Target::Construct(k) => self.strike_body(k, to, s.dir),
-            };
-            for c in &mut self.clients {
-                if c.id == s.who
-                    || c.pos
-                        .is_some_and(|p| p.distance(s.from).min(p.distance(to)) < HEARD)
-                {
-                    c.send(ServerMsg::Shot {
-                        who: (c.id != s.who).then_some(s.who),
-                        from: s.from,
-                        to,
-                        hit,
-                    });
-                }
+                Impact::Foe
+            }
+            Target::Construct(k) if gun.pushes => self.strike_body(k, to, s.dir),
+            Target::Construct(k) => Impact::Construct(self.constructs[k].bricks[0].kind.colour.0),
+        };
+        let of = match s.of {
+            Of::Thing(k) => Some(k),
+            Of::Rifle(_) => None,
+        };
+        for (k, c) in self.clients.iter_mut().enumerate() {
+            let near = |p: DVec3| p.distance(s.from).min(p.distance(to)) < HEARD;
+            if k == i || c.pos.is_some_and(near) {
+                c.send(ServerMsg::Shot {
+                    who: (k != i).then_some(s.who),
+                    from: s.from,
+                    to,
+                    hit,
+                    of,
+                });
             }
         }
     }
 
     fn targets(&self, i: usize, s: &Shot) -> (f64, Target) {
-        let (mut far, mut target) = (RANGE, Target::Air);
+        let (mut far, mut target) = (s.reach, Target::Air);
         if self.rules.fighting && self.survives(i) {
             for (k, c) in self.clients.iter().enumerate() {
                 let Some(p) = c.pos.filter(|_| !c.gone && self.can_fight(i, k)) else {
@@ -342,7 +528,7 @@ impl Server {
     }
 
     /// Keep the strength of earlier blows only while the same brick stands.
-    fn chip(&mut self, b: Brick, at: DVec3) -> f32 {
+    fn chip(&mut self, b: Brick, at: DVec3, by: f32) -> f32 {
         let Some(takes) = self
             .reg
             .get(b.kind.shape)
@@ -355,7 +541,7 @@ impl Server {
             return 0.0;
         }
         let damage = self.shots.damage.entry(b.key()).or_default();
-        *damage = (self.ticks, damage.1 + STRENGTH);
+        *damage = (self.ticks, damage.1 + by);
         let strength = damage.1;
         if strength < takes {
             return strength;
