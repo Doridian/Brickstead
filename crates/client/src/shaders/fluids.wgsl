@@ -712,12 +712,16 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     if !front && wall {
         n = -n;
     }
+    // From under water its foam is a bright patch of bubbles in the surface, and
+    // what falls in there a part of that, or it would be a bar of light.
+    if !front && g.water.w > 0.5 && !stands {
+        let lit = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin, in.part);
+        let under = from_under(in, select(n, vec3(0.0, 1.0, 0.0), wall), to_eye);
+        let bubbles = vec3(0.65, 0.83, 0.86) * (foam_light() * open_here + glow_of(lit));
+        return vec4(mix(under, fogged(bubbles, in.rel), 0.5 * churn), 1.0);
+    }
     // Seen from underneath (falling water looks the same from behind).
     if !front && !wall {
-        if g.water.w > 0.5 {
-            _ = light_at(lying_still(in), vec3(0.0, 1.0, 0.0), in.origin, in.part);
-            return vec4(from_under(in, n, to_eye), 1.0);
-        }
         // (What's lit from over it shows through: where it runs close over
         // rock there's no light under it at all.)
         let there = max(light_at(lying_still(in), vec3(0.0, -1.0, 0.0), in.origin, in.part),
