@@ -11,7 +11,8 @@ use brickstead_common::colour;
 use brickstead_common::hub::one_line;
 use brickstead_common::lattice::UNITS_PER_STUD;
 use brickstead_common::pack::{
-    self, BYTES, Bolt, Fires, Hash, Heats, Held, Hits, Shows, Sounds, TITLE, sound,
+    self, BYTES, Bolt, Fires, Hash, Heats, Held, Hits, SOUNDS, Shows, Sounds, TAKES, THINGS, TITLE,
+    sound,
 };
 use lewton::inside_ogg::OggStreamReader;
 use serde::Deserialize;
@@ -23,6 +24,8 @@ use super::{Packs, model};
 const PACKS: usize = 16;
 /// Largest file that's read.
 const LARGEST: u64 = 1 << 20;
+/// Most characters told of what's wrong with one.
+const WHY: usize = 300;
 const STUD: f32 = UNITS_PER_STUD as f32;
 
 #[derive(Deserialize)]
@@ -307,11 +310,24 @@ fn pack(dir: &Path, name: &str, out: &mut Packs) -> anyhow::Result<()> {
         out,
         sounds: BTreeMap::new(),
     };
+    // (All that's read or made is counted first.)
+    ensure!(m.sounds.len() <= SOUNDS, "it has more than {SOUNDS} sounds");
+    ensure!(m.held.len() <= THINGS, "it has more than {THINGS} things");
+    let mut read: BTreeMap<String, Hash> = BTreeMap::new();
     for (name, s) in m.sounds {
+        ensure!(
+            (1..=TAKES).contains(&s.takes.len()),
+            "{name:?} needs 1 to {TAKES} takes"
+        );
         let mut takes = Vec::new();
-        for t in &s.takes {
-            let file = sound_of(bytes(dir, t)?).with_context(|| t.clone())?;
-            takes.push(r.keep(file));
+        for t in s.takes {
+            let known = read.get(&t).copied();
+            let take = match known {
+                Some(take) => take,
+                None => r.keep(sound_of(bytes(dir, &t)?).with_context(|| t.clone())?),
+            };
+            takes.push(take);
+            read.insert(t, take);
         }
         let sounds = Sounds {
             takes,
@@ -319,6 +335,7 @@ fn pack(dir: &Path, name: &str, out: &mut Packs) -> anyhow::Result<()> {
             varies: s.varies,
             heard: s.heard * STUD,
         };
+        sounds.check(&format!("{name:?}")).map_err(|e| anyhow!(e))?;
         r.sounds.insert(name, sounds);
     }
     let mut names = Vec::new();
@@ -354,22 +371,25 @@ impl Packs {
                 .collect(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return out,
             Err(e) => {
-                out.wrong.push(format!("{}: {e}", dir.display()));
+                let why = format!("{}: {e}", dir.display());
+                out.wrong.push(one_line(&why, WHY));
                 return out;
             }
         };
         all.sort();
-        for (k, at) in all.iter().enumerate() {
+        if all.len() > PACKS {
+            let more = all.len() - PACKS;
+            (out.wrong).push(format!(
+                "there are {more} more than the {PACKS} that may be"
+            ));
+        }
+        for at in all.iter().take(PACKS) {
             let name = at.file_name().unwrap_or_default().to_string_lossy();
             let mut with = out.clone();
-            let read = if k < PACKS {
-                pack(at, &name, &mut with).and_then(|()| with.fits())
-            } else {
-                Err(anyhow!("there are more than {PACKS} packs"))
-            };
-            match read {
+            match pack(at, &name, &mut with).and_then(|()| with.fits()) {
                 Ok(()) => out = with,
-                Err(e) => out.wrong.push(format!("{name}: {e:#}")),
+                // (It has words of the pack's, which may be anything.)
+                Err(e) => out.wrong.push(one_line(&format!("{name}: {e:#}"), WHY)),
             }
         }
         out

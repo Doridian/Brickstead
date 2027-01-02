@@ -14,14 +14,14 @@ use super::*;
 use crate::TICK_HZ;
 use crate::tests::{drain, put};
 
-const EYE: DVec3 = DVec3::new(5., 3005., -200.);
+pub(super) const EYE: DVec3 = DVec3::new(5., 3005., -200.);
 
-fn blasters() -> PathBuf {
+pub(super) fn blasters() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs")
 }
 
 /// A folder of its own for the test called `name`, with a copy of the blasters.
-fn copied(name: &str) -> PathBuf {
+pub(super) fn copied(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("packs-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let to = dir.join("blasters");
@@ -38,7 +38,7 @@ fn copied(name: &str) -> PathBuf {
 }
 
 /// Change `was` into `is` in the copy's manifest.
-fn edit(dir: &Path, was: &str, is: &str) {
+pub(super) fn edit(dir: &Path, was: &str, is: &str) {
     let at = dir.join("blasters/pack.toml");
     let text = std::fs::read_to_string(&at).unwrap();
     assert!(text.contains(was));
@@ -51,13 +51,13 @@ fn server() -> Server {
     Server::with_packs(1, None, packs)
 }
 
-fn thing(s: &Server, name: &str) -> u8 {
+pub(super) fn thing(s: &Server, name: &str) -> u8 {
     let is_it = |t: &Held| t.name == name;
     s.packs.now.things.iter().position(is_it).unwrap() as u8
 }
 
 /// Somebody at `eye` with `thing` in hand.
-fn armed(s: &mut Server, eye: DVec3, thing: u8) -> ClientEnd {
+pub(super) fn armed(s: &mut Server, eye: DVec3, thing: u8) -> ClientEnd {
     let i = s.clients.len();
     let end = s.connect();
     let c = &mut s.clients[i];
@@ -77,7 +77,7 @@ fn armed(s: &mut Server, eye: DVec3, thing: u8) -> ClientEnd {
 }
 
 /// Have the land there that bolts from `EYE` go through.
-fn clear_way(s: &mut Server) {
+pub(super) fn clear_way(s: &mut Server) {
     let eye = EYE.as_i64vec3();
     s.load_around(WorldBox {
         min: eye - I64Vec3::new(40, 40, 3600),

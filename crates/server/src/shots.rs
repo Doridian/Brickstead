@@ -24,8 +24,10 @@ const HEARD: f64 = 6000.0;
 const PER_TICK: usize = 24;
 const STRENGTH: f32 = 0.9;
 const A_SECOND: f32 = 48.0;
-/// Most bolts in the air at once, of everybody's.
-const FLYING: usize = 120;
+/// Most bolts of one player's in the air at once. (Each has its own number, or
+/// two could keep everybody from firing. Forty players' of them took a tick
+/// 0.7 ms at worst, on a Ryzen 9 8945HS.)
+const FLYING: usize = 40;
 /// A player's clock runs on where the ticks fall behind, and what they say
 /// comes in bursts: things cool faster here than there, and are too hot later.
 const COOLER: f32 = 1.25;
@@ -38,11 +40,21 @@ const TOO_HOT: f32 = 1.15;
 /// the player's clock, and a magazine refused is a rifle that shows 30 and
 /// fires none.
 pub(crate) struct Fire {
+    /// The rifles'. Each of the packs' things has its own: one they shared
+    /// would fill at the pace of the quickest.
     rate: Rate,
     rounds: [u8; 2],
     loading: Option<RifleSkin>,
-    /// How hot each of a pack's things is, and since when.
-    heats: Map<u8, (Heat, u64)>,
+    things: Map<u8, Fired>,
+}
+
+/// How one of a pack's things has been fired.
+#[derive(Default)]
+struct Fired {
+    rate: Rate,
+    /// How hot it is, and since when.
+    heat: Heat,
+    since: u64,
 }
 
 impl Default for Fire {
@@ -51,7 +63,7 @@ impl Default for Fire {
             rate: Rate::default(),
             rounds: [ROUNDS; 2],
             loading: None,
-            heats: Map::default(),
+            things: Map::default(),
         }
     }
 }
@@ -232,7 +244,6 @@ impl Server {
         if !from.is_finite()
             || !exists(from.as_i64vec3())
             || self.shots.waiting.len() >= PER_TICK * 5
-            || self.shots.flying.len() >= FLYING
             || !self.may_shoot(i, of)
             || self.is_riding(who)
         {
@@ -271,16 +282,19 @@ impl Server {
             return;
         };
         let Some(f) = &f.fires else { return };
-        let fire = &mut self.clients[i].fire;
+        let who = self.clients[i].id;
+        if self.shots.flying.iter().filter(|s| s.who == who).count() >= FLYING {
+            return;
+        }
+        let fire = self.clients[i].fire.things.entry(thing).or_default();
         if !fire.rate.take(self.ticks, f.pace as f64) {
             return;
         }
         if let Some(by) = &f.heat {
-            let (heat, since) = fire.heats.entry(thing).or_insert((Heat::default(), 0));
-            let gone = (self.ticks - *since) as f32 / TICK_HZ as f32;
-            *since = self.ticks;
-            heat.cool(by, gone * COOLER);
-            if !heat.fire(by, TOO_HOT) {
+            let gone = (self.ticks - fire.since) as f32 / TICK_HZ as f32;
+            fire.since = self.ticks;
+            fire.heat.cool(by, gone * COOLER);
+            if !fire.heat.fire(by, TOO_HOT) {
                 self.clients[i].send(ServerMsg::Spent(thing));
                 return;
             }
@@ -288,7 +302,6 @@ impl Server {
         let reach = (f.bolt.speed / TICK_HZ as f32) as f64;
         let left = f.bolt.reach as f64 - reach;
         self.attacks(i);
-        let who = self.clients[i].id;
         self.shots.flying.push_back(Shot {
             who,
             of: Of::Thing(thing),

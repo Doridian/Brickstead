@@ -29,7 +29,7 @@ Another thing, name or recipe takes a restart. If there's a mistake, ops are tol
 
 ## `pack.toml`
 
-The folder's name is the pack's: 1 to 24 of `a-z`, `0-9` and `_`. Words that aren't here are mistakes, so that one that's misspelled is found.
+The folder's name is the pack's: 1 to 24 of `a-z`, `0-9` and `_`. Words that aren't here are mistakes, so that one that's misspelled is found. A pack has at most 64 sounds and 64 things.
 
 | | |
 |---|---|

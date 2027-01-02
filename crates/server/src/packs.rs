@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
+use brickstead_common::hub::one_line;
 use brickstead_common::pack::{Hash, Held, PIECE};
 use brickstead_common::protocol::ServerMsg;
 
@@ -56,6 +57,9 @@ impl Desk {
     }
 }
 
+/// Most characters of what `/packs` says.
+const TOLD: usize = 4000;
+
 /// A file somebody's getting, and how much of it they've been sent.
 pub(crate) type Getting = (Hash, usize);
 
@@ -80,7 +84,7 @@ impl Server {
                 let all: Vec<String> = p.about.iter().cloned().chain(wrong).collect();
                 match all.is_empty() {
                     true => "no packs: they go in the folder packs in the world's".into(),
-                    false => all.join("; "),
+                    false => one_line(&all.join("; "), TOLD),
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -100,10 +104,11 @@ impl Server {
 
     /// Tell those who run the server.
     fn tell_ops(&mut self, line: &str) {
+        let line = one_line(line, TOLD);
         log::info!("{line}");
         for i in 0..self.clients.len() {
             if self.clients[i].player.is_some() && !self.clients[i].gone && self.may_run(i) {
-                self.clients[i].send(ServerMsg::Chat(line.into()));
+                self.clients[i].send(ServerMsg::Chat(line.clone()));
             }
         }
     }
@@ -165,5 +170,7 @@ impl Server {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod hostile;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
