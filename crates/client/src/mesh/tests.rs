@@ -942,3 +942,57 @@ fn a_thin_fall_has_no_holes() {
     let (_, _, sum) = side(true, 0);
     assert!(sum < 130, "{sum}");
 }
+
+/// What goes over an edge in drops, far apart, is drawn as one fall through where
+/// there was some a moment ago. A pool that's let out isn't: it's as high as
+/// it is.
+#[test]
+fn a_fall_in_drops_goes_on_where_it_fell_a_moment_ago() {
+    use crate::glide::Glides;
+    use brickstead_common::water::Q;
+    let reg = ShapeRegistry::builtin();
+    // How much of the column's side is drawn, and up to where, so long after the
+    // last of what was in it, 1/15 s each, if that's told.
+    let side = |all: &[Vec<[i64; 2]>], told: bool, after: f64| {
+        let mut world = World::new();
+        place(&mut world, &reg, "plate_1x1", [80, 0, 80], 0);
+        let pos = SectionPos(IVec3::ZERO);
+        let mut glides = Glides::default();
+        let (mut old, mut now) = (Vec::new(), 5.0);
+        for spans in all {
+            let spans: Vec<_> = (spans.iter())
+                .map(|s| (s[0] * Q, s[1] * Q, false))
+                .collect();
+            world.set_water(8, 8, 4 * Q, 640 * Q, &spans);
+            let new = world.section(pos).unwrap().water().column(8, 8).to_vec();
+            now += 1.0 / 15.0;
+            if told {
+                glides.note(pos, (8, 8), (&old, &new), now);
+            }
+            old = new;
+        }
+        let m = mesh_gliding(&reg, &world, pos, true, &glides.by(pos, now + after));
+        let faces = m
+            .quads
+            .iter()
+            .filter(|q| q.face() == 0 && q.pos >> 10 & 1023 >= 4);
+        faces.fold((0, 0), |(sum, top), q| {
+            let (from, tall) = ((q.pos >> 10 & 1023) as i64, q.area() / 10);
+            (sum + tall, top.max(from + tall))
+        })
+    };
+    // (A drop every three words, each 32 units down.)
+    let drops = |k: i64| {
+        (1..6)
+            .map(|d| [96 * d - 32 * k, 96 * d - 32 * k + 8])
+            .collect()
+    };
+    let fall: Vec<Vec<_>> = (0..3).map(drops).collect();
+    let (holes, _) = side(&fall, false, 0.0);
+    let (whole, top) = side(&fall, true, 0.0);
+    assert!(holes < 60, "{holes}");
+    assert!(whole > 450 && top > 450, "{whole} up to {top}");
+    assert_eq!(side(&fall, true, 1.0).0, holes);
+    let pool = [vec![[4, 60]], vec![[4, 20]]];
+    assert_eq!(side(&pool, true, 0.1), (16, 20));
+}

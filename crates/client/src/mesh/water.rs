@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use brickstead_common::colour::is_clear;
 use brickstead_common::lattice::{SectionPos, UNITS_PER_PLATE, UNITS_PER_STUD, UnitBox};
 use brickstead_common::shape::ShapeRegistry;
-use brickstead_common::water::{CELL, COLS, FILM, Fluid, HEIGHT, LEAP, Q, Water};
+use brickstead_common::water::{CELL, COLS, FILM, Fluid, HEIGHT, LEAP, Q, Span, Water};
 use brickstead_common::world::{Brick, World};
 use brickstead_worldgen::{SEA_LEVEL, swell};
 use glam::I64Vec3;
@@ -15,6 +15,7 @@ use super::reach::{Reach, SIZES, Walls};
 use super::side::{Emitter, Planes, Rect};
 use super::{Quad, pack_pos};
 use crate::glide::{Gliding, MOST};
+use crate::trails::Falls;
 
 /// The world's seed, for the rivers' currents (`rivers.rs`); `u64::MAX`
 /// until a world is open.
@@ -29,6 +30,9 @@ const STEP: i64 = 24;
 /// Water with air in it (`Piece::falls`) for more than this far (units) is a
 /// fall, standing on the pool at its foot; less, and it's one with that.
 const FREE: i64 = 24;
+/// Where some fell a moment ago it's one with that over gaps twice as tall: it
+/// falls by up to 32 units from one word of the server to the next.
+const FELL: i64 = 2 * FREE;
 /// Water no deeper than this (units) is a sheet.
 const THIN: i64 = 8;
 /// The same of lava, which has a thick front.
@@ -169,6 +173,7 @@ pub(super) fn water_faces(
         of: Fluid::Water,
         planes,
         glide,
+        fell: glide.fell.columns(),
         slopes: none,
         reaches: BTreeMap::new(),
     };
@@ -178,7 +183,17 @@ pub(super) fn water_faces(
             .filter(|f| spans.iter().any(|s| s.fluid == *f))
             .map(move |f| (x, z, f))
     });
-    for (x, z, fluid) in columns {
+    // (And those it only fell down a moment ago.)
+    let fell = (faces.fell.keys().copied()).filter(|&(x, z)| {
+        let inside = (0..n).contains(&x) && (0..n).contains(&z);
+        let wet = |s: &Span| s.fluid == Fluid::Water;
+        inside && !(section.water().column(x as usize, z as usize).iter()).any(wet)
+    });
+    let mut fell: Vec<_> = fell
+        .map(|(x, z)| (x as usize, z as usize, Fluid::Water))
+        .collect();
+    fell.sort_unstable_by_key(|c| (c.1, c.0));
+    for (x, z, fluid) in columns.chain(fell) {
         faces.of = fluid;
         for piece in faces.pieces(fluid, x as i64, z as i64, 0, TOP) {
             faces.add(x, z, fluid, piece);
@@ -386,6 +401,8 @@ struct WaterFaces<'a> {
     of: Fluid,
     planes: &'a mut Planes,
     glide: &'a Gliding,
+    /// Where water fell a moment ago, by column.
+    fell: HashMap<(i64, i64), Vec<Falls>>,
     slopes: Slopes,
     /// Where what runs goes on into what holds it in (`reach`): by column and
     /// about how high.
@@ -454,25 +471,36 @@ impl WaterFaces<'_> {
                 .step_by(UNITS_PER_PLATE as usize)
                 .all(|y| !self.solid(x, z, y as i64, |_| true))
         };
+        // Of what fell lately only what's sure to have fallen: it hung in the air, or
+        // was in drops (and not just a pool going up and down).
+        let fell = self.fell.get(&(x, z)).filter(|_| fluid == Fluid::Water);
+        let fell: Vec<(i64, i64)> = (fell.into_iter().flatten())
+            .filter(|&&(a, b, foot, drops)| {
+                let under = unit(foot) as i64 - 1;
+                let hung = || !self.solid(x, z, under, |_| true);
+                (drops && b - a >= 2 * CELL || hung()) && clear(a, b)
+            })
+            .map(|&(a, b, ..)| (a, b))
+            .collect();
+        let most = if fell.is_empty() { FREE } else { FELL } * Q;
         let mut out: Vec<(Piece, i64)> = Vec::new();
-        let mut join = |(a, mut b, natural): (i64, i64, bool)| {
+        let mut join = |(a, mut b, natural): (i64, i64, bool), fell: bool| {
             // (A film that runs is seen, however thin.)
             if !fluid.rises() && !natural && b - a >= FILM {
                 b = b.max(a + Q);
             }
             match out.last_mut() {
                 Some((l, foot)) if a - l.hi < CELL => {
-                    if a <= l.hi && *foot == l.hi {
+                    if fell {
+                        l.falls |= b > l.hi;
+                    } else if a <= l.hi && *foot == l.hi {
                         *foot = b.max(l.hi);
                     }
                     l.hi = l.hi.max(b);
                     l.loose |= !natural;
                 }
                 Some((l, _))
-                    if fluid == Fluid::Water
-                        && !natural
-                        && a - l.hi < FREE * Q
-                        && clear(l.hi, a) =>
+                    if fluid == Fluid::Water && !natural && a - l.hi < most && clear(l.hi, a) =>
                 {
                     l.hi = b;
                     l.loose = true;
@@ -482,10 +510,10 @@ impl WaterFaces<'_> {
                     Piece {
                         lo: a,
                         hi: b,
-                        falls: false,
+                        falls: fell,
                         loose: !natural,
                     },
-                    b,
+                    if fell { a } else { b },
                 )),
             }
         };
@@ -494,16 +522,21 @@ impl WaterFaces<'_> {
             let drops = fluid == Fluid::Water && !natural && (near(a) || near(TOP - b));
             !(drops || part(a) || part(TOP - b) || a == 0 && part(b) || b == TOP && part(TOP - a))
         };
-        if inside && own().all(whole) {
-            own().for_each(&mut join);
+        if inside && fell.is_empty() && own().all(whole) {
+            own().for_each(|s| join(s, false));
         } else {
             // (Far enough to tell a fall from a step.)
-            let past = FREE * Q + CELL;
+            let past = most + CELL;
             let (from, to) = (self.base + lo - past, self.base + hi + past);
-            (self.world.fluid_spans(self.sx + x, self.sz + z, from, to))
-                .into_iter()
-                .filter(|s| s.3 == fluid)
-                .for_each(|s| join((s.0 - self.base, s.1 - self.base, s.2)));
+            let spans = self.world.fluid_spans(self.sx + x, self.sz + z, from, to);
+            let mut all: Vec<_> = (spans.into_iter().filter(|s| s.3 == fluid))
+                .map(|s| ((s.0 - self.base, s.1 - self.base, s.2), false))
+                .collect();
+            if !fell.is_empty() {
+                all.extend(fell.into_iter().map(|(a, b)| ((a, b, false), true)));
+                all.sort_unstable();
+            }
+            all.into_iter().for_each(|(s, fell)| join(s, fell));
         }
         out
     }
