@@ -368,9 +368,13 @@ fn funnel() -> BrickShape {
         let beside = (q.x - FUNNEL_SIDE as f64).abs() < 45.0 && q.z < 80.0;
         if beside && q.z > FUNNEL_PIPE as f64 && (112.0..140.0).contains(&r) {
             // (A wall to either side: what came to lie on it would be seen to
-            // hang in the air.)
-            let side = (q.x - FUNNEL_SIDE as f64).abs() > 20.0;
-            let top = FUNNEL_IN as f64 + if side { 6.0 } else { -14.0 };
+            // hang in the air. In its middle it's level with the pipe's floor:
+            // higher, it would turn what comes out in towards the hole.)
+            let top = match (q.x - FUNNEL_SIDE as f64).abs() {
+                off if off > 20.0 => 6.0,
+                off if off > 10.0 => -14.0,
+                _ => -24.0,
+            } + FUNNEL_IN as f64;
             return (BOWL[5].1 as f64 - 20.0..top).contains(&q.y);
         }
         let out = (rim.0 + THICK) as f64;
@@ -380,7 +384,13 @@ fn funnel() -> BrickShape {
             .iter()
             .any(|&(x, z)| (q.x + x as f64 - FUNNEL_MID).hypot(q.z + z as f64 - FUNNEL_MID) >= out);
         let low = bowl(r).0;
-        let top = if edge { (rim.1 + P) as f64 } else { low };
+        // (Not in the pipe's mouth, where it would dam it.)
+        let mouth = q.z < FUNNEL_PIPE as f64 && (q.x - FUNNEL_SIDE as f64).abs() < BORE;
+        let top = if edge && !mouth {
+            (rim.1 + P) as f64
+        } else {
+            low
+        };
         (BOWL[0].0 as f64..out).contains(&r) && (low - 20.0..top).contains(&q.y)
     });
     let mut holds = vec![joint(IVec3::new(FUNNEL_SIDE, FUNNEL_IN, 0), DVec3::NEG_Z)];

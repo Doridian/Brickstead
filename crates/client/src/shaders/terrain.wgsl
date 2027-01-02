@@ -132,6 +132,14 @@ fn slanted(tops: vec2<f32>, wide: f32, c: vec2<f32>, up: bool) -> vec4<f32> {
     return vec4(c.x * wide, c.y * mix(tops.x, tops.y, c.x), wide, tall);
 }
 
+// How big a part of a stud of water running down is (`Quad::part` in
+// mesh/water.rs).
+fn stud_part(q: Quad) -> vec2<f32> {
+    let along = (q.size >> 23u) & 7u;
+    let across = ((q.size >> 26u) & 1u) | (((q.colour >> 29u) & 3u) << 1u);
+    return vec2(PARTS[along], PARTS[across]);
+}
+
 // (Four vertices a face, see `Corners` in renderer/meshes.rs.)
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> Sent {
@@ -154,10 +162,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     // A stud of water running down (`Quad::slope` in mesh.rs).
     let runs = (q.size & 0x8000000u) != 0u && face == 2u;
     if runs {
-        size = vec2(
-            PARTS[(q.size >> 23u) & 7u],
-            PARTS[((q.size >> 26u) & 1u) | (((q.colour >> 29u) & 3u) << 1u)],
-        );
+        size = stud_part(q);
     }
     let u = AXES[(axis + 1u) % 3u];
     let v = AXES[(axis + 2u) % 3u];

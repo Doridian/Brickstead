@@ -57,7 +57,9 @@ type Part = (Placed, bool, bool);
 
 /// All pieces about those of `way`, those of others as well.
 fn about(server: &Server, way: &[Placed]) -> Vec<Part> {
+    // (Further off than water's looked for: its springs are before its first.)
     let (lo, hi) = corners(way);
+    let (lo, hi) = (lo - 100, hi + 100);
     let mut all = Vec::new();
     server
         .world
@@ -231,4 +233,89 @@ fn leaks_of_many_slides() {
         let mean = mean / n;
         println!("{w}: {l} of {n} leak, {mean:.1} in the mean, {most:.1} at most");
     }
+}
+
+/// Some of them, with and without a funnel: none gets out of any.
+#[test]
+fn water_stays_in_the_slides_of_the_pools() {
+    let seed = 192071750;
+    let some = tops(seed, 6);
+    assert!(some.len() >= 3, "{}", some.len());
+    std::thread::scope(|s| {
+        let all: Vec<_> = (some.iter().take(4))
+            .map(|&t| s.spawn(move || fares(seed, t, 700)))
+            .collect();
+        for f in all.into_iter().map(|j| j.join().unwrap()) {
+            println!("{}", f.way);
+            assert!(
+                f.most == 0.0,
+                "{}: {:.1} at {:?}",
+                f.way,
+                f.most,
+                f.at.first()
+            );
+        }
+    });
+}
+
+/// What a spring adds is at rest: on the level, water's no faster than it gets
+/// by running down from as high as it stands there.
+#[test]
+fn a_spring_gives_water_no_more_speed_than_its_height_does() {
+    use brickstead_common::colour as c;
+    const LONG: i64 = 30;
+    let still = Orientation::yaw(0);
+    let mut server = Server::new(1, None);
+    let top = I64Vec3::new(0, 3000, 0);
+    let _a = join(&mut server, top.as_dvec3());
+    server.load_around(WorldBox {
+        min: top - 400,
+        max: top + 400,
+    });
+    // Level, two studs wide, between walls two bricks high; open at the end.
+    let mut put = |name: &str, x: i64, y: i64, z: i64| {
+        let at = top + I64Vec3::new(10 * x, 4 * y, 10 * z);
+        put_piece(&mut server, name, c::RED, still, at, true)
+    };
+    for z in 0..LONG {
+        for x in 0..4 {
+            put("plate_1x1", x, 0, z);
+        }
+        for (x, y) in [(0, 1), (0, 4), (3, 1), (3, 4)] {
+            put("brick_1x1", x, y, z);
+        }
+    }
+    for (x, y) in [(1, 1), (2, 1), (1, 4), (2, 4)] {
+        put("brick_1x1", x, y, -1);
+    }
+    let floor = top.y + 4;
+    // How much of it there was at each stud along it, and how much of that ran
+    // how fast.
+    let (mut high, mut all) = (0.0f64, [(0.0f64, 0.0f64); LONG as usize]);
+    for t in 0..600 {
+        // (Four plates deep, as in the basin over a slide.)
+        for (x, y) in (1..3).flat_map(|x| (0..4).map(move |y| (x, y))) {
+            let cell = I64Vec3::new(10 * x + 5, floor + 4 * y, 5);
+            super::sliding::pour(&mut server, cell);
+        }
+        server.tick();
+        if t < 200 {
+            continue;
+        }
+        for (x, z) in (1..3).flat_map(|x| (0..LONG).map(move |z| (x, z))) {
+            for (a, b, _) in server.world.water_spans(x, z, floor * Q, (floor + 60) * Q) {
+                high = high.max(b as f64 / Q as f64 - floor as f64);
+                let run = server.world.run_at(x, z, b).unwrap_or_default();
+                let much = (b - a) as f64;
+                let (sum, ran) = &mut all[z as usize];
+                *sum += much;
+                *ran += much * f64::from(run[1]);
+            }
+        }
+    }
+    let fast = (all.iter().map(|(sum, ran)| ran / sum.max(1.0))).fold(0.0, f64::max);
+    let can = (2.0 * 981.0 * high).sqrt();
+    println!("{fast:.0} units/s, {high:.1} high: {can:.0}");
+    assert!(fast > 0.4 * can, "it runs: {fast:.0} of {can:.0}");
+    assert!(fast < 1.1 * can, "{fast:.0} of {can:.0} units/s");
 }
