@@ -35,6 +35,7 @@ fn frames_split_anywhere_reassemble() {
     }
     // An absurd length is refused.
     let mut bad = u32::MAX.to_le_bytes().to_vec();
+    bad.push(0);
     assert!(take_frames::<ClientMsg>(&mut bad)[0].is_err());
 }
 
