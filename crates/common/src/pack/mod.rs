@@ -22,7 +22,8 @@ pub const BYTES: usize = 1 << 20;
 pub const PIECE: usize = 16 << 10;
 /// Longest title, in characters.
 pub const TITLE: usize = 32;
-/// Most takes of a sound.
+/// Most sounds in a pack, and takes of one.
+pub const SOUNDS: usize = 64;
 pub const TAKES: usize = 8;
 /// Most colours in a recipe.
 const COLOURS: usize = 12;
@@ -157,7 +158,8 @@ pub fn is_name(s: &str) -> bool {
 }
 
 impl Sounds {
-    fn check(&self, what: &str) -> Result<(), String> {
+    /// What's wrong with it, if anything is.
+    pub fn check(&self, what: &str) -> Result<(), String> {
         if !(1..=TAKES).contains(&self.takes.len()) {
             return Err(format!("{what} needs 1 to {TAKES} takes"));
         }
@@ -257,7 +259,9 @@ pub fn checked(things: &[Held]) -> Result<(), String> {
         return Err(format!("there are more than {THINGS} things"));
     }
     for (k, t) in things.iter().enumerate() {
-        t.check().map_err(|e| format!("{:?}: {e}", t.name))?;
+        // (Names are as anybody wrote them till they've been checked.)
+        let called = || crate::hub::one_line(&t.name, TITLE);
+        t.check().map_err(|e| format!("{:?}: {e}", called()))?;
         if things[..k].iter().any(|o| o.name == t.name) {
             return Err(format!("there are two of {}", t.name));
         }

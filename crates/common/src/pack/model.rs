@@ -5,7 +5,7 @@
 use std::f32::consts::TAU;
 
 use bitcode::{Decode, Encode};
-use glam::{DVec3, Vec3};
+use glam::{DVec3, IVec3, Vec3};
 
 use super::within;
 
@@ -23,8 +23,8 @@ pub const FACES: usize = 2000;
 const FACE: usize = 18;
 
 /// A face: its corners as meshes have them (`x | y << 10 | z << 20`),
-/// counter-clockwise from outside, and its colour. The first three are apart;
-/// the last two may be the same.
+/// counter-clockwise from outside, and its colour. The first three aren't in a
+/// line; the last two may be the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Face {
     pub corners: [u32; 4],
@@ -42,7 +42,7 @@ pub fn packed(at: [Vec3; 4]) -> Option<[u32; 4]> {
         let p = p.as_uvec3();
         p.x | p.y << 10 | p.z << 20
     });
-    // The first three have to be apart (the shader takes the way it
+    // The first three mustn't be in a line (the shader takes the way it
     // faces from them).
     let q = match () {
         _ if a == b => [b, d, e, e],
@@ -50,11 +50,24 @@ pub fn packed(at: [Vec3; 4]) -> Option<[u32; 4]> {
         _ if a == e => [a, b, d, d],
         _ => [a, b, d, e],
     };
-    apart(&q).then_some(q)
+    let [a, b, d, e] = q;
+    [q, [b, d, e, a], [d, e, a, b], [e, a, b, d]]
+        .into_iter()
+        .find(faces_somewhere)
 }
 
-fn apart(q: &[u32; 4]) -> bool {
-    q[0] != q[1] && q[1] != q[2] && q[0] != q[2]
+/// Whether the first three corners aren't in a line, so that there's a way it
+/// faces.
+fn faces_somewhere(q: &[u32; 4]) -> bool {
+    let at = |c: u32| {
+        IVec3::new(
+            c as i32 & 1023,
+            c as i32 >> 10 & 1023,
+            c as i32 >> 20 & 1023,
+        )
+    };
+    let [a, b, c] = [at(q[0]), at(q[1]), at(q[2])];
+    (b - a).cross(c - a) != IVec3::ZERO
 }
 
 /// The faces of a solid through `rings` (outlines with as many points each,
@@ -131,7 +144,7 @@ pub fn faces(file: &[u8]) -> Option<Vec<Face>> {
             colour: u16::from_le_bytes([b[16], b[17]]),
         };
         let fits = f.corners.iter().all(|c| c >> 30 == 0);
-        (fits && apart(&f.corners) && super::is_colour(f.colour)).then_some(f)
+        (fits && faces_somewhere(&f.corners) && super::is_colour(f.colour)).then_some(f)
     };
     each.iter().map(face).collect()
 }
