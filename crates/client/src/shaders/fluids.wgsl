@@ -203,7 +203,26 @@ fn drawn_out(rel: vec2<f32>, footprint: f32) -> f32 {
 // hotter as it runs down. `contact`: 1 right against rock, to 0.
 fn lava(in: VsOut, contact: f32, footprint: f32) -> vec4<f32> {
     if in.face_edges_colour.x == 2u {
-        return vec4(fogged_glow(lava_surface(in.rel, contact, footprint), in.rel), 1.0);
+        // What has run there creeps on, by how it slopes and how hot it is; a
+        // pool of it at rest looks as any does.
+        var creeps = 0.0;
+        if (in.under >> 16u) != 0u {
+            creeps = smoothstep(0.0, 0.5, length(in.waters.zw) + 2.0 * in.at.z);
+            creeps = max(creeps, f32((in.under >> 12u) & 1u));
+        }
+        var c = vec3(0.0);
+        if creeps < 1.0 {
+            c = lava_surface(in.rel, contact, footprint);
+        }
+        if creeps > 0.0 {
+            c = mix(c, lava_creeps(in.rel, in.waters.zw, in.at.z, in.at.x, footprint), creeps);
+        }
+        return vec4(fogged_glow(c, in.rel), 1.0);
+    }
+    // (The low sides of what creeps are crust.)
+    let up = select(in.size.y, in.size.x, abs(in.tu.y) > 0.5) * in.scale;
+    if in.face_edges_colour.x != 3u && up <= 14.0 {
+        return vec4(fogged_glow(lava_creeps(in.rel, -3.0 * in.normal.xz, 0.1, 0.6, footprint), in.rel), 1.0);
     }
     let t = 6.4 * g.water.x;
     let xz = in.rel.xz + g.water.yz;

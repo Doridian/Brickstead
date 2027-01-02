@@ -1,5 +1,6 @@
 //! How water that lies on something runs on: with momentum (as would any fluid
-//! with a [`Nature`]; the others only spread, `flow.rs`). Each cell of it
+//! with a [`Nature`]; lava creeps, `creeping.rs`, and aether only spreads,
+//! `flow.rs`). Each cell of it
 //! has a speed along x and z. What goes from cell to cell takes its speed
 //! along, so:
 //!
