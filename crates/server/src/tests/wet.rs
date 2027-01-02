@@ -275,7 +275,7 @@ const SCENES: &[Scene] = &[
             let r = (((2 * x + 1).pow(2) + (2 * z + 1).pow(2)) as f64).sqrt() / 2.0;
             if r > 1.5 && r < 10.0 {
                 s.put("brick_1x1", c::TAN, 0, [x, (r * r / 8.0) as i64, z]);
-            } else if r >= 10.0 && r < 11.5 {
+            } else if (10.0..11.5).contains(&r) {
                 s.fill(c::DARK_TAN, ([x, 10, z], [1, 9, 1]));
             }
         }
