@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use brickstead_common::auth::{self, CertHash, Hello, Key, Knock, ServerStatus, Verdict};
-use brickstead_common::protocol::{self, ClientEnd, ClientMsg, Framer, ServerMsg};
+use brickstead_common::protocol::{self, ClientEnd, ClientMsg, Framer, Most, ServerMsg};
 use js_sys::{Function, Reflect, Uint8Array};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -17,6 +17,9 @@ use crate::net::online;
 
 /// How often outgoing messages are flushed, in milliseconds.
 const FLUSH_MS: i32 = 4;
+/// Most bytes that have come and aren't made messages of yet: two of the
+/// longest.
+const MOST_RAW: usize = 8 << 20;
 
 #[wasm_bindgen(inline_js = r#"
 export async function wt_connect(url, hash, onData, onClose) {
@@ -37,7 +40,13 @@ export async function wt_connect(url, hash, onData, onClose) {
       for (;;) {
         const { value, done } = await reader.read();
         if (done || over) break;
-        onData(value);
+        // While there's no room for more none is read, so that the server
+        // waits with it. (Each look takes what there's room for since.)
+        let full = onData(value);
+        while (full && !over) {
+          await wt_sleep(20);
+          full = onData(new Uint8Array(0));
+        }
       }
     } catch (e) {
       if (!over) console.warn("WebTransport read failed", e);
@@ -182,7 +191,8 @@ async fn pump(
         move || {
             let game = game.borrow();
             let Some(tx) = &*game else { return };
-            for msg in protocol::take_frames::<ServerMsg>(&mut arrived.borrow_mut()) {
+            let room = || !*closed.borrow() && !tx.is_full(Most::FOR_GAME);
+            protocol::take_frames_while::<ServerMsg>(&mut arrived.borrow_mut(), room, |msg| {
                 let sent = match msg {
                     Ok(m) => tx.send(m).is_ok(),
                     Err(e) => {
@@ -192,16 +202,18 @@ async fn pump(
                 };
                 if !sent {
                     *closed.borrow_mut() = true;
-                    return;
                 }
-            }
+            });
         }
     };
     let on_data = {
-        let (arrived, deliver) = (arrived.clone(), deliver.clone());
-        Closure::<dyn FnMut(Uint8Array)>::new(move |chunk: Uint8Array| {
+        let (arrived, deliver, game) = (arrived.clone(), deliver.clone(), game.clone());
+        // Says whether there's no room for more.
+        Closure::<dyn FnMut(Uint8Array) -> bool>::new(move |chunk: Uint8Array| {
             arrived.borrow_mut().extend(chunk.to_vec());
             deliver();
+            let full = |tx: &protocol::Tx<_>| tx.is_full(Most::FOR_GAME);
+            arrived.borrow().len() > MOST_RAW || game.borrow().as_ref().is_some_and(full)
         })
     };
     let on_close = {
