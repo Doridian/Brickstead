@@ -14,9 +14,9 @@
 //! - What's slow spreads to all sides, as it has the time to. What's fast is
 //!   past the edge beside it before it falls off.
 //!
-//! It costs some half more than only spreading does (`what_a_flood_costs`:
-//! 2.5 ms a tick for a river 8 studs wide against 1.7, 4.0 for one 48 wide
-//! against 2.7).
+//! It's most of what a flood costs (`what_a_flood_costs`: 2.2 ms a tick for a
+//! river 8 studs wide, 3.5 for one 48 wide, on a Ryzen 9 7940HS), so what's
+//! known of the cells beside one is looked up once a step.
 //!
 //! Water at rest has no speed, and what's left of it dies down, so pools come
 //! to rest. Nor does it have pressure: what stands higher doesn't push up

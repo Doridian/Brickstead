@@ -88,7 +88,7 @@ const DRIES: i64 = 11;
 const DRYING: u32 = 60;
 /// How near (units) somebody has to be for the land's own springs to run. In
 /// the pools there are up to some five slides within that; those round one
-/// funnel take 1.1 ms of a tick, 3.4 at worst
+/// funnel take 1.1 ms of a tick, 3.5 at worst
 /// (`what_slides_in_the_pools_cost`).
 const WITHIN: f64 = 1600.0;
 /// Every so many ticks a section that a spring near somebody runs in is
