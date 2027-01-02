@@ -65,6 +65,9 @@ struct WaterOut {
 fn fs_water(in: VsOut, @builtin(front_facing) front: bool) -> WaterOut {
     // (Derivatives need uniform control flow: before any branch.)
     let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
+    if hidden(in.clip) {
+        discard;
+    }
     let kind = in.face_edges_colour.z;
     if kind == LAVA_COLOUR || kind == AETHER_COLOUR {
         if blended_out(in.side, in.rel, in.clip.xy) {
@@ -389,7 +392,7 @@ fn far_water_colour(w: FarWater, reflected: vec3<f32>, rel: vec3<f32>) -> vec3<f
 @fragment
 fn fs_far_water(in: VsOut) -> WaterOut {
     let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
-    if blended_out(in.side, in.rel, in.clip.xy) {
+    if hidden(in.clip) || blended_out(in.side, in.rel, in.clip.xy) {
         discard;
     }
     let w = far_water(in, footprint);
