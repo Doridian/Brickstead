@@ -8,3 +8,4 @@ saves/
 /result*
 /.env
 /mods/target
+__pycache__/
