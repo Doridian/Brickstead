@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 brickstead-common = { path = "crates/common" }
+brickstead-mod = { path = "crates/mod" }
 brickstead-worldgen = { path = "crates/worldgen" }
 
 # Worldgen and meshing are too slow unoptimised to fly around in a debug

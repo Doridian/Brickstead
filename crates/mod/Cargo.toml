@@ -1,0 +1,12 @@
+[package]
+name = "brickstead-mod"
+description = "For writing mods for Brickstead servers"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+
+[features]
+# What a mod calls the game with. Without it there's only what both sides read
+# and write, which is what the server uses.
+guest = []
