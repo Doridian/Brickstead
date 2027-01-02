@@ -6,13 +6,14 @@ Three are there to copy from: [`mods/king`](../mods/king/src/lib.rs), a game of 
 
 ## Running one
 
-Put its pack where [packs go](packs.md#installing-one). It doesn't run yet: ops are told what it wants to do, and one of them has to let it, with `/mods allow king`. If a later version wants to do more, it asks again.
+Put its pack where [packs go](packs.md#installing-one). It doesn't run yet: ops are told what it wants to do, and one of them has to let it, with `/mods allow king`. That's for the file as it is: a later version, or another mod by that name, asks again, and so does one whose pack was away.
 
 | | |
 |---|---|
 | `/mods` | Which there are, and how they're doing |
 | `/mods NAME` | What it may do, and how much it keeps |
 | `/mods allow NAME` | Let it run |
+| `/mods allow NAME always` | And whatever its pack has later, without asking, unless it wants to do more. For one you're writing yourself |
 | `/mods stop NAME` | Stop it, until it's allowed again |
 | `/mods restart NAME` | Begin anew, also if it was turned off |
 
@@ -39,7 +40,7 @@ server = "king.wasm"
 rights = ["players", "chat"]
 ```
 
-After a change to the file the mod stops, and goes on as the new one ([when that is](packs.md#changing-one)). A pack with a mod can't be called like one of the game's commands.
+After a change to the file the mod stops, and goes on as the new one ([when that is](packs.md#changing-one)), if you've allowed it `always`. What it kept is there for it. A pack with a mod can't be called like one of the game's commands.
 
 Another language does as well, if it makes WebAssembly: [what's in the file](#without-rust).
 

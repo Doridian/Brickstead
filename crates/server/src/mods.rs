@@ -112,13 +112,21 @@ impl Kept {
     }
 }
 
-/// What's kept of all mods: those that may run, and with which rights.
+/// What an op has allowed: these rights, and to which module. To whatever
+/// module is in the pack if they said `always`.
+#[derive(Clone, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+struct Leave {
+    rights: Vec<String>,
+    of: Option<Hash>,
+}
+
+/// What's kept of all mods: those that may run, by the names of their packs.
 #[derive(Default, bitcode::Encode, bitcode::Decode)]
 struct Allowed {
     /// What players' ids in mods are made with, so that two worlds' mods can't
     /// find out that they have the same players.
     secret: [u8; 16],
-    all: BTreeMap<String, Vec<String>>,
+    all: BTreeMap<String, Leave>,
 }
 
 const ALLOWED_FILE: &str = "mods.bin";
@@ -316,13 +324,12 @@ impl Mods {
         }
     }
 
-    /// Whether an op has let `code` do all it wants to.
+    /// Whether an op has let `code` do all it wants to. (A name's anybody's:
+    /// another module by it has to ask for itself.)
     fn allows(&self, code: &Code) -> bool {
-        let rights = self.allowed.all.get(&code.pack);
-        rights.is_some_and(|all| {
-            code.rights
-                .iter()
-                .all(|r| all.iter().any(|a| a == r.of().1))
+        self.allowed.all.get(&code.pack).is_some_and(|leave| {
+            let may = |r: &Right| leave.rights.iter().any(|a| a == r.of().1);
+            leave.of.is_none_or(|of| of == code.of) && code.rights.iter().all(may)
         })
     }
 
@@ -467,6 +474,13 @@ impl Server {
             self.finish_mod(k, run::GOODBYE);
             gone.push(self.mods.all.remove(k));
         }
+        // (Should one that can't be read be back, it needn't ask again.)
+        if self.packs.now.wrong.is_empty() {
+            let there = |name: &String| new.iter().any(|c| c.pack == *name);
+            let n = self.mods.allowed.all.len();
+            self.mods.allowed.all.retain(|name, _| there(name));
+            self.mods.unsaved |= self.mods.allowed.all.len() < n;
+        }
         for code in new {
             if self.mods.all.iter().any(|m| m.code.pack == code.pack) {
                 continue;
@@ -482,7 +496,11 @@ impl Server {
             it.size = it.kept.size();
             self.mods.begin(&mut it);
             if matches!(it.is, Is::Asking) {
-                let line = format!("mod {}. It wants to: {}", it.told(), it.rights());
+                let other = match self.mods.allowed.all.contains_key(&it.code.pack) {
+                    true => ", as it isn't the one that was allowed",
+                    false => "",
+                };
+                let line = format!("mod {}{other}. It wants to: {}", it.told(), it.rights());
                 self.tell_ops(&line);
             }
             self.mods.all.push(it);
@@ -513,24 +531,31 @@ impl Server {
             }
             [name] => ("", *name),
             [what @ ("allow" | "stop" | "restart"), name] => (*what, *name),
+            ["allow", name, "always"] => ("always", *name),
             _ => return crate::help::usage("mods"),
         };
         let Some(k) = self.mods.all.iter().position(|m| m.code.pack == name) else {
             return format!("there's no mod {name}; /mods lists them");
         };
         match what {
-            "allow" => {
+            "allow" | "always" => {
                 let it = &self.mods.all[k];
                 let rights = it.code.rights.iter().map(|r| r.of().1.to_string());
                 let rights = rights.collect();
+                let of = (what == "allow").then_some(it.code.of);
                 let runs = matches!(it.is, Is::Runs(_) | Is::Loading(_));
-                self.mods.allowed.all.insert(name.into(), rights);
+                let leave = Leave { rights, of };
+                self.mods.allowed.all.insert(name.into(), leave);
                 self.mods.unsaved = true;
                 if !runs {
                     self.begin_again(k);
                 }
-                log::info!("{by} let mod {name} run");
-                format!("{name} may: {}", self.mods.all[k].rights())
+                let later = match what {
+                    "always" => ". So may whatever its pack has later, without asking",
+                    _ => "",
+                };
+                log::info!("{by} let mod {name} run{later}");
+                format!("{name} may: {}{later}", self.mods.all[k].rights())
             }
             "stop" => {
                 self.finish_mod(k, run::GOODBYE);

@@ -683,6 +683,7 @@ fn a_new_version_of_a_mod_has_what_the_old_one_kept() {
         wishing(&[Wish::Save { key, value }])
     };
     let mut s = running(with(vec![code("a", note(1), &ALL)]), Some(saves()));
+    s.tell_mods("x", &["allow", "a", "always"]);
     settle(&mut s);
     assert_eq!(s.mods.all[0].kept.all["k"], [1]);
     s.packs.now.mods = vec![Code {

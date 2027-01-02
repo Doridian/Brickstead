@@ -179,3 +179,38 @@ fn what_is_put_in_the_vault_is_there_after_a_restart() {
     drop(s);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn another_module_by_the_same_name_has_to_ask_for_itself() {
+    let (dir, saves) = temp_saves("mods-other");
+    let one = || code("a", plain("(i64.const 0)"), &ALL);
+    let other = || code("a", plain("(i64.const 1)"), &[Right::Items]);
+    let runs = |s: &Server| !matches!(s.mods.all[0].is, Is::Asking);
+    let open = |mods| Server::with_packs(1, Some(saves()), with(mods));
+    drop(running(with(vec![one()]), Some(saves())));
+    assert!(runs(&open(vec![one()])));
+    assert!(!runs(&open(vec![other()])));
+    // (That was left as it was: nobody allowed the other.)
+    assert!(runs(&open(vec![one()])));
+    // Unless it's for whatever's there; but not to do more.
+    let mut s = open(vec![Code {
+        rights: vec![Right::Items],
+        ..one()
+    }]);
+    s.tell_mods("x", &["allow", "a", "always"]);
+    drop(s);
+    assert!(runs(&open(vec![other()])));
+    assert!(!runs(&open(vec![Code {
+        rights: ALL.to_vec(),
+        ..other()
+    }])));
+    // With a mistake in some pack it isn't known what's gone.
+    let mut wrong = with(vec![]);
+    wrong.wrong.push("a: no".into());
+    drop(Server::with_packs(1, Some(saves()), wrong));
+    assert!(runs(&open(vec![other()])));
+    // And it's forgotten once its pack is.
+    drop(open(vec![]));
+    assert!(!runs(&open(vec![other()])));
+    let _ = std::fs::remove_dir_all(dir);
+}

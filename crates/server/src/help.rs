@@ -88,7 +88,7 @@ const ALL: &[Told] = &[
     for_ops("kick", "NAME [WHY]", "send somebody off, who can come back"),
     for_ops(
         "mods",
-        "[NAME|allow NAME|stop NAME|restart NAME]",
+        "[NAME|allow NAME [always]|stop NAME|restart NAME]",
         "the packs' code that runs here, and what it may do",
     ),
     for_ops(
