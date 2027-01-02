@@ -77,6 +77,9 @@ pub trait Saves: Send {
     /// The world's rules (`Rules::to_text`), if any.
     fn load_rules(&mut self) -> std::io::Result<Option<Vec<u8>>>;
     fn save_rules(&mut self, data: &[u8]) -> std::io::Result<()>;
+    /// A file of the mods' (`mods.rs`), if it's there.
+    fn load_named(&mut self, file: &str) -> std::io::Result<Option<Vec<u8>>>;
+    fn save_named(&mut self, file: &str, data: &[u8]) -> std::io::Result<()>;
 }
 
 /// File players' animals are saved in, in a world's folder.
@@ -237,6 +240,14 @@ where
     fn save_rules(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.backend_mut().write_file(RULES_FILE, data)
     }
+
+    fn load_named(&mut self, file: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.backend_mut().read_file(file)
+    }
+
+    fn save_named(&mut self, file: &str, data: &[u8]) -> std::io::Result<()> {
+        self.backend_mut().write_file(file, data)
+    }
 }
 
 /// Where a player was and which way they faced, kept across visits.
@@ -288,6 +299,19 @@ pub(crate) fn read_saved<T: bitcode::DecodeOwned>(
         Some(rest) => bitcode::decode(rest).map_err(|e| e.to_string()),
         None => Err("it's of another version".into()),
     })
+}
+
+/// The same for a file that's only known by its name.
+pub(crate) fn read_saved_as<T: bitcode::DecodeOwned>(
+    saves: &mut Option<Box<dyn Saves>>,
+    name: &str,
+    magic: &[u8],
+) -> Option<T> {
+    let read = |data: &[u8]| match data.strip_prefix(magic) {
+        Some(rest) => bitcode::decode(rest).map_err(|e| e.to_string()),
+        None => Err("it's of another version".into()),
+    };
+    read_with(saves, name, |s| s.load_named(name), read)
 }
 
 /// The same for one of several forms, made out by `read`.
@@ -724,6 +748,7 @@ impl Server {
     }
 
     fn save_all(&mut self) {
+        self.save_mods();
         if let Some(saves) = self.saves.as_mut() {
             let clock = SavedClock {
                 ticks: self.ticks,

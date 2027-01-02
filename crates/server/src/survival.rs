@@ -224,7 +224,7 @@ pub(crate) struct AtWork {
     /// Nothing hurts them till then; and since when that's put off, as they
     /// wait for the land round them.
     safe_until: u64,
-    waits_since: Option<u64>,
+    pub waits_since: Option<u64>,
     hit_at: u64,
     /// The part of a half heart their armour has let through so far.
     owed: f32,

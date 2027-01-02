@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::{Packs, model};
+use crate::mods::{Code, MODULE, Right};
 
 /// Most packs in a world.
 const PACKS: usize = 16;
@@ -41,6 +42,19 @@ struct Manifest {
     sounds: BTreeMap<String, SoundSaid>,
     #[serde(default)]
     held: BTreeMap<String, HeldSaid>,
+    #[serde(rename = "mod")]
+    code: Option<ModSaid>,
+}
+
+/// Code of the pack's.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModSaid {
+    /// Which version of docs/mods.md it goes by.
+    api: u32,
+    server: String,
+    #[serde(default)]
+    rights: Vec<String>,
 }
 
 fn full() -> f32 {
@@ -142,6 +156,11 @@ pub(super) fn colour_of(name: &str) -> anyhow::Result<u16> {
 /// What's in `file` of the pack in `dir`: one in that folder itself, wherever
 /// links go.
 fn bytes(dir: &Path, file: &str) -> anyhow::Result<Vec<u8>> {
+    bytes_to(dir, file, LARGEST)
+}
+
+/// The same, if it's no larger than `most`.
+fn bytes_to(dir: &Path, file: &str, most: u64) -> anyhow::Result<Vec<u8>> {
     let plain = |c: Component| matches!(c, Component::Normal(_));
     ensure!(
         !file.is_empty() && Path::new(file).components().all(plain),
@@ -156,9 +175,9 @@ fn bytes(dir: &Path, file: &str) -> anyhow::Result<Vec<u8>> {
     let size = real.metadata().with_context(|| file.to_string())?;
     ensure!(size.is_file(), "{file} isn't a file");
     ensure!(
-        size.len() <= LARGEST,
+        size.len() <= most,
         "{file} is larger than {} kB",
-        LARGEST >> 10
+        most >> 10
     );
     std::fs::read(real).with_context(|| file.to_string())
 }
@@ -297,6 +316,28 @@ impl Reading<'_> {
     }
 }
 
+/// The code of the pack called `name`. (Whether it makes sense is found as it's
+/// put to work, on a thread of its own.)
+fn code(dir: &Path, name: &str, version: &str, said: ModSaid) -> anyhow::Result<Code> {
+    ensure!(said.api == 1, "its api is {}: this has 1", said.api);
+    ensure!(
+        !crate::help::is_ours(name),
+        "/{name} is a command already, so a pack with a mod can't be called that"
+    );
+    let right = |r: &String| Right::by_name(r).ok_or_else(|| anyhow!("there's no right {r:?}"));
+    let mut rights: Vec<Right> = said.rights.iter().map(right).collect::<Result<_, _>>()?;
+    rights.sort();
+    rights.dedup();
+    let wasm = bytes_to(dir, &said.server, MODULE as u64)?;
+    Ok(Code {
+        pack: name.into(),
+        version: version.into(),
+        of: pack::hash(&wasm),
+        wasm: wasm.into(),
+        rights,
+    })
+}
+
 /// Add the pack in `dir` to `out`.
 fn pack(dir: &Path, name: &str, out: &mut Packs) -> anyhow::Result<()> {
     ensure!(
@@ -345,8 +386,17 @@ fn pack(dir: &Path, name: &str, out: &mut Packs) -> anyhow::Result<()> {
         names.push(held.title.clone());
         r.out.things.push(held);
     }
-    let (title, about) = (one_line(&m.title, TITLE), one_line(&m.about, 120));
     let version = one_line(&m.version, 16);
+    if let Some(said) = m.code {
+        let code = code(dir, name, &version, said).context("its mod")?;
+        for (sound, s) in &r.sounds {
+            let named = (format!("{name}:{sound}"), s.clone());
+            r.out.sounds.push(named);
+        }
+        r.out.mods.push(code);
+        names.push("a mod".into());
+    }
+    let (title, about) = (one_line(&m.title, TITLE), one_line(&m.about, 120));
     let about = if about.is_empty() {
         title
     } else {
@@ -398,9 +448,12 @@ impl Packs {
     /// Whether clients will take them.
     fn fits(&mut self) -> anyhow::Result<()> {
         pack::checked(&self.things).map_err(|e| anyhow!(e))?;
+        let sounds: Vec<Sounds> = self.sounds.iter().map(|s| s.1.clone()).collect();
+        pack::checked_sounds(&sounds).map_err(|e| anyhow!(e))?;
         // (Takes that nothing makes needn't be sent.)
-        let used: std::collections::HashSet<Hash> =
-            self.things.iter().flat_map(Held::files).collect();
+        let used: std::collections::HashSet<Hash> = (self.things.iter().flat_map(Held::files))
+            .chain(self.sounds.iter().flat_map(|s| s.1.takes.iter().copied()))
+            .collect();
         self.files.retain(|h, _| used.contains(h));
         let bytes: usize = self.files.values().map(|f| f.len()).sum();
         if bytes > BYTES {

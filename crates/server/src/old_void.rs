@@ -289,7 +289,7 @@ impl Server {
     }
 
     /// Whether `p` is inside a brick of the ground's.
-    fn is_in_rock(&mut self, p: DVec3) -> bool {
+    pub(crate) fn is_in_rock(&mut self, p: DVec3) -> bool {
         let min = p.floor().as_i64vec3();
         let at = WorldBox { min, max: min + 1 };
         self.load_around(at);

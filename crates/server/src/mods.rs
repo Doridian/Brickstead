@@ -1,0 +1,565 @@
+//! Code in the world's packs (docs/mods.md): which of it an op lets run, and
+//! what it keeps with the world. A mod is a stranger's. It runs by itself in
+//! an engine (`mods/engine.rs`) that lets it at nothing but what it's given,
+//! in a share of the tick (`mods/run.rs`). It hears what happens, asks
+//! (`mods/asks.rs`), and says what it wants done (`mods/wishes.rs`), which is
+//! then done or not as if a player had asked.
+
+mod asks;
+#[cfg(not(target_arch = "wasm32"))]
+mod engine;
+#[cfg(target_arch = "wasm32")]
+#[path = "mods/no_engine.rs"]
+mod engine;
+mod run;
+mod wishes;
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use brickstead_common::auth;
+use brickstead_common::pack::{Hash, hash};
+use brickstead_common::protocol::{PlayerId, ServerMsg};
+use brickstead_common::world::Brick;
+use brickstead_mod::wire::{Block, Event, Wish};
+
+use crate::saving::{Saves, read_saved_as};
+use crate::{Server, TICK_HZ};
+use engine::Machine;
+
+/// The largest module that's read.
+pub(crate) const MODULE: usize = 2 << 20;
+/// What it may keep with the world: in all, in one piece, and how many.
+const KEPT: usize = 1 << 20;
+const PIECE: usize = 64 << 10;
+const PIECES: usize = 4096;
+/// Events wait for a mod that's behind, as many as that.
+const WAITING: usize = 1024;
+/// It's off once it's gone wrong so often in `LATELY` ticks, counted three
+/// times if it wasn't over something a player did: who did won't be heard by it
+/// for as long.
+const STRIKES: u32 = 9;
+const LATELY: u64 = 600 * TICK_HZ as u64;
+/// How many lines it may write to the log in a minute, and how long.
+const LOGGED: u32 = 20;
+const LOG_LINE: usize = 300;
+
+/// What a mod may only do if it says so, and an op lets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Right {
+    Players,
+    Build,
+    Items,
+    Move,
+    Chat,
+    Show,
+}
+
+/// Each, how it's written and what it's told as.
+const RIGHTS: [(Right, &str, &str); 6] = [
+    (
+        Right::Players,
+        "players",
+        "see who plays, where they are and what they build or use",
+    ),
+    (Right::Build, "build", "place bricks, and take any away"),
+    (
+        Right::Items,
+        "items",
+        "see what's in players' bags, put things in and take them out",
+    ),
+    (Right::Move, "move", "move players"),
+    (Right::Chat, "chat", "write in the chat"),
+    (
+        Right::Show,
+        "show",
+        "make sounds, and bolts that do no harm",
+    ),
+];
+
+impl Right {
+    pub fn by_name(name: &str) -> Option<Self> {
+        Some(RIGHTS.iter().find(|r| r.1 == name)?.0)
+    }
+
+    fn of(self) -> &'static (Self, &'static str, &'static str) {
+        let all = RIGHTS.iter();
+        all.into_iter().find(|r| r.0 == self).unwrap_or(&RIGHTS[0])
+    }
+}
+
+/// A mod as its pack has it.
+#[derive(Clone, Debug)]
+pub struct Code {
+    pub pack: String,
+    pub version: String,
+    pub wasm: Arc<[u8]>,
+    pub of: Hash,
+    pub rights: Vec<Right>,
+}
+
+/// What a mod keeps with the world, and which version of it did.
+#[derive(Default, bitcode::Encode, bitcode::Decode)]
+struct Kept {
+    version: String,
+    all: BTreeMap<String, Vec<u8>>,
+}
+
+impl Kept {
+    fn size(&self) -> usize {
+        self.all.iter().map(|(k, v)| k.len() + v.len()).sum()
+    }
+}
+
+/// What's kept of all mods: those that may run, and with which rights.
+#[derive(Default, bitcode::Encode, bitcode::Decode)]
+struct Allowed {
+    /// What players' ids in mods are made with, so that two worlds' mods can't
+    /// find out that they have the same players.
+    secret: [u8; 16],
+    all: BTreeMap<String, Vec<String>>,
+}
+
+const ALLOWED_FILE: &str = "mods.bin";
+const ALLOWED_MAGIC: &[u8] = b"SBM1";
+const KEPT_MAGIC: &[u8] = b"SBK1";
+
+fn kept_file(pack: &str) -> String {
+    format!("mod.{pack}.bin")
+}
+
+enum Is {
+    /// No op has let it run.
+    Asking,
+    /// It's being read, for the how manieth time of all.
+    Loading(u64),
+    Runs(Box<Machine>),
+    Off(String),
+}
+
+/// A call a mod's in: what it was told, who by, and how much fuel it's had.
+#[derive(Default)]
+struct Call {
+    told: Vec<u8>,
+    by: Vec<PlayerId>,
+    used: i64,
+}
+
+/// How often it changed something of late, for the log.
+#[derive(Debug, Default, PartialEq)]
+struct Deeds {
+    placed: u32,
+    taken: u32,
+    given: u32,
+    collected: u32,
+    moved: u32,
+}
+
+/// A mod in this world.
+struct Mod {
+    code: Code,
+    is: Is,
+    kept: Kept,
+    /// How much that is.
+    size: usize,
+    unsaved: bool,
+    /// What it hasn't been told yet, and who did it.
+    waiting: VecDeque<(Option<PlayerId>, Event)>,
+    call: Call,
+    wishes: VecDeque<Wish>,
+    fuel: i64,
+    /// It wants to hear of each tick.
+    ticks: bool,
+    wakes: Vec<(u64, u32)>,
+    /// When it went wrong, and how much that counts.
+    strikes: Vec<(u64, u32)>,
+    /// Till then it's told one thing at a time, to find what it goes wrong on.
+    careful: u64,
+    /// Whom it doesn't hear till when, and whom it owes an answer.
+    muted: HashMap<PlayerId, u64>,
+    asked: HashMap<PlayerId, u64>,
+    /// The ids it knows players by.
+    ids: HashMap<PlayerId, u64>,
+    /// What's left of the lines it may write, in the log and the chat, and of
+    /// what it may show; and bricks this tick.
+    logged: (u64, u32),
+    talk: u32,
+    shows: u32,
+    bricks: usize,
+    did: Deeds,
+}
+
+impl Mod {
+    fn new(code: Code) -> Self {
+        Self {
+            code,
+            is: Is::Asking,
+            kept: Kept::default(),
+            size: 0,
+            unsaved: false,
+            waiting: VecDeque::new(),
+            call: Call::default(),
+            wishes: VecDeque::new(),
+            fuel: 0,
+            ticks: false,
+            wakes: Vec::new(),
+            strikes: Vec::new(),
+            careful: 0,
+            muted: HashMap::new(),
+            asked: HashMap::new(),
+            ids: HashMap::new(),
+            logged: (0, 0),
+            talk: 60,
+            shows: 0,
+            bricks: 0,
+            did: Deeds::default(),
+        }
+    }
+
+    fn may(&self, right: Right) -> bool {
+        self.code.rights.contains(&right)
+    }
+
+    /// Write a line of its own, or about it, to the log, unless there have been
+    /// too many.
+    fn log(&mut self, now: u64, line: &str) {
+        let minute = now / (60 * TICK_HZ as u64);
+        if self.logged.0 != minute {
+            self.logged = (minute, 0);
+        }
+        self.logged.1 += 1;
+        let pack = &self.code.pack;
+        if self.logged.1 <= LOGGED {
+            let line = brickstead_common::hub::one_line(line, LOG_LINE);
+            log::info!("mod {pack}: {line}");
+        } else if self.logged.1 == LOGGED + 1 {
+            log::info!("mod {pack} writes too much: the rest of this minute is left out");
+        }
+    }
+
+    /// Nothing's left of what it was about.
+    fn forget(&mut self) {
+        self.waiting.clear();
+        self.call = Call::default();
+        self.wishes.clear();
+        self.wakes.clear();
+        self.asked.clear();
+        self.ticks = false;
+    }
+
+    /// The id it knows `player` by.
+    fn id_of(&mut self, secret: &[u8; 16], player: PlayerId) -> u64 {
+        let pack = &self.code.pack;
+        *self.ids.entry(player).or_insert_with(|| {
+            let all = [&secret[..], &player[..], pack.as_bytes()].concat();
+            let hash = hash(&all);
+            u64::from_le_bytes(std::array::from_fn(|k| hash[k]))
+        })
+    }
+
+    /// In words, for ops.
+    fn told(&self) -> String {
+        let is = match &self.is {
+            Is::Asking => format!("doesn't run till an op says /mods allow {}", self.code.pack),
+            Is::Loading(_) => "is being read".into(),
+            Is::Runs(_) => "runs".into(),
+            Is::Off(why) => format!("is off: {why}"),
+        };
+        format!("{} {} {is}", self.code.pack, self.code.version)
+    }
+
+    fn rights(&self) -> String {
+        let all: Vec<_> = self.code.rights.iter().map(|r| r.of().2).collect();
+        match all.is_empty() {
+            true => "nothing but look at bricks, keep notes and answer its command".into(),
+            false => all.join("; "),
+        }
+    }
+}
+
+/// A module that's been read, or what's wrong with it.
+type Read = (u64, Result<Machine, String>);
+
+/// All mods of the world.
+pub(crate) struct Mods {
+    all: Vec<Mod>,
+    allowed: Allowed,
+    unsaved: bool,
+    /// What players did since mods were last told.
+    heard: Vec<(PlayerId, Event)>,
+    read: (Sender<Read>, Receiver<Read>),
+    reads: u64,
+}
+
+impl Mods {
+    pub fn load(saves: &mut Option<Box<dyn Saves>>) -> Self {
+        let allowed = read_saved_as(saves, ALLOWED_FILE, ALLOWED_MAGIC);
+        Self {
+            all: Vec::new(),
+            unsaved: false,
+            allowed: allowed.unwrap_or_else(|| Allowed {
+                secret: auth::random(),
+                all: BTreeMap::new(),
+            }),
+            heard: Vec::new(),
+            read: channel(),
+            reads: 0,
+        }
+    }
+
+    /// Whether an op has let `code` do all it wants to.
+    fn allows(&self, code: &Code) -> bool {
+        let rights = self.allowed.all.get(&code.pack);
+        rights.is_some_and(|all| {
+            code.rights
+                .iter()
+                .all(|r| all.iter().any(|a| a == r.of().1))
+        })
+    }
+
+    /// Have `it` read, on a thread of its own, if it may run.
+    fn begin(&mut self, it: &mut Mod) {
+        self.reads += 1;
+        let n = self.reads;
+        let is = if self.allows(&it.code) {
+            let (wasm, send) = (it.code.wasm.clone(), self.read.0.clone());
+            let read = move || {
+                let _ = send.send((n, Machine::new(&wasm, asks::QUESTIONS)));
+            };
+            match std::thread::Builder::new().name("mod".into()).spawn(read) {
+                Ok(_) => Is::Loading(n),
+                Err(e) => Is::Off(format!("there's no thread to read it on: {e}")),
+            }
+        } else {
+            Is::Asking
+        };
+        Self::turn(it, is);
+        it.forget();
+    }
+
+    /// `it` is this from here on. (Giving back what a machine has
+    /// takes too long for a tick, so that's done elsewhere.)
+    fn turn(it: &mut Mod, is: Is) {
+        if let Is::Runs(machine) = std::mem::replace(&mut it.is, is) {
+            let drop_it = move || drop(machine);
+            // (If there's no thread for it, it's dropped here.)
+            let _ = std::thread::Builder::new()
+                .name("mod".into())
+                .spawn(drop_it);
+        }
+    }
+
+    /// Whether any runs, or is about to.
+    fn any(&self) -> bool {
+        let runs = |m: &Mod| matches!(m.is, Is::Runs(_) | Is::Loading(_));
+        self.all.iter().any(runs)
+    }
+
+    /// Whether `/name` is for a mod.
+    pub fn has_command(&self, name: &str) -> bool {
+        let runs = |m: &Mod| m.code.pack == name && matches!(m.is, Is::Runs(_));
+        self.all.iter().any(runs)
+    }
+
+    /// Tell mods of what `player` did, once it's their turn.
+    fn hear(&mut self, player: Option<PlayerId>, event: Event) {
+        if let Some(player) = player.filter(|_| self.any() && self.heard.len() < WAITING) {
+            self.heard.push((player, event));
+        }
+    }
+}
+
+fn block(b: &Brick) -> Block {
+    Block {
+        shape: b.kind.shape.0,
+        colour: b.kind.colour.0,
+        orient: b.orient.index(),
+        state: b.state,
+        pos: b.pos.to_array(),
+    }
+}
+
+/// What a player did with a brick.
+#[derive(Clone, Copy)]
+pub(crate) enum Did {
+    Placed,
+    Broke,
+    Used,
+}
+
+impl Server {
+    /// Mods hear that client `i` did that with `b`. (Who it was is filled in
+    /// for each, as all know them by another id.)
+    pub(crate) fn mods_hear(&mut self, i: usize, did: Did, b: &Brick) {
+        let (player, block) = (0, block(b));
+        let event = match did {
+            Did::Placed => Event::Placed { player, block },
+            Did::Broke => Event::Broken { player, block },
+            Did::Used => Event::Used { player, block },
+        };
+        self.mods.hear(self.clients[i].player, event);
+    }
+
+    pub(crate) fn mods_hear_joined(&mut self, i: usize) {
+        let name = self.clients[i].name.clone();
+        let event = Event::Joined { player: 0, name };
+        self.mods.hear(self.clients[i].player, event);
+    }
+
+    pub(crate) fn mods_hear_left(&mut self, player: Option<PlayerId>) {
+        self.mods.hear(player, Event::Left { player: 0 });
+    }
+
+    /// Client `i` wrote `/pack words`, and there's such a mod.
+    pub(crate) fn command_mod(&mut self, i: usize, pack: &str, words: String) {
+        let Some(player) = self.clients[i].player else {
+            return;
+        };
+        let (now, op) = (self.ticks, self.may_run(i));
+        let Some(it) = self.mods.all.iter_mut().find(|m| m.code.pack == pack) else {
+            return;
+        };
+        if it.muted.get(&player).is_some_and(|t| now < *t) {
+            let line = format!("{pack} went wrong over what you did, and won't hear you for now");
+            return self.clients[i].send(ServerMsg::Chat(line));
+        }
+        it.asked.insert(player, now + 30 * TICK_HZ as u64);
+        if it.waiting.len() < WAITING {
+            let event = Event::Command {
+                player: 0,
+                op,
+                words,
+            };
+            it.waiting.push_back((Some(player), event));
+        }
+    }
+
+    /// The packs are read: run what code they have. What's the same as before
+    /// goes on.
+    pub(crate) fn renew_mods(&mut self) {
+        let new = self.packs.now.mods.clone();
+        let mut gone = Vec::new();
+        for k in (0..self.mods.all.len()).rev() {
+            let was = &self.mods.all[k].code;
+            let same = |c: &&Code| {
+                c.pack == was.pack
+                    && (c.of, &c.rights, &c.version) == (was.of, &was.rights, &was.version)
+            };
+            if new.iter().any(|c| same(&c)) {
+                continue;
+            }
+            self.finish_mod(k, run::GOODBYE);
+            gone.push(self.mods.all.remove(k));
+        }
+        for code in new {
+            if self.mods.all.iter().any(|m| m.code.pack == code.pack) {
+                continue;
+            }
+            let mut it = Mod::new(code);
+            if let Some(was) = gone.iter().position(|m| m.code.pack == it.code.pack) {
+                let was = gone.remove(was);
+                (it.kept, it.unsaved) = (was.kept, was.unsaved);
+            } else {
+                let file = kept_file(&it.code.pack);
+                it.kept = read_saved_as(&mut self.saves, &file, KEPT_MAGIC).unwrap_or_default();
+            }
+            it.size = it.kept.size();
+            self.mods.begin(&mut it);
+            if matches!(it.is, Is::Asking) {
+                let line = format!("mod {}. It wants to: {}", it.told(), it.rights());
+                self.tell_ops(&line);
+            }
+            self.mods.all.push(it);
+        }
+        // (What's left of those whose packs are gone, for when they're back.)
+        let n = self.mods.all.len();
+        self.mods.all.extend(gone);
+        self.save_mods();
+        self.mods.all.truncate(n);
+    }
+
+    /// Have mod `k` run with nothing held against it.
+    fn begin_again(&mut self, k: usize) {
+        let mut it = self.mods.all.remove(k);
+        it.strikes.clear();
+        it.muted.clear();
+        self.mods.begin(&mut it);
+        self.mods.all.insert(k, it);
+    }
+
+    /// `/mods`; what to say about it.
+    pub(crate) fn tell_mods(&mut self, by: &str, args: &[&str]) -> String {
+        let (what, name) = match args {
+            [] if self.mods.all.is_empty() => return "no mods: none of the packs has code".into(),
+            [] => {
+                let all: Vec<_> = self.mods.all.iter().map(Mod::told).collect();
+                return all.join("; ");
+            }
+            [name] => ("", *name),
+            [what @ ("allow" | "stop" | "restart"), name] => (*what, *name),
+            _ => return crate::help::usage("mods"),
+        };
+        let Some(k) = self.mods.all.iter().position(|m| m.code.pack == name) else {
+            return format!("there's no mod {name}; /mods lists them");
+        };
+        match what {
+            "allow" => {
+                let it = &self.mods.all[k];
+                let rights = it.code.rights.iter().map(|r| r.of().1.to_string());
+                let rights = rights.collect();
+                let runs = matches!(it.is, Is::Runs(_) | Is::Loading(_));
+                self.mods.allowed.all.insert(name.into(), rights);
+                self.mods.unsaved = true;
+                if !runs {
+                    self.begin_again(k);
+                }
+                log::info!("{by} let mod {name} run");
+                format!("{name} may: {}", self.mods.all[k].rights())
+            }
+            "stop" => {
+                self.finish_mod(k, run::GOODBYE);
+                self.mods.allowed.all.remove(name);
+                self.mods.unsaved = true;
+                Mods::turn(&mut self.mods.all[k], Is::Asking);
+                log::info!("{by} stopped mod {name}");
+                format!("{name} doesn't run any more")
+            }
+            "restart" => {
+                self.finish_mod(k, run::GOODBYE);
+                self.begin_again(k);
+                log::info!("{by} restarted mod {name}");
+                format!("mod {}", self.mods.all[k].told())
+            }
+            _ => {
+                let it = &self.mods.all[k];
+                format!(
+                    "{}. It wants to: {}. It keeps {} kB",
+                    it.told(),
+                    it.rights(),
+                    it.size.div_ceil(1024)
+                )
+            }
+        }
+    }
+
+    /// Save what mods keep, with the rest of the world.
+    pub(crate) fn save_mods(&mut self) {
+        let Some(saves) = self.saves.as_mut() else {
+            return;
+        };
+        let mut save = |file: &str, magic: &[u8], data: Vec<u8>| {
+            let saved = saves.save_named(file, &[magic, &data].concat());
+            saved.map_err(|e| log::error!("saving {file}: {e}")).is_ok()
+        };
+        let mods = &mut self.mods;
+        if mods.unsaved {
+            let data = bitcode::encode(&mods.allowed);
+            mods.unsaved = !save(ALLOWED_FILE, ALLOWED_MAGIC, data);
+        }
+        for it in mods.all.iter_mut().filter(|m| m.unsaved) {
+            let data = bitcode::encode(&it.kept);
+            it.unsaved = !save(&kept_file(&it.code.pack), KEPT_MAGIC, data);
+        }
+    }
+}

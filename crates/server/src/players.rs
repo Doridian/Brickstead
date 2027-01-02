@@ -18,6 +18,7 @@ use brickstead_common::protocol::{
 use brickstead_worldgen::GEN_VERSION;
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
 
+use crate::mods::Did;
 use crate::post::{Letter, Post};
 use crate::roster::Line;
 use crate::saving::Seen;
@@ -398,6 +399,7 @@ impl Server {
         for c in gone {
             self.comings += 1;
             self.release(c.id);
+            self.mods_hear_left(c.player);
             if !c.kicked {
                 log::info!("{} left", c.name);
                 if c.player.is_some() {
@@ -537,8 +539,16 @@ impl Server {
                 self.release(id);
             }
             ClientMsg::Toggle(w) => {
-                if self.may_use(i, w.position()) && self.toggle(w) {
+                if !self.may_use(i, w.position()) {
+                    return;
+                }
+                let was = self.brick_there(&w);
+                if self.toggle(w) {
                     self.did(i, Feat::Switched);
+                    let is = was.and_then(|b| brickstead_common::power::flipped(&self.reg, &b));
+                    if let Some(b) = is {
+                        self.mods_hear(i, Did::Used, &b);
+                    }
                 }
             }
             ClientMsg::Push { id, at, dir, speed } => {
@@ -574,6 +584,11 @@ impl Server {
     /// can be. False if not, which they're told.
     pub(crate) fn edit(&mut self, i: usize, seq: u32, op: EditOp) -> bool {
         let mut freed = Vec::new();
+        let brick = match op {
+            EditOp::Place(w) => w.brick(&self.reg).map(|b| (Did::Placed, b)),
+            EditOp::Remove(w) => self.brick_there(&w).map(|b| (Did::Broke, b)),
+            _ => None,
+        };
         let applied = self.apply(op, &mut freed);
         log::debug!(
             "edit {op:?}: {}",
@@ -590,6 +605,9 @@ impl Server {
         self.broadcast_edit(section, from_version, op, Some((i, seq)));
         let cutter = self.clients[i].pos;
         self.detach_unsupported(freed, cutter);
+        if let Some((did, b)) = brick {
+            self.mods_hear(i, did, &b);
+        }
         true
     }
 
@@ -621,6 +639,9 @@ impl Server {
         if !self.packs.now.things.is_empty() {
             let things = self.packs.now.things.clone();
             self.clients[i].send(ServerMsg::Packs(things));
+        }
+        if let Some(sounds) = self.packs.now.told_sounds() {
+            self.clients[i].send(sounds);
         }
         let freed = seen.and_then(|_| self.out_of_the_rock(i, spawn));
         let spawn = freed.unwrap_or(spawn);
@@ -702,6 +723,7 @@ impl Server {
                 }
             }
             self.chat(format!("{name} joined"));
+            self.mods_hear_joined(i);
         }
     }
 

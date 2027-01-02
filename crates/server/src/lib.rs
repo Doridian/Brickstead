@@ -48,6 +48,7 @@ pub mod listing;
 mod lit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod metrics;
+pub mod mods;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 mod old_void;
@@ -173,6 +174,7 @@ pub struct Server {
     clients: Vec<Client>,
     shots: shots::Shots,
     packs: packs::Desk,
+    mods: mods::Mods,
     /// Lights that changed far from somebody.
     untold: lit::Untold,
     /// Column bounds cache, (lo, hi) in sections.
@@ -315,6 +317,7 @@ impl Server {
         let beams = beams::Beams::load(&mut saves);
         let breakers = breakers::Breakers::load(&mut saves, &reg);
         let hot = erupting::Hot::load(&mut saves);
+        let mods = mods::Mods::load(&mut saves);
         let physics = Physics::new(TICK_HZ);
         let mut server = Self {
             grid,
@@ -338,6 +341,7 @@ impl Server {
             clients: Vec::new(),
             shots: Default::default(),
             packs: packs::Desk::new(packs),
+            mods,
             columns: Many::default(),
             shown: Many::default(),
             built: Many::default(),
@@ -397,6 +401,7 @@ impl Server {
         }
         server.dig_out_constructs();
         server.dig_out_bags();
+        server.renew_mods();
         server
     }
 
@@ -446,6 +451,8 @@ impl Server {
         self.resolve_shots();
         self.send_packs();
         self.times.done("messages");
+        self.run_mods();
+        self.times.done("mods");
         self.work();
         self.times.done("works");
         self.encoded = 0;
@@ -516,6 +523,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        self.finish_mods();
         // Constructs are saved where they are; vehicles stop.
         let drivers: Vec<u32> = self
             .constructs

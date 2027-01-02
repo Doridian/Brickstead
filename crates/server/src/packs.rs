@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use brickstead_common::hub::one_line;
-use brickstead_common::pack::{Hash, Held, PIECE};
+use brickstead_common::pack::{Hash, Held, PIECE, Sounds};
 use brickstead_common::protocol::ServerMsg;
 
 use crate::Server;
@@ -26,10 +26,27 @@ use crate::Server;
 pub struct Packs {
     pub things: Vec<Held>,
     pub files: HashMap<Hash, Arc<[u8]>>,
+    /// Their code, and the sounds it may make, each `pack:sound`.
+    pub mods: Vec<crate::mods::Code>,
+    pub sounds: Vec<(String, Sounds)>,
     /// A line for each pack.
     about: Vec<String>,
     /// What's wrong with those left out.
     pub wrong: Vec<String>,
+}
+
+impl Packs {
+    /// Which of the sounds mods make is this one of `pack`'s.
+    pub(crate) fn sound(&self, pack: &str, name: &str) -> Option<u8> {
+        let of = |s: &(String, Sounds)| s.0.split_once(':') == Some((pack, name));
+        u8::try_from(self.sounds.iter().position(of)?).ok()
+    }
+
+    /// What's to be told of the sounds, if there are any.
+    pub(crate) fn told_sounds(&self) -> Option<ServerMsg> {
+        let all = self.sounds.iter().map(|s| s.1.clone()).collect();
+        (!self.sounds.is_empty()).then_some(ServerMsg::PackSounds(all))
+    }
 }
 
 /// A world's packs, and where new ones come from.
@@ -103,7 +120,7 @@ impl Server {
     }
 
     /// Tell those who run the server.
-    fn tell_ops(&mut self, line: &str) {
+    pub(crate) fn tell_ops(&mut self, line: &str) {
         let line = one_line(line, TOLD);
         log::info!("{line}");
         for i in 0..self.clients.len() {
@@ -130,9 +147,12 @@ impl Server {
             );
         }
         self.packs.now = new;
+        let sounds = self.packs.now.told_sounds();
         for c in self.clients.iter_mut().filter(|c| c.player.is_some()) {
             c.send(ServerMsg::Packs(self.packs.now.things.clone()));
+            c.out.extend(sounds.clone());
         }
+        self.renew_mods();
         self.tell_ops("the packs are as they are in their folder now");
     }
 

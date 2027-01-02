@@ -135,6 +135,10 @@ impl Server {
                 }
                 None => help::usage("weather"),
             },
+            (Some(other), first) if self.mods.has_command(other) && !help::is_ours(other) => {
+                let words: Vec<&str> = first.into_iter().chain(words).collect();
+                return self.command_mod(i, other, words.join(" "));
+            }
             (Some(other), first) => {
                 let args: Vec<&str> = first.into_iter().chain(words).collect();
                 let by = By::Client(self.clients[i].id, name);

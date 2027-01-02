@@ -493,6 +493,14 @@ where
     fn save_rules(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.save_file(RULES_FILE, data)
     }
+
+    fn load_named(&mut self, file: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.load_file(file)
+    }
+
+    fn save_named(&mut self, file: &str, data: &[u8]) -> std::io::Result<()> {
+        self.save_file(file, data)
+    }
 }
 
 fn widest(a: (i32, i32), b: (i32, i32)) -> (i32, i32) {

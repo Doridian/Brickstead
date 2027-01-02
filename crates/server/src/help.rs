@@ -87,6 +87,11 @@ const ALL: &[Told] = &[
     ),
     for_ops("kick", "NAME [WHY]", "send somebody off, who can come back"),
     for_ops(
+        "mods",
+        "[NAME|allow NAME|stop NAME|restart NAME]",
+        "the packs' code that runs here, and what it may do",
+    ),
+    for_ops(
         "ops",
         "[add NAME|remove NAME]",
         "who can use these commands",
@@ -136,6 +141,11 @@ pub(crate) fn about(name: &str, ops: bool) -> Option<String> {
     let t = ALL.iter().find(|t| t.name == name && (ops || !t.ops))?;
     let gap = if t.args.is_empty() { "" } else { " " };
     Some(format!("/{}{gap}{}: {}", t.name, t.args, t.what))
+}
+
+/// Whether `name` is a command of the game's.
+pub(crate) fn is_ours(name: &str) -> bool {
+    ALL.iter().any(|t| t.name == name)
 }
 
 /// What's said of `name` typed wrong.

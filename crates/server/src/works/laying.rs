@@ -172,6 +172,7 @@ impl Server {
         if !self.put_there(&b, site) {
             return Did::LeftOut;
         }
+        self.mods_hear(site.i, crate::mods::Did::Placed, &b);
         if site.survival {
             self.settle_up(site.i, &b, true);
             site.settled = true;
@@ -212,6 +213,7 @@ impl Server {
             }
         }
         self.take_off(&there, run, site, true);
+        self.mods_hear(site.i, crate::mods::Did::Broke, &there);
         if site.survival {
             self.settle_up(site.i, &there, false);
             site.settled = true;
