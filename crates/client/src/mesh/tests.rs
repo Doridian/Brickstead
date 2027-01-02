@@ -893,3 +893,36 @@ fn a_full_column_that_falls_is_no_deep_pool() {
     assert_eq!(thin(false), [true]);
     assert_eq!(thin(true), [false]);
 }
+
+/// Water that falls thin, with cells left empty between its drops, is drawn as
+/// one fall from top to bottom, also past a section's edge; but not through a
+/// plate that's between them.
+#[test]
+fn a_thin_fall_has_no_holes() {
+    use brickstead_common::water::{CELL, Q};
+    let reg = ShapeRegistry::builtin();
+    // How much of the column's side (units) is drawn in the section at `y`.
+    let side = |plate: bool, y: i32| {
+        let mut world = World::new();
+        if plate {
+            place(&mut world, &reg, "plate_1x1", [80, 588, 80], 0);
+        }
+        // (A cell with a bit in it, and three or four with none.)
+        for lo in [500, 516, 536, 552, 572, 592, 608, 628, 644, 660, 680] {
+            world.set_water(8, 8, lo * Q, lo * Q + CELL, &[(lo * Q, lo * Q + 20, false)]);
+        }
+        let m = mesh_section(&reg, &world, SectionPos(glam::IVec3::new(0, y, 0)));
+        let (mut low, mut high, mut sum) = (i64::MAX, i64::MIN, 0);
+        for q in m.quads.iter().filter(|q| q.face() == 0) {
+            let (from, tall) = ((q.pos >> 10 & 1023) as i64, q.area() / 10);
+            (low, high, sum) = (low.min(from), high.max(from + tall), sum + tall);
+        }
+        (low, high, sum)
+    };
+    let (low, high, sum) = side(false, 0);
+    assert_eq!((low, high, sum), (500, 640, 140));
+    let (low, high, sum) = side(false, 1);
+    assert!(low == 0 && sum == high && high > 40, "{low} {high} {sum}");
+    let (_, _, sum) = side(true, 0);
+    assert!(sum < 130, "{sum}");
+}

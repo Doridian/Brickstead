@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use brickstead_common::colour::is_clear;
-use brickstead_common::lattice::{SectionPos, UNITS_PER_STUD, UnitBox};
+use brickstead_common::lattice::{SectionPos, UNITS_PER_PLATE, UNITS_PER_STUD, UnitBox};
 use brickstead_common::shape::ShapeRegistry;
 use brickstead_common::water::{CELL, COLS, FILM, Fluid, HEIGHT, LEAP, Q, Water};
 use brickstead_common::world::{Brick, World};
@@ -396,10 +396,14 @@ impl WaterFaces<'_> {
     fn pieces(&self, fluid: Fluid, x: i64, z: i64, lo: i64, hi: i64) -> Vec<Piece> {
         let mut out = Vec::new();
         for (p, foot) in self.joined(fluid, x, z, lo, hi) {
-            let falls = !fluid.rises() && p.hi - foot > FREE * Q;
+            let falls = !fluid.rises() && (p.falls || p.hi - foot > FREE * Q);
             let parts = if falls {
                 [
-                    Some(Piece { hi: foot, ..p }),
+                    Some(Piece {
+                        hi: foot,
+                        falls: false,
+                        ..p
+                    }),
                     Some(Piece {
                         lo: foot,
                         falls,
@@ -419,7 +423,8 @@ impl WaterFaces<'_> {
 
     /// Runs of `fluid` in column (x, z) that reach between `lo` and `hi`,
     /// each with how high up it there's no air in it. They go on a little
-    /// past those.
+    /// past those. What falls thin leaves cells empty between its drops, so it's
+    /// joined over those too, if there's no brick in between; it `falls` then.
     fn joined(&self, fluid: Fluid, x: i64, z: i64, lo: i64, hi: i64) -> Vec<(Piece, i64)> {
         let n = COLS as i64;
         let inside = (0..n).contains(&x) && (0..n).contains(&z) && lo >= 0 && hi <= TOP;
@@ -430,6 +435,12 @@ impl WaterFaces<'_> {
         };
         // (Whether one may go on past the section's edge over such a gap.)
         let part = |v: i64| (1..CELL).contains(&v);
+        let near = |v: i64| (0..FREE * Q).contains(&v);
+        let clear = |from: i64, to: i64| {
+            (unit(from)..unit(to))
+                .step_by(UNITS_PER_PLATE as usize)
+                .all(|y| !self.solid(x, z, y as i64, |_| true))
+        };
         let mut out: Vec<(Piece, i64)> = Vec::new();
         let mut join = |(a, mut b, natural): (i64, i64, bool)| {
             // (A film that runs is seen, however thin.)
@@ -444,6 +455,16 @@ impl WaterFaces<'_> {
                     l.hi = l.hi.max(b);
                     l.loose |= !natural;
                 }
+                Some((l, _))
+                    if fluid == Fluid::Water
+                        && !natural
+                        && a - l.hi < FREE * Q
+                        && clear(l.hi, a) =>
+                {
+                    l.hi = b;
+                    l.loose = true;
+                    l.falls = true;
+                }
                 _ => out.push((
                     Piece {
                         lo: a,
@@ -456,8 +477,9 @@ impl WaterFaces<'_> {
             }
         };
         // (Nor if it's in drops at its edge, as those may be a fall's.)
-        let whole = |(a, b, _): (i64, i64, bool)| {
-            !(part(a) || part(TOP - b) || a == 0 && part(b) || b == TOP && part(TOP - a))
+        let whole = |(a, b, natural): (i64, i64, bool)| {
+            let drops = fluid == Fluid::Water && !natural && (near(a) || near(TOP - b));
+            !(drops || part(a) || part(TOP - b) || a == 0 && part(b) || b == TOP && part(TOP - a))
         };
         if inside && own().all(whole) {
             own().for_each(&mut join);
