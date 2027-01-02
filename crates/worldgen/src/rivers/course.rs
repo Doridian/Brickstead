@@ -53,8 +53,8 @@ pub(super) struct Course {
     pub(super) s: Vec<f64>,
     pub(super) width: Vec<f64>,
     speed: Vec<f64>,
-    pub(super) level: Vec<i64>,
-    /// The level before it's rounded to plates.
+    /// (Before it's rounded to plates: `level_at` does that, as both for each
+    /// `DS` of thousands of rivers took most of what these take to keep.)
     slope: Vec<f64>,
     /// How far along the spring is (the head's past it, up the slope),
     /// and where.
@@ -441,7 +441,6 @@ impl Course {
             s,
             width,
             speed: Vec::new(),
-            level: Vec::new(),
             slope: Vec::new(),
             spring,
             spring_at,
@@ -477,12 +476,11 @@ impl Course {
                 lowest
             })
             .collect();
-        c.level = c.slope.iter().map(|&h| plate(h)).collect();
         if !plan.sea && into.is_none() {
             c.come_to_an_end(seed, plan.cell, end);
         }
         if pond {
-            let mut pond = Lake::round(c.pts[0], c.level[0], POND);
+            let mut pond = Lake::round(c.pts[0], c.level_at(0.0), POND);
             pond.dir = (c.pts[1] - c.pts[0]).normalize_or(DVec2::X);
             c.lakes.insert(0, pond);
         }
@@ -562,7 +560,8 @@ impl Course {
     /// The end of one that comes to neither the sea nor another river: down a
     /// sinkhole, or in a lake.
     fn come_to_an_end(&mut self, seed: u64, cell: (i64, i64), end: f64) {
-        let low = *self.level.last().unwrap();
+        // (The last there is.)
+        let low = self.level_at(end + DS);
         let h = hash2(mix(seed ^ SINK_SALT), cell.0, cell.1);
         let drop = DROP.0 + (DROP.1 - DROP.0) * (h >> 8 & 0xff) as f64 / 255.0;
         let sink = Sink {
@@ -576,15 +575,11 @@ impl Course {
             self.sink = Some(sink);
         }
         if self.sink.is_none() {
-            let low = *self.level.last().unwrap();
             let before = self.level_at(end - 2.0 * LAKE_RADIUS);
             let at = *self.pts.last().unwrap();
             let high = before.min(low + LAKE_DEPTH as i64);
             let mut lake = Lake::fill(seed, at, low, high);
             lake.dir = (at - self.pts[self.pts.len() - 2]).normalize_or(DVec2::X);
-            for l in &mut self.level {
-                *l = (*l).max(lake.level);
-            }
             for l in &mut self.slope {
                 *l = l.max(lake.level as f64);
             }
@@ -632,9 +627,15 @@ impl Course {
         self.pts[i - 1].lerp(self.pts[i], t.clamp(0.0, 1.0))
     }
 
+    /// The water's level every `DS` along.
+    #[cfg(test)]
+    pub(super) fn levels(&self) -> Vec<i64> {
+        self.slope.iter().map(|&h| plate(h)).collect()
+    }
+
     /// The water's level `s` units along.
     fn level_at(&self, s: f64) -> i64 {
-        self.level[((s / DS).max(0.0) as usize).min(self.level.len() - 1)]
+        plate(self.slope[((s / DS).max(0.0) as usize).min(self.slope.len() - 1)])
     }
 
     /// Where `p` is by segment `k` of the course, if it's in its valley.
