@@ -212,3 +212,18 @@ fn a_wall_hides_whats_behind_it_until_theres_a_hole() {
     hiding.look(None, all.iter(), |_| false);
     assert_eq!(shown(&hiding), [true; 5]);
 }
+
+#[test]
+fn sections_very_far_apart_take_no_room_and_all_are_shown() {
+    let eye = SectionPos(IVec3::ZERO);
+    let near = SectionPos(IVec3::new(3, 0, 0));
+    for far in [IVec3::splat(3000), IVec3::MAX, IVec3::MIN] {
+        let mut hiding = Hiding::default();
+        // Nothing but rock: none of it would be seen.
+        hiding.look(Some(eye), [near].iter(), |_| true);
+        assert!(!hiding.shows(near));
+        hiding.stale = Some(LATER);
+        hiding.look(Some(eye), [near, SectionPos(far)].iter(), |_| true);
+        assert!(hiding.seen.is_none() && hiding.shows(near));
+    }
+}

@@ -117,11 +117,8 @@ impl Context {
         match job {
             Job::Generate(pos) => self.generated(pos, self.wg.generate(&self.reg, pos)),
             Job::Decode(pos, blob) => {
-                let section = compress::decompress(&blob)
-                    .map_err(|e| e.to_string())
-                    .and_then(|raw| encode::decode(&raw, &self.reg).map_err(|e| e.to_string()));
-                match section {
-                    Ok((section, _meta)) => self.generated(pos, section),
+                match unpacked(&blob, &self.reg) {
+                    Ok(section) => self.generated(pos, section),
                     Err(err) => {
                         // Shown as a hole rather than stopping the game.
                         log::error!("section {:?} from the server: {err}", pos.0);
@@ -327,6 +324,13 @@ fn give_way() {
     }
 }
 
+/// The section that's in `blob`, from a server.
+fn unpacked(blob: &[u8], reg: &ShapeRegistry) -> Result<Section, String> {
+    let raw = compress::decompress_upto(blob, encode::MOST).map_err(|e| e.to_string())?;
+    let (section, _meta) = encode::decode(&raw, reg).map_err(|e| e.to_string())?;
+    Ok(section)
+}
+
 /// Shared context for a seed.
 pub fn context(seed: u64) -> Arc<Context> {
     let reg = ShapeRegistry::builtin();
@@ -337,4 +341,61 @@ pub fn context(seed: u64) -> Arc<Context> {
         times: Default::default(),
         solids: Default::default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use brickstead_common::colour;
+    use brickstead_common::encode::SectionMeta;
+    use brickstead_common::lattice::{LocalPos, SECTION_SIZE};
+    use brickstead_common::orientation::Orientation;
+    use brickstead_common::section::{BrickFlags, SectionBrick};
+    use brickstead_common::shape::{BrickKind, Colour};
+    use glam::IVec3;
+
+    use super::*;
+
+    /// As many bricks as there's room for, in all colours and turned all ways.
+    #[test]
+    fn the_fullest_section_there_can_be_is_let_in() {
+        let reg = ShapeRegistry::builtin();
+        let shapes = ["plate_1x1", "tile_1x1"].map(|n| reg.by_name(n).unwrap());
+        let colours: Vec<Colour> = (0..u16::MAX)
+            .map(Colour)
+            .take_while(|&c| colour::get(c).is_some())
+            .filter(|&c| colour::is_buildable(c))
+            .collect();
+        let size = IVec3::new(10, 4, 10);
+        let n = SECTION_SIZE / size;
+        let bricks: Vec<SectionBrick> = (0..n.element_product())
+            .map(|k| {
+                // (Mixed up, so that it packs badly too.)
+                let mixed = (k as u32).wrapping_mul(0x9e37_79b9) as usize >> 8;
+                SectionBrick {
+                    kind: BrickKind {
+                        shape: shapes[mixed % 2],
+                        colour: colours[mixed / 2 % colours.len()],
+                    },
+                    pos: LocalPos::new(IVec3::new(k % n.x, k / n.x / n.z, k / n.x % n.z) * size),
+                    orient: Orientation::yaw((mixed / 1000 % 4) as u8),
+                    flags: BrickFlags::default(),
+                    state: 0,
+                }
+            })
+            .collect();
+        let section = Section::of(&reg, bricks);
+        let raw = encode::encode(&section, &reg, SectionMeta::default());
+        assert!(raw.len() * 2 < encode::MOST, "{} bytes", raw.len());
+        let got = unpacked(&compress::compress(&raw), &reg).unwrap();
+        assert_eq!(got.len(), n.element_product() as usize);
+    }
+
+    #[test]
+    fn a_little_that_unpacks_to_very_much_is_refused() {
+        let reg = ShapeRegistry::builtin();
+        let bomb = compress::compress(&vec![0; encode::MOST + 1]);
+        assert!(bomb.len() < 10_000, "{}", bomb.len());
+        let err = unpacked(&bomb, &reg).err().unwrap();
+        assert!(err.contains("too much"), "{err}");
+    }
 }

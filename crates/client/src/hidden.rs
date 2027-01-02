@@ -307,6 +307,10 @@ const FAR_OFF: f64 = 40.0;
 /// being looked at again.
 const LATER: u32 = 8;
 
+/// Most sections in the box that's looked through: more than 250 each way, 60
+/// high. A server may send some that are very far apart.
+const MOST: i64 = 1 << 24;
+
 /// What the renderer goes by: what's known of the sections shown, and which
 /// of them may be seen from where the camera is.
 #[derive(Default)]
@@ -357,6 +361,12 @@ impl Hiding {
         }
         (self.eye, self.stale) = (eye, None);
         let (lo, hi) = drawn.fold((at.0, at.0), |(lo, hi), p| (lo.min(p.0), hi.max(p.0)));
+        let size = hi.as_i64vec3() - lo.as_i64vec3() + 1;
+        let many = (size.x.checked_mul(size.y)).and_then(|n| n.checked_mul(size.z));
+        if many.is_none_or(|n| n > MOST) {
+            self.seen = None;
+            return;
+        }
         self.seen = Some(Seen::from(at, (lo, hi), |p| match self.known.get(&p) {
             Some(s) => s.joins,
             None if solid(p) => Joins::SHUT,
