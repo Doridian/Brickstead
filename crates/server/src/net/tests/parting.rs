@@ -33,7 +33,13 @@ fn whoever_is_sent_away_has_a_moment_to_read_why() {
             r
         });
         let since = Instant::now();
-        while !asked.is_finished() || since.elapsed() < FAREWELL / 4 {
+        // (On a busy machine it's a while till the game hears of them.)
+        while !h.serve_requests() {
+            assert!(since.elapsed() < ANSWERED, "{why:?}: never asked");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let answered = Instant::now();
+        while !asked.is_finished() || answered.elapsed() < FAREWELL / 4 {
             h.serve_requests();
             std::thread::sleep(Duration::from_millis(2));
         }
