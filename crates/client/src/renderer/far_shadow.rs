@@ -111,7 +111,8 @@ impl Renderer {
         self.meshes.corners.bind(&mut pass);
         let frustum = Frustum::new(proj);
         let size = Vec3::splat((SECTION_SIZE + MAX_BRICK_EXTENT) as f32);
-        let sections = drawn.sections().map(|(i, g)| (i, g, g.quads, size));
+        let sections =
+            (drawn.sections().filter(|(_, g)| !g.buried())).map(|(i, g)| (i, g, g.quads, size));
         // (Its water comes last, and lies flat.)
         let lods = (drawn.all_far()).map(|(i, f)| {
             (
@@ -124,7 +125,9 @@ impl Renderer {
         for (i, g, quads, size) in sections.chain(lods) {
             let min = drawn.at(i);
             if quads > 0 && frustum.sees(min, min + size) {
-                g.draw_quads(&mut pass, 0..quads, i..i + 1);
+                for run in g.sunny(self.shadow.sun()) {
+                    g.draw_quads(&mut pass, run.start..run.end.min(quads), i..i + 1);
+                }
             }
         }
     }
