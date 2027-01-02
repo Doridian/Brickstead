@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 brickstead-common.workspace = true
+brickstead-mod.workspace = true
 brickstead-worldgen.workspace = true
 anyhow = "1.0.105"
 log = "0.4.35"
@@ -23,8 +24,12 @@ lewton = "0.10.2"
 mdns-sd = "0.23.1"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "signal"] }
 toml = "1.2.3"
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "auto-dispatch"] }
 ureq = { version = "3.6.0", default-features = false, features = ["platform-verifier", "rustls"] }
 wtransport = { version = "0.8.0", features = ["dangerous-configuration", "quinn"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 mimalloc = { version = "3.7.3", features = ["no_thp"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+wat = "1"
