@@ -447,7 +447,9 @@ mod tests {
             canvas.froth();
             move |x: usize, y: usize, z: usize| canvas.0[y + SIDE * (x + SIDE * z)].1
         };
-        let fall = seen(&|s| drop(s.set_water(5, 5, vec![span(0, 300)])));
+        let fall = seen(&|s| {
+            s.set_water(5, 5, vec![span(0, 300)]);
+        });
         assert_eq!(
             [fall(5, 0, 5), fall(5, 29, 5), fall(5, 30, 5)],
             [white, white, 0]
@@ -456,11 +458,15 @@ mod tests {
         let drops = (0..5)
             .map(|k| span(100 + 60 * k, 102 + 60 * k))
             .collect::<Vec<_>>();
-        let thin = seen(&|s| drop(s.set_water(5, 5, drops.clone())));
+        let thin = seen(&|s| {
+            s.set_water(5, 5, drops.clone());
+        });
         assert!((10..34).all(|y| thin(5, y, 5) == white) && thin(5, 50, 5) == 0);
         // As it falls from a spring, each cell part full, on to a brick.
         let cells: Vec<_> = (0..20).map(|k| span(12 + 4 * k, 14 + 4 * k)).collect();
-        let full = seen(&|s| drop(s.set_water(5, 5, cells.clone())));
+        let full = seen(&|s| {
+            s.set_water(5, 5, cells.clone());
+        });
         assert!((1..9).all(|y| full(5, y, 5) == white));
         // A pool has more of itself, or a wall, on all sides (but for the box's).
         let pool = seen(&|s| {
