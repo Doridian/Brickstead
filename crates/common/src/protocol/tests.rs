@@ -7,6 +7,82 @@ use super::works::*;
 use super::*;
 use crate::shape::ShapeRegistry;
 
+/// A task that waits for messages is woken for what comes, once for all
+/// that's sent together, and when nobody's left to send any.
+#[test]
+fn who_waits_for_messages_is_woken() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::task::{Context, Poll, Wake, Waker};
+    #[derive(Default)]
+    struct Woken(AtomicUsize);
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    let mut cx = Context::from_waker(&waker);
+    let (client, server) = in_process();
+    let (tx, (_answers, mut rx)) = (server.sender(), client.into_parts());
+    let chat = |n: usize| ServerMsg::Chat(n.to_string());
+    assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+    assert_eq!(woken.0.load(Relaxed), 0);
+    tx.send_all((0..3).map(chat)).unwrap();
+    assert_eq!(woken.0.load(Relaxed), 1);
+    for n in 0..3 {
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(Ok(chat(n))));
+    }
+    assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+    drop(tx);
+    // (The server's own end is there yet.)
+    assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+    let before = woken.0.load(Relaxed);
+    drop(server);
+    assert_eq!(woken.0.load(Relaxed), before + 1);
+    assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(Err(Disconnected)));
+}
+
+/// However close together one's sent and the other goes to sleep.
+#[test]
+fn nobody_sleeps_through_a_message() {
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    const MANY: usize = 50_000;
+    let (client, server) = in_process();
+    let (_answers, mut rx) = client.into_parts();
+    let sender = std::thread::spawn(move || {
+        for k in 0..MANY {
+            server.send(ServerMsg::Goal(0, k as u32, false)).unwrap();
+            if k % 7 == 0 {
+                std::thread::yield_now();
+            }
+        }
+    });
+    let waker = Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut got = 0;
+    loop {
+        match rx.poll_recv(&mut cx) {
+            Poll::Ready(Ok(_)) => got += 1,
+            Poll::Ready(Err(_)) => break,
+            Poll::Pending => {
+                let since = std::time::Instant::now();
+                std::thread::park_timeout(std::time::Duration::from_secs(20));
+                assert!(since.elapsed().as_secs() < 15, "slept on after {got}");
+            }
+        }
+    }
+    sender.join().unwrap();
+    assert_eq!(got, MANY);
+}
+
 #[test]
 fn frames_split_anywhere_reassemble() {
     let msgs = vec![
@@ -33,6 +109,15 @@ fn frames_split_anywhere_reassemble() {
         assert_eq!(got, msgs, "cut at {cut}");
         assert!(buf.is_empty());
     }
+    // Made one after another in the same memory they're the same.
+    let (mut framer, mut out) = (Framer::default(), Vec::new());
+    msgs.iter().for_each(|m| framer.add(m, &mut out).unwrap());
+    assert_eq!(out, wire);
+    // One that wouldn't be taken is left out.
+    let long = ClientMsg::Chat("x".repeat(1 << 20));
+    assert!(framer.add(&long, &mut out).is_err());
+    framer.add(&msgs[0], &mut out).unwrap();
+    assert_eq!(out, [wire, frame(&msgs[0])].concat());
     // An absurd length is refused.
     let mut bad = u32::MAX.to_le_bytes().to_vec();
     bad.push(0);
@@ -128,21 +213,24 @@ fn messages_round_trip_on_the_wire() {
         ServerMsg::Rules(crate::rules::Rules::new(crate::rules::Mode::Survival)),
         ServerMsg::Goals(vec![(0, 3), (50, u32::MAX)]),
         ServerMsg::Goal(7, 12, false),
-        ServerMsg::Players(vec![PlayerState {
-            id: 3,
-            pos: DVec3::new(-1.5, 2.0, 1e12),
-            yaw: -2.5,
-            pitch: 0.5,
-            seated: true,
-            holding: Holding::Hook(Some(DVec3::new(1.0, 2.0, -3.0))),
-            light: HandLight::Flashlight,
-            posture: Posture::Crouched,
-            kit: Kit {
-                tools: 3,
-                sword: 0,
-                armour: 1,
-            },
-        }]),
+        ServerMsg::Players(PlayerNews {
+            here: vec![Sighting::new(&PlayerState {
+                id: 3,
+                pos: DVec3::new(-1.5, 2.0, 1e12),
+                yaw: -2.5,
+                pitch: 0.5,
+                seated: true,
+                holding: Holding::Hook(Some(DVec3::new(1.0, 2.0, -3.0))),
+                light: HandLight::Flashlight,
+                posture: Posture::Crouched,
+                kit: Kit {
+                    tools: 3,
+                    sword: 0,
+                    armour: 1,
+                },
+            })],
+            gone: vec![4],
+        }),
         ServerMsg::Column {
             x: -4,
             z: i32::MAX,

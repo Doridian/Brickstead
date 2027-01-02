@@ -130,20 +130,21 @@ const FROM_SERVER: &[(&str, Dense<ServerMsg>)] = &[
         day: 0.0,
     }),
     ("Players", |n| {
-        ServerMsg::Players(vec![
-            PlayerState {
-                id: 0,
-                pos: DVec3::ZERO,
-                yaw: 0.0,
-                pitch: 0.0,
-                seated: false,
-                holding: Holding::Nothing,
-                light: HandLight::None,
-                posture: Default::default(),
-                kit: Default::default(),
-            };
-            n
-        ])
+        let one = PlayerState {
+            id: 0,
+            pos: DVec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            seated: false,
+            holding: Holding::Nothing,
+            light: HandLight::None,
+            posture: Default::default(),
+            kit: Default::default(),
+        };
+        ServerMsg::Players(PlayerNews {
+            here: vec![Sighting::new(&one); n],
+            gone: Vec::new(),
+        })
     }),
     ("Section", |n| ServerMsg::Section {
         pos: SectionPos(IVec3::ZERO),
@@ -183,11 +184,7 @@ const FROM_SERVER: &[(&str, Dense<ServerMsg>)] = &[
         ],
     }),
     ("ConstructsMove", |n| {
-        let moved = Moved {
-            id: 0,
-            offset: DVec3::ZERO,
-            rot: [0.0; 4],
-        };
+        let moved = Moved::new(0, DVec3::ZERO, glam::DQuat::IDENTITY);
         ServerMsg::ConstructsMove(vec![moved; n])
     }),
     ("Chat", |n| ServerMsg::Chat("a".repeat(n))),
@@ -442,10 +439,9 @@ fn what_there_is_no_end_to_in_a_world_is_told_in_parts() {
     assert!(lamps.into_iter().eq((0..n).map(pos)));
     assert_eq!(levels, PART + 1);
 
-    let moved = |k: usize| Moved {
-        id: k as u32,
-        offset: DVec3::splat(k as f64 * 0.1),
-        rot: [0.5; 4],
+    let moved = |k: usize| {
+        let turned = glam::DQuat::from_rotation_y(k as f64);
+        Moved::new(k as u32, DVec3::splat(k as f64 * 0.1), turned)
     };
     let beam = crate::beam::Beam {
         at: [1e9; 3],

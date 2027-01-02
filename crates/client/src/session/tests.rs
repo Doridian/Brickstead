@@ -110,7 +110,7 @@ fn where_we_are_is_not_said_before_the_server_has_put_us_there() {
 /// got out.
 #[test]
 fn drivers_are_drawn_in_their_seats() {
-    use brickstead_common::protocol::{PlayerState, WireBrick};
+    use brickstead_common::protocol::{PlayerNews, PlayerState, Sighting, WireBrick};
     use brickstead_common::shape::BrickKind;
     let (end, server) = brickstead_common::protocol::in_process();
     let mut session = Session::blank(Some(end));
@@ -150,7 +150,12 @@ fn drivers_are_drawn_in_their_seats() {
         seated: true,
     };
     let hear = |session: &mut Session, who: PlayerState, by: f64| {
-        server.send(ServerMsg::Players(vec![who])).unwrap();
+        server
+            .send(ServerMsg::Players(PlayerNews {
+                here: vec![Sighting::new(&who)],
+                gone: Vec::new(),
+            }))
+            .unwrap();
         let as_we_are = (Holding::Nothing, HandLight::None, Posture::Standing);
         session
             .go_on(who.pos, (0.0, 0.0), as_we_are, |_| {})

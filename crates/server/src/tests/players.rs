@@ -19,10 +19,11 @@ fn players_see_each_other() {
     let players = |msgs: &[ServerMsg]| {
         msgs.iter()
             .filter_map(|m| match m {
-                ServerMsg::Players(p) => Some(p.clone()),
+                ServerMsg::Players(news) => Some(news),
                 _ => None,
             })
             .next_back()
+            .map(|news| news.here.iter().map(|p| p.state()).collect::<Vec<_>>())
     };
     for _ in 0..3 {
         server.tick();
@@ -49,7 +50,7 @@ fn players_see_each_other() {
     for _ in 0..3 {
         server.tick();
     }
-    assert_eq!(players(&drain(&a)).unwrap()[0].yaw, 1.5);
+    assert!((players(&drain(&a)).unwrap()[0].yaw - 1.5).abs() < 1e-3);
 
     // And what's in their hand, unless it reaches further than it could.
     let near = Holding::Hook(Some(DVec3::new(300.0, 200.0, 0.0)));
@@ -61,7 +62,6 @@ fn players_see_each_other() {
     ];
     for (k, (said, seen)) in said_and_seen.into_iter().enumerate() {
         b.send(ClientMsg::Hold(said, HandLight::Torch)).unwrap();
-        // (Told again of everyone when anything about them changes.)
         b.send(ClientMsg::Position(DVec3::new(101.0 + k as f64, 0.0, 0.0)))
             .unwrap();
         for _ in 0..3 {
@@ -84,12 +84,82 @@ fn players_see_each_other() {
     let kept = |p: &Seen| p.pos == [110.0, 50.0, 0.0];
     assert!(server.seen.values().any(kept));
 
-    // A leaving player disappears from the list.
+    // A leaving player is gone.
     drop(b);
     for _ in 0..3 {
         server.tick();
     }
-    assert_eq!(players(&drain(&a)), Some(vec![]));
+    let gone: Vec<u32> = (drain(&a).into_iter())
+        .filter_map(|m| match m {
+            ServerMsg::Players(news) => Some(news.gone),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(gone, [seen.id]);
+}
+
+/// Who's far off is told of less often, but what they do besides moving at
+/// once; and where they come to a stop, and that they've come near.
+#[test]
+fn players_far_off_are_told_of_now_and_then() {
+    let mut server = Server::new(1, None);
+    let ends = [0.0, 1000.0, 6000.0, 30_000.0].map(|x| join(&mut server, DVec3::X * x));
+    let walk = |server: &mut Server, x: f64, turns: usize| {
+        for k in 1..=turns {
+            let at = DVec3::new(x, k as f64, 0.0);
+            ends[0].send(ClientMsg::Position(at)).unwrap();
+            for _ in 0..PLAYERS_INTERVAL {
+                server.tick();
+            }
+        }
+    };
+    let me = server.clients[0].id;
+    let told = |k: usize| -> Vec<PlayerState> {
+        let all = drain(&ends[k]).into_iter().filter_map(|m| match m {
+            ServerMsg::Players(news) => Some(news.here),
+            _ => None,
+        });
+        let all = all.flatten().filter(|p| p.id == me);
+        all.map(|p| p.state()).collect()
+    };
+    walk(&mut server, 0.0, 1);
+    (1..4).for_each(|k| drop(told(k)));
+    walk(&mut server, 0.0, 32);
+    // (The first step is where they were.)
+    assert_eq!([1, 2, 3].map(|k| told(k).len()), [31, 8, 2]);
+    // They stop, which all hear of in time, once.
+    for _ in 0..20 * PLAYERS_INTERVAL {
+        server.tick();
+    }
+    for (k, c) in server.clients.iter().enumerate().skip(2) {
+        let told = told(k);
+        assert!(told.len() <= 1);
+        let known = c.players.iter().find(|p| p.id == me).unwrap();
+        assert_eq!(known.state().pos.y, 32.0);
+    }
+    ends[0].send(ClientMsg::Pose(Posture::Prone)).unwrap();
+    for _ in 0..PLAYERS_INTERVAL {
+        server.tick();
+    }
+    assert!(told(3).iter().any(|p| p.posture == Posture::Prone));
+    // With a rifle in hand they're told of as if they were near.
+    let rifle = Holding::Rifle {
+        skin: protocol::RifleSkin::Superbrick,
+        aiming: true,
+        reloading: false,
+    };
+    ends[3]
+        .send(ClientMsg::Hold(rifle, HandLight::None))
+        .unwrap();
+    walk(&mut server, 1.0, 16);
+    assert_eq!(told(3).len(), 16);
+    ends[3]
+        .send(ClientMsg::Hold(Holding::Nothing, HandLight::None))
+        .unwrap();
+    // (By the one who was furthest.)
+    walk(&mut server, 29_000.0, 1);
+    assert_eq!(told(3).last().unwrap().pos.x, 29_000.0);
 }
 
 #[test]

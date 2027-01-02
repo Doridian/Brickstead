@@ -317,10 +317,11 @@ All of it goes over the one reliable, ordered stream. Datagrams, with snapshot d
 | Sections (full detail) | Streamed nearest first within the full-detail radius, a column at a time: `Pristine(gen_version)` where nobody has changed anything, or `Full(blob)`. |
 | Section edits | As they happen: `Edit {section, from_version, op}`, with bricks named by `BrickKey`. A client that sees a gap in the versions drops the column and asks for it again (`Resend`). Several to one section in a tick go as one `Edits`. Much at once is asked for as a work ([building.md](building.md), §1), which the server does a bit at a time. |
 | Far terrain | What's as generated not at all: the client makes it itself. Of sections that aren't, how they look from afar (`Far`), as fine as the client draws them there (§11.1). |
-| Players | A list of those a client can see when it changes, at most ten times a second. Clients ease the figures towards it. |
+| Players | What's new of those a client can see (`PlayerNews`): who moved up to ten times a second, from 1800 units off less and less often (`sighted_every`), unless one has a rifle in hand. What they do besides moving at once. Clients ease the figures along, as much slower. |
 | Constructs | What they're made of once (`ConstructSpawn`, after the `Edit`s that take the bricks out of the world), then their pose each tick while they move, less often further off. |
 | Animals | What changed since the last telling, more often the nearer (§15). |
-| Discrete events (chat, sounds, power and logic) | Plain messages |
+| What's lit and turns | What changed (`Lit`), to those within ten columns. What changes further off is kept in mind (`server/src/lit.rs`), and how it is by then told when one comes there. |
+| Discrete events (chat, sounds) | Plain messages |
 | Wave disturbances (wakes, splashes) | Each tick's, to clients near them (`ServerMsg::Waves`); each client runs its own wave patch from them (§14, Wakes and splashes). |
 
 - **Pristine sections.** The server tracks for each section whether it is still exactly as generated. If so, the client generates it itself and receives only a few bytes, which matters with full-brick terrain: solid sections are thousands of bricks. That takes the same generator at both ends; a client with another `GEN_VERSION` is let in with a warning in the server's log, and sees other land. Sending such a client blobs is **(later)**.
@@ -451,9 +452,29 @@ With 80 flying apart (a new world, seconds 15 to 30, two runs) the median tick w
 
 - *What turns on a turntable* goes where it's put, whatever's there. So with nothing loose by it, it's put there without asking Rapier, by the ticking thread, and it has no ground kept round it (`Yard::lead`). Each was a yard with four Rapier steps a tick.
 - *Waves* are only run for players near something that could float: not what turns, nor what sleeps beside it. What water there is, is looked up once for a column of sections and not for each cell, and surveyed by the crew.
-- *Where constructs are* goes in one message a tick to each player (`ConstructsMove`). One for each construct was most of what the network's threads had to do.
+- *Where constructs are* goes in one message a tick to each player (`ConstructsMove`). One for each construct was most of what the network's threads had to do. (They take less yet: see below.)
 - *When somebody first comes*, or the server has just started, turntables start (and set down what they carry) eight a tick, once the land there is made. All at once, and having the land made there and then, was one tick of 260 to 280 ms (630 to 670 on the Xeons). What was left of it then, up to 24 ms, was power: the networks being found in the first three or four ticks, and after that the sky over the panels and the beams of the lamps looked at again wherever something had started. Each is done a little at a time and only where it may have changed. On 6 threads of a Ryzen 9 7940HS, two runs of each in turn with 40 players, power's mean / 99% / longest went from 0.7 / 5.9 to 7.7 / 21 to 25 ms in those 15 seconds to 0.3 to 0.4 / 1.9 to 2.4 / 7 to 8, and from 0.6 to 0.7 in the mean to 0.2 to 0.3 after them.
 - *Rapier's own threads* (its `parallel` feature) don't help: 200 builds of 50 bricks in one yard (`what_a_crowded_yard_costs`) take 6.0 to 8.8 ms a tick with them and 3.2 to 3.9 without, three runs each in turn, and everything else in `what_contraptions_cost` was slower with them too in the one run of each there was, 1.2 to 2.3 times. Such a yard is one thread's work, nearly all of it solving contacts.
+
+**What the network costs.** On 8 threads of the same Ryzen with others at work (load 8 to 16), `tools/load.py` with the town or flying apart, seconds 10 to 30, two runs each way in turn; before is with `ConstructsMove` as it first was:
+
+| | 40 in a town, before | as it is | 80 in a town, before | as it is | 80 flying, before | as it is |
+|---|---|---|---|---|---|---|
+| The network's threads, in cores | 0.067 | 0.043 | 0.13 | 0.077 | 0.12 | 0.072 |
+| What a player is sent, kB a second | 166 | 61 | 175 | 65 | 34 | 6.8 |
+| of that, where constructs are | 133 | 34 | 133 | 35 | 2.2 | 1.2 |
+| the other players | 11 | 5 | 21 | 10 | 27 | 1.8 |
+| what's lit and turns | 16 | 16 | 16 | 16 | 0.8 | 0.2 |
+
+(`BOTS_BYTES=1 tools/load.py` says it by kind of message. It's what's in the stream, without what QUIC adds.)
+
+- *A tick's messages are one write* (`net.rs`): a player's task waits for them itself (`Rx::poll_recv`) and frames all there is in memory it keeps, where a thread for each player handed them on one by one, and each was a write, a wake and often a packet of its own.
+- *Poses in whole steps* (`protocol/moving.rs`): a 64th of a unit, and three 16-bit numbers for how it's turned. `bitcode` packs those by their range, and can't do that with floats. A windmill takes 11 bytes a tick instead of 41.
+- *Players far off less often, lights only near by* (§7.3).
+- *A slow line gains most.* Through a proxy that holds everything up by 40 ms each way and loses 2 packets in 100, with 12 in the town, an edit is answered after 200 ms (99%: 0.9 and 1.1 s); it was 1.4 and 1.6 s (99%: 6.1 and 5.4 s), as the line couldn't carry what there was to say.
+- *Land waits its turn* (`Client::has_enough_to_take`): with 64 kB of it still to go a player is sent no more, and QUIC takes 256 kB at most at once (`net.rs`, `ON_ITS_WAY`; 10 MB if it isn't told). Else an edit's answer waits for all of it. With 3.3 MB of built land round who joins (`how_late_answers_come_on_a_slow_line`), answers meanwhile took 3.8 to 4.6 s on a line of 2 Mbit/s and take 1.4 to 1.5 s; from 5 Mbit/s up it's the same as it was, as land is sent no faster than some 3 or 4 Mbit/s. Nine tenths of it are there as soon from 5 Mbit/s up, with 200 ms there and back too, and on the line of 2 after 13 to 16 s where it was 13 to 14. Either of the two alone does little: what one holds back waits in the other. In the town there are only 0.3 MB, and it makes no difference.
+- Before, a third of these threads' time was the kernel's and some 4% encryption; the rest was spread thin over encoding, QUIC and Tokio. Encoding once for all players would gain little by now, with one message of a kind a tick.
+- *Saving* is no trouble: 5000 changed sections take the tick 2 to 3 ms, and a town with 12 building in it has 1.1 MB written in its first 20 seconds, by a thread of its own.
 
 **A graphics card: not used, and why** (issue 134; on an RTX A4000, in the same machine). A trip to it and back, by `cargo run --release -p brickstead-client --example card`, median / 99% in milliseconds; a card that's only asked once a tick is slower, as it dozes in between:
 
@@ -482,7 +503,7 @@ Steps on it that each need what the last one made take 8 µs each, for 64 number
 
 If something turns up that suits it: it would be a feature of the server's crate. The server people download can't have it, as what's linked with musl can't load a graphics driver; ours could, built from source by Nix with that feature (`buildFeatures`) and `vulkan-loader` in its library path, and with leave to open the card's devices.
 
-What makes single ticks long is measured by `server/src/tests/long_ticks.rs` (ignored tests, run by hand; they also say how long the ticking thread itself was at work, which counts on a busy machine). With 40 players about, on a busy machine: 59 joining at once at a town 55 (890 when what's built was encoded for each of them); a tornado in a town of huts 15 every tick, for which storms tear nothing more off while 80 things are moving (`MOST_MOVING`: with no such limit it was 55 to 90).
+What makes single ticks long is measured by `server/src/tests/long_ticks.rs` (ignored tests, run by hand; they also say how long the ticking thread itself was at work, which counts on a busy machine). With 40 players about, on a busy machine: 59 joining at once at a town 55 (890 when what's built was encoded for each of them; on the Ryzen it's 11); a tornado in a town of huts 15 every tick, for which storms tear nothing more off while 80 things are moving (`MOST_MOVING`: with no such limit it was 55 to 90).
 
 **Storms that damage** (`server/src/tearing.rs`). `what_tornadoes_cost` (`tests/twisters.rs`) has 40 players over a generated city, with a tornado where nobody's been and then in their midst for 40 seconds. Release build, on a machine that others kept busy (load 25 to 65), each way twice, in turn. The ticking thread's own time counts there:
 

@@ -17,6 +17,9 @@
 //! the world creative as they join, and say `/rule mode survival` in the
 //! server's console then.)
 //!
+//! With `BOTS_BYTES=1` it says what each kind of message comes to for one of
+//! them in a second, which costs the bots as much again as all else they do.
+//!
 //! It must let in as many (`max_players`) without accounts, and this many
 //! from one address.
 
@@ -25,15 +28,52 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use brickstead_common::auth::Identity;
 use brickstead_common::lattice::{SectionPos, WorldBox};
-use brickstead_common::protocol::{ClientMsg, EditOp, ServerMsg, WireBrick};
+use brickstead_common::protocol::{ClientMsg, EditOp, ServerMsg, WireBrick, frame};
 use brickstead_common::shape::ShapeRegistry;
 use brickstead_common::world::{Brick, World};
 use brickstead_server::net::{self, Joined, Login, Target};
 use brickstead_worldgen::{GEN_VERSION, WorldGen};
 use glam::{DVec3, I64Vec3};
 
+/// What came, by kind of message: how many, and how many bytes.
+#[derive(Default)]
+struct Kinds(std::collections::BTreeMap<String, (usize, usize)>);
+
+impl Kinds {
+    fn count(&mut self, msg: &ServerMsg) {
+        /// Takes a name, and nothing after it.
+        struct Name(String);
+        impl std::fmt::Write for Name {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                let word = s.find(|c: char| !c.is_alphanumeric());
+                self.0.push_str(&s[..word.unwrap_or(s.len())]);
+                word.map_or(Ok(()), |_| Err(std::fmt::Error))
+            }
+        }
+        let mut name = Name(String::new());
+        let _ = std::fmt::write(&mut name, format_args!("{msg:?}"));
+        let (n, bytes) = self.0.entry(name.0).or_default();
+        *n += 1;
+        *bytes += frame(msg).len();
+    }
+
+    /// Each, for one of `players` in one of `secs`.
+    fn say(self, players: usize, secs: u64) {
+        let mut all: Vec<_> = self.0.into_iter().collect();
+        all.sort_by_key(|(_, (_, bytes))| std::cmp::Reverse(*bytes));
+        let each = (players as u64 * secs) as f64;
+        println!("for each player in a second:");
+        for (name, (n, bytes)) in all {
+            let (n, bytes) = (n as f64 / each, bytes as f64 / each);
+            println!("  {name:16}{n:9.1} messages{bytes:10.0} bytes");
+        }
+    }
+}
+
 /// Units a second: a brisk flight.
 const SPEED: f64 = 600.0;
+/// After how many seconds they've what they came to.
+const SETTLED: u64 = 15;
 
 /// One that stands about where it's dangerous: the foes it knows of, how
 /// many there have been, how often it was hurt, and how often it died.
@@ -216,6 +256,37 @@ impl Bot {
         end.send(ClientMsg::Edit(self.edits, op))?;
         Ok(true)
     }
+
+    /// Fly on, as the `i`th after `t` seconds, and ask for `brick` to be put
+    /// up in the air, which the server has to look into, and refuses. Whether
+    /// it did.
+    fn fly(&mut self, i: usize, t: f64, brick: Option<u16>) -> anyhow::Result<bool> {
+        let ahead = DVec3::new(self.heading.cos(), 0.0, self.heading.sin());
+        let at = self.from + ahead * SPEED * t;
+        let end = &self.joined.end;
+        end.send(ClientMsg::Position(at))?;
+        let yaw = (t + i as f64) as f32 % 6.0;
+        end.send(ClientMsg::Look { yaw, pitch: 0.0 })?;
+        let Some(shape) = brick else {
+            return Ok(false);
+        };
+        self.edits += 1;
+        let p = at.floor().as_i64vec3();
+        let stud = brickstead_common::lattice::UNITS_PER_STUD as i64;
+        let op = EditOp::Place(WireBrick {
+            shape,
+            colour: 0,
+            pos: [
+                p.x.div_euclid(stud) * stud,
+                p.y.div_euclid(4) * 4,
+                p.z.div_euclid(stud) * stud,
+            ],
+            orient: 0,
+            state: 0,
+        });
+        end.send(ClientMsg::Edit(self.edits, op))?;
+        Ok(true)
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -264,6 +335,7 @@ fn main() -> anyhow::Result<()> {
     let (mut sections, mut messages, mut placed, mut refused) = (0u64, 0u64, 0u64, 0u64);
     // How long the server took to answer an edit, in milliseconds.
     let mut waits: Vec<f64> = Vec::new();
+    let mut kinds = std::env::var_os("BOTS_BYTES").map(|_| Kinds::default());
     let mut asked = vec![None; players];
     let start = Instant::now();
     let mut beat = 0u64;
@@ -272,6 +344,10 @@ fn main() -> anyhow::Result<()> {
         for (i, b) in bots.iter_mut().enumerate() {
             while let Some(msg) = b.joined.end.try_recv()? {
                 messages += 1;
+                // (Not what comes as they join, which is another matter.)
+                if let Some(kinds) = kinds.as_mut().filter(|_| t > SETTLED as f64) {
+                    kinds.count(&msg);
+                }
                 if let Some(s) = &mut b.stander {
                     s.told(&msg);
                 }
@@ -359,35 +435,9 @@ fn main() -> anyhow::Result<()> {
                 asked[i] = asked[i].or(built.then(Instant::now));
                 continue;
             }
-            let ahead = DVec3::new(b.heading.cos(), 0.0, b.heading.sin());
-            let at = b.from + ahead * SPEED * t;
-            b.joined.end.send(ClientMsg::Position(at))?;
-            b.joined.end.send(ClientMsg::Look {
-                yaw: (t + i as f64) as f32 % 6.0,
-                pitch: 0.0,
-            })?;
-            // Two bricks a second or so each, up in the air by them (which
-            // the server has to look into, and refuses).
-            if (beat + i as u64).is_multiple_of(5) && asked[i].is_none() {
-                b.edits += 1;
-                let p = at.floor().as_i64vec3();
-                let stud = brickstead_common::lattice::UNITS_PER_STUD as i64;
-                asked[i] = Some(Instant::now());
-                b.joined.end.send(ClientMsg::Edit(
-                    b.edits,
-                    EditOp::Place(WireBrick {
-                        shape: brick.0,
-                        colour: 0,
-                        pos: [
-                            p.x.div_euclid(stud) * stud,
-                            p.y.div_euclid(4) * 4,
-                            p.z.div_euclid(stud) * stud,
-                        ],
-                        orient: 0,
-                        state: 0,
-                    }),
-                ))?;
-            }
+            let turn = (beat + i as u64).is_multiple_of(5) && asked[i].is_none();
+            let asks = b.fly(i, t, turn.then_some(brick.0))?;
+            asked[i] = asked[i].or(asks.then(Instant::now));
         }
         beat += 1;
         std::thread::sleep(Duration::from_millis(100));
@@ -408,6 +458,9 @@ fn main() -> anyhow::Result<()> {
                 most.map(|s| &s.met).into_iter().collect::<Vec<_>>(),
             );
         }
+    }
+    if let Some(kinds) = kinds {
+        kinds.say(players, secs.saturating_sub(SETTLED).max(1));
     }
     waits.sort_by(f64::total_cmp);
     let at = |p: f64| waits.get((waits.len() as f64 * p) as usize).copied();

@@ -456,11 +456,7 @@ impl Physics {
     /// Where construct `id` is now, to tell clients.
     pub fn motion(&self, id: u32, h: BodyId, centre: I64Vec3) -> Moved {
         let (moved, rot) = self.pose(h);
-        Moved {
-            id,
-            offset: moved - centre.as_dvec3(),
-            rot: rot.as_quat().to_array(),
-        }
+        Moved::new(id, moved - centre.as_dvec3(), rot)
     }
 
     /// The body's bounds, in units.

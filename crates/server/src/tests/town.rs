@@ -115,9 +115,9 @@ fn works(reg: &ShapeRegistry, at: I64Vec3) -> Lot {
 
 /// Where the town's floor begins, how far it goes, and how many bricks and
 /// wires are on it.
-struct Town {
-    floor: I64Vec3,
-    span: i64,
+pub(super) struct Town {
+    pub floor: I64Vec3,
+    pub span: i64,
     bricks: usize,
     wires: usize,
 }
@@ -125,7 +125,7 @@ struct Town {
 /// Build a town on a floor over spawn: 144 houses with lamps on wires,
 /// blinkers, belts and gears, 108 windmills and cranes to turn, and 36
 /// vehicles parked on a plaza.
-fn build(server: &mut Server) -> Town {
+pub(super) fn build(server: &mut Server) -> Town {
     let reg = ShapeRegistry::builtin();
     let spawn = server.spawn().as_i64vec3();
     let span = SIDE * PITCH + 120;

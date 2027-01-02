@@ -29,8 +29,8 @@ pub trait Bounded: bitcode::Encode + bitcode::DecodeOwned {
 const KB: usize = 1 << 10;
 const MB: usize = 1 << 20;
 
-// (In the comments, the most bytes one had in all the server's tests and the
-// measurements of towns, floods, falling buildings, crowds and 80 players.)
+// (In the comments, how many bytes none had more than in all the server's tests
+// and the measurements of towns, floods, falling buildings and 80 players.)
 impl Bounded for ServerMsg {
     const LONG: &'static [(u8, usize)] = &[
         (0, 64 * KB),   // Welcome: 74
