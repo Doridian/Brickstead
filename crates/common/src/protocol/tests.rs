@@ -7,6 +7,43 @@ use super::works::*;
 use super::*;
 use crate::shape::ShapeRegistry;
 
+/// A task that waits for messages is woken for what comes, once for all
+/// that's sent together, and when nobody's left to send any.
+#[test]
+fn who_waits_for_messages_is_woken() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::task::{Context, Poll, Wake, Waker};
+    #[derive(Default)]
+    struct Woken(AtomicUsize);
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    let mut cx = Context::from_waker(&waker);
+    let (client, server) = in_process();
+    let (tx, (_answers, mut rx)) = (server.sender(), client.into_parts());
+    let chat = |n: usize| ServerMsg::Chat(n.to_string());
+    assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+    assert_eq!(woken.0.load(Relaxed), 0);
+    tx.send_all((0..3).map(chat)).unwrap();
+    assert_eq!(woken.0.load(Relaxed), 1);
+    for n in 0..3 {
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(Ok(chat(n))));
+    }
+    assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+    drop(tx);
+    // (The server's own end is there yet.)
+    assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+    let before = woken.0.load(Relaxed);
+    drop(server);
+    assert_eq!(woken.0.load(Relaxed), before + 1);
+    assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(Err(Disconnected)));
+}
+
 #[test]
 fn frames_split_anywhere_reassemble() {
     let msgs = vec![
@@ -33,6 +70,10 @@ fn frames_split_anywhere_reassemble() {
         assert_eq!(got, msgs, "cut at {cut}");
         assert!(buf.is_empty());
     }
+    // Made one after another in the same memory they're the same.
+    let (mut framer, mut out) = (Framer::default(), Vec::new());
+    msgs.iter().for_each(|m| framer.add(m, &mut out));
+    assert_eq!(out, wire);
     // An absurd length is refused.
     let mut bad = u32::MAX.to_le_bytes().to_vec();
     assert!(take_frames::<ClientMsg>(&mut bad)[0].is_err());
@@ -127,21 +168,24 @@ fn messages_round_trip_on_the_wire() {
         ServerMsg::Rules(crate::rules::Rules::new(crate::rules::Mode::Survival)),
         ServerMsg::Goals(vec![(0, 3), (50, u32::MAX)]),
         ServerMsg::Goal(7, 12, false),
-        ServerMsg::Players(vec![PlayerState {
-            id: 3,
-            pos: DVec3::new(-1.5, 2.0, 1e12),
-            yaw: -2.5,
-            pitch: 0.5,
-            seated: true,
-            holding: Holding::Hook(Some(DVec3::new(1.0, 2.0, -3.0))),
-            light: HandLight::Flashlight,
-            posture: Posture::Crouched,
-            kit: Kit {
-                tools: 3,
-                sword: 0,
-                armour: 1,
-            },
-        }]),
+        ServerMsg::Players(PlayerNews {
+            here: vec![Sighting::new(&PlayerState {
+                id: 3,
+                pos: DVec3::new(-1.5, 2.0, 1e12),
+                yaw: -2.5,
+                pitch: 0.5,
+                seated: true,
+                holding: Holding::Hook(Some(DVec3::new(1.0, 2.0, -3.0))),
+                light: HandLight::Flashlight,
+                posture: Posture::Crouched,
+                kit: Kit {
+                    tools: 3,
+                    sword: 0,
+                    armour: 1,
+                },
+            })],
+            gone: vec![4],
+        }),
         ServerMsg::Column {
             x: -4,
             z: i32::MAX,

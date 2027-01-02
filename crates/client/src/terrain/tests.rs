@@ -511,11 +511,7 @@ fn what_breaks_up_goes_as_its_pieces_come() {
         cables: Vec::new(),
     };
     let there = |id, x| {
-        ServerMsg::ConstructsMove(vec![Moved {
-            id,
-            offset: DVec3::X * x,
-            rot: [0.0, 0.0, 0.0, 1.0],
-        }])
+        ServerMsg::ConstructsMove(vec![Moved::new(id, DVec3::X * x, glam::DQuat::IDENTITY)])
     };
     let gone = |id| ServerMsg::ConstructGone { id, landed: None };
     let far = 100.0 * SECTION_SIZE as f64;

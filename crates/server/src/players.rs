@@ -11,8 +11,8 @@ use brickstead_common::goals::Feat;
 use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
 use brickstead_common::layer::{self, Layer, Mask, Slab};
 use brickstead_common::protocol::{
-    self, ClientEnd, ClientMsg, EditOp, HandLight, Holding, PlayerId, PlayerState, Posture,
-    ServerEnd, ServerMsg,
+    self, ClientEnd, ClientMsg, EditOp, HandLight, Holding, PlayerId, PlayerNews, PlayerState,
+    Posture, ServerEnd, ServerMsg, Sighting, sighted_every,
 };
 use brickstead_worldgen::GEN_VERSION;
 use glam::{DVec3, I64Vec3, IVec2, IVec3};
@@ -22,7 +22,9 @@ use crate::roster::Line;
 use crate::saving::Seen;
 use crate::streaming::retarget;
 use crate::survival::AtWork;
-use crate::{CHAT_TICKS, LEAST_RADIUS, SPAWN_HEIGHT, STREAM_HEIGHT, STREAM_RADIUS, Server};
+use crate::{
+    CHAT_TICKS, LEAST_RADIUS, PLAYERS_INTERVAL, SPAWN_HEIGHT, STREAM_HEIGHT, STREAM_RADIUS, Server,
+};
 
 /// Of one player over the network, so many messages are heard in a tick at
 /// most, and for so long: a game says a few a frame.
@@ -57,8 +59,8 @@ pub(crate) struct Client {
     pub light: HandLight,
     /// Standing, crouched or lying down.
     pub posture: Posture,
-    /// The players list last sent.
-    pub players: Vec<PlayerState>,
+    /// The others as they were last told of them, by id.
+    pub players: Vec<Sighting>,
     /// Column the client is in, once it has said where it is.
     pub centre: Option<IVec2>,
     /// The section it's in.
@@ -722,14 +724,15 @@ impl Server {
         }
     }
 
-    /// Tell each client where everyone else is, if that changed: of those who
-    /// only look on, just the others who do.
+    /// Tell each client what's new of everyone else: of those who only look
+    /// on, just the others who do.
     pub(crate) fn send_players(&mut self) {
         let seated: HashSet<u32> = (self.constructs.iter())
             .filter_map(|k| Some(k.ride.as_ref()?.client))
             .collect();
         let looks_on: Vec<bool> = (0..self.clients.len()).map(|i| self.spectates(i)).collect();
-        let all: Vec<(bool, PlayerState)> = (0..self.clients.len())
+        // (By id, as clients are: whoever comes is the last.)
+        let all: Vec<(bool, DVec3, Sighting)> = (0..self.clients.len())
             // (Who's died isn't there till they get up.)
             .filter(|&i| self.alive(i))
             .filter_map(|i| {
@@ -745,17 +748,39 @@ impl Server {
                     seated: seated.contains(&c.id),
                     kit: self.kit(i),
                 };
-                Some((looks_on[i], state))
+                Some((looks_on[i], state.pos, Sighting::new(&state)))
             })
             .collect();
+        let now = self.ticks / PLAYERS_INTERVAL;
         for (c, sees_all) in self.clients.iter_mut().zip(looks_on) {
-            let others: Vec<_> = (all.iter())
-                .filter(|(hidden, p)| p.id != c.id && (sees_all || !hidden))
-                .map(|(_, p)| *p)
-                .collect();
-            if others != c.players {
-                c.players = others.clone();
-                c.send(ServerMsg::Players(others));
+            let mut news = PlayerNews::default();
+            let mut told = std::mem::take(&mut c.players).into_iter().peekable();
+            let mut known = Vec::with_capacity(all.len());
+            for (hidden, pos, p) in &all {
+                if p.id == c.id || (*hidden && !sees_all) {
+                    continue;
+                }
+                while let Some(gone) = told.next_if(|t| t.id < p.id) {
+                    news.gone.push(gone.id);
+                }
+                let before = told.next_if(|t| t.id == p.id);
+                let waits = before.filter(|t| {
+                    let far = c.pos.map_or(0.0, |at| at.distance(*pos));
+                    // (Not all in the same turn.)
+                    let turn = now.wrapping_add(p.id as u64);
+                    t == p
+                        || p.only_moved(t)
+                            && !turn.is_multiple_of(sighted_every(far, c.holding) as u64)
+                });
+                if waits.is_none() {
+                    news.here.push(*p);
+                }
+                known.push(waits.unwrap_or(*p));
+            }
+            news.gone.extend(told.map(|t| t.id));
+            c.players = known;
+            if !news.is_empty() {
+                c.send(ServerMsg::Players(news));
             }
         }
     }

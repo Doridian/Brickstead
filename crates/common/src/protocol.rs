@@ -14,6 +14,7 @@ use crate::survival::health::Harm;
 
 mod edits;
 mod frames;
+mod moving;
 mod pipe;
 mod player;
 pub mod running;
@@ -21,6 +22,7 @@ pub mod works;
 
 pub use edits::*;
 pub use frames::*;
+pub use moving::*;
 pub use pipe::*;
 pub use player::*;
 
@@ -145,7 +147,8 @@ pub const REACH: f64 = 400.0;
 /// Longest chat line the server passes on, in characters.
 pub const CHAT_MAX: usize = 8192;
 
-#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
+/// A player as others see them. (Over the network it's a `Sighting`.)
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayerState {
     /// Stable for as long as the player stays connected.
     pub id: u32,
@@ -161,16 +164,6 @@ pub struct PlayerState {
     pub posture: Posture,
     /// How good what they mine, hit and are clad with is.
     pub kit: Kit,
-}
-
-/// Where construct `id` is: a point `p` of it as spawned is now at
-/// `centre + offset + rot * (p - centre)`.
-#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
-pub struct Moved {
-    pub id: u32,
-    pub offset: DVec3,
-    /// Quaternion, x y z w.
-    pub rot: [f32; 4],
 }
 
 /// A disturbance: the surface of cell (x, z) raised by `dh` units (in
@@ -259,9 +252,9 @@ pub enum ServerMsg {
         /// advances one per `DAY_SECONDS`.
         day: f64,
     },
-    /// Every other player the client can see, replacing the last list.
-    /// Sent when it changes, at most a few times a second.
-    Players(Vec<PlayerState>),
+    /// What's new of the other players the client can see: up to ten times a
+    /// second, of those far off less often (`sighted_every`).
+    Players(PlayerNews),
     /// Sections of column (x, z) above `top` are empty and won't be sent.
     /// Sent before any section of the column. This goes for the part of
     /// the column in `layer`: each layer comes (and is forgotten) by
