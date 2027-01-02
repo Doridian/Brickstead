@@ -16,7 +16,7 @@ const ANSWER: u8 = 128;
 
 /// The router this computer goes out by.
 pub(super) fn gateway() -> Option<Ipv4Addr> {
-    let gateway = netdev::get_default_gateway().ok()?;
+    let gateway = netdev::default_gateway().ok()?;
     gateway.ipv4.first().copied()
 }
 
