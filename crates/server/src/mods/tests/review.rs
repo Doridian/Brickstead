@@ -214,3 +214,53 @@ fn another_module_by_the_same_name_has_to_ask_for_itself() {
     assert!(!runs(&open(vec![other()])));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The world and notes are as they were before the packs were read anew, or
+/// both as they are after it.
+#[test]
+fn killed_after_a_reload_a_mod_remembers_no_more_than_the_world() {
+    let (dir, saves) = temp_saves("mods-ahead");
+    let mods = || with(vec![code("a", plain("(i64.const 0)"), &ALL)]);
+    let mut s = running(mods(), Some(saves()));
+    s.rules.mode = Mode::Survival;
+    let (i, _end) = comes(&mut s, EYE);
+    settle(&mut s);
+    s.save();
+    let mut it = s.mods.all.remove(0);
+    let id = it.id_of(&s.mods.allowed.secret, s.clients[i].player.unwrap());
+    it.wishes.extend([
+        Wish::Give {
+            tag: 9,
+            player: id,
+            what: "red".into(),
+            count: 9,
+        },
+        Wish::Save {
+            key: "given".into(),
+            value: vec![9],
+        },
+    ]);
+    while !it.wishes.is_empty() {
+        s.grant(&mut it);
+    }
+    s.mods.all.push(it);
+    let found = || {
+        let mut s = Server::with_packs(1, Some(saves()), mods());
+        s.rules.mode = Mode::Survival;
+        let (i, _end) = comes(&mut s, EYE);
+        let noted = s.mods.all[0].kept.all.contains_key("given");
+        let red = has(&mut s, i, "red");
+        // (It leaves no more of its own there.)
+        std::mem::forget(s);
+        (noted, red)
+    };
+    s.packs.now.mods.clear();
+    s.renew_mods();
+    assert_eq!(found(), (false, 0));
+    // The next tick saves all of it.
+    s.tick();
+    assert!(!s.mods.gone["a"].1);
+    drop(s);
+    assert_eq!(found(), (true, 9));
+    let _ = std::fs::remove_dir_all(dir);
+}

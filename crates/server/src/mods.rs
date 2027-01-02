@@ -300,6 +300,9 @@ type Read = (u64, Result<Machine, String>);
 /// All mods of the world.
 pub(crate) struct Mods {
     all: Vec<Mod>,
+    /// What those keep whose packs are gone, and whether that's unsaved: they
+    /// may be back.
+    gone: BTreeMap<String, (Kept, bool)>,
     allowed: Allowed,
     unsaved: bool,
     /// What players did since mods were last told.
@@ -313,6 +316,7 @@ impl Mods {
         let allowed = read_saved_as(saves, ALLOWED_FILE, ALLOWED_MAGIC);
         Self {
             all: Vec::new(),
+            gone: BTreeMap::new(),
             unsaved: false,
             allowed: allowed.unwrap_or_else(|| Allowed {
                 secret: auth::random(),
@@ -461,7 +465,6 @@ impl Server {
     /// goes on.
     pub(crate) fn renew_mods(&mut self) {
         let new = self.packs.now.mods.clone();
-        let mut gone = Vec::new();
         for k in (0..self.mods.all.len()).rev() {
             let was = &self.mods.all[k].code;
             let same = |c: &&Code| {
@@ -472,7 +475,11 @@ impl Server {
                 continue;
             }
             self.finish_mod(k, run::GOODBYE);
-            gone.push(self.mods.all.remove(k));
+            let was = self.mods.all.remove(k);
+            let kept = (was.kept, was.unsaved);
+            self.mods.gone.insert(was.code.pack, kept);
+            // (By themselves, its notes would be ahead of the world.)
+            self.saving = true;
         }
         // (Should one that can't be read be back, it needn't ask again.)
         if self.packs.now.wrong.is_empty() {
@@ -486,9 +493,8 @@ impl Server {
                 continue;
             }
             let mut it = Mod::new(code);
-            if let Some(was) = gone.iter().position(|m| m.code.pack == it.code.pack) {
-                let was = gone.remove(was);
-                (it.kept, it.unsaved) = (was.kept, was.unsaved);
+            if let Some(was) = self.mods.gone.remove(&it.code.pack) {
+                (it.kept, it.unsaved) = was;
             } else {
                 let file = kept_file(&it.code.pack);
                 it.kept = read_saved_as(&mut self.saves, &file, KEPT_MAGIC).unwrap_or_default();
@@ -505,11 +511,6 @@ impl Server {
             }
             self.mods.all.push(it);
         }
-        // (What's left of those whose packs are gone, for when they're back.)
-        let n = self.mods.all.len();
-        self.mods.all.extend(gone);
-        self.save_mods();
-        self.mods.all.truncate(n);
     }
 
     /// Have mod `k` run with nothing held against it.
@@ -583,7 +584,8 @@ impl Server {
         }
     }
 
-    /// Save what mods keep, with the rest of the world.
+    /// Save what mods keep. Only ever with the rest of the world: it says what
+    /// they've done there, and one without the other would be wrong.
     pub(crate) fn save_mods(&mut self) {
         let Some(saves) = self.saves.as_mut() else {
             return;
@@ -597,9 +599,11 @@ impl Server {
             let data = bitcode::encode(&mods.allowed);
             mods.unsaved = !save(ALLOWED_FILE, ALLOWED_MAGIC, data);
         }
-        for it in mods.all.iter_mut().filter(|m| m.unsaved) {
-            let data = bitcode::encode(&it.kept);
-            it.unsaved = !save(&kept_file(&it.code.pack), KEPT_MAGIC, data);
+        let all = mods.all.iter_mut();
+        let all = all.map(|m| (&m.code.pack, &m.kept, &mut m.unsaved));
+        let gone = (mods.gone.iter_mut()).map(|(pack, (kept, unsaved))| (pack, &*kept, unsaved));
+        for (pack, kept, unsaved) in all.chain(gone).filter(|m| *m.2) {
+            *unsaved = !save(&kept_file(pack), KEPT_MAGIC, bitcode::encode(kept));
         }
     }
 }
