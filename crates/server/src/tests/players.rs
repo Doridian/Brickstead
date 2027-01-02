@@ -132,11 +132,10 @@ fn players_far_off_are_told_of_now_and_then() {
     for _ in 0..20 * PLAYERS_INTERVAL {
         server.tick();
     }
-    for k in 2..4 {
+    for (k, c) in server.clients.iter().enumerate().skip(2) {
         let told = told(k);
         assert!(told.len() <= 1);
-        let known = &server.clients[k].players;
-        let known = known.iter().find(|p| p.id == me).unwrap();
+        let known = c.players.iter().find(|p| p.id == me).unwrap();
         assert_eq!(known.state().pos.y, 32.0);
     }
     ends[0].send(ClientMsg::Pose(Posture::Prone)).unwrap();
