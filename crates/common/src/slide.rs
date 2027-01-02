@@ -23,6 +23,16 @@ pub const TURN: f64 = 110.0;
 pub const LONG: i32 = 8 * UNITS_PER_STUD;
 pub const FALL: i32 = 48;
 pub const BEND_FALL: i32 = 24;
+/// A steep one, twice as long: how far that falls. A long one: how long it is,
+/// and how far it falls. One that sways: how long, how far aside and how far
+/// down it goes.
+pub const STEEP_LONG: i32 = 2 * LONG;
+pub const STEEP_FALL: i32 = 120;
+pub const RUN_LONG: i32 = 3 * LONG;
+pub const RUN_FALL: i32 = 48;
+pub const SWAY_LONG: i32 = 2 * LONG;
+pub const SWAY: i32 = 40;
+pub const SWAY_FALL: i32 = 24;
 
 /// A funnel: how wide it is, where its middle is, how high the way in is
 /// over its foot and how far aside, and how long the pipe there is.
@@ -44,6 +54,13 @@ pub enum Slide {
     /// Open above: to get in by, and where it runs out.
     Chute,
     Funnel,
+    /// Straight down a long way, steeply.
+    Steep,
+    /// Straight and long, down a little.
+    Long,
+    /// On the way it went, but further to the left or to the right.
+    SwayLeft,
+    SwayRight,
 }
 
 /// Where the way through a piece is, and which way it goes there.
@@ -55,13 +72,17 @@ pub struct Way {
 }
 
 impl Slide {
-    pub const ALL: [(Slide, &'static str); 6] = [
+    pub const ALL: [(Slide, &'static str); 10] = [
         (Slide::Tube, "slide_tube"),
         (Slide::Slope, "slide_slope"),
         (Slide::Left, "slide_left"),
         (Slide::Right, "slide_right"),
         (Slide::Chute, "slide_chute"),
         (Slide::Funnel, "slide_funnel"),
+        (Slide::Steep, "slide_steep"),
+        (Slide::Long, "slide_long"),
+        (Slide::SwayLeft, "slide_sway_left"),
+        (Slide::SwayRight, "slide_sway_right"),
     ];
 
     pub fn of(name: &str) -> Option<Self> {
@@ -73,7 +94,7 @@ impl Slide {
         Self::ALL[self as usize].1
     }
 
-    /// Which way it turns: 1 to the left, -1 to the right, or 0.
+    /// Which way it turns, by a quarter: 1 to the left, -1 to the right, or 0.
     pub fn turns(self) -> f64 {
         match self {
             Slide::Left => 1.0,
@@ -88,6 +109,9 @@ impl Slide {
         match self {
             Slide::Left | Slide::Right => TURN * FRAC_PI_2,
             Slide::Funnel => FUNNEL_PIPE as f64,
+            Slide::Steep => STEEP_LONG as f64,
+            Slide::Long => RUN_LONG as f64,
+            Slide::SwayLeft | Slide::SwayRight => SWAY_LONG as f64,
             _ => LONG as f64,
         }
     }
@@ -96,7 +120,56 @@ impl Slide {
         match self {
             Slide::Slope => FALL as f64,
             Slide::Left | Slide::Right => BEND_FALL as f64,
+            Slide::Steep => STEEP_FALL as f64,
+            Slide::Long => RUN_FALL as f64,
+            Slide::SwayLeft | Slide::SwayRight => SWAY_FALL as f64,
             _ => 0.0,
+        }
+    }
+
+    /// How much of its fall is behind one after `t` (0 to 1) of it, and how
+    /// fast that grows there. It's level at both ends, so there's no kink where
+    /// pieces join.
+    fn fallen(self, t: f64) -> (f64, f64) {
+        // (Long ones go down evenly but for so much of them at either end.)
+        let ease = match self {
+            Slide::Steep => 1.0 / 4.0,
+            Slide::Long => 1.0 / 6.0,
+            _ => return smooth(t),
+        };
+        let most = 1.0 / (1.0 - ease);
+        if t < ease {
+            (most * t * t / (2.0 * ease), most * t / ease)
+        } else if t > 1.0 - ease {
+            let left = 1.0 - t;
+            (1.0 - most * left * left / (2.0 * ease), most * left / ease)
+        } else {
+            (most * (t - ease / 2.0), most)
+        }
+    }
+
+    /// How far aside (to the left) a swaying one is after `t` of it, and how
+    /// fast that grows.
+    fn aside(self, t: f64) -> (f64, f64) {
+        let (at, fast) = smooth(t);
+        let wide = SWAY as f64;
+        match self {
+            Slide::SwayLeft => (wide * at, wide * fast),
+            Slide::SwayRight => (wide * (1.0 - at), -wide * fast),
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// How sharply it bends after `s` of it, to the left: 1 over how far off
+    /// the middle of that bend is.
+    pub fn bends(self, s: f64) -> f64 {
+        let long = self.long();
+        let t = (s / long).clamp(0.0, 1.0);
+        let sway = SWAY as f64 * (6.0 - 12.0 * t) / (long * long);
+        match self {
+            Slide::SwayLeft => sway,
+            Slide::SwayRight => -sway,
+            _ => self.turns() / TURN,
         }
     }
 
@@ -104,9 +177,9 @@ impl Slide {
     pub fn way(self, s: f64) -> Way {
         let long = self.long();
         let t = (s / long).clamp(0.0, 1.0);
-        // (Level at both ends, so there's no kink where pieces join.)
-        let down = self.fall() * (1.0 - t * t * (3.0 - 2.0 * t));
-        let steep = -self.fall() * 6.0 * t * (1.0 - t) / long;
+        let (fallen, falls) = self.fallen(t);
+        let down = self.fall() * (1.0 - fallen);
+        let steep = -self.fall() * falls / long;
         let mid = MID as f64;
         let (at, ahead) = match self {
             Slide::Left | Slide::Right => {
@@ -123,7 +196,11 @@ impl Slide {
                 DVec3::new(FUNNEL_SIDE as f64, (FUNNEL_IN - MID) as f64, t * long),
                 DVec3::Z,
             ),
-            _ => (DVec3::new(mid, 0.0, t * long), DVec3::Z),
+            _ => {
+                let (aside, goes) = self.aside(t);
+                let ahead = DVec3::new(goes / long, 0.0, 1.0).normalize();
+                (DVec3::new(mid + aside, 0.0, t * long), ahead)
+            }
         };
         Way {
             at: at + DVec3::Y * (mid + down),
@@ -148,6 +225,18 @@ impl Slide {
                     TURN * p.z.atan2(out)
                 }
             }
+            Slide::SwayLeft | Slide::SwayRight => {
+                let long = self.long();
+                let mut s = p.z;
+                // (It bends so little that this is within a hair by then.)
+                for _ in 0..3 {
+                    let (aside, goes) = self.aside((s / long).clamp(0.0, 1.0));
+                    let goes = goes / long;
+                    let off = p.x - MID as f64 - aside;
+                    s += (p.z - s + off * goes) / (1.0 + goes * goes);
+                }
+                s
+            }
             _ => p.z,
         }
     }
@@ -158,6 +247,11 @@ impl Slide {
         let out = (self != Slide::Funnel).then(|| self.way(self.long()));
         (self.way(0.0), out)
     }
+}
+
+/// From 0 to 1, slowly at both ends: how far after `t`, and how fast there.
+fn smooth(t: f64) -> (f64, f64) {
+    (t * t * (3.0 - 2.0 * t), 6.0 * t * (1.0 - t))
 }
 
 /// How high a funnel's bowl is `r` from its middle, and how steep.
@@ -311,7 +405,7 @@ mod tests {
     #[test]
     fn any_piece_goes_on_the_end_of_any_other_and_holds_there() {
         let reg = ShapeRegistry::builtin();
-        for (a, name) in &Slide::ALL[..5] {
+        for (a, name) in Slide::ALL.iter().filter(|s| s.0 != Slide::Funnel) {
             for (b, other) in Slide::ALL {
                 for q in 0..4 {
                     let first = placed(&reg, *a, Orientation::yaw(q), I64Vec3::splat(400));
@@ -355,7 +449,11 @@ mod tests {
             let p = placed(&reg, slide, Orientation::yaw(0), I64Vec3::ZERO);
             let shape = reg.get(p.brick.kind.shape).unwrap();
             // (A funnel is as big as sixteen of the others.)
-            let most = if slide == Slide::Funnel { 300 } else { 140 };
+            let most = match slide {
+                Slide::Funnel => 300,
+                Slide::Long | Slide::Steep => 280,
+                _ => 140,
+            };
             assert!(shape.boxes.len() <= most, "{name}: {}", shape.boxes.len());
             for k in 0..=40 {
                 let at = slide.way(slide.long() * k as f64 / 40.0).at;

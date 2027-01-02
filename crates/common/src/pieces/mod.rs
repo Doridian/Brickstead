@@ -165,6 +165,7 @@ pub fn all() -> Vec<BrickShape> {
     all.push(rifle(crate::protocol::RifleSkin::BrickedUp, c::GOLD));
     all.extend(slides::all());
     all.extend(rails::all());
+    all.extend(slides::longer());
     // (Newer ones go here.)
     all
 }

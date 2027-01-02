@@ -29,6 +29,7 @@ mod rides;
 #[cfg(test)]
 mod tests;
 mod things;
+mod tunnels;
 mod well;
 
 use lobby::Space;

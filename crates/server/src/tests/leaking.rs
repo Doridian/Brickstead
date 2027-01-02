@@ -23,12 +23,16 @@ fn tops(seed: u64, n: i32) -> Vec<DVec3> {
     for (x, z) in (0..n).flat_map(|x| (0..n).map(move |z| (x, z))) {
         let pos = SectionPos(IVec3::new(x, y as i32, z));
         let built = server.wg.built(&server.reg, pos);
-        let four: Vec<DVec3> = (built.iter())
+        let mut springs: Vec<DVec3> = (built.iter())
             .filter(|(_, b)| b.kind.shape == spring)
             .map(|(_, b)| (pos.origin() + b.pos.get().as_i64vec3()).as_dvec3())
             .collect();
-        if !four.is_empty() {
+        // (Side by side there are more, each with its own.)
+        while let Some(&one) = springs.iter().min_by_key(|s| (s.x + s.z) as i64) {
+            let (four, rest) = springs.iter().partition(|s| s.distance(one) < 35.0);
+            let four: Vec<DVec3> = four;
             all.push(four.iter().sum::<DVec3>() / four.len() as f64 + DVec3::new(5.0, 0.0, 5.0));
+            springs = rest;
         }
     }
     all
@@ -144,8 +148,12 @@ fn fares(seed: u64, top: DVec3, ticks: usize) -> Fared {
     }
     let all = pieces(&server, top);
     let of = |p: &Placed| match p.slide {
-        Slide::Slope => 'S',
-        s => format!("{s:?}").remove(0),
+        Slide::Slope => "S".to_owned(),
+        Slide::Steep => "D".to_owned(),
+        Slide::Long => "G".to_owned(),
+        Slide::SwayLeft => "<".to_owned(),
+        Slide::SwayRight => ">".to_owned(),
+        s => format!("{s:?}")[..1].to_owned(),
     };
     let way = all.iter().map(of).collect();
     let (mut mean, mut most, mut at) = (0.0, 0.0, Vec::new());

@@ -6,7 +6,7 @@ use glam::DVec3;
 
 use super::*;
 use crate::slide::{
-    BORE, BOWL, FUNNEL, FUNNEL_IN, FUNNEL_MID, FUNNEL_PIPE, FUNNEL_SIDE, LONG, MID, Slide, TURN,
+    BORE, BOWL, FUNNEL, FUNNEL_IN, FUNNEL_MID, FUNNEL_PIPE, FUNNEL_SIDE, MID, SWAY, Slide, TURN,
     bowl,
 };
 
@@ -42,6 +42,12 @@ const fn ring(a: i32, b: i32, c: i32) -> [(i32, i32); 12] {
         (-a, -c),
         (-b, -b),
     ]
+}
+
+/// The long ones and those that sway.
+pub(super) fn longer() -> Vec<BrickShape> {
+    let all = [Slide::Steep, Slide::Long, Slide::SwayLeft, Slide::SwayRight];
+    all.into_iter().map(pipe).collect()
 }
 
 pub(super) fn all() -> Vec<BrickShape> {
@@ -129,10 +135,11 @@ fn in_wall(slide: Slide, p: DVec3) -> bool {
     // where that stands it's a stud thick in a bend; and a slope goes down
     // more than a plate a stud.)
     let (bore, mid) = (BORE, MID as f64);
+    let bent = slide.bends(0.0) != 0.0;
     let thick = match slide {
-        Slide::Left | Slide::Right if up < 0.0 => bore - 0.4..bore + 9.7,
-        Slide::Left | Slide::Right => bore - 1.0..mid + 2.2,
-        Slide::Slope => bore - 0.4..mid + 6.0,
+        _ if bent && up < 0.0 => bore - 0.4..bore + 9.7,
+        _ if bent => bore - 1.0..mid + 2.2,
+        Slide::Slope | Slide::Steep => bore - 0.4..mid + 6.0,
         _ => bore - 0.4..mid + 2.2,
     };
     thick.contains(&r)
@@ -240,7 +247,9 @@ fn pipe(slide: Slide) -> BrickShape {
     let (sides, parts) = match slide {
         Slide::Chute => (&LOWER[..], 1),
         Slide::Slope => (&every[..], 4),
-        Slide::Left | Slide::Right => (&every[..], 8),
+        Slide::Left | Slide::Right | Slide::Steep => (&every[..], 8),
+        Slide::Long => (&every[..], 6),
+        Slide::SwayLeft | Slide::SwayRight => (&every[..], 8),
         _ => (&every[..], 1),
     };
     let mut d = Drawn::default();
@@ -248,8 +257,13 @@ fn pipe(slide: Slide) -> BrickShape {
     let (begin, end) = slide.ends();
     let end = end.expect("a pipe has two ends");
     let turned = slide.turns() != 0.0;
-    let wide = if turned { TURN as i32 + MID } else { 2 * MID };
-    let long = if turned { wide } else { LONG };
+    let sways = matches!(slide, Slide::SwayLeft | Slide::SwayRight);
+    let wide = match () {
+        () if turned => TURN as i32 + MID,
+        () if sways => 2 * MID + SWAY,
+        () => 2 * MID,
+    };
+    let long = if turned { wide } else { slide.long() as i32 };
     let high = match slide {
         Slide::Chute => CHUTE,
         _ => 2 * MID + (begin.at.y - end.at.y) as i32,
@@ -263,17 +277,18 @@ fn pipe(slide: Slide) -> BrickShape {
         joint(begin.at.as_ivec3(), -begin.along),
         joint(end.at.as_ivec3(), end.along),
     ];
-    let flat = |z0: i32, z1: i32| bx(MID - S, 0, z0, MID + S, P, z1);
+    let low = end.at.x as i32;
+    let flat = |z0: i32, z1: i32| bx(low - S, 0, z0, low + S, P, z1);
     match slide {
         Slide::Tube | Slide::Chute => {
-            solid.push(flat(0, LONG));
-            holds.extend((0..LONG / S).flat_map(|z| foot(MID - S, z * S)));
+            solid.push(flat(0, long));
+            holds.extend((0..long / S).flat_map(|z| foot(MID - S, z * S)));
         }
-        Slide::Slope => solid.push(flat(LONG - S, LONG)),
+        _ if !turned => {
+            solid.push(flat(long - S, long));
+            holds.extend(foot(low - S, long - S));
+        }
         _ => {}
-    }
-    if slide == Slide::Slope {
-        holds.extend(foot(MID - S, LONG - S));
     }
     if turned {
         // (Along the other way at its end.)
@@ -290,8 +305,8 @@ fn pipe(slide: Slide) -> BrickShape {
     }
     if slide == Slide::Tube {
         let top = 2 * MID;
-        solid.push(bx(MID - S, top - P, 0, MID + S, top, LONG));
-        holds.extend((0..LONG / S).flat_map(|z| {
+        solid.push(bx(MID - S, top - P, 0, MID + S, top, long));
+        holds.extend((0..long / S).flat_map(|z| {
             foot(MID - S, z * S).map(|c| Connector {
                 pos: c.pos + IVec3::Y * top,
                 dir: Dir::PosY,
