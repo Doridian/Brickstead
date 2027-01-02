@@ -47,10 +47,10 @@ fn rivers_run_one_way_from_a_spring_to_the_sea_or_a_lake() {
     let (mut heads, mut ponds, mut seas, mut lakes, mut joined) = (0, 0, 0, 0, 0);
     for plan in rivers(seed) {
         let c = plan.course(seed);
-        assert!(c.level.windows(2).all(|w| w[1] <= w[0]), "never rising");
+        assert!(c.levels().windows(2).all(|w| w[1] <= w[0]), "never rising");
         assert!(c.s.windows(2).all(|w| w[1] >= w[0]));
         let end = *c.pts.last().unwrap();
-        let last = *c.level.last().unwrap();
+        let last = *c.levels().last().unwrap();
         if let Some((_, o)) = plan.joins(seed) {
             joined += 1;
             // Into the other's water, at its level.
@@ -78,7 +78,7 @@ fn rivers_run_one_way_from_a_spring_to_the_sea_or_a_lake() {
             // The head is cut into rising land, well above the water,
             // and there's nothing of it beyond the head.
             let h = c.pts[0];
-            let wall = biome::land_height(seed, h.x, h.y) - c.level[0] as f64;
+            let wall = biome::land_height(seed, h.x, h.y) - c.levels()[0] as f64;
             assert!(wall >= (2 * COURSE) as f64, "a wall over the head");
             let past = h + (c.pts[0] - c.pts[1]).normalize() * 3.0;
             assert!(c.by(0, past).is_none());
@@ -119,7 +119,7 @@ fn rivers_follow_the_land() {
     let (mut near, mut all) = (0, 0);
     for plan in rivers(4) {
         let c = plan.course(4);
-        for (k, &level) in c.level.iter().enumerate() {
+        for (k, &level) in c.levels().iter().enumerate() {
             let p = c.place(k as f64 * DS);
             let lake = c.lakes.iter().any(|l| l.at(p).wet());
             if level == SEA_LEVEL || lake {
@@ -140,4 +140,33 @@ fn no_river_near_home() {
             assert!(at(1, i as f64 * 20.0, j as f64 * 20.0).is_none_or(|r| !r.wet()));
         }
     }
+}
+
+/// A lake's sides are looked at only as far out as matters: it's what it would
+/// be if they were looked at all the way.
+#[test]
+fn a_lake_is_what_all_the_land_round_it_makes_it() {
+    let (mut held, mut open) = (0, 0);
+    for k in 0..300 {
+        let h = hash2(3, k, 0);
+        let of = |h: u64| ((h & 0xffff_ffff) as f64 / 4294967296.0 - 0.5) * 300_000.0;
+        let centre = DVec2::new(of(h), of(h >> 32));
+        // (From well under the land there to some way over it.)
+        let land = biome::land_height(1, centre.x, centre.y);
+        let high = course::plate(land) + PLATE * ((h >> 7) as i64 % 40 - 30);
+        let low = high - 100;
+        let lake = course::Lake::fill(1, centre, low, high);
+        let out = (course::LAKE_RADIUS / STUD as f64) as usize;
+        let sides = (0..course::RAYS).map(|k| {
+            let d = course::Lake::towards(k);
+            let at = |r: usize| centre + d * (r as f64 * STUD as f64);
+            let land = (0..out).map(|r| biome::land_height(1, at(r).x, at(r).y));
+            land.fold(f64::MIN, f64::max)
+        });
+        let sides = sides.fold(f64::MAX, f64::min);
+        let level = high.min(course::plate(sides - PLATE as f64)).max(low);
+        assert_eq!(lake.level, level, "{centre}");
+        *(if level == high { &mut held } else { &mut open }) += 1;
+    }
+    assert!(held > 20 && open > 20, "{held} {open}");
 }

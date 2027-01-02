@@ -40,6 +40,7 @@ pub(crate) use self::below::{
 };
 pub use self::lots::Mass;
 pub(crate) use self::lots::car as parked_car;
+pub(crate) use self::region::is_country;
 pub use self::region::{HOME, OFF as EDGE, land, tamed, urban};
 pub use self::ruin::masses as ruin_masses;
 pub(crate) use self::ruin::{

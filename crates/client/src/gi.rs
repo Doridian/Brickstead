@@ -93,11 +93,99 @@ pub struct Lit<'a> {
     pub lamp: Vec3,
 }
 
-/// A way to look: the cells it goes through, each as the step to it in the
-/// grid and the face it's entered by.
+/// A way to look, and the cells it goes through.
 struct Ray {
     dir: Vec3,
-    steps: Vec<(isize, u8)>,
+    steps: Vec<Step>,
+}
+
+/// A cell on the way, as seen from where the ray starts.
+struct Step {
+    /// How far along x.
+    dx: i32,
+    /// How many rows on.
+    rows: isize,
+    /// The step there from the cell before, in the grid.
+    last: isize,
+    /// The face it's entered by.
+    face: u8,
+}
+
+/// What a cell sees along a ray.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Seen {
+    /// The last open cell on the way.
+    at: u32,
+    /// The opaque one after it and the face that's met, if one is.
+    met: Option<(u32, u8)>,
+    /// How brightly the brightest on the way glows.
+    most: u8,
+}
+
+/// Each row of cells along x, as bits.
+fn rows(is: impl Iterator<Item = bool>) -> Vec<u64> {
+    let mut rows = vec![0; (SIDE * SIDE) as usize];
+    for (i, _) in is.enumerate().filter(|(_, is)| *is) {
+        rows[i / SIDE as usize] |= 1 << (i % SIDE as usize);
+    }
+    rows
+}
+
+/// Each bit set in `bits`.
+fn each_bit(mut bits: u64, mut f: impl FnMut(usize)) {
+    while bits != 0 {
+        f(bits.trailing_zeros() as usize);
+        bits &= bits - 1;
+    }
+}
+
+/// What the cells `from` of row `row` see along `ray`, all at once: only
+/// where a ray ends, or comes by something that glows (`shining`, as brightly
+/// as `bright` says), is a cell looked at by itself. (Going along each
+/// cell's rays by themselves takes a section 1 ms longer.)
+fn look(
+    ray: &Ray,
+    (row, from): (usize, u64),
+    opaque: &[u64],
+    (shining, bright): (&[u64], &[u8]),
+    seen: &mut [Seen; SIDE as usize],
+) {
+    let first = row * SIDE as usize;
+    each_bit(from, |x| seen[x] = Seen::default());
+    let mut going = from;
+    // Where the cell before is from where it starts.
+    let mut off = 0;
+    for s in &ray.steps {
+        let there = row.wrapping_add_signed(s.rows);
+        let shifted = |bits: u64| {
+            if s.dx >= 0 {
+                bits >> s.dx
+            } else {
+                bits << -s.dx
+            }
+        };
+        let end = going & shifted(opaque[there]);
+        each_bit(end, |x| {
+            let at = (first + x).wrapping_add_signed(off);
+            let hit = at.wrapping_add_signed(s.last);
+            seen[x].at = at as u32;
+            seen[x].met = Some((hit as u32, s.face));
+        });
+        going &= !end;
+        if going == 0 {
+            return;
+        }
+        off += s.last;
+        if !shining.is_empty() {
+            each_bit(going & shifted(shining[there]), |x| {
+                let here = bright[(first + x).wrapping_add_signed(off)];
+                seen[x].most = seen[x].most.max(here);
+            });
+        }
+    }
+    each_bit(going, |x| {
+        seen[x].at = (first + x).wrapping_add_signed(off) as u32
+    });
 }
 
 /// Spread evenly over the sphere.
@@ -113,13 +201,19 @@ fn rays() -> Vec<Ray> {
             let each = dir.abs().max(Vec3::splat(1e-6)).recip();
             let mut next = each * 0.5;
             let mut steps = Vec::new();
+            let mut c = IVec3::ZERO;
             while next.min_element() < REACH {
                 let axis = next.min_position();
                 next[axis] += each[axis];
                 let up = dir[axis] > 0.0;
-                let to = if up { stride[axis] } else { -stride[axis] };
-                // (Going up, it's entered by its lower face.)
-                steps.push((to, 2 * axis as u8 + !up as u8));
+                c[axis] += if up { 1 } else { -1 };
+                steps.push(Step {
+                    dx: c.x,
+                    rows: (c.y + SIDE * c.z) as isize,
+                    last: if up { stride[axis] } else { -stride[axis] },
+                    // (Going up, it's entered by its lower face.)
+                    face: 2 * axis as u8 + !up as u8,
+                });
             }
             Ray { dir, steps }
         })
@@ -207,6 +301,49 @@ impl Lit<'_> {
     }
 }
 
+/// What a cell has seen along its rays so far.
+#[derive(Clone, Copy, Default)]
+struct Sum {
+    day: Vec3,
+    /// How much of it's from above.
+    day_up: f32,
+    glow: Vec3,
+    sky: f32,
+    sky_from: Vec3,
+    shine: f32,
+    shines_from: Vec3,
+}
+
+impl Sum {
+    /// Along `dir` there's `back` sent back (daylight and lamplight), `sky`
+    /// of the sky, and a glow of `most` at the most.
+    fn add(&mut self, dir: Vec3, back: [Vec3; 2], sky: f32, most: u8) {
+        self.day += back[0];
+        self.day_up += back[0].element_sum() * dir.y;
+        self.glow += back[1];
+        self.sky += sky;
+        self.sky_from += sky * dir;
+        // Brightest where the lamp itself is: much the most, so it's
+        // that way and not the middle of all that's lit.
+        let b = (most as f32 / 16.0).powi(8);
+        self.shine += b;
+        self.shines_from += b * dir;
+    }
+
+    /// Day (w: how much of it's from above), glow, sky and lamps' direction.
+    fn found(&self) -> [Vec4; 4] {
+        let per = 1.0 / RAYS as f32;
+        let mean = |v: Vec3, of: f32| if of > 1e-6 { v / of } else { Vec3::ZERO };
+        let up = self.day_up / self.day.element_sum().max(1e-6);
+        [
+            (self.day * per).extend(up),
+            (self.glow * per).extend(0.0),
+            mean(self.sky_from, self.sky).extend(self.sky * per),
+            mean(self.shines_from, self.shine).extend(0.0),
+        ]
+    }
+}
+
 /// What each cell of the section (and its border) looks out on, as the slabs
 /// after its light: added to `out`.
 pub fn look_round(lit: &Lit, out: &mut Vec<u8>) {
@@ -214,34 +351,38 @@ pub fn look_round(lit: &Lit, out: &mut Vec<u8>) {
     if !glows && lit.sky.iter().all(|&l| l == 0) {
         return;
     }
-    let (n, dim) = (DIM as i32, DIM);
-    let grid = |c: IVec3| {
-        let c = c - 1 + ROUND;
-        (c.x + SIDE * (c.y + SIDE * c.z)) as usize
+    let n = DIM as i32;
+    let total = DIM * DIM * DIM;
+    // The rows of them in the grid, each with where in the grid and in the
+    // slabs its first would be, were it as long as the grid's.
+    let ours = || {
+        let all = (0..n).flat_map(move |z| (0..n).map(move |y| (y, z)));
+        all.map(move |(y, z)| {
+            let row = (y + ROUND - 1 + SIDE * (z + ROUND - 1)) as usize;
+            (
+                row,
+                row * SIDE as usize,
+                (n * (y + n * z) + 1 - ROUND) as isize,
+            )
+        })
     };
-    let cells = |f: &mut dyn FnMut(IVec3, usize)| {
-        let mut t = 0;
-        for z in 0..n {
-            for y in 0..n {
-                for x in 0..n {
-                    f(IVec3::new(x, y, z), t);
-                    t += 1;
-                }
-            }
-        }
-    };
-    let total = dim * dim * dim;
+    let slab = |first: isize, x: usize| x.wrapping_add_signed(first);
+    let across = ((1u64 << n) - 1) << (ROUND - 1);
     // Cells with something in them or beside them are looked at by a face:
     // spread along each axis in turn.
-    let mut near = vec![false; total];
-    cells(&mut |c, t| {
-        near[t] = (lit.filled)(grid(c), c.max_element() > N + 1);
-    });
-    for step in [1, dim, dim * dim] {
+    let mut near = vec![0u64; (SIDE * SIDE) as usize];
+    for (t, (row, first, _)) in ours().enumerate() {
+        let (y, z) = (t as i32 % n, t as i32 / n);
+        each_bit(across, |x| {
+            let past = (x as i32 + 1 - ROUND).max(y).max(z) > N + 1;
+            near[row] |= ((lit.filled)(first + x, past) as u64) << x;
+        });
+        near[row] |= (near[row] << 1 | near[row] >> 1) & across;
+    }
+    for step in [1, SIDE as usize] {
         let was = near.clone();
-        for t in 0..total {
-            let at = t / step % dim;
-            near[t] |= (at > 0 && was[t - step]) || (at + 1 < dim && was[t + step]);
+        for (row, ..) in ours() {
+            near[row] |= was[row - step] | was[row + step];
         }
     }
 
@@ -260,106 +401,97 @@ pub fn look_round(lit: &Lit, out: &mut Vec<u8>) {
 
     // Day (w: how much of it's from above), glow, sky and lamps' direction.
     let mut found = vec![[Vec4::ZERO; 4]; total];
-    cells(&mut |c, t| {
-        let i = grid(c);
-        if lit.opaque[i] {
-            return;
-        }
-        if !near[t] {
+    let opaque = rows(lit.opaque.iter().copied());
+    let shining = if glows {
+        rows(bright.iter().map(|&b| b > 0))
+    } else {
+        Vec::new()
+    };
+    let mut seen = [Seen::default(); SIDE as usize];
+    for (row, first, to) in ours() {
+        let open = across & !opaque[row];
+        each_bit(open & !near[row], |x| {
             // Only for what hangs in the air there (cables): as if over flat
             // ground.
-            let s = squared(lit.sky[i], MAX);
-            found[t][0] = (BEYOND * s * 0.5).extend(-0.5);
-            found[t][2] = OPEN_SKY.truncate().extend(OPEN_SKY.w * s);
-            return;
+            let s = squared(lit.sky[first + x], MAX);
+            let f = &mut found[slab(to, x)];
+            f[0] = (BEYOND * s * 0.5).extend(-0.5);
+            f[2] = OPEN_SKY.truncate().extend(OPEN_SKY.w * s);
+        });
+        let from = open & near[row];
+        if from == 0 {
+            continue;
         }
-        let (mut day, mut day_up, mut glow) = (Vec3::ZERO, 0.0, Vec3::ZERO);
-        let (mut sky, mut sky_from) = (0.0, Vec3::ZERO);
-        let (mut shine, mut shines_from) = (0.0, Vec3::ZERO);
+        let mut sums = [Sum::default(); SIDE as usize];
         for ray in &rays {
-            let mut at = i;
-            let mut met = None;
-            let mut most = 0;
-            for &(step, face) in &ray.steps {
-                let next = at.wrapping_add_signed(step);
-                if lit.opaque[next] {
-                    met = Some((next, face));
-                    break;
-                }
-                at = next;
-                if !bright.is_empty() {
-                    most = most.max(bright[at]);
-                }
-            }
-            let (back, seen) = if let Some((hit, face)) = met {
-                let k = &mut known[hit * 6 + face as usize];
-                if *k == 0 {
-                    faces.push(lit.sent_back(hit, at, face));
-                    *k = faces.len() as u32;
-                }
-                (faces[*k as usize - 1], 0.0)
-            } else {
-                let s = squared(lit.sky[at], MAX);
-                let up = ray.dir.y > 0.0;
-                (
-                    [
-                        if up { Vec3::ZERO } else { BEYOND * s },
-                        if glows {
-                            BEYOND * lit.glow_at(at)
-                        } else {
-                            Vec3::ZERO
-                        },
-                    ],
-                    if up { s } else { 0.0 },
-                )
-            };
-            day += back[0];
-            day_up += back[0].element_sum() * ray.dir.y;
-            glow += back[1];
-            sky += seen;
-            sky_from += seen * ray.dir;
-            // Brightest where the lamp itself is: much the most, so it's
-            // that way and not the middle of all that's lit.
-            let b = (most as f32 / 16.0).powi(8);
-            shine += b;
-            shines_from += b * ray.dir;
+            look(ray, (row, from), &opaque, (&shining, &bright), &mut seen);
+            each_bit(from, |x| {
+                let Seen { at, met, most } = seen[x];
+                let at = at as usize;
+                let (back, sky) = if let Some((hit, face)) = met {
+                    let k = &mut known[hit as usize * 6 + face as usize];
+                    if *k == 0 {
+                        faces.push(lit.sent_back(hit as usize, at, face));
+                        *k = faces.len() as u32;
+                    }
+                    (faces[*k as usize - 1], 0.0)
+                } else {
+                    let s = squared(lit.sky[at], MAX);
+                    let up = ray.dir.y > 0.0;
+                    let day = if up { Vec3::ZERO } else { BEYOND * s };
+                    let glow = if glows {
+                        BEYOND * lit.glow_at(at)
+                    } else {
+                        Vec3::ZERO
+                    };
+                    ([day, glow], if up { s } else { 0.0 })
+                };
+                sums[x].add(ray.dir, back, sky, most);
+            });
         }
-        let per = 1.0 / RAYS as f32;
-        let mean = |v: Vec3, of: f32| if of > 1e-6 { v / of } else { Vec3::ZERO };
-        found[t] = [
-            (day * per).extend(day_up / day.element_sum().max(1e-6)),
-            (glow * per).extend(0.0),
-            mean(sky_from, sky).extend(sky * per),
-            mean(shines_from, shine).extend(0.0),
-        ];
-    });
+        each_bit(from, |x| found[slab(to, x)] = sums[x].found());
+    }
 
     // Opaque cells are only filtered towards: they take the mean of the open
     // ones round them, so nothing shows of the walls themselves.
-    cells(&mut |c, t| {
-        if !lit.opaque[grid(c)] {
-            return;
-        }
-        let mut sum = [Vec4::ZERO; 4];
-        let mut open = 0.0;
-        for d in 0..27 {
-            let d = IVec3::new(d % 3, d / 3 % 3, d / 9) - 1;
-            let o = c + d;
-            if o.min_element() < 0 || o.max_element() >= n || lit.opaque[grid(o)] {
-                continue;
-            }
+    let mut open = vec![0u64; (SIDE * SIDE) as usize];
+    for (row, ..) in ours() {
+        open[row] = across & !opaque[row];
+    }
+    let round: Vec<(i32, usize, isize, f32)> = (0..27)
+        .map(|d| IVec3::new(d % 3, d / 3 % 3, d / 9) - 1)
+        .filter(|&d| d != IVec3::ZERO)
+        .map(|d| {
             // Those across a face count for more than those round a corner.
             let w = [0.0, 1.0, 0.25, 0.1][d.abs().element_sum() as usize];
-            let from = &found[(o.x + n * (o.y + n * o.z)) as usize];
-            for (s, f) in sum.iter_mut().zip(from) {
-                *s += *f * w;
+            let rows = (d.y + 1 + SIDE * (d.z + 1)) as usize;
+            (d.x + 1, rows, (d.x + n * (d.y + n * d.z)) as isize, w)
+        })
+        .collect();
+    for (row, _, to) in ours() {
+        // (Most are deep in the ground, with nothing open beside them.)
+        let corner = row - 1 - SIDE as usize;
+        let any = (0..9).fold(0, |any, k| {
+            any | open[corner + k % 3 + SIDE as usize * (k / 3)]
+        });
+        let any = any | any << 1 | any >> 1;
+        each_bit(across & opaque[row] & any, |x| {
+            let t = slab(to, x);
+            let mut sum = [Vec4::ZERO; 4];
+            let mut of = 0.0;
+            for &(dx, rows, step, w) in &round {
+                if open[corner + rows] >> (x as i32 - 1 + dx) & 1 == 0 {
+                    continue;
+                }
+                let from = &found[t.wrapping_add_signed(step)];
+                for (s, f) in sum.iter_mut().zip(from) {
+                    *s += *f * w;
+                }
+                of += w;
             }
-            open += w;
-        }
-        if open > 0.0 {
-            found[t] = sum.map(|s| s / open);
-        }
-    });
+            found[t] = sum.map(|s| s / of);
+        });
+    }
 
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     let root = |v: Vec3| v.to_array().map(|v| byte(v.max(0.0).sqrt()));
@@ -381,5 +513,62 @@ pub fn look_round(lit: &Lit, out: &mut Vec<u8>) {
             let [x, y, z] = way(f[3].truncate());
             out.extend([x, y, z, 0]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row that looks all at once sees what each of its cells would by
+    /// going along the ray alone, in the dark and among lamps.
+    #[test]
+    fn a_row_sees_what_each_cell_alone_would() {
+        let mut state = 5u64;
+        let mut rnd = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            state >> 33
+        };
+        let solid: Vec<bool> = (0..CELLS).map(|_| rnd() % 9 == 0).collect();
+        let lamps: Vec<u8> = (0..CELLS)
+            .map(|_| if rnd() % 5 == 0 { rnd() as u8 % 32 } else { 0 })
+            .collect();
+        let opaque = rows(solid.iter().copied());
+        let shining = rows(lamps.iter().map(|&b| b > 0));
+        let side = SIDE as usize;
+        let (mut met, mut through) = (0, 0);
+        for (y, z) in [(10, 10), (30, 20), (47, 47)] {
+            let row = y + side * z;
+            let from = (10..48).filter(|x| !solid[row * side + x]);
+            let from = from.fold(0, |bits, x| bits | 1 << x);
+            for ray in &rays() {
+                let mut dark = [Seen::default(); SIDE as usize];
+                let mut seen = dark;
+                look(ray, (row, from), &opaque, (&[], &[]), &mut dark);
+                look(ray, (row, from), &opaque, (&shining, &lamps), &mut seen);
+                each_bit(from, |x| {
+                    let mut alone = Seen::default();
+                    let mut at = row * side + x;
+                    for s in &ray.steps {
+                        let next = at.wrapping_add_signed(s.last);
+                        if solid[next] {
+                            alone.met = Some((next as u32, s.face));
+                            break;
+                        }
+                        at = next;
+                        alone.most = alone.most.max(lamps[at]);
+                    }
+                    alone.at = at as u32;
+                    assert_eq!(seen[x], alone, "{x} {y} {z} along {}", ray.dir);
+                    assert_eq!(dark[x], Seen { most: 0, ..alone });
+                    *(if alone.met.is_some() {
+                        &mut met
+                    } else {
+                        &mut through
+                    }) += 1;
+                });
+            }
+        }
+        assert!(met > 1000 && through > 500, "{met} {through}");
     }
 }

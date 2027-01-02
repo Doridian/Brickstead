@@ -43,6 +43,12 @@ fn rock_since(y: i32) -> Option<u16> {
     }
 }
 
+/// Whether section `pos`, saved by generator `version`, may have had empty
+/// space in it where there's rock.
+pub(crate) fn had_no_rock(pos: SectionPos, version: u16) -> bool {
+    rock_since(pos.0.y).is_some_and(|since| version < since)
+}
+
 /// The heights (units) between which section `y`'s rock may be taken out:
 /// not hell's own, and not the ground.
 fn soft(y: i32) -> (i64, i64) {
@@ -197,7 +203,7 @@ impl Server {
     /// `section`, saved at `pos` by generator `version`, as it's to be with
     /// rock round it; none if there's nothing left of it to keep.
     pub(crate) fn sunk(&self, pos: SectionPos, section: Section, version: u16) -> Option<Section> {
-        if rock_since(pos.0.y).is_none_or(|since| version >= since) {
+        if !had_no_rock(pos, version) {
             return Some(section);
         }
         if !matches!(Layer::of(pos.0.y), Layer::Ground | Layer::Hell) {

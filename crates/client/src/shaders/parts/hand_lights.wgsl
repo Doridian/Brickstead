@@ -4,8 +4,11 @@
 // torch with its map doesn't show in the frame's 3.3 ms (2560 x 1440, a Radeon
 // RX 7900 XTX).
 
-// Directions along a map's side.
+// Directions along a map's side. It's kept by the gaps between them, those
+// past its edges too: a texel has how far it is in the four directions round
+// one (`gaps` in sight/mod.rs).
 const SIGHT_SIDE = 64;
+const SIGHT_GAPS = SIGHT_SIDE + 1;
 // How much nearer the light than a surface what's hidden it must be, and how
 // far before it (units): bricks are only known to a stud and a plate.
 const SIGHT_SLACK = 14.0;
@@ -25,6 +28,22 @@ fn sight_way(c: vec2<i32>, beam: bool, along: vec3<f32>, beside: mat2x3<f32>, wi
     let z = 1.0 - abs(uv.x) - abs(uv.y);
     let fold = max(-z, 0.0);
     return normalize(vec3(uv - fold * select(vec2(-1.0), vec2(1.0), uv >= vec2(0.0)), z));
+}
+
+// Which direction of a map `c` is, which may be one past its edges: over those
+// of a beam's there's no more, over others' its other half, turned round.
+fn sight_cell(c: vec2<i32>, beam: bool) -> vec2<i32> {
+    if beam {
+        return clamp(c, vec2(0), vec2(SIGHT_SIDE - 1));
+    }
+    var on = c;
+    if on.x < 0 || on.x >= SIGHT_SIDE {
+        on = vec2(clamp(on.x, 0, SIGHT_SIDE - 1), SIGHT_SIDE - 1 - on.y);
+    }
+    if on.y < 0 || on.y >= SIGHT_SIDE {
+        on = vec2(SIGHT_SIDE - 1 - on.x, clamp(on.y, 0, SIGHT_SIDE - 1));
+    }
+    return on;
 }
 
 // How much of light `i` gets to `rel`, on a surface that faces `n`.
@@ -62,37 +81,28 @@ fn sight(i: u32, rel: vec3<f32>, n: vec3<f32>) -> f32 {
         }
     }
     let at = (uv * 0.5 + 0.5) * f32(SIGHT_SIDE) - 0.5;
-    let first = vec2<i32>(floor(at));
-    let part = at - floor(at);
+    let first = clamp(vec2<i32>(floor(at)), vec2(-1), vec2(SIGHT_SIDE - 1));
+    let gap = (first.y + 1) * SIGHT_GAPS + first.x + 1;
+    let hits = wave_cells[SIGHTS_AT + i32(i) * SIGHT_GAPS * SIGHT_GAPS + gap];
+    var hidden = hits < vec4(far - slack);
+    if !any(hidden) {
+        return 1.0;
+    }
     // The surface's own plane, seen from the light: what's on it hides none of
     // it, however flat the light falls. (One facing away has all before it.)
     let plane = dot(n, to);
-    let facing = plane < 0.0;
-    let start = 4 * SIGHTS_AT + i32(i) * SIGHT_SIDE * SIGHT_SIDE;
-    var sum = 0.0;
-    for (var k = 0; k < 4; k++) {
-        let step = vec2(k & 1, k >> 1u);
-        var c = first + step;
-        if beam {
-            c = clamp(c, vec2(0), vec2(SIGHT_SIDE - 1));
-        } else {
-            // Over an edge is its other half, turned round.
-            if c.x < 0 || c.x >= SIGHT_SIDE {
-                c = vec2(clamp(c.x, 0, SIGHT_SIDE - 1), SIGHT_SIDE - 1 - c.y);
-            }
-            if c.y < 0 || c.y >= SIGHT_SIDE {
-                c = vec2(SIGHT_SIDE - 1 - c.x, clamp(c.y, 0, SIGHT_SIDE - 1));
+    if plane < 0.0 {
+        for (var k = 0; k < 4; k++) {
+            if hidden[k] {
+                let way = sight_way(sight_cell(first + vec2(k & 1, k >> 1u), beam), beam, along, beside, wide);
+                hidden[k] = dot(n, way) * hits[k] - plane > slack;
             }
         }
-        let cell = start + c.y * SIGHT_SIDE + c.x;
-        let hit = wave_cells[cell >> 2u][cell & 3];
-        var hidden = hit < far - slack;
-        if hidden && facing {
-            hidden = dot(n, sight_way(c, beam, along, beside, wide)) * hit - plane > slack;
-        }
-        let w = select(1.0 - part, part, step == vec2(1));
-        sum += select(w.x * w.y, 0.0, hidden);
     }
+    let part = at - floor(at);
+    let off = 1.0 - part;
+    let open = select(vec4(1.0), vec4(0.0), hidden);
+    let sum = dot(open, vec4(off.x * off.y, part.x * off.y, off.x * part.y, part.x * part.y));
     return smoothstep(0.0, 1.0, sum);
 }
 

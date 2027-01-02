@@ -72,6 +72,66 @@ fn job_costs() {
     }
 }
 
+/// How long it takes from joining a world until all the land round the player
+/// and far off stands, in singleplayer: what the job threads spent it on, and
+/// how much memory all of it takes. Run like `job_costs`, by itself.
+#[test]
+#[ignore]
+fn joining_costs() {
+    let seed = std::env::var("BRICKSTEAD_SEED").map_or(1, |s| s.parse().unwrap());
+    let mut server = Server::new(seed, None);
+    server.work_ahead();
+    let end = server.connect();
+    let mut t = Terrain::new(seed);
+    // (Where nobody starts, so the land is as it mostly is.)
+    let cam = match std::env::var("BRICKSTEAD_CAMERA") {
+        Ok(at) => {
+            let at: Vec<f64> = at.split(',').map(|v| v.parse().unwrap()).collect();
+            DVec3::new(at[0], at[1], at[2])
+        }
+        Err(_) => DVec3::new(20_000.0, 300.0, 9000.0),
+    };
+    let hello = ClientMsg::Hello {
+        gen_version: GEN_VERSION,
+        player: [0; 16],
+    };
+    end.send(hello).unwrap();
+    let (mut meshes, mut bytes) = (0, 0);
+    let mut on_event = |e| {
+        if let TerrainEvent::Upload(_, m) = e {
+            meshes += 1;
+            bytes += m.quads.len() * 12 + m.studs.len() * 8 + m.free.len() * 20 + m.light.bytes();
+        }
+    };
+    let start = Instant::now();
+    let (mut idle_ticks, mut near, mut ticked) = (0, None, start);
+    while idle_ticks < 100 {
+        if ticked.elapsed() > Duration::from_millis(33) {
+            ticked = Instant::now();
+            end.send(ClientMsg::Position(cam)).unwrap();
+            server.tick();
+        }
+        while let Some(msg) = end.try_recv().unwrap() {
+            t.handle(msg, &mut on_event);
+        }
+        t.update(cam, &mut on_event);
+        idle_ticks = if t.is_idle() { idle_ticks + 1 } else { 0 };
+        near = near.or_else(|| t.is_loaded().then(|| start.elapsed()));
+        assert!(start.elapsed() < STUCK, "stuck");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let all = start.elapsed() - Duration::from_millis(200);
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let of = |what: &str| {
+        let line = status.lines().find(|l| l.starts_with(what));
+        line.map_or("?", |l| l[what.len()..].trim()).to_owned()
+    };
+    println!("seed {seed}: loaded after {near:.2?}, all there after {all:.2?}");
+    println!("  {}", t.ctx.times.tell().unwrap_or_default());
+    println!("  {meshes} meshes of {} MB", bytes >> 20);
+    println!("  memory: {}, {} at most", of("VmRSS:"), of("VmHWM:"));
+}
+
 /// What a frame has to do when 200 bricks go at once, as when part of a
 /// building falls. Run like `job_costs`.
 #[test]

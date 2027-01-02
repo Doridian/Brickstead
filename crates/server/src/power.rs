@@ -1,11 +1,54 @@
 //! Power and logic in the world (`grid.rs`): finding the parts, and telling
 //! players what's lit.
 
+use brickstead_common::lattice::SectionPos;
+use brickstead_common::power::Part;
+
 use crate::Server;
 use crate::ahead::{self, Job};
 use crate::grid;
 
 impl Server {
+    /// Have the grid look at section `pos` as it's saved, here and now.
+    /// Whether it is, and can be read.
+    fn wire_saved(&mut self, pos: SectionPos) -> bool {
+        let Some(s) = self.load_saved(pos) else {
+            return false;
+        };
+        let parts = self.grid.find(&self.reg, pos, &s);
+        self.wire(pos, parts);
+        true
+    }
+
+    /// Section `pos` has been read from the saves, and has `parts`.
+    fn wire(&mut self, pos: SectionPos, parts: Vec<Part>) {
+        self.modified.insert(pos);
+        self.grid.set_parts(pos, parts);
+        self.beams.look_at(pos);
+    }
+
+    /// What's electrical in saved section `pos` has been found, or that it
+    /// takes more than what's saved to tell.
+    pub(crate) fn learn_saved(&mut self, pos: SectionPos, parts: Option<Vec<Part>>) {
+        // (Loaded or changed since, it's known already.)
+        if self.grid.has(pos) {
+            return;
+        }
+        match parts {
+            _ if self.loaded.contains(&pos) => {
+                self.grid.set(&self.reg, pos, self.world.section(pos));
+            }
+            Some(parts) => self.wire(pos, parts),
+            None if self.wire_saved(pos) => {}
+            // (It can't be read, and has been put aside.)
+            None => {
+                if let Some(ahead) = &mut self.ahead {
+                    ahead.ask(Job::Built(pos));
+                }
+            }
+        }
+    }
+
     /// Look at a few more sections for their electrical parts, and tell
     /// everyone what went on or off.
     pub(crate) fn power(&mut self) {
@@ -15,11 +58,12 @@ impl Server {
         for pos in self.grid.next_wanted(grid::INDEX_PER_TICK.min(most)) {
             if self.loaded.contains(&pos) {
                 self.grid.set(&self.reg, pos, self.world.section(pos));
-            } else if let Some(s) = self.load_saved(pos) {
-                self.modified.insert(pos);
-                self.grid.set(&self.reg, pos, Some(&s));
-                self.beams.look_at(pos);
-            } else {
+            } else if let Some((ahead, blob)) = (self.ahead.as_mut())
+                .zip((self.saves.as_mut()).and_then(|s| s.load(pos).ok().flatten()))
+            {
+                // (Unpacking a full one takes as long as a whole quiet tick.)
+                ahead.ask_saved(pos, blob);
+            } else if !self.wire_saved(pos) {
                 if let Some(ahead) = &mut self.ahead {
                     ahead.ask(Job::Built(pos));
                     continue;

@@ -48,7 +48,7 @@ impl Group {
     /// Work out what's joined, if it has plumbing and its valves aren't as
     /// they were, and how hard its pumps are run.
     pub(super) fn plumb(&mut self) {
-        if !self.has_plumbing() {
+        if !self.has_plumbing {
             return;
         }
         let open = self.open();
@@ -85,15 +85,11 @@ impl Group {
         self.plumbed = Some(Arc::new(plumbed));
     }
 
-    pub(super) fn has_plumbing(&self) -> bool {
-        let plumbing = |p: &power::Part| matches!(p.role, Role::Plumb(..));
-        self.all.iter().any(plumbing)
-    }
-
     /// Where its plumbing is.
     pub(super) fn plumbing(&self) -> impl Iterator<Item = I64Vec3> {
         let plumbing = |p: &&power::Part| matches!(p.role, Role::Plumb(..));
-        self.all.iter().filter(plumbing).map(|p| p.pos)
+        let all = self.all.iter().filter(|_| self.has_plumbing);
+        all.filter(plumbing).map(|p| p.pos)
     }
 }
 
@@ -141,8 +137,8 @@ impl Grid {
         if !self.reached(p, p + 1).iter().all(|s| self.has(*s)) {
             return false;
         }
-        let part = self.cells.get(&p.div_euclid(power::CELL));
-        let slot = part.and_then(|id| self.slots[*id as usize].as_ref());
+        let part = self.touch.at(p.div_euclid(power::CELL));
+        let slot = part.and_then(|id| self.slots[id as usize].as_ref());
         let Some(g) = slot.map(|s| s.group) else {
             return true;
         };

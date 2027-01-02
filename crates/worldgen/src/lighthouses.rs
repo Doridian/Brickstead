@@ -102,35 +102,39 @@ fn any_pier(seed: u64, at: (i64, i64), mut is: impl FnMut(&Site) -> bool) -> boo
 }
 
 /// Those that the coast may have, by cell.
-static COASTS: Kept<Option<Site>> = Kept::new(1 << 13);
+static COASTS: Kept<bool> = Kept::new(1 << 13);
 static STANDS: Kept<bool> = Kept::new(1 << 12);
 
+/// Where that of structure cell (cx, cz) would be, if it's one of those that
+/// may have one: whether the land there lets it (`fits`) takes far longer to
+/// find out.
 fn coast_site(wg: &WorldGen, cx: i64, cz: i64) -> Option<Site> {
     let rank = features::light_rank(wg, cx, cz)?;
-    COASTS.get((wg.seed, cx, cz), || {
-        let at = features::light_site(wg, cx, cz)?;
-        Some(Site { at, rank })
-    })
+    let at = features::light_place(wg, cx, cz);
+    Some(Site { at, rank })
+}
+
+fn fits(wg: &WorldGen, cx: i64, cz: i64) -> bool {
+    COASTS.get((wg.seed, cx, cz), || features::light_fits(wg, cx, cz))
 }
 
 /// Whether the lighthouse that the coast in structure cell (cx, cz) may have
 /// is there.
 pub(super) fn on_coast(wg: &WorldGen, cx: i64, cz: i64) -> bool {
-    if features::light_rank(wg, cx, cz).is_none() {
+    let Some(site) = coast_site(wg, cx, cz) else {
         return false;
-    }
+    };
     STANDS.get((wg.seed, cx, cz), || {
-        let Some(site) = coast_site(wg, cx, cz) else {
+        if !fits(wg, cx, cz) {
             return false;
-        };
+        }
         let [x, z] = about(site.at);
         let cells = |(a, b): (i64, i64)| a.div_euclid(CELL)..=b.div_euclid(CELL);
         let beaten = cells(z).any(|cz| {
-            // (By rank first: that's a hash, and where one may stand is not.)
-            let first = |cx| features::light_rank(wg, cx, cz).is_some_and(|r| r >= site.rank);
-            cells(x)
-                .filter(|&cx| first(cx))
-                .any(|cx| coast_site(wg, cx, cz).is_some_and(|other| site.yields_to(&other)))
+            cells(x).any(|cx| {
+                let before = coast_site(wg, cx, cz).is_some_and(|other| site.yields_to(&other));
+                before && fits(wg, cx, cz)
+            })
         });
         !beaten
             && !any_pier(wg.seed, site.at, |o| {

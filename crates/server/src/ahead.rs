@@ -39,6 +39,8 @@ pub enum Job {
     Whole(SectionPos),
     /// Only what's built on it.
     Built(SectionPos),
+    /// What's electrical in a saved one.
+    Saved(SectionPos),
     /// The boats tied up in a column of sections (x, z).
     Berths(IVec2),
     /// The lie of the land over a column.
@@ -75,6 +77,9 @@ pub enum Done {
     Whole(SectionPos, Box<Section>, Vec<Part>),
     /// Only its parts.
     Built(SectionPos, Vec<Part>),
+    /// The same of one that's saved: none if it can't be told from that
+    /// alone, or can't be read.
+    Saved(SectionPos, Option<Vec<Part>>),
     Berths(IVec2, Vec<Berth>),
     Ground(Slab, Tile),
     Sun(Panels, Vec<Point>),
@@ -90,7 +95,8 @@ const MOST: usize = 512;
 /// Of those, how many are kept for sections players may build on.
 pub const KEPT_FOR_WHOLE: usize = 128;
 
-/// Jobs waiting: those someone's waiting for, then the rest.
+/// Jobs waiting: those someone's waiting for (columns to stream, and what
+/// edits wait for), then the rest.
 #[derive(Default)]
 struct Queue {
     urgent: VecDeque<Job>,
@@ -103,6 +109,8 @@ struct Queue {
     changed: HashMap<Slab, Changed>,
     /// The panels to look up from (`Job::Sun`).
     skywards: HashMap<Panels, Skywards>,
+    /// Sections as they're saved (`Job::Saved`).
+    saved: HashMap<SectionPos, Vec<u8>>,
     /// Sections nobody needs any more, to free: a good 50 µs each.
     waste: Vec<Arc<Section>>,
     stopped: bool,
@@ -148,6 +156,11 @@ impl Ahead {
                         Job::Built(pos) => {
                             let section = wg.built(&reg, pos);
                             Done::Built(pos, grid::parts(&reg, &roles, pos, &section))
+                        }
+                        Job::Saved(pos) => {
+                            let section = crate::sections::read(&reg, pos, &given.saved);
+                            let parts = section.map(|s| grid::parts(&reg, &roles, pos, &s));
+                            Done::Saved(pos, parts)
                         }
                         Job::Berths(col) => {
                             let (x, z) = crate::berths::area(col);
@@ -203,14 +216,49 @@ impl Ahead {
                 Job::Bounds(_) => queue.urgent.push_back(job),
                 // The latest first: that's where they are now.
                 Job::Whole(_) => queue.rest.push_front(job),
-                Job::Built(_) | Job::Berths(_) | Job::Ground(_) | Job::Sun(_) | Job::Lights(_) => {
-                    queue.rest.push_back(job)
-                }
+                Job::Built(_)
+                | Job::Saved(_)
+                | Job::Berths(_)
+                | Job::Ground(_)
+                | Job::Sun(_)
+                | Job::Lights(_) => queue.rest.push_back(job),
                 // (With what's to be done: `ask_far`.)
                 Job::Far(_) | Job::Strain => {}
             }
             wake.notify_one();
         }
+    }
+
+    /// Have the electrical parts found of the section saved at `pos` as
+    /// `blob`. (Only while there's room.)
+    pub fn ask_saved(&mut self, pos: SectionPos, blob: Vec<u8>) {
+        let job = Job::Saved(pos);
+        if self.room() == 0 || self.asked.contains(&job) {
+            return;
+        }
+        let mut queue = self.queue.0.lock().expect("not poisoned");
+        queue.saved.insert(pos, blob);
+        drop(queue);
+        self.ask(job);
+    }
+
+    /// Have all of section `pos` made before anything else, even if there's no
+    /// room: an edit waits for it. (Where many fly about there are hundreds to
+    /// make, and the latest asked for come first: it would be made when it's
+    /// too late.)
+    pub fn ask_first(&mut self, pos: SectionPos) {
+        let job = Job::Whole(pos);
+        let (queue, wake) = &*self.queue;
+        let mut queue = queue.lock().expect("not poisoned");
+        if !self.asked.insert(job) {
+            // (Or it's being made already, or comes first as it is.)
+            let Some(at) = queue.rest.iter().position(|j| *j == job) else {
+                return;
+            };
+            queue.rest.remove(at);
+        }
+        queue.urgent.push_back(job);
+        wake.notify_one();
     }
 
     /// Whether there's room for a bit more of the animals' map. (Only a
@@ -288,6 +336,8 @@ struct With {
     changed: Changed,
     /// The panels, for a `Sun`.
     up: Skywards,
+    /// The section as it's saved, for a `Saved`.
+    saved: Vec<u8>,
     /// The sections, for a `Far`.
     task: cubes::Task,
     /// The build, for `Strain`.
@@ -316,6 +366,7 @@ fn next_job(queue: &Shared) -> Option<(Job, With)> {
                 Job::Ground(slab) => {
                     with.changed = queue.changed.remove(&slab).unwrap_or_default();
                 }
+                Job::Saved(pos) => with.saved = queue.saved.remove(&pos).unwrap_or_default(),
                 Job::Sun(of) => with.up = queue.skywards.remove(&of).unwrap_or_default(),
                 _ => {}
             }
@@ -340,5 +391,44 @@ impl Drop for Ahead {
             queue.stopped = true;
         }
         wake.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::IVec3;
+
+    use super::*;
+
+    /// With more to make than there's room for, what an edit waits for comes
+    /// first all the same, and once.
+    #[test]
+    fn what_an_edit_waits_for_is_made_before_all_else() {
+        // (Nobody takes anything up but the test.)
+        let (queue, (_finished, done)) = (Shared::default(), channel());
+        let mut ahead = Ahead {
+            queue: queue.clone(),
+            done,
+            asked: HashSet::new(),
+        };
+        let at = |x: i32| SectionPos(IVec3::new(x, 0, 0));
+        for x in 0..2 * MOST as i32 {
+            ahead.ask(Job::Whole(at(x)));
+        }
+        assert_eq!(ahead.room(), 0);
+        // One long asked for, and one there was no room for.
+        let wanted = [at(0), at(2 * MOST as i32 - 1)];
+        for pos in wanted.iter().chain(&wanted) {
+            ahead.ask_first(*pos);
+        }
+        let mut made: Vec<Job> = Vec::new();
+        while made.len() < MOST + 1 {
+            made.push(next_job(&queue).expect("it isn't over").0);
+        }
+        assert_eq!(made[..2], wanted.map(Job::Whole));
+        let all: HashSet<&Job> = made.iter().collect();
+        assert_eq!(all.len(), made.len());
+        let queue = queue.0.lock().unwrap();
+        assert!(queue.rest.is_empty() && queue.urgent.is_empty());
     }
 }

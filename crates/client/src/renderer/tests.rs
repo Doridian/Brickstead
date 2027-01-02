@@ -49,6 +49,10 @@ fn shaders_agree_on_constants() {
     ] {
         assert_eq!(shader_const(source, name), ours, "{name}");
     }
+    // (Hulls come after what moving lights see.)
+    let gaps = crate::sight::SIDE + 1;
+    let hulls = format!("SIGHTS_AT + {} * {gaps} * {gaps};", crate::sight::MOST);
+    assert!(terrain.contains(&format!("HULLS_AT = {hulls}")));
 }
 
 #[test]

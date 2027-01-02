@@ -13,23 +13,57 @@ struct FreeQuad {
 
 @group(1) @binding(2) var<storage, read> free: array<FreeQuad>;
 
-struct VsOut {
+// What goes from a face's corners to its pixels, and all that's known of one
+// (as in terrain.wgsl).
+struct Sent {
     @builtin(position) clip: vec4<f32>,
     @location(0) rel: vec3<f32>,
     @location(1) @interpolate(flat) normal: vec3<f32>,
     @location(2) @interpolate(flat) colour_edges: u32,
-    // The corners, camera-relative, for the distance to each edge.
     @location(3) @interpolate(flat) c0: vec3<f32>,
     @location(4) @interpolate(flat) c1: vec3<f32>,
     @location(5) @interpolate(flat) c2: vec3<f32>,
     @location(6) @interpolate(flat) c3: vec3<f32>,
-    @location(7) @interpolate(flat) side: f32,
-    @location(8) @interpolate(flat) origin: vec4<f32>,
-    @location(9) @interpolate(flat) rot: vec4<f32>,
-    // Where in the section, for its finish.
-    @location(10) at: vec3<f32>,
-    @location(11) @interpolate(flat) part: vec2<u32>,
+    @location(7) at: vec3<f32>,
+    @location(8) @interpolate(flat) draw: u32,
 };
+
+struct VsOut {
+    clip: vec4<f32>,
+    rel: vec3<f32>,
+    normal: vec3<f32>,
+    colour_edges: u32,
+    // The corners, camera-relative, for the distance to each edge.
+    c0: vec3<f32>,
+    c1: vec3<f32>,
+    c2: vec3<f32>,
+    c3: vec3<f32>,
+    side: f32,
+    origin: vec4<f32>,
+    rot: vec4<f32>,
+    // Where in the section, for its finish.
+    at: vec3<f32>,
+    part: vec2<u32>,
+};
+
+fn whole(sent: Sent) -> VsOut {
+    let d = offsets[sent.draw];
+    var out: VsOut;
+    out.clip = sent.clip;
+    out.rel = sent.rel;
+    out.normal = sent.normal;
+    out.colour_edges = sent.colour_edges;
+    out.c0 = sent.c0;
+    out.c1 = sent.c1;
+    out.c2 = sent.c2;
+    out.c3 = sent.c3;
+    out.side = blend_side(d);
+    out.origin = origin_of(d);
+    out.rot = d.rot;
+    out.at = sent.at;
+    out.part = part_of(d);
+    return out;
+}
 
 fn corners(q: FreeQuad, section: u32) -> array<vec3<f32>, 4> {
     let d = offsets[section];
@@ -94,10 +128,10 @@ fn bent(rel: vec3<f32>, share: u32) -> vec3<f32> {
 
 // (Four vertices a face, see `Corners` in renderer/meshes.rs.)
 @vertex
-fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> VsOut {
+fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> Sent {
     let q = free[vi / 4u];
     let c = corners(q, section);
-    var out: VsOut;
+    var out: Sent;
     out.rel = c[vi % 4u];
     out.clip = lod_depth(g.view_proj * vec4(out.rel, 1.0), blend_side(offsets[section]));
     // Corners 0, 1, 2 are never the same (only 2 and 3 may be).
@@ -107,13 +141,10 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     if (q.colour_edges & SOFT) != 0u {
         out.normal = normalize(out.normal * 0.45 + vec3(0.0, 1.0, 0.0));
     }
-    out.rot = offsets[section].rot;
+    out.draw = section;
     let p = array<u32, 4>(q.c0, q.c1, q.c2, q.c3);
     out.at = unpack_pos(p[vi % 4u]);
     out.colour_edges = q.colour_edges;
-    out.side = blend_side(offsets[section]);
-    out.origin = origin_of(offsets[section]);
-    out.part = part_of(offsets[section]);
     out.c0 = c[0];
     out.c1 = c[1];
     out.c2 = c[2];
@@ -211,7 +242,8 @@ fn colour(in: VsOut) -> vec3<f32> {
 }
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     let c = colour(in);
     if blended_out(in.side, in.rel, in.clip.xy) {
         discard;
@@ -228,30 +260,35 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 // What there's none of to leave out (`Drawn::whole`): without `discard`
 // the GPU knows early what's hidden, and doesn't shade it.
 @fragment
-fn fs_whole(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_whole(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     return vec4(colour(in), shaded);
 }
 
 @fragment
-fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_ghost(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);
 }
 
 // A plan's: more of its own colour, as only its outside is drawn.
 @fragment
-fn fs_plan(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_plan(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     return vec4(mix(colour(in), vec3(1.0), 0.08), 0.72);
 }
 
 // Glass: lit and faintly tinted, mostly see-through.
 @fragment
-fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_glass(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     return glass_face(in, true);
 }
 
 // That behind other glass.
 @fragment
-fn fs_glass_behind(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_glass_behind(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     return glass_face(in, false);
 }
 
@@ -266,7 +303,8 @@ fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
 
 // Crystal, as in terrain.wgsl, its facets' edges catching the light.
 @fragment
-fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_crystal(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     let e = min(
         min(edge_distance(in.rel, in.c0, in.c1, true), edge_distance(in.rel, in.c1, in.c2, true)),
         min(edge_distance(in.rel, in.c2, in.c3, true), edge_distance(in.rel, in.c3, in.c0, true)),

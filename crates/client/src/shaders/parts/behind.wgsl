@@ -70,8 +70,11 @@ fn reflected_scene(rel: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
     var before = 0.0;
     // How far off what's drawn at the last step is.
     var drawn = SSR_SKY;
+    // (Along a line it's a line in clip space, too.)
+    let from_ = g.view_proj * vec4(rel, 1.0);
+    let along = g.view_proj * vec4(d, 0.0);
     for (var i = 0; i < steps; i++) {
-        let at = ssr_look(rel + d * t);
+        let at = ssr_look(from_ + along * t);
         if at.x < 0.0 {
             return vec4(0.0);
         }
@@ -87,7 +90,7 @@ fn reflected_scene(rel: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
             var behind = at.z;
             for (var k = 0; k < 6; k++) {
                 let mid = (lo + hi) * 0.5;
-                let m = ssr_look(rel + d * mid);
+                let m = ssr_look(from_ + along * mid);
                 if m.z > 0.0 {
                     met = true;
                     hi = mid;
@@ -117,11 +120,10 @@ fn reflected_scene(rel: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
 // As far off as sky counts.
 const SSR_SKY = 1e7;
 
-// Where on screen (0 to 1) camera-relative `p` is, and how far (units of
+// Where on screen (0 to 1) what's at `c` in clip space is, and how far (units of
 // view depth) it's behind what's drawn there, and how far off that is; x
 // under 0 off the screen.
-fn ssr_look(p: vec3<f32>) -> vec4<f32> {
-    let c = g.view_proj * vec4(p, 1.0);
+fn ssr_look(c: vec4<f32>) -> vec4<f32> {
     if c.w <= 1.0 {
         return vec4(-1.0);
     }
@@ -167,4 +169,10 @@ fn bent_scene(rel: vec3<f32>, n: vec3<f32>, deep: f32, pix: vec2<f32>) -> vec3<f
         return vec3(0.0);
     }
     return textureLoad(scene_colour, to, 0).rgb - textureLoad(scene_colour, own, 0).rgb;
+}
+
+// Whether what's solid hides a surface at `clip`. The GPU tests that too, but
+// only once it's shaded, where the shader has a `discard`.
+fn hidden(clip: vec4<f32>) -> bool {
+    return clip.z * 1.00001 < textureLoad(scene_depth, vec2<i32>(clip.xy), 0);
 }

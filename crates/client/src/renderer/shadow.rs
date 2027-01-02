@@ -6,7 +6,7 @@ use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE};
 use glam::{DVec3, Mat4, Vec3};
 
 use super::Renderer;
-use super::drawn::Drawn;
+use super::drawn::{Draw, Drawn};
 use super::far_shadow::FarShadow;
 use super::frame::Frame;
 use super::layouts::Layouts;
@@ -208,14 +208,16 @@ impl Renderer {
         self.meshes.corners.bind(&mut pass);
         let frustum = Frustum::new(proj);
         let size = (SECTION_SIZE + MAX_BRICK_EXTENT) as f32;
-        let casts = |i: u32| {
+        let casts = |&(i, g): &Draw| {
             let min = drawn.at(i);
-            frustum.sees(min, min + Vec3::splat(size))
+            !g.buried() && frustum.sees(min, min + Vec3::splat(size))
         };
-        let casting: Vec<_> = drawn.sections().filter(|&(i, _)| casts(i)).collect();
+        let casting: Vec<_> = drawn.sections().filter(casts).collect();
         let moving = drawn.casting(&frustum);
         for &(i, g) in casting.iter().filter(|(_, g)| g.quads > 0) {
-            g.draw_quads(&mut pass, 0..g.quads, i..i + 1);
+            for run in g.sunny(self.shadow.sun()) {
+                g.draw_quads(&mut pass, run, i..i + 1);
+            }
         }
         for &(i, g) in moving.iter().filter(|(_, g)| g.quads > 0) {
             g.draw_quads(&mut pass, 0..g.quads, i..i + 1);

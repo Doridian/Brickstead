@@ -29,6 +29,10 @@ const NONE: u32 = u32::MAX;
 /// Most blocks kept (some 200 KB each).
 const MOST: usize = 400;
 
+/// Blocks beside each other, two along each axis, have places of their own in
+/// `Cells::near`.
+const NEAR: usize = 8;
+
 /// What's known of a cell: its fluid in the lowest two bits, and these.
 const FLUID: u8 = 3;
 const NATURAL: u8 = 1 << 2;
@@ -42,12 +46,17 @@ const LIES: u8 = 1 << 7;
 /// How much (`RUN`s) how it runs changes before that's told again.
 const SHIFT: u8 = 3;
 
-struct Block {
-    amount: [u8; SIZE],
-    kind: [u8; SIZE],
-    /// How fast what's in each runs, along x and z (`running.rs`).
-    speed: [Speed; SIZE],
+/// What's kept of a cell, all side by side: whoever wants some of it nearly
+/// always wants the rest.
+#[derive(Clone, Copy)]
+struct Kept {
+    amount: u8,
+    kind: u8,
+    /// How fast what's in it runs, along x and z (`running.rs`).
+    speed: Speed,
 }
+
+struct Block([Kept; SIZE]);
 
 /// How fast water runs along x and z, in 1/[`WHOLE`](super::running::WHOLE)
 /// of a stud a round.
@@ -58,7 +67,22 @@ pub(crate) type Held = (i64, bool, Fluid);
 
 /// Where a cell is kept: its block, and where in that.
 #[derive(Clone, Copy)]
-struct Place(usize, usize);
+pub(crate) struct Place(usize, usize);
+
+impl Block {
+    /// (A place in a block is always under `SIZE`, which the compiler can't
+    /// tell; so it needn't look each time.)
+    #[inline(always)]
+    fn at(&self, k: usize) -> &Kept {
+        const { assert!(SIZE.is_power_of_two()) };
+        &self.0[k & (SIZE - 1)]
+    }
+
+    #[inline(always)]
+    fn at_mut(&mut self, k: usize) -> &mut Kept {
+        &mut self.0[k & (SIZE - 1)]
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Cells {
@@ -68,9 +92,9 @@ pub(crate) struct Cells {
     at: Map<SectionPos, usize>,
     /// The section looked at last, as the next is nearly always the same.
     last: Option<(SectionPos, usize)>,
-    /// The block looked at last, and its lowest cell: most are beside one
-    /// that was, and it's what a tick of water does most.
-    near: Option<(Cell, usize)>,
+    /// Blocks looked at lately, by where they are (`corner`): most are beside
+    /// one that was, and it's what a tick of water does most.
+    near: [Option<(Cell, usize)>; NEAR],
     changed: Vec<Cell>,
 }
 
@@ -86,6 +110,16 @@ fn split((x, y, z): Cell) -> ((SectionPos, usize), usize) {
     let y = y.rem_euclid(tall) as usize;
     let k = x + z * SIDE + y % LAYERS * SIDE * SIDE;
     ((SectionPos(pos), y / LAYERS), k)
+}
+
+/// Which block a cell is in, of all there are, and its place in
+/// `Cells::near`.
+#[inline]
+fn corner((x, y, z): Cell) -> (Cell, usize) {
+    const { assert!(SIDE.is_power_of_two() && LAYERS.is_power_of_two()) };
+    let (side, tall) = (SIDE.trailing_zeros(), LAYERS.trailing_zeros());
+    let at = (x >> side, y >> tall, z >> side);
+    (at, (at.0 & 1 | (at.1 & 1) << 1 | (at.2 & 1) << 2) as usize)
 }
 
 /// What cells are read from.
@@ -104,7 +138,7 @@ impl Cells {
         self.of.clear();
         self.at.clear();
         self.last = None;
-        self.near = None;
+        self.near = Default::default();
     }
 
     pub fn is_full(&self) -> bool {
@@ -116,7 +150,7 @@ impl Cells {
         // (Its blocks' places are left empty until all are cleared.)
         self.at.remove(&pos);
         self.last = None;
-        self.near = None;
+        self.near = Default::default();
     }
 
     /// Bricks changed in section `pos`, or into it: what's in the way there is
@@ -126,8 +160,8 @@ impl Cells {
             return;
         };
         for &i in self.of[t].iter().filter(|&&i| i != NONE) {
-            for kind in &mut self.blocks[i as usize].kind {
-                *kind &= !(LOOKED | SOLID);
+            for cell in &mut self.blocks[i as usize].0 {
+                cell.kind &= !(LOOKED | SOLID);
             }
         }
     }
@@ -140,26 +174,33 @@ impl Cells {
         for k in (0..BLOCKS).filter(|&k| self.of[t][k] != NONE) {
             let block = &mut self.blocks[self.of[t][k] as usize];
             for y in 0..LAYERS {
-                let c = x + z * SIDE + y * SIDE * SIDE;
-                block.amount[c] = 0;
-                block.kind[c] &= !(FLUID | NATURAL);
+                let cell = block.at_mut(x + z * SIDE + y * SIDE * SIDE);
+                cell.amount = 0;
+                cell.kind &= !(FLUID | NATURAL);
             }
             block.read(world, (pos, k), (x, z));
         }
     }
 
-    #[inline]
-    fn place(&mut self, land: Land, c: Cell) -> Option<Place> {
-        if let Some((low, i)) = self.near {
-            let [x, y, z] = [c.0 - low.0, c.1 - low.1, c.2 - low.2].map(|v| v as usize);
-            // (What's below it is huge as that.)
-            if x < SIDE && y < LAYERS && z < SIDE {
-                return Some(Place(i, x + z * SIDE + y * SIDE * SIDE));
+    /// Where `c` is kept, for those who ask for more than one thing about it.
+    /// None if it isn't loaded.
+    #[inline(always)]
+    pub fn place(&mut self, land: Land, c: Cell) -> Option<Place> {
+        let (at, n) = corner(c);
+        match self.near[n] {
+            // (One question, not three.)
+            Some((near, i)) if (near.0 ^ at.0) | (near.1 ^ at.1) | (near.2 ^ at.2) == 0 => {
+                let side = SIDE as i64 - 1;
+                let (x, z) = ((c.0 & side) as usize, (c.2 & side) as usize);
+                let y = (c.1 & (LAYERS as i64 - 1)) as usize;
+                Some(Place(i, x + z * SIDE + y * SIDE * SIDE))
             }
+            _ => self.look_up(land, c),
         }
-        self.look_up(land, c)
     }
 
+    #[cold]
+    #[inline(never)]
     fn look_up(&mut self, land: Land, c: Cell) -> Option<Place> {
         let ((pos, block), k) = split(c);
         let t = match self.last {
@@ -183,20 +224,25 @@ impl Cells {
             self.blocks.push(Block::new(land.world, (pos, block)));
         }
         let i = self.of[t][block] as usize;
-        let (side, tall) = (SIDE as i64, LAYERS as i64);
-        let low = |v: i64, by: i64| v - v.rem_euclid(by);
-        let y = low(c.1, (BLOCKS * LAYERS) as i64) + block as i64 * tall;
-        self.near = Some(((low(c.0, side), y, low(c.2, side)), i));
+        let (at, n) = corner(c);
+        self.near[n] = Some((at, i));
         Some(Place(i, k))
     }
 
+    #[inline]
     pub fn held(&mut self, land: Land, c: Cell) -> Held {
-        let Some(Place(i, k)) = self.place(land, c) else {
+        let at = self.place(land, c);
+        self.held_at(at)
+    }
+
+    #[inline]
+    pub fn held_at(&self, at: Option<Place>) -> Held {
+        let Some(Place(i, k)) = at else {
             return (0, false, Fluid::Water);
         };
-        let b = &self.blocks[i];
-        let fluid = Fluid::from_index(b.kind[k] & FLUID).unwrap_or_default();
-        (b.amount[k] as i64, b.kind[k] & NATURAL != 0, fluid)
+        let cell = self.blocks[i].at(k);
+        let fluid = Fluid::from_index(cell.kind & FLUID).unwrap_or_default();
+        (cell.amount as i64, cell.kind & NATURAL != 0, fluid)
     }
 
     /// Put `amount` of loose `fluid` in cell `c`, in place of what's there.
@@ -204,33 +250,60 @@ impl Cells {
         let Some(Place(i, k)) = self.place(land, c) else {
             return;
         };
-        let b = &mut self.blocks[i];
-        b.amount[k] = amount.clamp(0, CELL) as u8;
-        if b.kind[k] & CHANGED == 0 {
+        let cell = self.blocks[i].at_mut(k);
+        cell.amount = amount.clamp(0, CELL) as u8;
+        if cell.kind & CHANGED == 0 {
             self.changed.push(c);
         }
-        b.kind[k] = b.kind[k] & !(FLUID | NATURAL) | fluid.index() | CHANGED;
+        cell.kind = cell.kind & !(FLUID | NATURAL) | fluid.index() | CHANGED;
     }
 
     /// Whether nothing can run into cell `c`: a brick fills some of it, or
     /// it's not loaded.
+    #[inline]
     pub fn blocked(&mut self, land: Land, c: Cell) -> bool {
-        let Some(Place(i, k)) = self.place(land, c) else {
+        let at = self.place(land, c);
+        self.blocked_at(land, c, at)
+    }
+
+    #[inline]
+    pub fn blocked_at(&mut self, land: Land, c: Cell, at: Option<Place>) -> bool {
+        let Some(Place(i, k)) = at else {
             return true;
         };
         let block = &mut self.blocks[i];
-        if block.kind[k] & LOOKED == 0 {
+        if block.at(k).kind & LOOKED == 0 {
             block.look(land, c, k);
         }
-        block.kind[k] & SOLID != 0
+        block.at(k).kind & SOLID != 0
     }
 
     /// Whether what falls stops over cell `c`: it's blocked, or full.
     pub fn stops(&mut self, land: Land, c: Cell) -> bool {
-        let Some(Place(i, k)) = self.place(land, c) else {
-            return true;
-        };
-        self.blocks[i].amount[k] as i64 >= CELL || self.blocked(land, c)
+        let at = self.place(land, c);
+        self.room(land, c, at, 0).is_some()
+    }
+
+    /// How many cells there's room in from `c` (which is at `at`) down, over
+    /// one that's blocked or full. None if it's more than `most`.
+    #[inline]
+    pub fn room(&mut self, land: Land, c: Cell, at: Option<Place>, most: i64) -> Option<i64> {
+        let mut at = at;
+        for down in 0..=most {
+            let c = (c.0, c.1 - down, c.2);
+            if down > 0 {
+                at = match at {
+                    // (Right under it, in the same block.)
+                    Some(Place(i, k)) if k >= SIDE * SIDE => Some(Place(i, k - SIDE * SIDE)),
+                    _ => self.place(land, c),
+                };
+            }
+            let full = at.is_none_or(|Place(i, k)| self.blocks[i].at(k).amount as i64 >= CELL);
+            if full || self.blocked_at(land, c, at) {
+                return Some(down);
+            }
+        }
+        None
     }
 
     /// How fast what's in `c` runs.
@@ -238,25 +311,25 @@ impl Cells {
         let Some(Place(i, k)) = self.place(land, c) else {
             return [0; 2];
         };
-        self.blocks[i].speed[k]
+        self.blocks[i].at(k).speed
     }
 
     pub fn set_speed(&mut self, land: Land, c: Cell, speed: Speed) {
         let Some(Place(i, k)) = self.place(land, c) else {
             return;
         };
-        let b = &mut self.blocks[i];
-        if b.speed[k] != speed && b.kind[k] & CHANGED == 0 {
-            b.kind[k] |= CHANGED;
+        let cell = self.blocks[i].at_mut(k);
+        if cell.speed != speed && cell.kind & CHANGED == 0 {
+            cell.kind |= CHANGED;
             self.changed.push(c);
         }
-        b.speed[k] = speed;
+        cell.speed = speed;
     }
 
     /// Note whether what's in `c` lies on something.
     pub fn lies(&mut self, land: Land, c: Cell, does: bool) {
         if let Some(Place(i, k)) = self.place(land, c) {
-            let kind = &mut self.blocks[i].kind[k];
+            let kind = &mut self.blocks[i].at_mut(k).kind;
             *kind = *kind & !LIES | if does { LIES } else { 0 };
         }
     }
@@ -275,9 +348,9 @@ impl Cells {
         let Some(Place(i, k)) = self.place(land, c) else {
             return;
         };
-        let b = &mut self.blocks[i];
-        let old = b.speed[k];
-        b.speed[k] = if held <= 0 || old == speed {
+        let cell = self.blocks[i].at_mut(k);
+        let old = cell.speed;
+        cell.speed = if held <= 0 || old == speed {
             speed
         } else {
             let (here, much) = (held as f32, more as f32);
@@ -301,17 +374,17 @@ impl Cells {
         let Some(Place(i, k)) = self.place(land, c) else {
             return false;
         };
-        let b = &mut self.blocks[i];
-        let new = b.amount[k] > 0 && b.kind[k] & WAITS == 0;
+        let cell = self.blocks[i].at_mut(k);
+        let new = cell.amount > 0 && cell.kind & WAITS == 0;
         if new {
-            b.kind[k] |= WAITS;
+            cell.kind |= WAITS;
         }
         new
     }
 
     pub fn work(&mut self, land: Land, c: Cell) {
         if let Some(Place(i, k)) = self.place(land, c) {
-            self.blocks[i].kind[k] &= !WAITS;
+            self.blocks[i].at_mut(k).kind &= !WAITS;
         }
     }
 
@@ -325,8 +398,8 @@ impl Cells {
         let mut all = std::mem::take(&mut self.changed);
         // By column, then up.
         let tall = (BLOCKS * LAYERS) as i64;
-        all.sort_unstable_by_key(|&(x, y, z)| (z, x, y));
-        let (mut cells, mut runs) = (Vec::new(), Vec::new());
+        sort_by_column(&mut all);
+        let (mut cells, mut runs, mut spans) = (Vec::new(), Vec::new(), Vec::new());
         let same = |a: &Cell, b: &Cell| {
             (a.0, a.2, a.1.div_euclid(tall)) == (b.0, b.2, b.1.div_euclid(tall))
         };
@@ -340,17 +413,17 @@ impl Cells {
                 let Some(&t) = self.at.get(&pos) else {
                     continue;
                 };
-                let b = &mut self.blocks[self.of[t][block] as usize];
-                b.kind[k] &= !CHANGED;
-                if b.kind[k] & NATURAL != 0 {
+                let b = self.blocks[self.of[t][block] as usize].at_mut(k);
+                b.kind &= !CHANGED;
+                if b.kind & NATURAL != 0 {
                     // (Only its speed can have.)
                     continue;
                 }
-                let fluid = Fluid::from_index(b.kind[k] & FLUID).unwrap_or_default();
+                let fluid = Fluid::from_index(b.kind & FLUID).unwrap_or_default();
                 let layer = c.1.rem_euclid(tall) as u16;
-                cells.push((layer, b.amount[k] as u16, fluid));
-                let lies = b.amount[k] > 0 && fluid != Fluid::Aether && b.kind[k] & LIES != 0;
-                let speed = if lies { b.speed[k] } else { [0; 2] };
+                cells.push((layer, b.amount as u16, fluid));
+                let lies = b.amount > 0 && fluid != Fluid::Aether && b.kind & LIES != 0;
+                let speed = if lies { b.speed } else { [0; 2] };
                 runs.push((layer as u8, speed));
             }
             debug_assert_eq!(y.div_euclid(tall), pos.0.y as i64);
@@ -363,7 +436,7 @@ impl Cells {
             if let Some(told) = &told {
                 world.set_runs(pos, col, told.clone());
             }
-            if world.refill(pos, col, &cells) || told.is_some() {
+            if world.refill(pos, col, &cells, &mut spans) || told.is_some() {
                 did(pos, col, cells.iter().any(|c| c.2 == Fluid::Lava));
             }
         }
@@ -372,39 +445,59 @@ impl Cells {
     }
 }
 
+/// Sort by z, then x, then y: as one number each, which takes a third of the
+/// time.
+fn sort_by_column(all: &mut [Cell]) {
+    const BITS: u32 = 42;
+    const MIDDLE: i64 = 1 << (BITS - 1);
+    // (Places are 64-bit units, and a cell's at least four of them: what's
+    // further out than this nobody gets to.)
+    let part = |v: i64| (v + MIDDLE) as u128 & ((1 << BITS) - 1);
+    let mut keys: Vec<u128> = (all.iter())
+        .map(|&(x, y, z)| part(z) << (2 * BITS) | part(x) << BITS | part(y))
+        .collect();
+    keys.sort_unstable();
+    for (c, k) in all.iter_mut().zip(keys) {
+        let back = |by: u32| ((k >> by) as i64 & ((1 << BITS) - 1)) - MIDDLE;
+        *c = (back(BITS), back(0), back(2 * BITS));
+    }
+}
+
 /// How the cells of a column are to be said to run, of which `now` do at such
 /// speeds (in order up) and the others as `told` before, if that's worth
 /// saying.
 fn retold(told: &[(u8, Runs)], now: &[(u8, Speed)]) -> Option<Vec<(u8, Runs)>> {
-    let mut differs = false;
-    let mut new: Vec<(u8, Runs)> = (told.iter())
-        .filter(|t| !now.iter().any(|n| n.0 == t.0))
-        .copied()
-        .collect();
-    for &(layer, speed) in now {
+    // How a cell was told to run, and how it's to be told now.
+    let tell = |&(layer, speed): &(u8, Speed)| {
         // (A stud a round, in units a second.)
         let fastest = (UNITS_PER_STUD * super::ROUNDS as i32 * crate::TICK_HZ as i32) as f32;
         let run = speed.map(|v| (v as f32 / WHOLE as f32 * fastest / RUN).round() as i8);
         let old = told.iter().find(|t| t.0 == layer).map_or([0; 2], |t| t.1);
         let near = (0..2).all(|k| run[k].abs_diff(old[k]) < SHIFT);
         let keeps = near && (run == [0; 2]) == (old == [0; 2]);
-        differs |= !keeps;
-        let run = if keeps { old } else { run };
-        if run != [0; 2] {
-            new.push((layer, run));
-        }
+        (old, if keeps { old } else { run })
+    };
+    if !now.iter().map(tell).any(|(old, new)| old != new) {
+        return None;
     }
+    let mut new: Vec<(u8, Runs)> = (told.iter())
+        .filter(|t| !now.iter().any(|n| n.0 == t.0))
+        .copied()
+        .collect();
+    let running = now.iter().map(|n| (n.0, tell(n).1));
+    new.extend(running.filter(|r| r.1 != [0; 2]));
     new.sort_unstable_by_key(|r| r.0);
-    differs.then_some(new)
+    Some(new)
 }
 
 impl Block {
     fn new(world: &World, key: (SectionPos, usize)) -> Box<Self> {
-        let mut block = Box::new(Block {
-            amount: [0; SIZE],
-            kind: [0; SIZE],
-            speed: [[0; 2]; SIZE],
-        });
+        let empty = Kept {
+            amount: 0,
+            kind: 0,
+            speed: [0; 2],
+        };
+        let mut block = Box::new(Block([empty; SIZE]));
         if let Some(s) = world.section(key.0) {
             for (x, z, _) in s.water().columns() {
                 block.read(world, key, (x, z));
@@ -424,11 +517,11 @@ impl Block {
             let first = lo.div_euclid(CELL).max(base);
             let last = (hi - 1).div_euclid(CELL).min(base + LAYERS as i64 - 1);
             for y in first..=last {
-                let c = x + z * SIDE + (y - base) as usize * SIDE * SIDE;
+                let cell = self.at_mut(x + z * SIDE + (y - base) as usize * SIDE * SIDE);
                 let n = hi.min((y + 1) * CELL) - lo.max(y * CELL);
-                self.amount[c] += n as u8;
+                cell.amount += n as u8;
                 let natural = if s.natural { NATURAL } else { 0 };
-                self.kind[c] = self.kind[c] & !FLUID | s.fluid.index() | natural;
+                cell.kind = cell.kind & !FLUID | s.fluid.index() | natural;
             }
         }
     }
@@ -440,8 +533,8 @@ impl Block {
         let first = (c.0 - px, c.1, c.2 - pz);
         let k = k - px as usize - pz as usize * SIDE;
         for j in 0..PATCH as usize {
-            for kind in &mut self.kind[k + j * SIDE..][..PATCH as usize] {
-                *kind = *kind & !SOLID | LOOKED;
+            for cell in &mut self.0[k + j * SIDE..][..PATCH as usize] {
+                cell.kind = cell.kind & !SOLID | LOOKED;
             }
         }
         let whole = WorldBox {
@@ -463,9 +556,28 @@ impl Block {
                 }
                 for (x, _, z) in cells(part) {
                     let (i, j) = ((x - first.0) as usize, (z - first.2) as usize);
-                    self.kind[k + i + j * SIDE] |= SOLID;
+                    self.at_mut(k + i + j * SIDE).kind |= SOLID;
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_are_sorted_by_column_then_up_on_either_side_of_the_middle() {
+        let far = 1 << 38;
+        let some = [-far, -65, -1, 0, 1, 64, far];
+        let mut all: Vec<Cell> = (0..343)
+            .map(|k| k * 100 % 343)
+            .map(|k| (some[k % 7], some[k / 7 % 7], some[k / 49]))
+            .collect();
+        let mut want = all.clone();
+        want.sort_by_key(|&(x, y, z)| (z, x, y));
+        sort_by_column(&mut all);
+        assert_eq!(all, want);
     }
 }

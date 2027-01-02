@@ -2,6 +2,8 @@
 //! changes: the scene's as big as `Graphics::scene_size` says, what's shown
 //! as the window.
 
+use std::cell::Cell;
+
 use super::layouts::Layouts;
 use crate::post::{Pictures, SCENE};
 
@@ -20,6 +22,18 @@ pub(super) const GLOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm
 /// What `heat.wgsl` finds of lava, and how many pixels across one is for.
 pub(super) const LAVA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(super) const HEAT_PART: u32 = 4;
+
+/// Whether `Targets::water_near` is as it is without any water.
+#[derive(Default)]
+pub(super) struct Dry(Cell<bool>);
+
+impl Dry {
+    /// Whether the water has to be drawn, if there's `water`: once more after
+    /// the last of it, so none of that stays behind.
+    pub(super) fn draws(&self, water: bool) -> bool {
+        !self.0.replace(!water) || water
+    }
+}
 
 pub(super) struct Targets {
     pub(super) size: wgpu::Extent3d,
@@ -52,6 +66,7 @@ pub(super) struct Targets {
     /// each pixel and how much it lets show, written by the water pass, so
     /// glass behind it is seen through it (glass is drawn after water).
     pub(super) water_near: wgpu::TextureView,
+    pub(super) dry: Dry,
     pub(super) near_bind: wgpu::BindGroup,
     /// What ambient occlusion finds, before it's smoothed into the scene.
     pub(super) ao: wgpu::TextureView,
@@ -126,7 +141,9 @@ impl Targets {
         };
         let shown_view = shown.create_view(&Default::default());
         let water_near = view(texture("water near", NEAR_FORMAT, Use::empty()));
-        let ao = view(texture("ao", AO_FORMAT, Use::empty()));
+        // (Found for every other pixel: `found_at` in ao.wgsl.)
+        let half = extent((drawn.0.div_ceil(2).max(1), drawn.1));
+        let ao = view(sized("ao", half, AO_FORMAT, Use::empty()));
         let glow = view(texture("glow mask", GLOW_FORMAT, Use::empty()));
         let small = extent((
             drawn.0.div_ceil(HEAT_PART).max(1),
@@ -158,6 +175,7 @@ impl Targets {
             shown_view,
             shown_depth,
             water_near,
+            dry: Dry::default(),
             ao,
             lava,
             glow,
@@ -208,5 +226,18 @@ impl Targets {
             self.water_depth.texture().as_image_copy(),
             self.size,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_water_is_cleared_away_once() {
+        let dry = Dry::default();
+        let water = [false, false, true, true, false, false, true];
+        let draws = water.map(|w| dry.draws(w));
+        assert_eq!(draws, [true, false, true, true, true, false, true]);
     }
 }

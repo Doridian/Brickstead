@@ -21,6 +21,9 @@ pub struct GpuTimes {
     mapped: Arc<AtomicBool>,
     /// Per pass, how long in all (ms) and how many times.
     sums: Vec<(&'static str, f64, u32)>,
+    /// How long it was from the first pass's start to the last one's end (ms,
+    /// in all) and in how many frames: the copies between them are in that.
+    span: (f64, u32),
     /// Nanoseconds a tick.
     tick: f64,
     since: Instant,
@@ -59,6 +62,7 @@ impl GpuTimes {
             waiting: None,
             mapped: Default::default(),
             sums: Vec::new(),
+            span: (0.0, 0),
             tick: queue.get_timestamp_period() as f64,
             since: Instant::now(),
         })
@@ -103,6 +107,10 @@ impl GpuTimes {
         {
             if let Ok(data) = self.read.slice(..).get_mapped_range() {
                 let at = |i: usize| u64::from_le_bytes(data[i * 8..][..8].try_into().unwrap());
+                let ends = (0..names.len()).map(|k| at(2 * k + 1)).max();
+                let span = ends.unwrap_or(0).saturating_sub(at(0));
+                self.span.0 += span as f64 * self.tick / 1e6;
+                self.span.1 += 1;
                 for (k, &name) in names.iter().enumerate() {
                     let ms = at(2 * k + 1).saturating_sub(at(2 * k)) as f64 * self.tick / 1e6;
                     match self.sums.iter_mut().find(|s| s.0 == name) {
@@ -123,7 +131,12 @@ impl GpuTimes {
                 .map(|s| format!("{} {:.2}", s.0, mean(s)))
                 .collect();
             let all: f64 = self.sums.iter().map(mean).sum();
-            log::info!("gpu ms: {all:.2} ({})", each.join(", "));
+            let (span, frames) = std::mem::take(&mut self.span);
+            let span = span / frames.max(1) as f64;
+            log::info!(
+                "gpu ms: {all:.2} ({}); first to last {span:.2}",
+                each.join(", ")
+            );
             self.sums.clear();
             self.since = Instant::now();
         }

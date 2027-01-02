@@ -8,6 +8,7 @@
 //! where it dips, the land sinks to a deep sea floor, with shallow shelves
 //! along the coasts. The land around the world's origin is always land.
 
+use super::calm::{Calm, calm, sway};
 use super::city;
 use super::noise::{fbm2, gradient2, hash2, mix, smoothstep};
 use super::relief::{self, Relief};
@@ -146,6 +147,9 @@ const HOME: f64 = 6000.0;
 
 /// How far out on a great ocean (x, z) is: 0 off them, 1 well out.
 pub fn vastness(seed: u64, x: f64, z: f64) -> f64 {
+    if calm(seed, x, z).is(Calm::NO_OCEAN) {
+        return 0.0;
+    }
     let home = (1.0 - (x * x + z * z) / (INLAND * INLAND)).max(0.0);
     smoothstep(
         0.1,
@@ -270,6 +274,9 @@ pub fn water_warmth(seed: u64, x: f64, z: f64) -> f64 {
 
 /// How much of an ocean (x, z) is: 0 on land, 1 out at sea.
 pub fn oceanness(seed: u64, x: f64, z: f64) -> f64 {
+    if calm(seed, x, z).is(Calm::INLAND) {
+        return 0.0;
+    }
     let c = fbm2(mix(seed ^ CONTINENT_SALT), x, z, CONTINENT);
     let home = (1.0 - (x * x + z * z) / (HOME * HOME)).max(0.0);
     let sea = |vast: f64| smoothstep(-0.12, -0.42, c - 0.95 * vast + home * 0.8);
@@ -282,6 +289,16 @@ pub fn oceanness(seed: u64, x: f64, z: f64) -> f64 {
         return 1.0;
     }
     sea(vastness(seed, x, z))
+}
+
+/// Whether all of the block round (x, z) is off the great oceans, and whether
+/// it's all land (`calm.rs`).
+pub(crate) fn is_inland(seed: u64, x: f64, z: f64) -> (bool, bool) {
+    // (Nearer home there's only more land.)
+    let vast = fbm2(mix(seed ^ OCEAN_SALT), x, z, OCEAN);
+    let land = fbm2(mix(seed ^ CONTINENT_SALT), x, z, CONTINENT);
+    let off = vast + const { sway(OCEAN) } < 0.1;
+    (off, off && land - const { sway(CONTINENT) } > -0.12)
 }
 
 /// The land's height before anything is built on it, in units:
@@ -399,6 +416,9 @@ const CITY_MINGLE: f64 = 0.03;
 /// The biome as the ground and what grows on it have it: blended at the
 /// borders.
 pub fn blended(seed: u64, x: f64, z: f64) -> Biome {
+    if let Some(b) = calm(seed, x, z).biome() {
+        return b;
+    }
     let urban = city::urban(seed, x, z);
     if urban > 0.0 {
         let h = hash2(seed ^ BLEND_SALT ^ 1, x.floor() as i64, z.floor() as i64);
@@ -425,6 +445,38 @@ pub fn blended(seed: u64, x: f64, z: f64) -> Biome {
     m += by;
     v += by;
     of_climate(t, m, v)
+}
+
+/// The biome all of the block round (x, z) is, if it's one and no city
+/// (`calm.rs`).
+pub(crate) fn is_all(seed: u64, x: f64, z: f64) -> Option<Biome> {
+    // How much the climate turns mild in a block.
+    const MILDER: f64 = 0.01;
+    const MIXED: f64 = WANDER[0].1 + WANDER[1].1 + MINGLE;
+    let (t, m) = climate(seed, x, z);
+    let v = variety(seed, x, z);
+    let by = const { sway(CLIMATE) + MILDER + MIXED };
+    let by_v = const { sway(VARIETY) + MIXED };
+    of_climates((t - by, t + by), (m - by, m + by), (v - by_v, v + by_v))
+}
+
+/// The biome of all temperatures, moistures and varieties in these ranges, if
+/// it's the same.
+fn of_climates(t: (f64, f64), m: (f64, f64), v: (f64, f64)) -> Option<Biome> {
+    // Everywhere `of_climate` tells two apart.
+    const T: [f64; 6] = [-0.38, FREEZING, 0.08, 0.12, 0.15, 0.2];
+    const M: [f64; 7] = [-0.16, -0.02, 0.04, 0.06, 0.1, 0.16, 0.24];
+    const V: [f64; 4] = [-0.1, 0.06, 0.16, 0.24];
+    // From one of those to the next it's all the same: one of each is enough.
+    let each = |(lo, hi): (f64, f64), at: &'static [f64]| {
+        let between = at.iter().copied().filter(move |a| (lo..=hi).contains(a));
+        let between = between.flat_map(|a| [a, a + 1e-9]);
+        std::iter::once(lo).chain(between).chain([hi])
+    };
+    let first = of_climate(t.0, m.0, v.0);
+    let same =
+        each(t, &T).all(|t| each(m, &M).all(|m| each(v, &V).all(|v| of_climate(t, m, v) == first)));
+    same.then_some(first)
 }
 
 /// The nearest place to (x, z) well inside `want`, on land, looking out

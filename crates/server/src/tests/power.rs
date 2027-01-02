@@ -868,3 +868,53 @@ fn far_off_wiring_is_forgotten_but_what_players_built_goes_on() {
     assert!(server.columns.len() < known.0 && server.grid.len() < known.1);
     assert_eq!(lit(&server), [false, true]);
 }
+
+/// A server with threads of its own has them read what's saved.
+#[test]
+fn a_lamp_saved_far_off_is_lit_without_loading_its_section() {
+    use brickstead_common::colour as c;
+    let (dir, saves) = temp_saves("saved-lamp");
+    let lamp = {
+        let mut server = Server::new(1, Some(saves()));
+        let _a = join(&mut server, DVec3::new(0.0, 3000.0, -300.0));
+        put(&mut server, "plate_4x4", c::COPPER, [0, 0, 0]);
+        put(&mut server, "solar_panel_2x2", c::DARK_BLUE, [0, 4, 0]);
+        put(&mut server, "round_brick_1x1", c::LAMP, [20, 4, 0]).pos
+    };
+    for ahead in [false, true] {
+        let mut server = Server::new(1, Some(saves()));
+        if ahead {
+            server.work_ahead();
+        }
+        server.set_day(0.5);
+        let pos = SectionPos::containing(lamp);
+        server.grid.want(pos);
+        for _ in 0..2000 {
+            server.tick();
+            if server.grid.lit_lamps().contains(&lamp) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(server.grid.lit_lamps().contains(&lamp), "ahead: {ahead}");
+        assert!(!server.loaded.contains(&pos) && server.modified.contains(&pos));
+    }
+    // One that can't be read is put aside, and the land's own looked at.
+    let pos = SectionPos::containing(lamp);
+    saves().save(&[(pos, vec![1, 2, 3], 9)]).unwrap();
+    let mut server = Server::new(1, Some(saves()));
+    server.work_ahead();
+    server.grid.want(pos);
+    for _ in 0..2000 {
+        server.tick();
+        if server.grid.has(pos) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(server.grid.has(pos) && server.grid.is_bare(pos));
+    let aside = format!("unreadable.{}.{}.{}.bin", pos.0.x, pos.0.y, pos.0.z);
+    assert!(dir.join(aside).exists());
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}

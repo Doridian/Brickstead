@@ -35,9 +35,18 @@ fn depth_at(px: vec2<i32>) -> f32 {
 
 // The camera-relative point at pixel `px` with depth `d`.
 fn point_at(px: vec2<i32>, d: f32) -> vec3<f32> {
-    let uv = (vec2<f32>(px) + 0.5) / g.screen.xy;
-    let p = g.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    return p.xyz / p.w;
+    return ray_through((vec2<f32>(px) + 0.5) / g.screen.xy) * view_depth(d);
+}
+
+// The angles (radians, -PI to PI) from the eye's way to points `side` of it and
+// `eye` along it, two at once: within 0.005 of `atan2`, where a sector is 0.1.
+fn angles(side: vec2<f32>, eye: vec2<f32>) -> vec2<f32> {
+    let across = abs(side);
+    let along = abs(eye);
+    let r = min(across, along) / max(max(across, along), vec2(1e-6));
+    let near = r * (0.9724 - 0.1919 * r * r);
+    let turned = select(near, 0.5 * PI - near, across > along);
+    return select(turned, PI - turned, eye < vec2(0.0)) * sign(side);
 }
 
 // Of the two neighbours on an axis, the step to the nearer one, so the
@@ -48,9 +57,15 @@ fn step_to(p: vec3<f32>, px: vec2<i32>, axis: vec2<i32>) -> vec3<f32> {
     return select(b, a, dot(a, a) < dot(b, b));
 }
 
+// Which pixel what's found at `at` is for. That's done for every other one,
+// as on a chessboard: enough to smooth, for half the work.
+fn found_at(at: vec2<i32>) -> vec2<i32> {
+    return vec2(2 * at.x + (at.y & 1), at.y);
+}
+
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let px = vec2<i32>(frag.xy);
+    let px = found_at(vec2<i32>(frag.xy));
     let d = depth_at(px);
     // Nothing (the sky) is at depth 0.
     if d <= 0.0 {
@@ -65,13 +80,12 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if dot(n, p) > 0.0 {
         n = -n;
     }
-    // Turned per pixel, sixteen ways over every four by four of them, and as
+    // Turned per pixel, eight ways over every four by four of them, and as
     // many ways further out: `fs_blend` takes them together.
     let c = vec2<u32>(px) & vec2(3u);
-    let e = c.x ^ c.y;
-    let turn = ((e & 1u) << 3u) | ((c.y & 1u) << 2u) | (e & 2u) | (c.y >> 1u);
-    let noise = (f32(turn) + 0.5) / 16.0;
-    let out = (f32((turn * 7u + 3u) & 15u) + 0.5) / 16.0;
+    let turn = ((c.y & 1u) << 2u) | ((c.x ^ c.y) & 2u) | (c.y >> 1u);
+    let noise = (f32(turn) + 0.5) / 8.0;
+    let out = (f32((turn * 3u + 1u) & 7u) + 0.5) / 8.0;
     let eye = -p / dist;
     // (Off its own surface a little, or that would close some.)
     let from_here = p + n * (0.05 + dist * 2e-4);
@@ -98,9 +112,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let v = point_at(q, there) - from_here;
             let front = vec2(dot(v, side), dot(v, eye));
             // From the one side of the half circle (0) to the other (1).
-            let a = atan2(front.x, front.y);
-            let b = atan2(front.x, front.y - AO_THICK);
-            let ends = clamp((vec2(a, b) - tilt) / PI + 0.5, vec2(0.0), vec2(1.0));
+            let both = angles(vec2(front.x), vec2(front.y, front.y - AO_THICK));
+            let ends = clamp((both - tilt) / PI + 0.5, vec2(0.0), vec2(1.0));
             mask |= sectors(min(ends.x, ends.y), max(ends.x, ends.y), noise);
         }
         closed += countOneBits(mask);
@@ -125,11 +138,12 @@ fn sectors(a: f32, b: f32, noise: f32) -> u32 {
 // be to be smoothed together with it.
 const AO_SAME = 0.8;
 
-// The mean over the four by four pixels round this one that are on the same
-// surface: any four by four hold every way the samples were turned, so none
-// of their pattern is left. Drawn twice: first how much it darkens goes
-// into the scene's alpha, times how much that's to be shaded (`shaded`);
-// then the colour's darkened by that (`create_ao_pipelines`).
+// The mean over those of the four by four pixels round this one that it was
+// found for and that are on the same surface: any four by four hold every way
+// the samples were turned, so none of their pattern is left. Drawn twice:
+// first how much it darkens goes into the scene's alpha, times how much
+// that's to be shaded (`shaded`); then the colour's darkened by that
+// (`create_ao_pipelines`).
 @fragment
 fn fs_blend(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
@@ -144,14 +158,16 @@ fn fs_blend(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     );
     let slack = AO_SAME * d * d;
     let last = vec2<i32>(g.screen.xy) - 1;
-    var sum = 0.0;
-    var weight = 0.0;
+    // (Its own, or the one's beside it, if there's no other.)
+    var weight = 0.001;
+    var sum = weight * textureLoad(ao_tex, vec2(px.x >> 1u, px.y), 0).r;
     for (var j = -2; j < 2; j++) {
-        for (var i = -2; i < 2; i++) {
+        for (var k = 0; k < 2; k++) {
+            let i = 2 * k - 2 + ((px.x + px.y + j) & 1);
             let q = clamp(px + vec2(i, j), vec2(0), last);
             let off = abs(depth_at(q) - d - dot(across, vec2(f32(i), f32(j))));
-            let w = select(0.0, 1.0, off < slack || (i == 0 && j == 0));
-            sum += w * textureLoad(ao_tex, q, 0).r;
+            let w = select(0.0, 1.0, off < slack);
+            sum += w * textureLoad(ao_tex, vec2(q.x >> 1u, q.y), 0).r;
             weight += w;
         }
     }

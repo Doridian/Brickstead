@@ -127,7 +127,7 @@ Those that name something with a `?` can be given in the page's address there. `
 
 | Variable | What it does |
 |---|---|
-| `BRICKSTEAD_GPU_TIMES=1` | Log how long the GPU spends on each render pass, every second |
+| `BRICKSTEAD_GPU_TIMES=1` | Log how long the GPU spends on each render pass, every second, and from the first one's start to the last one's end, which has the copies between them in it |
 | `BRICKSTEAD_SHOW_HIDDEN=1` | Draw the sections that others hide as well (`hidden.rs`), to compare |
 | `BRICKSTEAD_FRAME_TIMES=1` | The same for each step of a frame on the main thread and for jobs on worker threads, and how many meshes are drawn and uploaded. `?frame_times=1` in the browser |
 | `BRICKSTEAD_TICK_TIMES=1` | The same for the steps of a server's tick, every ten seconds (`=60`: every 60): mean, 99% and longest of each; also in singleplayer |
