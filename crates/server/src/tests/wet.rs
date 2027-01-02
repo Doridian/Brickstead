@@ -94,7 +94,7 @@ impl<'a> Site<'a> {
     }
 
     /// A floor under a box and walls round it.
-    fn basin(&mut self, colour: Colour, inside: Cells) {
+    pub fn basin(&mut self, colour: Colour, inside: Cells) {
         let ([x, y, z], [w, _, d]) = inside;
         self.fill(colour, ([x, y - 1, z], [w, 1, d]));
         self.walls(colour, inside);
@@ -109,13 +109,23 @@ impl<'a> Site<'a> {
         self.pour_as(Fluid::Water, true, all);
     }
 
-    fn pour_as(&mut self, fluid: Fluid, natural: bool, ([x, y, z], [w, h, d]): Cells) {
+    fn pour_as(&mut self, fluid: Fluid, natural: bool, all: Cells) {
+        self.hold(Some((natural, fluid)), all);
+    }
+
+    /// Take out what water there is.
+    pub fn empty(&mut self, all: Cells) {
+        self.hold(None, all);
+    }
+
+    fn hold(&mut self, what: Option<(bool, Fluid)>, ([x, y, z], [w, h, d]): Cells) {
         let q = brickstead_common::water::Q;
         let (lo, hi) = (self.world([x, y, z]), self.world([x + w, y + h, z + d]));
+        let spans = what.map(|(natural, fluid)| (lo.y * q, hi.y * q, natural, fluid));
         for (cx, cz) in (0..d).flat_map(|k| (0..w).map(move |i| (i, k))) {
             let (cx, cz) = (lo.x.div_euclid(10) + cx, lo.z.div_euclid(10) + cz);
-            let spans = [(lo.y * q, hi.y * q, natural, fluid)];
-            let changed = (self.server.world).set_fluid(cx, cz, lo.y * q, hi.y * q, &spans);
+            let all = spans.as_slice();
+            let changed = (self.server.world).set_fluid(cx, cz, lo.y * q, hi.y * q, all);
             self.server.water_changed(cx, cz, changed);
         }
         self.server.stir(WorldBox { min: lo, max: hi });
@@ -630,7 +640,7 @@ const SCENES: &[Scene] = &[
             s.loose(name, colour, at);
         }
     }),
-    // A hall with no daylight, and a lamp: a fall into a pool.
+    // A hall with no daylight, lit by what glows: a fall into a pool.
     ("dark-hall", |s| {
         s.basin(c::DARK_GREY, ([0, 0, 0], [20, 30, 24]));
         s.fill(c::DARK_GREY, ([-1, 30, -1], [22, 1, 26]));
@@ -639,8 +649,8 @@ const SCENES: &[Scene] = &[
         for x in 7..13 {
             s.spring([x, 19, 0]);
         }
-        s.fill(c::LAMP, ([2, 14, 0], [1, 3, 1]));
-        s.fill(c::LAMP, ([18, 8, 23], [1, 3, 1]));
+        s.fill(c::MAGMA, ([2, 14, 0], [1, 3, 1]));
+        s.fill(c::MAGMA, ([18, 8, 23], [1, 3, 1]));
         s.drain([19, 5, 0]);
     }),
     ("drains-dry", |s| {

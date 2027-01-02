@@ -4,6 +4,7 @@
 use super::wet::{Site, heap_of, held_in};
 use super::*;
 use brickstead_common::colour as c;
+use brickstead_common::orientation::Orientation;
 
 /// A tight box with any heap of bricks in it and a lot of water over that,
 /// about to fall. Its corners, a good bit further out.
@@ -136,4 +137,40 @@ fn water_left_as_it_falls_goes_on_when_somebody_comes_back() {
     assert_eq!(hanging(&server, all), []);
     drop(server);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A brick asleep on a dry floor floats up once water's let in, and lies down
+/// again as it's let out, as a boat in a dock does.
+#[test]
+fn what_sleeps_in_a_dry_dock_floats_when_its_filled() {
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 4000, 0);
+    let _a = join(&mut server, at.as_dvec3() + DVec3::new(0.0, 100.0, 200.0));
+    let mut site = Site::new(&mut server, at);
+    site.basin(c::DARK_GREY, ([0, 0, 0], [8, 24, 8]));
+    let id = Orientation::IDENTITY;
+    let on = site.world([2, 1, 2]);
+    let raft = piece(&server.reg, "brick_4x4", c::RED, id, on);
+    let k = server.lift_out(vec![raft], None);
+    let body = server.constructs[k].body;
+    let all = ([0, 0, 0], [8, 20, 8]);
+    for round in 0..2 {
+        for (filled, high) in [(false, 6.0), (true, 40.0)] {
+            let mut site = Site::new(&mut server, at);
+            match filled {
+                true => site.water(([0, 0, 0], [8, 10, 8])),
+                false => site.empty(all),
+            }
+            for _ in 0..TICK_HZ * 15 {
+                server.tick();
+            }
+            // (On the studs of the floor, or thereabouts.)
+            let y = server.physics.pose(body).0.y - at.y as f64;
+            assert!(
+                (y - high).abs() < 5.0,
+                "{round}: to be at {high}, is at {y}"
+            );
+            assert!(filled || server.physics.asleep(body), "{round}");
+        }
+    }
 }
