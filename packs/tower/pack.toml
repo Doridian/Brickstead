@@ -1,0 +1,10 @@
+# Builds towers. Its code is in mods/tower: see docs/mods.md.
+format = 1
+title = "Towers"
+about = "/tower 20 builds one next to you"
+version = "1.0"
+
+[mod]
+api = 1
+server = "tower.wasm"
+rights = ["players", "build"]

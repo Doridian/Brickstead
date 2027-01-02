@@ -1,0 +1,10 @@
+# King of the Hill. Its code is in mods/king: see docs/mods.md.
+format = 1
+title = "King of the Hill"
+about = "/king start makes where you stand the hill"
+version = "1.0"
+
+[mod]
+api = 1
+server = "king.wasm"
+rights = ["players", "chat"]
