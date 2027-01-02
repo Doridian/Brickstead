@@ -148,7 +148,7 @@ tools/load.py -p 40
 tools/load.py -p 40 --how home --world DIR/seed-2
 ```
 
-`torn_city_world` in `town_world`'s place makes a city a tornado's been over (seed 154415763).
+`torn_city_world` in `town_world`'s place makes a city a tornado's been over (seed 154415763), and `glass_world` a greenhouse, an aquarium, a tower of glass and rows of panes (seed 2).
 
 ## Actions
 

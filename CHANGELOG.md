@@ -16,6 +16,7 @@ Players and servers have to update together: this version and older ones can't p
 - **Long straight slides**: most slides in the backrooms' pools are long straight tunnels that go through walls and from hall to hall, some of them steep, with a bend, a stretch of glass or one open on top, and with two or three lanes side by side to race down. They end in a pool, a few by way of a funnel. In worlds you have, they come to the pools as well, but what's been changed there stays as it is, so one may stop at it. There are four new pieces to build your own with: a steep one, a long one, and two that sway to the side.
 - **Water keeps its speed**: it shoots on over level ground, turns along walls and goes round in a bowl as a whirlpool, one you build of plain bricks too, and takes what floats in it along. Where it runs fast you see which way, and thin water on slopes is a smooth sheet instead of blocks.
 - **Water dries up** where it has run off: stairs, slides and floors no longer stay wet for ever once nothing feeds them. Puddles stay.
+- **A lot of glass** one behind the other, as in a long row of panes, slows the game down far less.
 - **Water under lamps** shows its ripples, and which way it runs, where there's no sky to reflect.
 - **Pools without a bottom**: some in the backrooms go down further than you can see.
 - **Builds that are too heavy give way sooner**, where the rule `collapse` is on: long arms took up to many seconds to fall, and a very long one that was several bricks thick never did.

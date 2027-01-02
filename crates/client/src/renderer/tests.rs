@@ -2,6 +2,7 @@ use brickstead_common::lattice::WorldBox;
 use glam::{DQuat, DVec3, I64Vec3};
 
 use super::constructs::{Glide, SERVER_TICK, followers, roll};
+use super::deep_glass;
 use super::globals::WAVE_PERIOD;
 use super::meshes::STUD_SIDES;
 use super::see_through::CLOUD_BASE;
@@ -46,6 +47,13 @@ fn shaders_agree_on_constants() {
         (shaders::STUDS, "SEGMENTS", STUD_SIDES as f64),
         (clouds, "CLOUD_BASE", CLOUD_BASE),
         (shaders::HEAT, "HEAT_PART", HEAT_PART as f64),
+        (shaders::DEEP_GLASS, "LAYERS_PART", deep_glass::PART as f64),
+        (shaders::DEEP_GLASS, "LAYERS_SEEN", deep_glass::SEEN as f64),
+        (
+            shaders::DEEP_GLASS,
+            "LAYER_STEPS",
+            4.0 * deep_glass::COUNTS as f64,
+        ),
     ] {
         assert_eq!(shader_const(source, name), ours, "{name}");
     }

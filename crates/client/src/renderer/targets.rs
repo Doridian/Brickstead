@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 
+use super::deep_glass::Layers;
 use super::layouts::Layouts;
 use crate::post::{Pictures, SCENE};
 
@@ -45,6 +46,8 @@ pub(super) struct Targets {
     pub(super) water_depth: wgpu::TextureView,
     /// How deep the nearest glass is.
     pub(super) glass_depth: wgpu::TextureView,
+    /// How much there is behind that.
+    pub(super) layers: Layers,
     pub(super) scene: wgpu::Texture,
     pub(super) scene_view: wgpu::TextureView,
     /// A copy of the scene as it was before the water, or the glass, for
@@ -166,6 +169,7 @@ impl Targets {
             depth,
             water_depth,
             glass_depth,
+            layers: Layers::new(device, layouts, size),
             scene,
             scene_view,
             copy,

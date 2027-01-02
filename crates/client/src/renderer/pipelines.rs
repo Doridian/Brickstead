@@ -1,6 +1,7 @@
 //! What each pass draws with: its shaders, and how it treats depth and
 //! colour.
 
+use super::deep_glass::{COUNT_FORMAT, COUNTS, Ending, create_ending_pipeline};
 use super::layouts::Layouts;
 use super::making::{Jobs, Pipeline, Shader};
 use super::meshes::{CLOSE_SIDES, FAR_SIDES, STUD_SIDES};
@@ -55,6 +56,10 @@ pub(super) struct Pipelines {
     pub(super) glass_behind: Bricks,
     pub(super) glass: Bricks,
     pub(super) crystals: Bricks,
+    /// How many layers of it there are, and the two drawings that leave out
+    /// what's behind too many (`deep_glass.rs`).
+    pub(super) glass_layers: Bricks,
+    pub(super) glass_end: [Pipeline; 2],
     /// Fibres' clear glass, in the see-through pass.
     pub(super) cable_glass: Pipeline,
     /// The placement preview.
@@ -143,6 +148,7 @@ impl Pipelines {
         let glass_depth = bricks(&solid, "glass depth", Pass::GlassDepth);
         // Crystal, among the glass: each draws only its own.
         let crystals = bricks(&glass, "crystal", Pass::Crystal);
+        let glass_layers = bricks(&glass, "glass layers", Pass::GlassLayers);
         let sky = pipeline(&alone, "sky", &sky, Pass::Sky);
         let studs_close = pipeline(&solid, "studs close", &studs_close, Pass::Whole);
         let studs_far = pipeline(&solid, "studs far", &studs_far, Pass::Whole);
@@ -209,6 +215,11 @@ impl Pipelines {
             ("fs_main", onto_scene(blend)),
         ]
         .map(|(entry, target)| over(&air, Some(&layouts.texels), entry, target));
+        let end = Jobs::shader("glass end", shaders::DEEP_GLASS);
+        let glass_end = [Ending::Find, Ending::Hide].map(|what| {
+            let shader = end.clone();
+            jobs.add(move || create_ending_pipeline(device, layouts, shader.get(device), what))
+        });
         let ao = Jobs::shader("ao", shaders::AO);
         let [ao, darkens, darken] = [Ao::Find, Ao::Darkens, Ao::Darken].map(|what| {
             let shader = ao.clone();
@@ -232,6 +243,8 @@ impl Pipelines {
             glass_behind,
             glass: nearest_glass,
             crystals,
+            glass_layers,
+            glass_end,
             cable_glass,
             ghost,
             ghost_cable,
@@ -262,6 +275,8 @@ enum Pass {
     GlassBehind,
     /// Only how deep the nearest glass is.
     GlassDepth,
+    /// One more layer of glass, added up with the others.
+    GlassLayers,
     /// Crystal: opaque, showing what's behind it itself (`fs_crystal`).
     Crystal,
     /// The sky, wherever nothing's drawn yet.
@@ -279,6 +294,35 @@ fn create_pipeline(
 ) -> wgpu::RenderPipeline {
     let scene = matches!(pass, Pass::Scene | Pass::Whole);
     let flat = matches!(pass, Pass::Overlay | Pass::Sky);
+    let drawn = [Some(wgpu::ColorTargetState {
+        format: SCENE,
+        blend: match pass {
+            Pass::Scene
+            | Pass::Whole
+            | Pass::Sky
+            | Pass::Crystal
+            | Pass::GlassLayers
+            | Pass::GlassDepth => None,
+            Pass::Glass | Pass::GlassBehind => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            Pass::Ghost | Pass::PlanGhost | Pass::Overlay => Some(wgpu::BlendState::ALPHA_BLENDING),
+        },
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+    let adds = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+    let counted = [(); COUNTS].map(|()| {
+        Some(wgpu::ColorTargetState {
+            format: COUNT_FORMAT,
+            blend: Some(wgpu::BlendState {
+                color: adds,
+                alpha: adds,
+            }),
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -292,7 +336,7 @@ fn create_pipeline(
             cull_mode: (!flat).then_some(wgpu::Face::Back),
             ..Default::default()
         },
-        depth_stencil: Some(wgpu::DepthStencilState {
+        depth_stencil: (pass != Pass::GlassLayers).then(|| wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(scene || matches!(pass, Pass::Crystal | Pass::GlassDepth)),
             depth_compare: Some(match pass {
@@ -313,26 +357,17 @@ fn create_pipeline(
                 Pass::PlanGhost => "fs_plan",
                 Pass::Glass => "fs_glass",
                 Pass::GlassBehind => "fs_glass_behind",
+                Pass::GlassLayers => "fs_layers",
                 Pass::Crystal => "fs_crystal",
                 Pass::Whole => "fs_whole",
                 Pass::Scene | Pass::Sky | Pass::Overlay | Pass::GlassDepth => "fs_main",
             }),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: SCENE,
-                blend: match pass {
-                    Pass::Scene | Pass::Whole | Pass::Sky | Pass::Crystal | Pass::GlassDepth => {
-                        None
-                    }
-                    Pass::Glass | Pass::GlassBehind => {
-                        Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
-                    }
-                    Pass::Ghost | Pass::PlanGhost | Pass::Overlay => {
-                        Some(wgpu::BlendState::ALPHA_BLENDING)
-                    }
-                },
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: if pass == Pass::GlassLayers {
+                &counted
+            } else {
+                &drawn
+            },
         }),
         multiview_mask: None,
         cache: None,
