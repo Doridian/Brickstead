@@ -120,6 +120,7 @@ impl Terrain {
             && self.loading.is_empty()
             && self.lod_queue.is_empty()
             && self.lod_meshing.is_empty()
+            && self.constructs.values().all(|c| c.shown)
             && self.turns.oldest > since
             && self.meshing.iter().all(|&p| self.turns.last(p) > since)
     }

@@ -62,7 +62,7 @@ use brickstead_common::quick::{Map, Set};
 use brickstead_common::section::BrickFlags;
 use brickstead_common::water::{CELL, COLS, Fluid, Q, RISE};
 use brickstead_common::world::Brick;
-use glam::{I64Vec3, IVec3};
+use glam::{DVec3, I64Vec3, IVec3};
 
 use crate::Server;
 use crate::physics::{Change, soft, world_boxes};
@@ -88,9 +88,9 @@ const SPREADS: i64 = 51;
 /// slide or a stair would look wet for ever.
 const DRIES: i64 = 11;
 const DRYING: u32 = 60;
-/// How near (units) somebody has to be for the land's own springs to run. In
-/// the pools there are up to some five slides within that; those round one
-/// funnel take 1.1 ms of a tick, 3.5 at worst
+/// How near (units) somebody has to be to any of where they run for the land's
+/// own springs to run. The slides within that take 3.2 ms of a tick in the mean
+/// of nine places in the pools, 3.6 at the busiest
 /// (`what_slides_in_the_pools_cost`).
 const WITHIN: f64 = 1600.0;
 /// Every so many ticks a section that a spring near somebody runs in is
@@ -140,6 +140,9 @@ pub struct Flow {
     pub(crate) meets: Meets,
     /// Kept from tick to tick: looking takes most of the time.
     pub(crate) solid: Solid,
+    /// Where what the springs give runs, as the land has it, and that's all of
+    /// it: those of slides go on for a few sections.
+    courses: Map<Cell, Vec<DVec3>>,
     /// Whether to keep it though nothing's running: a pool's being worked.
     pub(crate) keep: bool,
     changed: Map<SectionPos, BTreeSet<(usize, usize)>>,
@@ -457,6 +460,7 @@ impl Server {
             .map(|&(t, c)| (t, (c.x, c.y, c.z)))
             .collect();
         if self.flow.tick.is_multiple_of(LOOKS) {
+            self.follow_springs(&taps);
             self.load_springs(&taps);
         }
         let mut solid = std::mem::take(&mut self.flow.solid);
@@ -483,8 +487,24 @@ impl Server {
         self.flow.solid = solid;
     }
 
+    /// Find out where new ones run to, and forget those that are gone.
+    fn follow_springs(&mut self, taps: &[(Tap, Cell)]) {
+        let courses = &mut self.flow.courses;
+        for &(t, c) in taps {
+            if t == Tap::Spring && !courses.contains_key(&c) {
+                let at = cell_box(c).min - I64Vec3::Y * PLATE;
+                courses.insert(c, self.wg.course(at));
+            }
+        }
+        if courses.len() > taps.len() {
+            let all: Set<Cell> = taps.iter().map(|t| t.1).collect();
+            courses.retain(|c, _| all.contains(c));
+        }
+    }
+
     /// Have the next section made that water from a spring near somebody runs
-    /// in, the nearest first: its own, and that under it. Only what's right
+    /// in, the nearest first: its own, that under it, and those its slide goes
+    /// through. Only what's right
     /// beside players is loaded otherwise, and a slide further off would be
     /// seen to be dry. (One at a time: a saved one is read right here.)
     fn load_springs(&mut self, taps: &[(Tap, Cell)]) {
@@ -493,9 +513,10 @@ impl Server {
             .filter_map(|&(_, c)| {
                 let own = section_of(c);
                 let under = SectionPos(own.0 - IVec3::Y);
-                let missing = [own, under]
-                    .into_iter()
-                    .find(|p| !self.loaded.contains(p))?;
+                let course = self.flow.courses.get(&c).into_iter().flatten();
+                let on = course.map(|p| SectionPos::containing(p.floor().as_i64vec3()));
+                let missing =
+                    ([own, under].into_iter().chain(on)).find(|p| !self.loaded.contains(p))?;
                 let far = self.how_near(c).filter(|far| *far < WITHIN)?;
                 Some((far, missing))
             })
@@ -505,20 +526,26 @@ impl Server {
         }
     }
 
-    /// How far whoever's nearest to cell `c` is from it, along the axis where
-    /// that's most (units).
+    /// How far whoever's nearest to cell `c`, or to where what a spring under it
+    /// gives runs, is from that, along the axis where that's most (units).
     fn how_near(&self, c: Cell) -> Option<f64> {
         let at = cell_box(c).min.as_dvec3();
         let all = self.clients.iter().filter_map(|c| c.pos);
-        all.map(|p| (p - at).abs().max_element())
+        let on = self.flow.courses.get(&c);
+        let on = || on.into_iter().flatten().copied().chain([at]);
+        all.flat_map(|p| on().map(move |at| (p - at).abs().max_element()))
             .min_by(f64::total_cmp)
     }
 
-    /// Whether the spring under cell `c` is the land's own and nobody's near.
+    /// Whether the spring under cell `c` is the land's own and nobody's near, or
+    /// what it runs down isn't all loaded: there would be holes in that.
     /// (Those that people put up always run: others may see that from afar,
     /// or wait for what it fills.)
     fn rests(&self, c: Cell) -> bool {
-        if self.how_near(c).is_some_and(|far| far < WITHIN) {
+        let course = self.flow.courses.get(&c).into_iter().flatten();
+        let mut on = course.map(|p| SectionPos::containing(p.floor().as_i64vec3()));
+        let whole = on.all(|p| self.loaded.contains(&p));
+        if whole && self.how_near(c).is_some_and(|far| far < WITHIN) {
             return false;
         }
         let at = cell_box(c);

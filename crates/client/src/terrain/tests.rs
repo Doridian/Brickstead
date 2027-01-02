@@ -132,6 +132,50 @@ fn joining_costs() {
     println!("  memory: {}, {} at most", of("VmRSS:"), of("VmHWM:"));
 }
 
+/// What meshing the sections of the backrooms' pools costs while the slides in
+/// them run, on one thread, round nine places. Run like `job_costs`.
+#[test]
+#[ignore]
+fn meshing_the_pools_costs() {
+    let (mut wet, mut ms, mut quads, mut most) = (0, 0.0, 0, 0.0f64);
+    for (x, z) in (0..9).map(|k| (k % 3, k / 3)) {
+        let mut server = Server::new(192071750, None);
+        let end = server.connect();
+        let mut t = Terrain::new(192071750);
+        let at = DVec3::new(x as f64, 0.0, z as f64) * 1900.0;
+        let cam = DVec3::new(-2797.0, -28507.0, -4876.0) + at;
+        let hello = ClientMsg::Hello {
+            gen_version: GEN_VERSION,
+            player: [0; 16],
+        };
+        end.send(hello).unwrap();
+        for _ in 0..900 {
+            end.send(ClientMsg::Position(cam)).unwrap();
+            server.tick();
+            while let Some(msg) = end.try_recv().unwrap() {
+                t.handle(msg, &mut |_| {});
+            }
+            t.update(cam, &mut |_| {});
+        }
+        let near = |p: &SectionPos| (p.origin().as_dvec3() + 320.0 - cam).length() < 1400.0;
+        let all: Vec<_> = (t.world.sections().map(|(p, _)| p)).filter(near).collect();
+        for p in all {
+            let took = (0..5).map(|_| {
+                let start = Instant::now();
+                let m = crate::mesh::mesh_section_with(&t.ctx.reg, &t.world, p, true);
+                (start.elapsed().as_secs_f64() * 1000.0, m.quads.len())
+            });
+            let (best, n) = took.fold((f64::MAX, 0), |a, b| (a.0.min(b.0), b.1));
+            (wet, ms, quads, most) = (wet + 1, ms + best, quads + n, most.max(best));
+        }
+    }
+    println!(
+        "{wet} sections, {:.2} ms each, {most:.2} at most, {} quads each",
+        ms / wet as f64,
+        quads / wet
+    );
+}
+
 /// What a frame has to do when 200 bricks go at once, as when part of a
 /// building falls. Run like `job_costs`.
 #[test]
@@ -586,7 +630,7 @@ fn what_breaks_up_goes_as_its_pieces_come() {
         for msg in msgs {
             t.handle(msg, &mut on);
         }
-        t.release(&mut on);
+        t.make_all(&mut on);
         std::mem::take(&mut shown)
     };
     let all = tell(&mut t, vec![spawn(1), there(1, far)]);
@@ -601,6 +645,79 @@ fn what_breaks_up_goes_as_its_pieces_come() {
     // Something in the world of its kind, where it is: it went there.
     t.put("brick_1x1", RED, at + (DVec3::X * far).as_i64vec3());
     assert_eq!(tell(&mut t, vec![gone(2)]), []);
+}
+
+/// What it breaks into may take a while to mesh: till it's all there, what
+/// broke stays. And one that's gone before it's meshed never shows.
+#[test]
+fn what_breaks_up_stays_till_its_pieces_are_meshed() {
+    let mut t = Terrain::new(1);
+    let brick = WireBrick {
+        shape: 0,
+        colour: 0,
+        pos: [0, 40_000, 0],
+        orient: 0,
+        state: 0,
+    };
+    let spawn = |id| ServerMsg::ConstructSpawn {
+        id,
+        bricks: vec![brick],
+        centre: brick.pos,
+        cables: Vec::new(),
+    };
+    let gone = |id| ServerMsg::ConstructGone { id, landed: None };
+    t.handle(spawn(1), &mut |_| {});
+    t.make_all(&mut |_| {});
+    let mut shown = Vec::new();
+    let mut on = |e: TerrainEvent| shown.push(e.construct().unwrap());
+    for msg in [gone(1), spawn(2), spawn(3), spawn(4), gone(4)] {
+        t.handle(msg, &mut on);
+    }
+    // (As in an update, with no mesh come yet.)
+    t.join_broken();
+    t.make_constructs();
+    t.release(&mut on);
+    assert_eq!(t.holds.len(), 1, "together");
+    t.make_all(&mut on);
+    shown.sort_unstable();
+    assert_eq!(shown, [1, 2, 3, 4]);
+    assert!(t.holds.is_empty());
+}
+
+/// An id comes again: a mesh of the one before isn't taken for its.
+#[test]
+fn a_mesh_that_comes_late_isnt_the_next_ones() {
+    let mut t = Terrain::new(1);
+    let spawn = |x| ServerMsg::ConstructSpawn {
+        id: 1,
+        bricks: vec![WireBrick {
+            shape: 0,
+            colour: 0,
+            pos: [x, 40_000, 0],
+            orient: 0,
+            state: 0,
+        }],
+        centre: [x, 40_000, 0],
+        cables: Vec::new(),
+    };
+    let mut centres = Vec::new();
+    let mut on = |e: TerrainEvent| {
+        if let TerrainEvent::Construct(_, (centre, _), ..) = e {
+            centres.push(centre.x);
+        }
+    };
+    t.handle(spawn(0), &mut on);
+    t.make_constructs();
+    t.handle(
+        ServerMsg::ConstructGone {
+            id: 1,
+            landed: None,
+        },
+        &mut on,
+    );
+    t.handle(spawn(1000), &mut on);
+    t.make_all(&mut on);
+    assert_eq!(centres, [1000.0]);
 }
 
 /// Meshes held back for a construct go with the land they're of.
@@ -1328,6 +1445,7 @@ fn propellers_turn_as_their_fibres_say() {
         cables: vec![fibre, wire],
     };
     t.handle(spawn, &mut on);
+    t.make_all(&mut on);
     let batteries = vec![(bricks[1].pos.to_array(), 3)];
     for level in [100, -50, 0] {
         let lit = ServerMsg::ConstructLit {
@@ -1339,6 +1457,7 @@ fn propellers_turn_as_their_fibres_say() {
             looks: Vec::new(),
         };
         t.handle(lit, &mut on);
+        t.make_all(&mut on);
     }
     let [None, Some(ahead), Some(back), None] = spins[..] else {
         panic!("{spins:?}");

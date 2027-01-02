@@ -230,9 +230,7 @@ impl Terrain {
         }
         if self.known.contains(&section) {
             self.apply(section, from_version, op, emit);
-        } else if self.loading.contains(&section)
-            || self.incoming.iter().any(|(p, _)| *p == section)
-        {
+        } else if self.loading.contains(&section) || self.coming.contains(&section) {
             self.pending_edits
                 .entry(section)
                 .or_default()

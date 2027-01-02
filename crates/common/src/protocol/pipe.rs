@@ -6,38 +6,32 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, MutexGuard, Weak};
 use std::task::{Context, Poll, Waker};
 
-use super::{ClientMsg, SectionData, ServerMsg};
+use super::{ClientMsg, ServerMsg, Weigh};
 use crate::threads::Mutex;
-
-/// Of some messages it matters how big they are.
-pub trait Weigh {
-    /// How many bytes of land there are in it, or 0: what there can be much of
-    /// at once, and can wait.
-    fn land(&self) -> usize {
-        0
-    }
-}
-
-impl Weigh for ClientMsg {}
-
-impl Weigh for ServerMsg {
-    fn land(&self) -> usize {
-        match self {
-            ServerMsg::Section {
-                data: SectionData::Full(blob),
-                ..
-            } => blob.len(),
-            ServerMsg::Far { shown, .. } => shown.as_ref().map_or(0, Vec::len),
-            _ => 0,
-        }
-    }
-}
 
 /// What's been sent and not been taken yet.
 #[derive(Default)]
 struct Waiting {
     messages: AtomicUsize,
     land: AtomicUsize,
+    room: AtomicUsize,
+}
+
+/// Most messages, and bytes of memory (about), that may wait to be taken.
+#[derive(Clone, Copy, Debug)]
+pub struct Most {
+    pub messages: usize,
+    pub room: usize,
+}
+
+impl Most {
+    /// Of a server's, for the game. One that plays takes all there is every
+    /// frame; one that's loading, or that nobody looks at, has room for hours
+    /// of what's usual, and a minute more before the server hangs up.
+    pub const FOR_GAME: Self = Self {
+        messages: 200_000,
+        room: 256 << 20,
+    };
 }
 
 /// One end of a connection.
@@ -154,6 +148,7 @@ impl<T: Weigh> Tx<T> {
         for msg in msgs {
             self.waiting.messages.fetch_add(1, Ordering::Relaxed);
             self.waiting.land.fetch_add(msg.land(), Ordering::Relaxed);
+            self.waiting.room.fetch_add(msg.room(), Ordering::Relaxed);
             self.tx.send(msg).map_err(|_| Disconnected)?;
         }
         self.bell.ring();
@@ -168,6 +163,12 @@ impl<T: Weigh> Tx<T> {
     /// And how many bytes of land there are in those.
     pub fn land_waiting(&self) -> usize {
         self.waiting.land.load(Ordering::Relaxed)
+    }
+
+    /// Whether as much waits as the other end should have to keep: then no more
+    /// is read for it, and whoever sends it has to wait.
+    pub fn is_full(&self, most: Most) -> bool {
+        self.waiting() >= most.messages || self.waiting.room.load(Ordering::Relaxed) >= most.room
     }
 
     /// Whether the other end is still there, to find out without sending
@@ -202,6 +203,7 @@ impl<T: Weigh> Rx<T> {
     fn took(&self, msg: &T) {
         self.waiting.messages.fetch_sub(1, Ordering::Relaxed);
         self.waiting.land.fetch_sub(msg.land(), Ordering::Relaxed);
+        self.waiting.room.fetch_sub(msg.room(), Ordering::Relaxed);
     }
 
     /// The next message, if one is waiting.

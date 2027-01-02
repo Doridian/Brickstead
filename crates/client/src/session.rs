@@ -13,7 +13,7 @@ use brickstead_common::goals::{GOALS, Progress};
 use brickstead_common::lattice::SectionPos;
 use brickstead_common::protocol::{
     ClientEnd, ClientMsg, Crash, Disconnected, EditOp, HandLight, Holding, Kept, PlayerState,
-    Posture, Ride, ServerMsg, Sighting, sighted_every,
+    Posture, Ride, ServerMsg, Sighting, Weigh, sighted_every,
 };
 use brickstead_common::rules::Rules;
 use brickstead_common::shape::{BrickKind, ShapeRegistry};
@@ -31,6 +31,8 @@ use crate::terrain::{Terrain, TerrainEvent};
 mod hosting;
 #[cfg(not(target_arch = "wasm32"))]
 mod natpmp;
+mod places;
+mod room;
 #[cfg(not(target_arch = "wasm32"))]
 mod router;
 mod running;
@@ -136,14 +138,17 @@ pub struct Session {
     /// said so.
     weather: Option<(f64, Option<brickstead_common::weather::Forced>, Instant)>,
     /// Chat lines from the server, until the app takes them.
-    chat: Vec<String>,
+    chat: room::Pile<String>,
+    /// How many bytes it's said since all that's kept was counted.
+    uncounted: usize,
+    counted: Option<Instant>,
     /// Disturbances of the water from the server, until the app takes
     /// them (`waves.rs`).
-    waves: Vec<brickstead_common::protocol::Push>,
+    waves: room::Pile<Vec<brickstead_common::protocol::Push>>,
     /// What the server's said of the animals, till it's taken.
-    animals: Vec<AnimalNews>,
+    animals: room::Pile<AnimalNews>,
     /// What it's said of shoals.
-    bands: Vec<BandNews>,
+    bands: room::Pile<BandNews>,
     /// The line they've cast.
     line: Option<Line>,
     /// Where it said they were (what it says next goes by that).
@@ -163,7 +168,7 @@ pub struct Session {
     harms: Vec<Harm>,
     crashes: Vec<Crash>,
     bolts: Vec<brickstead_common::fauna::Bolt>,
-    blows: brickstead_common::fauna::Blows,
+    blows: room::Pile<brickstead_common::fauna::Blows>,
     pub empty_rifles: [bool; 2],
     pub shots: Vec<(
         Option<u32>,
@@ -263,10 +268,12 @@ impl Session {
             kept: None,
             day: None,
             weather: None,
-            chat: Vec::new(),
-            waves: Vec::new(),
-            animals: Vec::new(),
-            bands: Vec::new(),
+            chat: Default::default(),
+            uncounted: 0,
+            counted: None,
+            waves: Default::default(),
+            animals: Default::default(),
+            bands: Default::default(),
             line: None,
             animals_known: Default::default(),
             shove: None,
@@ -425,7 +432,7 @@ impl Session {
         let mut s = Self::blank(Some(joined.end));
         s.runtime = Some((runtime, joined.task));
         if stranger {
-            s.chat.push(STRANGER.into());
+            s.chat.add(STRANGER.into(), STRANGER.len(), room::LINES);
         }
         s.place = format!("the server at {url}");
         Ok(s)
@@ -439,7 +446,7 @@ impl Session {
         emit: impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
         let result = self.go_on(cam, facing, (holding, light, posture), emit);
-        if result.is_err() {
+        if result.is_err() && self.ended.is_none() {
             // It may have said why just before.
             while let Ok(Some(msg)) = self.end().try_recv() {
                 if let ServerMsg::Kicked(why) = msg {
@@ -466,9 +473,8 @@ impl Session {
             return Ok(());
         }
         let now = Instant::now();
-        let dt = self
-            .last_update
-            .map_or(0.0, |t| (now - t).as_secs_f64().min(0.25));
+        let since = self.last_update.map_or(Duration::ZERO, |t| now - t);
+        let dt = since.as_secs_f64().min(0.25);
         self.last_update = Some(now);
 
         self.tell(cam, (yaw, pitch), (holding, light, posture), now)?;
@@ -482,8 +488,20 @@ impl Session {
             shown.2 += (target.pitch - shown.2) * ease as f32;
         }
 
+        let hears = room::hears(since, self.started.is_none());
+        let start = Instant::now();
         while let Some(msg) = self.end().try_recv()? {
+            if let Some(what) = self.too_much(&msg) {
+                return Err(self.leave_for(what));
+            }
             self.hear(msg, &mut emit)?;
+            if start.elapsed() > hears {
+                break;
+            }
+        }
+
+        if let Some(what) = self.grown_too_much() {
+            return Err(self.leave_for(what));
         }
 
         if let Some(t) = &mut self.terrain {
@@ -506,6 +524,11 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn skip_loading(&mut self) {
+        self.started = None;
     }
 
     /// Tell the server where we are, which way we look and what's in hand,
@@ -577,10 +600,15 @@ impl Session {
         msg: ServerMsg,
         emit: &mut impl FnMut(TerrainEvent),
     ) -> Result<(), Disconnected> {
-        let Some(msg) = self.desk.hear(msg) else {
+        let Some(msg) = places::within(msg).and_then(|msg| self.desk.hear(msg)) else {
             return Ok(());
         };
+        let said = msg.room();
         match msg {
+            // (Said once, to the hello. Each world has threads of its own.)
+            ServerMsg::Welcome { .. } if self.terrain.is_some() => {
+                log::error!("the server welcomed us again");
+            }
             ServerMsg::Welcome {
                 seed,
                 gen_version,
@@ -598,18 +626,28 @@ impl Session {
             }
             // (In one's own world there's nobody to tell.)
             ServerMsg::Chat(line) if self.is_own && line.ends_with(" joined") => {}
-            ServerMsg::Chat(line) => self.chat.push(line),
-            ServerMsg::Names(names) => self.names.extend(names),
+            ServerMsg::Chat(mut line) => {
+                line.truncate(line.floor_char_boundary(room::LINE));
+                let room = line.len() + size_of::<String>();
+                self.chat.add(line, room, room::LINES);
+            }
+            ServerMsg::Names(names) => {
+                // (Those who left long ago.)
+                if self.names.len() + names.len() > room::NAMES {
+                    let players = &self.players;
+                    self.names.retain(|id, _| players.contains_key(id));
+                }
+                for (id, mut name) in names.into_iter().take(room::NAMES) {
+                    name.truncate(name.floor_char_boundary(room::NAME));
+                    self.names.insert(id, name);
+                }
+            }
             ServerMsg::Kicked(why) => {
                 self.ended = Some(why);
                 return Err(Disconnected);
             }
             ServerMsg::Waves(pushes) => {
-                // Untaken for long (nobody's drawing): old news.
-                if self.waves.len() > 1 << 14 {
-                    self.waves.clear();
-                }
-                self.waves.extend(pushes);
+                self.waves.add(pushes, said, 1 << 10);
             }
             ServerMsg::Day(day) => self.day = Some((sane(day), Instant::now())),
             ServerMsg::Rules(rules) => self.rules = rules,
@@ -621,7 +659,9 @@ impl Session {
             }
             ServerMsg::Health(halves, harm) => {
                 self.halves = halves;
-                self.harms.extend(harm);
+                if self.harms.len() < 1 << 6 {
+                    self.harms.extend(harm);
+                }
             }
             ServerMsg::Goals(all) => {
                 self.goals = Progress::default();
@@ -645,7 +685,12 @@ impl Session {
                 self.weather = Some((sane(secs), forced, Instant::now()));
             }
             ServerMsg::Riding(ride) => self.riding = ride,
-            ServerMsg::Crash(c) => self.crashes.push(c),
+            ServerMsg::Crash(c) => {
+                if self.crashes.len() > 1 << 8 {
+                    self.crashes.clear();
+                }
+                self.crashes.push(c);
+            }
             // (Nobody's drawing: those are long gone.)
             ServerMsg::Bolt(b) => {
                 if self.bolts.len() > 1 << 8 {
@@ -656,40 +701,30 @@ impl Session {
             ServerMsg::EmptyRifle(skin) => self.empty_rifles[skin as usize] = true,
             ServerMsg::Shot { who, from, to, hit } => {
                 if self.shots.len() < 128
-                    && from.is_finite()
-                    && to.is_finite()
                     && from.distance(to) <= brickstead_common::protocol::SHOT_RANGE + 1.0
                 {
                     self.shots.push((who, from, to, hit));
                 }
             }
             ServerMsg::Blows(b) => {
-                if self.blows.fell.len() + self.blows.gave.len() > 1 << 6 {
-                    self.blows = Default::default();
-                }
-                self.blows.fell.extend(b.fell);
-                self.blows.gave.extend(b.gave);
+                self.blows.add(b, said, 1 << 6);
             }
             ServerMsg::Shove(v) => self.shove = Some(glam::Vec3::from_array(v).as_dvec3()),
             ServerMsg::Animals(news) => {
-                let (moves, sense) = self.animals_known.read(&news);
+                let (mut moves, sense) = self.animals_known.read(&news);
+                moves.retain(|(_, p)| places::there(p.at()));
                 if !sense {
                     log::error!("animals' moves that make no sense");
                 }
-                // (Nobody's drawing: as with waves. What's missed then
-                // is moves of animals not known, which is no harm.)
-                if self.animals.len() > 1 << 12 {
-                    self.animals.clear();
-                }
-                self.animals.push((news, moves));
+                // (What's missed if nobody takes them is moves of animals not
+                // known, which is no harm.)
+                let room = said + size_of_val(&moves[..]);
+                self.animals.add((news, moves), room, 1 << 12);
             }
             ServerMsg::Bands(news) => {
-                // (Nobody's drawing. What's new of those not known is let
-                // be, and they come again when somebody's gone and back.)
-                if self.bands.len() > 1 << 12 {
-                    self.bands.clear();
-                }
-                self.bands.push(news);
+                // (What's new of those not known is let be, and they come
+                // again when somebody's gone and back.)
+                self.bands.add(news, said, 1 << 12);
             }
             ServerMsg::Line(line) => self.line = line,
             ServerMsg::Players(news) => {
@@ -830,7 +865,12 @@ impl Session {
 
     /// Foes' blows since last asked.
     pub fn take_blows(&mut self) -> brickstead_common::fauna::Blows {
-        std::mem::take(&mut self.blows)
+        let mut all = brickstead_common::fauna::Blows::default();
+        for b in self.blows.take() {
+            all.fell.extend(b.fell);
+            all.gave.extend(b.gave);
+        }
+        all
     }
 
     pub fn take_crashes(&mut self) -> Vec<Crash> {
@@ -861,11 +901,11 @@ impl Session {
 
     /// What the server's said of the animals since last asked.
     pub fn take_animals(&mut self) -> Vec<AnimalNews> {
-        std::mem::take(&mut self.animals)
+        self.animals.take()
     }
 
     pub fn take_bands(&mut self) -> Vec<BandNews> {
-        std::mem::take(&mut self.bands)
+        self.bands.take()
     }
 
     /// The line they've cast, if it's out.
@@ -979,12 +1019,12 @@ impl Session {
 
     /// Chat lines that arrived since the last call.
     pub fn take_chat(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.chat)
+        self.chat.take()
     }
 
     /// Disturbances of the water that arrived since the last call.
     pub fn take_waves(&mut self) -> Vec<brickstead_common::protocol::Push> {
-        std::mem::take(&mut self.waves)
+        self.waves.take().concat()
     }
 
     /// Wait for terrain to settle again before `is_loaded` (after an edit).
@@ -1082,5 +1122,7 @@ fn angle_between(a: f32, b: f32) -> f32 {
     (b - a + tau / 2.0).rem_euclid(tau) - tau / 2.0
 }
 
+#[cfg(test)]
+mod joining;
 #[cfg(test)]
 mod tests;

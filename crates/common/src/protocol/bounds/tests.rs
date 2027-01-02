@@ -514,3 +514,78 @@ fn a_message_too_long_for_its_kind_is_refused_before_its_read() {
         assert_eq!(got.is_empty(), ok, "{len} bytes of kind {kind}");
     }
 }
+
+/// Of every kind that has lists: else some of them could fill a game's memory
+/// before it stops reading.
+#[test]
+fn how_much_room_messages_take_is_known_well_enough() {
+    let small: &[(&str, Dense<ServerMsg>)] = &[
+        ("Goals", |n| ServerMsg::Goals(vec![(0, 0); n])),
+        ("Dropped", |n| ServerMsg::Dropped(vec![DVec3::ZERO; n])),
+        ("Dedicated", |n| {
+            ServerMsg::Dedicated(vec![String::new(); n])
+        }),
+        ("Blows", |n| {
+            ServerMsg::Blows(crate::fauna::Blows {
+                fell: Vec::new(),
+                gave: vec![crate::fauna::Given::nothing(); n],
+            })
+        }),
+    ];
+    for (name, dense) in FROM_SERVER.iter().chain(small) {
+        let wire = to_wire(&dense(10_000));
+        let before = USED.get().0;
+        let msg = from_wire::<ServerMsg>(&wire).unwrap();
+        let has = (USED.get().0 - before) as usize + size_of::<ServerMsg>();
+        let room = msg.room();
+        println!("{name}: {has} bytes, said to be {room}");
+        assert!(
+            (has / 2..2 * has).contains(&room),
+            "{name}: {has}, not {room}"
+        );
+    }
+    let water = self::water(500, 3, 20);
+    let wire = to_wire(&water);
+    let before = USED.get().0;
+    let msg = from_wire::<ServerMsg>(&wire).unwrap();
+    let has = (USED.get().0 - before) as usize;
+    assert!(msg.room() >= has && msg.room() < has + 1000);
+}
+
+#[test]
+fn frames_are_left_where_they_are_while_theres_no_room() {
+    let msgs: Vec<ServerMsg> = (0..10).map(|k| ServerMsg::Chat(format!("{k}"))).collect();
+    let mut buf: Vec<u8> = msgs.iter().flat_map(frame).collect();
+    let (tx, rx) = {
+        let (client, server) = in_process();
+        (server, client)
+    };
+    let most = Most {
+        messages: 4,
+        room: usize::MAX,
+    };
+    let to = tx.sender();
+    let mut got = Vec::new();
+    for left in [6, 2, 0] {
+        take_frames_while::<ServerMsg>(
+            &mut buf,
+            || !to.is_full(most),
+            |m| to.send(m.unwrap()).unwrap(),
+        );
+        assert_eq!(take_frames::<ServerMsg>(&mut buf.clone()).len(), left);
+        while let Ok(Some(m)) = rx.try_recv() {
+            got.push(m);
+        }
+    }
+    assert_eq!(got, msgs);
+    // By how much room they take as well.
+    let most = Most {
+        messages: usize::MAX,
+        room: 1 << 20,
+    };
+    assert!(!to.is_full(most));
+    to.send(lit(10_000)).unwrap();
+    assert!(to.is_full(most));
+    rx.try_recv().unwrap();
+    assert!(!to.is_full(most));
+}

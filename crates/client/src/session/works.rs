@@ -24,6 +24,10 @@ pub struct Works {
 impl Works {
     pub(super) fn hear(&mut self, p: Progress) {
         if matches!(p.state, Stage::Going | Stage::Waits(_)) {
+            // (It's ours to ask for them.)
+            if p.job > self.last {
+                return;
+            }
             self.going.insert(p.job, p);
             return;
         }
