@@ -278,3 +278,59 @@ fn turning_structures_survive_a_restart() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Where a town's turntables all start at once, a few do in each tick, and
+/// before long all turn.
+#[test]
+fn many_turntables_start_a_few_at_a_time() {
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 3000, -300);
+    let _a = join(&mut server, at.as_dvec3());
+    const N: i64 = 30;
+    for k in 0..N {
+        turntable_rig(&mut server, at + I64Vec3::new(k % 6 * 200, 0, k / 6 * 200));
+    }
+    let turning = |s: &Server| s.constructs.iter().filter(|c| c.rotor.is_some()).count();
+    let mut was = 0;
+    for _ in 0..30 {
+        server.tick();
+        let now = turning(&server);
+        assert!(now >= was && now - was <= 8, "{was}, then {now}");
+        was = now;
+    }
+    assert_eq!(was, N as usize);
+}
+
+/// A structure part way round waits for the land to be made, after a restart,
+/// before it's set down or turns on: no tick makes it.
+#[test]
+fn turning_structures_wait_for_the_land() {
+    let (dir, saves) = temp_saves("turning-land");
+    let at = I64Vec3::new(0, 3000, -300);
+    let mut server = Server::new(1, Some(saves()));
+    let a = join(&mut server, at.as_dvec3());
+    turntable_rig(&mut server, at);
+    for _ in 0..20 {
+        server.tick();
+    }
+    assert!(turning_construct(&server).is_some());
+    drop((a, server));
+    let mut server = Server::new(1, Some(saves()));
+    server.work_ahead();
+    assert!(turning_construct(&server).is_some(), "as it was saved");
+    let _a = join(&mut server, at.as_dvec3());
+    let mut turned = 0;
+    for _ in 0..600 {
+        server.tick();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        // (Set down for want of power at first, perhaps, then off again.)
+        let fast = |(_, r): (u32, rotor::Rotor)| server.grid.spinning().contains_key(&r.hub);
+        turned += turning_construct(&server).is_some_and(fast) as u32;
+        if turned > 20 {
+            break;
+        }
+    }
+    assert!(turned > 20, "it turns again");
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
