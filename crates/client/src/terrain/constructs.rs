@@ -7,18 +7,14 @@ use crate::tools::light::{Shines, Source};
 /// A construct as the client knows it, for aiming at.
 pub(super) struct Loose {
     pub world: World,
-    /// Its lamps that are lit, and whether somebody drives it, so that its
-    /// motors run.
-    pub shining: Set<I64Vec3>,
-    pub crewed: bool,
-    /// Its light pipes and fibres lit (§5.3), and how many gauge segments
-    /// its batteries show (§5.2), as the server says.
-    pub lit: Map<I64Vec3, i8>,
-    pub levels: Map<I64Vec3, u8>,
-    /// How its logic parts look (those not here: at rest).
-    pub looks: Map<I64Vec3, u32>,
+    /// How many bricks there are in it.
+    pub bricks: usize,
+    /// And how many sections it's in.
+    pub sections: usize,
+    /// What's on aboard it, as the server says.
+    pub said: Arc<made::Said>,
     /// The cables between its bricks.
-    pub cables: Vec<Cable>,
+    pub cables: Arc<[Cable]>,
     /// Where someone in each of its seats sits, as it was built.
     pub seats: Vec<DVec3>,
     /// How far (units) from its centre it reaches.
@@ -38,6 +34,11 @@ pub(super) struct Loose {
     pub lamps: Vec<lamps::Lamps>,
     /// Whether the server's said where it is since.
     pub told: bool,
+    /// The how-manieth to come it is: ids come again.
+    pub nth: u64,
+    /// Whether it's been meshed, and is being so now.
+    pub shown: bool,
+    pub making: bool,
 }
 
 impl Terrain {
@@ -48,7 +49,6 @@ impl Terrain {
         bricks: Vec<WireBrick>,
         centre: [i64; 3],
         cables: Vec<Cable>,
-        emit: &mut impl FnMut(TerrainEvent),
     ) {
         let reg = &self.ctx.reg;
         let mut world = World::new();
@@ -61,16 +61,15 @@ impl Terrain {
             world.add_cable(c);
         }
         let centre = glam::I64Vec3::from_array(centre).as_dvec3();
+        self.came += 1;
         self.constructs.insert(
             id,
             Loose {
+                sections: world.sections().count(),
                 world,
-                shining: Set::default(),
-                crewed: false,
-                lit: Map::default(),
-                levels: Map::default(),
-                looks: Map::default(),
-                cables,
+                bricks: all.len(),
+                said: Default::default(),
+                cables: cables.into(),
                 seats: (all.iter())
                     .filter_map(|b| reg.get(b.kind.shape)?.sitting(b))
                     .collect(),
@@ -91,9 +90,12 @@ impl Terrain {
                 beams: Vec::new(),
                 lamps: Vec::new(),
                 told: false,
+                nth: self.came,
+                shown: false,
+                making: false,
             },
         );
-        // Shown once the sections it came out of are meshed without
+        // Shown once it's meshed, and the sections it came out of are without
         // it.
         let around = all.iter().fold(None, |b: Option<WorldBox>, x| {
             let p = WorldBox {
@@ -105,8 +107,14 @@ impl Terrain {
                 max: b.max.max(p.max),
             }))
         });
-        self.hold(id, around, 0.0);
-        self.mesh_construct(id, emit);
+        self.fresh.insert(id);
+        if !self.hold(id, around, 0.0) {
+            self.hold_for(id, Set::default(), 0.0);
+        }
+        if let Some(h) = self.holds.iter_mut().rfind(|h| h.ids.contains(&id)) {
+            h.unmade.insert(id);
+        }
+        self.mesh_construct(id);
     }
 
     /// The server says construct `id` is at `offset`, turned by `rot`.
@@ -187,154 +195,119 @@ impl Terrain {
             b
         });
         self.constructs.remove(&id);
+        self.unmade.remove(&id);
+        for h in &mut self.holds {
+            h.unmade.remove(&id);
+        }
         if let Some((offset, rot)) = landed {
             self.out(TerrainEvent::ConstructSettle(id, offset, rot), emit);
         }
-        self.hold(
-            id,
-            around,
-            if landed.is_some() { SETTLE_GLIDE } else { 0.0 },
-        );
+        if placed {
+            let glide = if landed.is_some() { SETTLE_GLIDE } else { 0.0 };
+            self.hold(id, around, glide);
+        } else {
+            self.hold_for(id, Set::default(), 0.0);
+            if let Some(h) = self.holds.last_mut() {
+                h.broke = true;
+            }
+        }
         self.out(TerrainEvent::ConstructGone(id), emit);
     }
 
-    /// Mesh construct `id` as it's drawn now (its lamps, pipes and fibres lit and
-    /// its batteries as full as the server says; full, new, if it hasn't)
-    /// and hand it over.
-    pub(super) fn mesh_construct(&mut self, id: u32, emit: &mut impl FnMut(TerrainEvent)) {
-        let Some(c) = self.constructs.get(&id) else {
+    /// Have construct `id` meshed (again), as the server's said since how its
+    /// lamps, pipes and the like are.
+    pub(super) fn mesh_construct(&mut self, id: u32) {
+        self.unmade.insert(id);
+    }
+
+    /// Whether all are meshed as they are now.
+    #[cfg(test)]
+    pub(super) fn all_made(&self) -> bool {
+        self.unmade.is_empty() && self.constructs.values().all(|c| !c.making)
+    }
+
+    /// Do what `update` does for constructs, till all are meshed.
+    #[cfg(test)]
+    pub(super) fn make_all(&mut self, emit: &mut impl FnMut(TerrainEvent)) {
+        loop {
+            while let Some(done) = self.jobs.poll() {
+                if let Done::Construct(id, nth, made) = done {
+                    self.construct_made(id, nth, *made, emit);
+                }
+            }
+            self.join_broken();
+            self.make_constructs();
+            self.release(emit);
+            if self.all_made() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Hand those to be meshed to jobs, before any land: what's just come
+    /// loose is held back till it can be shown.
+    pub(super) fn make_constructs(&mut self) {
+        // (Each once at a time, and there's always room for a few.)
+        let most = 2 * self.jobs.capacity();
+        let mut ready: Vec<u32> = (self.unmade.iter().copied())
+            .filter(|id| self.constructs.get(id).is_some_and(|c| !c.making))
+            .collect();
+        // Those not shown at all first, in the order they came.
+        ready.sort_unstable_by_key(|id| {
+            let c = &self.constructs[id];
+            (c.shown, c.nth)
+        });
+        for id in ready {
+            if self.jobs.in_flight() >= most {
+                break;
+            }
+            let Some(c) = self.constructs.get_mut(&id) else {
+                continue;
+            };
+            c.making = true;
+            self.unmade.remove(&id);
+            let ask = made::Ask {
+                world: c.world.clone(),
+                said: c.said.clone(),
+                cables: c.cables.clone(),
+                centre: c.centre,
+            };
+            self.jobs.submit_first(Job::Construct(id, c.nth, ask));
+        }
+    }
+
+    /// Construct `id`, the `nth` to come, has been meshed: hand that over.
+    pub(super) fn construct_made(
+        &mut self,
+        id: u32,
+        nth: u64,
+        made: made::Made,
+        emit: &mut impl FnMut(TerrainEvent),
+    ) {
+        // (It may be gone by now, or another be called that.)
+        let Some(c) = self.constructs.get_mut(&id).filter(|c| c.nth == nth) else {
             return;
         };
-        let reg = &self.ctx.reg;
-        let full = brickstead_common::power::GAUGE;
-        let said = crate::power::Said {
-            swings: &|_| false,
-            roles: self.power.roles(),
-            lamp: &|p| c.shining.contains(&p),
-            tube: &|_| true,
-            pipes: &c.lit,
-            level: &|p| Some(c.levels.get(&p).copied().unwrap_or(full)),
-            look: &|p| c.looks.get(&p).copied(),
-        };
-        let mut drawn = World::new();
-        for (pos, _) in c.world.sections() {
-            let section = c.world.section_arc(pos).expect("listed");
-            let section = said.recolour(reg, pos, section);
-            drawn.insert_section(pos, section);
+        let centre = c.centre;
+        c.making = false;
+        let first = !std::mem::replace(&mut c.shown, true);
+        (c.jets, c.lamps, c.beams, c.wheels) = (made.jets, made.lamps, made.beams, made.wheels);
+        let at = (first && c.told).then_some((c.offset, c.rot));
+        let event = TerrainEvent::Construct(
+            id,
+            (centre, made.bounds),
+            made.meshes,
+            made.turners,
+            made.hull,
+        );
+        for h in &mut self.holds {
+            h.unmade.remove(&id);
         }
-        let (heads, beams) = super::beams::of_construct(reg, &drawn);
-        let lamps = lamps::of(reg, &drawn, &heads);
-        let sections: Vec<SectionPos> = drawn.sections().map(|(pos, _)| pos).collect();
-        let meshes = sections
-            .iter()
-            .map(|&pos| (pos, crate::mesh::mesh_section_with(reg, &drawn, pos, true)))
-            .collect();
-        let all: Vec<_> = sections
-            .iter()
-            .filter_map(|&pos| c.world.section(pos).map(|s| (pos, s)))
-            .flat_map(|(pos, s)| {
-                s.iter().map(move |(_, b)| brickstead_common::world::Brick {
-                    kind: b.kind,
-                    pos: pos.origin() + b.pos.get().as_i64vec3(),
-                    orient: b.orient,
-                    flags: b.flags,
-                    state: b.state,
-                })
-            })
-            .collect();
-        // Its propellers, and how fast its motors turn them by what's lit,
-        // worked out as the server does. (Nothing lit on its fibres, one
-        // that's wired stands. A battery that looks empty may not quite be.)
-        let fills = (c.levels.iter())
-            .map(|(&p, &l)| (p, (l as f32 / full as f32).max(0.01)))
-            .collect();
-        let mut machine = brickstead_common::machine::Machine::new(reg, &all, &c.cables, &fills);
-        machine.carry(|p| c.lit.get(&p).copied().unwrap_or(0));
-        machine.crew(c.crewed);
-        let props = brickstead_common::kinetic::propellers_of(&machine.turning());
-        let wheels = brickstead_common::kinetic::wheels_of(&machine.turning());
-        let wheels = wheels.iter().map(|w| (w.centre, w.radius)).collect();
-        let jets = brickstead_common::kinetic::jets_of(&machine.turning())
-            .into_iter()
-            .filter(|j| j.level != 0.0)
-            .map(|j| {
-                (
-                    j.centre - j.front * 30.0,
-                    -j.front * j.level.signum() as f64,
-                )
-            })
-            .collect();
-        let belts: Vec<_> = (c.cables.iter())
-            .filter(|c| c.kind() == brickstead_common::cable::CableKind::Belt)
-            .map(|c| (c.a(), c.b()))
-            .collect();
-        // Which train each turning part turns in, and how fast against
-        // its first part: gears and axles turn with the wheels they're
-        // geared to.
-        let parts: Vec<(I64Vec3, brickstead_common::kinetic::Turning)> = all
-            .iter()
-            .filter_map(|b| brickstead_common::kinetic::turning(reg, b).map(|t| (b.pos, t)))
-            .collect();
-        let only: Vec<_> = parts.iter().map(|p| p.1).collect();
-        let trains: Map<I64Vec3, (I64Vec3, f32)> =
-            brickstead_common::kinetic::train_ratios(&only, &belts)
-                .into_iter()
-                .zip(&parts)
-                .map(|((root, ratio), (at, _))| (*at, (parts[root].0, ratio)))
-                .collect();
-        let turners = sections
-            .iter()
-            .flat_map(|&pos| crate::mesh::turning(reg, &drawn, pos))
-            .map(|mut t| {
-                // Its ratio about its own (drawn) axis, not the world's.
-                let sign = (t.axis.x + t.axis.y + t.axis.z).signum() as f32;
-                // (A hood stands as it's built: its beam does.)
-                let train = trains.get(&t.at).filter(|_| t.by == crate::mesh::By::Power);
-                t.train = train.map(|&(root, r)| (root, r * sign));
-                t.spin = props
-                    .iter()
-                    .find(|p| {
-                        let d = p.centre - t.pivot;
-                        d.cross(t.axis).length() < 0.5 && d.length() <= 20.0
-                    })
-                    // (Those that hold it up go on turning whatever's asked of
-                    // them: only their blades' pitch changes.)
-                    .map(|p| {
-                        if p.axis.y.abs() > 0.7 {
-                            p.full
-                        } else {
-                            p.speed
-                        }
-                    })
-                    .filter(|&w| w != 0.0);
-                t
-            })
-            .collect();
-        let bounds = all
-            .iter()
-            .filter_map(|b| {
-                let shape = reg.get(b.kind.shape)?;
-                Some(shape.placed_bounds(b.orient).to_world(b.pos))
-            })
-            .reduce(|a, b| WorldBox {
-                min: a.min.min(b.min),
-                max: a.max.max(b.max),
-            });
-        let hull = crate::hulls::of(reg, &c.world);
-        let centre = c.centre.as_i64vec3();
-        let centre_at = c.centre;
-        if let Some(c) = self.constructs.get_mut(&id) {
-            (c.jets, c.lamps, c.beams) = (jets, lamps, beams);
-            c.wheels = wheels;
-        }
-        let bounds = bounds.unwrap_or(WorldBox {
-            min: centre,
-            max: centre,
-        });
-        let event = TerrainEvent::Construct(id, (centre_at, bounds), meshes, turners, hull);
-        match self.holds.iter().rposition(|h| h.ids.contains(&id)) {
-            Some(i) => self.holds[i].after.push(event),
-            None => emit(event),
+        self.out(event, emit);
+        // (It's moved since, and only what's there can be.)
+        if let Some((offset, rot)) = at {
+            self.out(TerrainEvent::ConstructMove(id, offset, rot), emit);
         }
     }
 

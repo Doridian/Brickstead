@@ -67,7 +67,12 @@ pub fn of(reg: &ShapeRegistry, world: &World) -> Option<Hull> {
         .collect();
     let lo = cells.iter().map(|c| c.0).reduce(I64Vec3::min)?;
     let n = cells.iter().map(|c| c.1).reduce(I64Vec3::max)? - lo + 1;
-    if n.element_product() > CELLS || n.x * n.z > COLUMNS as i64 || n.y > u16::MAX as i64 {
+    // (None so long that the product of its sides overflows.)
+    if n.max_element() > CELLS
+        || n.element_product() > CELLS
+        || n.x * n.z > COLUMNS as i64
+        || n.y > u16::MAX as i64
+    {
         return None;
     }
     let index = |c: I64Vec3| (c.x + n.x * (c.z + n.z * c.y)) as usize;

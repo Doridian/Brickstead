@@ -41,6 +41,11 @@ pub(super) struct Beams {
 }
 
 impl Beams {
+    /// How many the server's said something of.
+    pub fn len(&self) -> usize {
+        self.told.len()
+    }
+
     pub fn told(&mut self, news: Vec<(BeamOf, Shining)>) {
         for (of, shows) in news {
             match shows {

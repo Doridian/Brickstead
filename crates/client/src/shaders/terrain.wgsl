@@ -86,8 +86,9 @@ fn whole(sent: Sent) -> VsOut {
 const SMALL_WATER = 0.3;
 
 // How big a part of a stud of it running down may be (`SIZES` in
-// mesh/reach.rs).
-const PARTS = array<f32, 8>(10.0, 8.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0);
+// mesh/reach.rs): 10, 8, 6, 5, 4, 3, 2 and 1, four bits each. (Some cards copy
+// an array for every vertex that may look in it.)
+const PARTS = 0x1234568Au;
 
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
 
@@ -137,7 +138,7 @@ fn slanted(tops: vec2<f32>, wide: f32, c: vec2<f32>, up: bool) -> vec4<f32> {
 fn stud_part(q: Quad) -> vec2<f32> {
     let along = (q.size >> 23u) & 7u;
     let across = ((q.size >> 26u) & 1u) | (((q.colour >> 29u) & 3u) << 1u);
-    return vec2(PARTS[along], PARTS[across]);
+    return vec2<f32>((vec2(PARTS) >> (vec2(along, across) * 4u)) & vec2(15u));
 }
 
 // (Four vertices a face, see `Corners` in renderer/meshes.rs.)

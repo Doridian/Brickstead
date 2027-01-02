@@ -116,7 +116,23 @@ pub struct Blows {
     pub gave: Vec<Given>,
 }
 
+#[cfg(test)]
+impl Given {
+    pub fn nothing() -> Self {
+        Self {
+            at: [0.0; 3],
+            bricks: Vec::new(),
+        }
+    }
+}
+
 impl Blows {
+    /// Some how many bytes of memory the lists in it take up.
+    pub fn room(&self) -> usize {
+        let bricks = self.gave.iter().map(|g| size_of_val(&g.bricks[..]));
+        size_of_val(&self.fell[..]) + size_of_val(&self.gave[..]) + bricks.sum::<usize>()
+    }
+
     /// Those that count for somebody at `eye`: within `far` units, the
     /// nearest if there are many. None if there are none.
     pub fn near(&self, eye: DVec3, far: f64) -> Option<Self> {

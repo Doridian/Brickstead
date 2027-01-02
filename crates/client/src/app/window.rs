@@ -6,8 +6,8 @@ use std::time::Duration;
 use web_time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton};
-use winit::event::{MouseScrollDelta, WindowEvent};
-use winit::event_loop::ActiveEventLoop;
+use winit::event::{MouseScrollDelta, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
@@ -23,6 +23,9 @@ use crate::ui::edit::{Typed, meant};
 /// shouldn't break a brick with the second (which may come late, as loading
 /// keeps the browser busy).
 pub(super) const ENTER_DELAY: Duration = Duration::from_secs(5);
+
+/// With nothing drawn for so long nobody sees the window.
+const UNSEEN: Duration = Duration::from_secs(1);
 
 /// The window's size in pixels. In a browser it's worked out as where
 /// touches are is: winit's own can leave out how dense the screen is.
@@ -650,6 +653,27 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             });
         }
+    }
+
+    /// While nobody sees the window nothing's drawn, but what the server says is
+    /// heard all the same: it would pile up, here and then there, till it's
+    /// taken for gone.
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
+        let unseen = |last: Instant| last.elapsed() >= UNSEEN;
+        if matches!(cause, StartCause::ResumeTimeReached { .. })
+            && self.last_frame.is_some_and(unseen)
+            && !self.lost
+        {
+            self.hear_server();
+            if let Some(renderer) = &self.renderer {
+                renderer.hand_over();
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let wake = ControlFlow::WaitUntil(Instant::now() + UNSEEN);
+        event_loop.set_control_flow(wake);
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {

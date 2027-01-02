@@ -79,6 +79,8 @@ impl Player {
 
     /// Everything up to `tick` arrives; what's said takes `late` ticks.
     fn step(&mut self, tick: u32, late: u32) {
+        // (Or water that has stopped trickling would be kept for ever.)
+        self.t.clock = f64::from(tick) / 30.0;
         while let Some(m) = self.end.try_recv().unwrap() {
             self.came.push_back((tick + late, m));
         }
@@ -212,7 +214,7 @@ impl Player {
     }
 
     /// All there is to compare, by what it's of.
-    fn has(&self, round: WorldBox) -> [BTreeSet<String>; 5] {
+    fn has(&self, round: WorldBox) -> [BTreeSet<String>; 6] {
         let t = &self.t;
         let bricks = |w: &World, near: &dyn Fn(SectionPos) -> bool| {
             let mut out = BTreeSet::new();
@@ -237,9 +239,9 @@ impl Player {
             let p = p.0.as_i64vec3();
             p.cmpge(lo - 1).all() && p.cmple(hi + 1).all()
         };
-        let mut water = BTreeSet::new();
+        let (mut water, mut versions) = (BTreeSet::new(), BTreeSet::new());
         for (p, s) in t.world.sections().filter(|(p, _)| near(*p)) {
-            water.insert(format!("{p:?} version {}", s.version()));
+            versions.insert(format!("{p:?} version {}", s.version()));
             for i in 0..64 * 64 {
                 // (Not how high it is, or in how many spans: each holds that
                 // steady against what they had, `water::steady`.)
@@ -255,9 +257,9 @@ impl Player {
         let loose = (t.constructs.iter())
             .map(|(id, c)| {
                 let ropes = &c.ropes;
-                let mut said: Vec<String> = (c.lit.iter().map(|p| format!("lit {p:?}")))
-                    .chain(c.levels.iter().map(|p| format!("battery {p:?}")))
-                    .chain(c.looks.iter().map(|p| format!("looks {p:?}")))
+                let mut said: Vec<String> = (c.said.lit.iter().map(|p| format!("lit {p:?}")))
+                    .chain(c.said.levels.iter().map(|p| format!("battery {p:?}")))
+                    .chain(c.said.looks.iter().map(|p| format!("looks {p:?}")))
                     .collect();
                 said.sort_unstable();
                 format!(
@@ -272,10 +274,11 @@ impl Player {
         let spins = t.spins.iter().map(|(p, w)| format!("{p} {w}")).collect();
         [
             bricks(&t.world, &near),
-            water,
+            versions,
             loose,
             spins,
             t.power.told(|p| there.contains(&p)),
+            water,
         ]
     }
 }
@@ -421,7 +424,7 @@ fn build_together(seed: u64, at: (i64, i64), rounds: u32, besides: Besides) {
     settle(&mut server, &mut all, &mut tick);
     all.push(Player::join(&mut server, 4, eye));
     settle(&mut server, &mut all, &mut tick);
-    let whats = ["bricks", "water", "constructs", "turning", "looks"];
+    let whats = ["bricks", "sections", "constructs", "turning", "looks"];
     let has: Vec<_> = all.iter().map(|p| p.has(round)).collect();
     println!(
         "seed {seed} at {at:?}: {:?}, resent {:?}, dropped {:?}",
@@ -441,6 +444,34 @@ fn build_together(seed: u64, at: (i64, i64), rounds: u32, besides: Besides) {
             );
         }
         assert_eq!(p.resent, 0, "seed {seed}: {i} lost track");
+    }
+    // What's wet goes on changing where a spring runs, and who has seen it
+    // trickle keeps it a while: only what differs each time one looks is wrong.
+    let mut wrong: Vec<Option<BTreeSet<String>>> = vec![None; all.len()];
+    for _ in 0..6 {
+        for _ in 0..60 {
+            tick += 1;
+            server.tick();
+            all.iter_mut().for_each(|p| p.step(tick, 0));
+        }
+        let wet: Vec<_> = all.iter().map(|p| p.has(round)[5].clone()).collect();
+        for (wrong, sees) in wrong.iter_mut().zip(&wet) {
+            let mut differs: BTreeSet<_> = sees
+                .symmetric_difference(&wet[wet.len() - 1])
+                .cloned()
+                .collect();
+            if let Some(before) = wrong {
+                differs.retain(|d| before.contains(d));
+            }
+            *wrong = Some(differs);
+        }
+    }
+    for (i, wrong) in wrong.iter().flatten().enumerate() {
+        let some: Vec<_> = wrong.iter().take(6).collect();
+        assert!(
+            some.is_empty(),
+            "seed {seed}: {i} has other water: {some:#?}"
+        );
     }
 }
 
