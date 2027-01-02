@@ -15,6 +15,8 @@ pub(super) struct Layouts {
     /// What glass reads: the scene's depth and colour before it, how far
     /// the water in front is, and how deep the nearest glass.
     pub(super) near: BindGroupLayout,
+    /// The layers of glass counted (`deep_glass.rs`).
+    pub(super) layers: BindGroupLayout,
     /// The opaque scene's depth and colour.
     pub(super) water: BindGroupLayout,
     /// What the water reads: those, and the clouds as seen from under it.
@@ -127,6 +129,10 @@ impl Layouts {
                 ],
             ),
             near: layout("water near", &[depth(0), texels(1), texels(2), depth(3)]),
+            layers: layout(
+                "glass layers",
+                &[texels(0), texels(1), texels(2), texels(3)],
+            ),
             water: layout("water", &[depth(0), texels(1)]),
             surface: layout("water's surface", &[depth(0), texels(1), texels(4)]),
             depth: layout("depth", &[depth(0)]),

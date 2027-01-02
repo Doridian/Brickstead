@@ -916,6 +916,9 @@ impl App {
             view.pitch += (0.005 * quake * shake(37.0, 61.0)) as f32;
             view.yaw += (0.004 * quake * shake(33.0, 57.0)) as f32;
         }
+        if let Some(terrain) = self.session.terrain() {
+            view.pos = crate::water::clear_of_surface(terrain, view.pos);
+        }
         view
     }
 

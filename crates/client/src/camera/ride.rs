@@ -3,7 +3,7 @@
 //! and round and round a funnel till it lets go. Nothing's bumped into on
 //! the way, as the pieces' own boxes are steps.
 
-use brickstead_common::slide::{self, BORE, BOWL, FUNNEL_MID, Placed, Slide, TURN, bowl};
+use brickstead_common::slide::{self, BORE, BOWL, FUNNEL_MID, Placed, Slide, bowl};
 
 use glam::DVec2;
 
@@ -136,7 +136,7 @@ impl Spot {
                 v += (GRAVITY * down + hold(off, HOLD).x + LEGS * ahead) * dt;
                 s += v * dt;
                 // Hanging from the middle of the pipe, as it were.
-                let flung = slide.turns() * v * v / TURN;
+                let flung = slide.bends(s) * v * v;
                 let (sin, cos) = bank.sin_cos();
                 let pull = (-GRAVITY * sin + (LEAN * left - flung) * cos) / OUT;
                 swing += (pull - SETTLE * swing) * dt;
@@ -538,6 +538,9 @@ mod tests {
             &[Chute, Right, Chute],
             &[Chute, Slope, Slope, Slope, Left, Right, Tube, Chute],
             &[Chute, Left, Left, Left, Left, Left, Left, Chute],
+            &[Chute, Steep, Chute],
+            &[Chute, Long, SwayLeft, SwayRight, Chute],
+            &[Chute, Steep, Steep, Steep, Long, Tube, Chute, Tube, Chute],
         ] {
             let (t, all) = run(of);
             let (mut camera, mut fly) = at_the_top(&all[0]);
@@ -550,8 +553,9 @@ mod tests {
                 "{of:?}: {}",
                 camera.pos - end
             );
+            // (Three steep ones on end give 780; the land's have two at most.)
             assert!(
-                took < 4.0 * of.len() as f64 && fastest < 600.0,
+                took < 4.0 * of.len() as f64 && fastest < 800.0,
                 "{took} {fastest}"
             );
         }
@@ -682,7 +686,7 @@ mod tests {
     /// gets in upstairs ends up in the water a floor down.
     #[test]
     fn every_slide_in_the_pools_lets_one_out_into_the_water_below() {
-        for (seed, blocks) in [(55, 9), (20124035, 5)] {
+        for (seed, blocks) in [(55, 9), (20124035, 9), (7, 9)] {
             let (t, upper, lower) = pools(seed, blocks);
             let ways_in = ways_in(&t, upper);
             assert!(ways_in.len() > 3, "{}", ways_in.len());

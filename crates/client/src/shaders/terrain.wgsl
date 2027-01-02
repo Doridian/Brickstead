@@ -86,8 +86,9 @@ fn whole(sent: Sent) -> VsOut {
 const SMALL_WATER = 0.3;
 
 // How big a part of a stud of it running down may be (`SIZES` in
-// mesh/reach.rs).
-const PARTS = array<f32, 8>(10.0, 8.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0);
+// mesh/reach.rs): 10, 8, 6, 5, 4, 3, 2 and 1, four bits each. (Some cards copy
+// an array for every vertex that may look in it.)
+const PARTS = 0x1234568Au;
 
 const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
 
@@ -137,7 +138,7 @@ fn slanted(tops: vec2<f32>, wide: f32, c: vec2<f32>, up: bool) -> vec4<f32> {
 fn stud_part(q: Quad) -> vec2<f32> {
     let along = (q.size >> 23u) & 7u;
     let across = ((q.size >> 26u) & 1u) | (((q.colour >> 29u) & 3u) << 1u);
-    return vec2(PARTS[along], PARTS[across]);
+    return vec2<f32>((vec2(PARTS) >> (vec2(along, across) * 4u)) & vec2(15u));
 }
 
 // (Four vertices a face, see `Corners` in renderer/meshes.rs.)
@@ -497,10 +498,23 @@ fn underside(uv: vec2<f32>, d: f32, aa: f32, size: vec2<f32>, edges: u32) -> f32
 // Whether there turned out to be nothing here (far aether has gaps).
 var<private> nothing: bool = false;
 
+// How big a pixel is there, on the face and over the ground (units).
+// Derivatives: they need uniform control flow, so this goes before any branch.
+fn pixel_size(in: VsOut) -> vec2<f32> {
+    return vec2(
+        max(fwidth(in.local.x), fwidth(in.local.y)),
+        max(length(fwidth(in.rel.xz)), 1e-3),
+    );
+}
+
 fn colour(in: VsOut) -> vec3<f32> {
-    // Derivatives first: they need uniform control flow (no branch above).
-    let aa = max(fwidth(in.local.x), fwidth(in.local.y));
-    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
+    return colour_by(in, pixel_size(in));
+}
+
+// The same where there may have been a branch already: `pixel` is its size.
+fn colour_by(in: VsOut, pixel: vec2<f32>) -> vec3<f32> {
+    let aa = pixel.x;
+    let footprint = pixel.y;
     let px = max(aa, 1e-3);
     let face = in.face_edges_colour.x;
     let edges = in.face_edges_colour.y;
@@ -665,12 +679,14 @@ fn fs_glass_behind(sent: Sent) -> @location(0) vec4<f32> {
 }
 
 fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
-    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
-    let c = colour(in);
+    let pixel = pixel_size(in);
+    let footprint = pixel.y;
     let kind = in.face_edges_colour.z;
     if is_crystal(colours[kind]) || blended_out(in.side, in.rel, in.clip.xy) || nearest_glass(in.clip) != nearest {
         discard;
+        return vec4(0.0);
     }
+    let c = colour_by(in, pixel);
     let through = through_water(in.rel, in.clip.xy);
     if kind == ICE_COLOUR {
         var aside = vec3(0.0);
@@ -699,6 +715,12 @@ fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
         out = in.tu * select(1.0, -1.0, e.x < e.y);
     }
     return glass(c, in.rel, in.normal, d, out, light, in.clip.xy, nearest);
+}
+
+// One more layer, to be counted.
+@fragment
+fn fs_layers(sent: Sent) -> Counted {
+    return counted(sent.clip);
 }
 
 // Crystal, drawn by itself: over the scene, which it shows bent.

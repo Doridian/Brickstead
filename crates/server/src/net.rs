@@ -927,11 +927,15 @@ mod tests {
             }
         }
 
-        fn serve_requests(&mut self) {
+        /// Whether anyone asked to come in, too.
+        fn serve_requests(&mut self) -> bool {
+            let mut any = false;
             while let Ok(r) = self.requests.try_recv() {
                 self.server.admit(r);
+                any = true;
             }
             self.server.tick();
+            any
         }
 
         /// Join, with the server kept going meanwhile.

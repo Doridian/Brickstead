@@ -65,6 +65,28 @@ pub fn under(terrain: &Terrain, p: DVec3) -> Option<Fluid> {
     )
 }
 
+/// Where to draw from with the eye at `p`: not so near to a fluid's surface that
+/// the picture's near plane (`NEAR` in camera.rs) pokes through it, or there'd be
+/// dry land in the colours of the deep over a straight line. So an eye that goes
+/// under hops through the surface, by the width of a finger.
+pub fn clear_of_surface(terrain: &Terrain, p: DVec3) -> DVec3 {
+    const CLEAR: f64 = 0.9;
+    let round = DVec3::new(0.5, CLEAR, 0.5);
+    let b = Aabb {
+        min: p - round,
+        max: p + round,
+    };
+    let Some((_, top)) = physics::fluid_in(terrain, b) else {
+        return p;
+    };
+    // (A film over the ground is too shallow to be under.)
+    let below = p.y < top && under(terrain, p.with_y(top - 2.0 * CLEAR)).is_some();
+    match below {
+        true => p.with_y(p.y.min(top - CLEAR)),
+        false => p.with_y(p.y.max(top + CLEAR)),
+    }
+}
+
 /// What to draw of the wave patch: its corner (world x and z) and its
 /// cells, if they changed (`Patch::texels`).
 pub type WaveDraw<'a> = ((f64, f64), Option<&'a [[f32; 4]]>);

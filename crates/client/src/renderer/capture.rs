@@ -48,6 +48,16 @@ impl Picture {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save(&self, path: &std::path::Path) {
+        let saved =
+            (self.png().map_err(std::io::Error::other)).and_then(|png| std::fs::write(path, png));
+        match saved {
+            Ok(()) => log::info!("saved {}", path.display()),
+            Err(err) => log::error!("saving {}: {err}", path.display()),
+        }
+    }
+
     pub fn png(&self) -> Result<Vec<u8>, png::EncodingError> {
         let mut out = Vec::new();
         let mut enc = png::Encoder::new(&mut out, self.size.0, self.size.1);
@@ -75,13 +85,14 @@ impl Renderer {
             light as f64 / 1e6,
             self.meshes.pages()
         );
+        self.capture_next_frame(Box::new(move |picture| picture.save(&path)));
+    }
+
+    /// Dev aid: the same, but without the frame after it having to wait.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn save_in_passing(&mut self, path: std::path::PathBuf) {
         self.capture_next_frame(Box::new(move |picture| {
-            let saved = (picture.png().map_err(std::io::Error::other))
-                .and_then(|png| std::fs::write(&path, png));
-            match saved {
-                Ok(()) => log::info!("saved {}", path.display()),
-                Err(err) => log::error!("saving {}: {err}", path.display()),
-            }
+            std::thread::spawn(move || picture.save(&path));
         }));
     }
 

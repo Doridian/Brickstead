@@ -55,6 +55,7 @@ type Columns = Vec<Option<Moved>>;
 #[derive(Default)]
 pub struct Glides {
     sections: Map<SectionPos, (f64, Arc<Columns>)>,
+    trails: crate::trails::Trails,
 }
 
 /// Water that came where there was none.
@@ -79,6 +80,7 @@ impl Glides {
         (old, new): (&[Span], &[Span]),
         now: f64,
     ) -> bool {
+        self.trails.note(pos, (x, z), (old, new), now);
         // Of the surfaces in it the one that moved most.
         let moved = (new.iter())
             .filter(|s| !s.fluid.rises() && (s.hi as i64) < HEIGHT as i64)
@@ -132,6 +134,7 @@ impl Glides {
         }
         Gliding {
             cooled: Default::default(),
+            fell: self.trails.by(pos, now),
             now: (now * TICKS).round() / TICKS,
             sections,
         }
@@ -152,10 +155,19 @@ impl Glides {
             }
             stays
         });
+        // (Those beside it were drawn with what fell there, too.)
+        for p in self.trails.ended(now) {
+            let ways = [IVec3::X, IVec3::Y, IVec3::Z];
+            let beside = ways.into_iter().flat_map(|w| [w, -w]);
+            let all = beside.map(|w| SectionPos(p.0 + w)).filter(|n| self.has(*n));
+            out.extend(all);
+            out.push(p);
+        }
         out
     }
 
     pub fn forget(&mut self, gone: impl Fn(SectionPos) -> bool) {
+        self.trails.forget(&gone);
         self.sections.retain(|&p, _| !gone(p));
     }
 }
@@ -165,6 +177,8 @@ impl Glides {
 pub struct Gliding {
     /// And of lava that went cold there.
     pub cooled: crate::cooling::Cooled,
+    /// And where water fell a moment ago.
+    pub fell: crate::trails::Fell,
     now: f64,
     sections: Vec<(SectionPos, Arc<Columns>)>,
 }

@@ -80,6 +80,7 @@ mod goals;
 mod gusts;
 mod help;
 mod landing;
+mod lifted;
 pub mod packs;
 mod players;
 mod plumbing;
