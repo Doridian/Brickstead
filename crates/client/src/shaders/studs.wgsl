@@ -144,10 +144,22 @@ fn leaning(in: VsOut) -> vec3<f32> {
     return rotate(in.rot, face_normal(in.face)) * rounded((1.0 - in.out.w) * HEIGHT);
 }
 
+// How big a pixel is there, on the stud and over the ground (units), as in
+// terrain.wgsl.
+fn pixel_size(in: VsOut) -> vec2<f32> {
+    return vec2(
+        max(length(fwidth(in.at)) * 0.7, 1e-3),
+        max(length(fwidth(in.rel.xz)), 1e-3),
+    );
+}
+
 fn colour(in: VsOut) -> vec3<f32> {
-    // Derivatives first: they need uniform control flow.
-    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
-    let px = max(length(fwidth(in.at)) * 0.7, 1e-3);
+    return colour_by(in, pixel_size(in));
+}
+
+fn colour_by(in: VsOut, pixel: vec2<f32>) -> vec3<f32> {
+    let px = pixel.x;
+    let footprint = pixel.y;
     let c = colours[in.colour];
     // Lamps glow (see terrain.wgsl).
     if c.a > 1.5 {
@@ -230,15 +242,23 @@ fn fs_glass_behind(sent: Sent) -> @location(0) vec4<f32> {
 }
 
 fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
-    let c = colour(in);
+    let pixel = pixel_size(in);
     if is_crystal(colours[in.colour]) || blended_out(in.side, in.rel, in.clip.xy) || nearest_glass(in.clip) != nearest {
         discard;
+        return vec4(0.0);
     }
+    let c = colour_by(in, pixel);
     if in.colour == ICE_COLOUR {
         return ice_stud(c, in.rel, normalize(in.normal), in.clip.xy);
     }
     let n = normalize(in.normal);
     return glass(c, in.rel, n, 1e6, vec3(0.0), light_by(in), in.clip.xy, nearest);
+}
+
+// One more layer, to be counted.
+@fragment
+fn fs_layers(sent: Sent) -> Counted {
+    return counted(sent.clip);
 }
 
 // Crystal, as in terrain.wgsl.

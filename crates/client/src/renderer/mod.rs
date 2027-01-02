@@ -4,6 +4,7 @@
 mod beams;
 mod capture;
 mod constructs;
+mod deep_glass;
 mod device;
 mod drawn;
 mod frame;
