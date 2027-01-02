@@ -4,6 +4,10 @@
 //! cargo test --release -p brickstead-server what_crowds_cost -- --ignored --nocapture
 //! cargo test --release -p brickstead-server what_networks_and_water_cost -- --ignored --nocapture
 
+use std::time::Duration;
+
+use brickstead_common::times::Steps;
+
 use super::showroom::vehicles;
 use super::*;
 
@@ -24,6 +28,9 @@ pub fn time(
     let mut took = Vec::new();
     let mut sent = 0;
     for t in 0..WARM + TIMED {
+        if t == WARM {
+            server.times = Steps::new(true, Duration::MAX);
+        }
         before(server, t);
         let began = std::time::Instant::now();
         server.tick();
@@ -45,6 +52,14 @@ pub fn time(
         took[took.len() - 1],
         sent as f64 / TIMED as f64,
     );
+    let steps = server.times.sum_up();
+    let mut steps: Vec<(f64, &str)> = (steps.split("longest: ").last().unwrap_or_default())
+        .split(", ")
+        .filter_map(|s| Some((s.rsplit_once(' ')?.1.split('/').next()?.parse().ok()?, s)))
+        .collect();
+    steps.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let most: Vec<&str> = steps.iter().take(4).map(|s| s.1).collect();
+    println!("    {}", most.join(", "));
 }
 
 /// A floor of natural plates, `span` units each way from `at`.
@@ -355,6 +370,19 @@ fn what_crowds_cost() {
     crowd(10);
     crowd(50);
     crowd(100);
+}
+
+/// So many loose things in one yard that all of them are one thread's work.
+#[test]
+#[ignore]
+fn what_a_crowded_yard_costs() {
+    builds(200, 50, 9, false);
+}
+
+#[test]
+#[ignore]
+fn what_cars_cost() {
+    traffic(60, 600);
 }
 
 #[test]
