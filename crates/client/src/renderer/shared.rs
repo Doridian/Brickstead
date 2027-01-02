@@ -16,7 +16,7 @@ const SIGHTS_AT: u64 =
     16 * (WAVE_TEXELS + 2 * crate::water::CURRENT_SIDE * crate::water::CURRENT_SIDE) as u64;
 
 /// And where the hulls begin (`hulls::Near`): after those.
-const HULLS_AT: u64 = SIGHTS_AT + (sight::MOST * sight::SIDE * sight::SIDE * 4) as u64;
+const HULLS_AT: u64 = SIGHTS_AT + 16 * (sight::MOST * sight::GAPS) as u64;
 
 /// Where a draw's mesh is, camera-relative, its scale, and how it's turned
 /// (`Draw` in parts/globals.wgsl).
@@ -142,9 +142,9 @@ impl Shared {
         queue.write_buffer(&self.wave_cells, 0, bytemuck::cast_slice(cells));
     }
 
-    /// Take what the moving light at `place` sees (`sight/`).
-    pub(super) fn set_sight(&self, queue: &wgpu::Queue, place: usize, map: &sight::Map) {
-        let bytes = bytemuck::cast_slice(&**map);
+    /// Take what the moving light at `place` sees (`sight::gaps`).
+    pub(super) fn set_sight(&self, queue: &wgpu::Queue, place: usize, gaps: &[[f32; 4]]) {
+        let bytes = bytemuck::cast_slice(gaps);
         let at = SIGHTS_AT + (place * bytes.len()) as u64;
         queue.write_buffer(&self.wave_cells, at, bytes);
     }

@@ -22,6 +22,7 @@ Players and servers have to update together: this version and older ones can't p
 - **Land appears sooner** when you join a world or fly fast, by about a quarter, and the downloaded game and servers take less memory.
 - **Servers with many players flying about** answer at once when somebody builds, and no longer stall for it.
 - **Light comes through gaps**: behind a slot a brick high it's no longer pitch black.
+- **Faster pictures**: a frame takes the graphics card about a sixth less time at high resolutions, and up to a third less in a town with water behind its houses and lamps on its vehicles.
 - **Fixed: streams in caves seemed to run the wrong way**, that of the river over them.
 - **Fixed: joining could fail without saying why**: in the browser you might not be asked for a server's password, or not hear why you were kicked. And a server too busy to let you in says so, where it said "not connected".
 

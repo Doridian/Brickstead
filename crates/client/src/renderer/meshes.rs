@@ -146,6 +146,12 @@ impl GpuSection {
         self.lit.as_ref().map_or([0; 2], |l| l.packed())
     }
 
+    /// Whether no daylight gets to any of it: then it's under what shades it,
+    /// and can't shade anything the sun would reach.
+    pub(super) fn buried(&self) -> bool {
+        sunless(self.light)
+    }
+
     /// Draw `faces` of its boxes, with `Corners` bound.
     pub(super) fn draw_quads(
         &self,
@@ -221,35 +227,71 @@ impl GpuSection {
     /// Those of its opaque quads that may face the camera, if it's all
     /// between `min` and `max` from it: in runs.
     pub(super) fn facing(&self, min: Vec3, max: Vec3) -> impl Iterator<Item = Range<u32>> {
-        let faces = self.faces.unwrap_or([0, 0, 0, 0, 0, 0, self.quads]);
         // (Lava's walls swell.)
         const SLACK: f32 = 100.0;
-        let seen = |i: usize| {
-            let face = FACE_ORDER[i] as usize;
-            let axis = face / 2;
-            self.faces.is_none()
-                || match face % 2 {
-                    0 => min[axis] < SLACK,
-                    _ => max[axis] > -SLACK,
-                }
-        };
-        let mut runs = [(); 6].map(|_| 0..0);
-        let mut n = 0;
-        for i in (0..6).filter(|&i| seen(i) && faces[i] < faces[i + 1]) {
-            if n > 0 && runs[n - 1].end == faces[i] {
-                runs[n - 1].end = faces[i + 1];
+        runs(self.quads, self.faces, move |axis, back| {
+            if back {
+                max[axis] > -SLACK
             } else {
-                runs[n] = faces[i]..faces[i + 1];
-                n += 1;
+                min[axis] < SLACK
             }
-        }
-        runs.into_iter().take(n)
+        })
+    }
+
+    /// Those that face the sun, which is towards `sun`: what it sees first is
+    /// always one of them.
+    pub(super) fn sunny(&self, sun: Vec3) -> impl Iterator<Item = Range<u32>> {
+        sunny(self.quads, self.faces, sun)
     }
 
     /// All its faces of shapes that aren't boxes.
     pub(super) fn all_free(&self) -> u32 {
         self.free + self.grass_free + self.glass_free
     }
+}
+
+/// Whether `light` (`Lit::packed`) is a section's own and has no day in it.
+/// (Until it's known it's in daylight.)
+fn sunless(light: f32) -> bool {
+    let kind = light as u32 >> 18;
+    kind < 4 && kind & 1 == 0
+}
+
+/// Of `quads`, those that face the sun (`GpuSection::sunny`).
+fn sunny(quads: u32, faces: Option<Faces>, sun: Vec3) -> impl Iterator<Item = Range<u32>> {
+    runs(quads, faces, move |axis, back| {
+        if back {
+            sun[axis] < 0.0
+        } else {
+            sun[axis] > 0.0
+        }
+    })
+}
+
+/// Of `quads`, those that face the ways `seen` wants: given an axis, and
+/// whether it's the way back along it. All, if `faces` doesn't say which do.
+fn runs(
+    quads: u32,
+    faces: Option<Faces>,
+    seen: impl Fn(usize, bool) -> bool,
+) -> impl Iterator<Item = Range<u32>> {
+    let all = faces.is_none();
+    let faces = faces.unwrap_or([0, 0, 0, 0, 0, 0, quads]);
+    let mut runs = [(); 6].map(|_| 0..0);
+    let mut n = 0;
+    for i in 0..6 {
+        let face = FACE_ORDER[i] as usize;
+        if faces[i] == faces[i + 1] || !(all || seen(face / 2, face % 2 == 1)) {
+            continue;
+        }
+        if n > 0 && runs[n - 1].end == faces[i] {
+            runs[n - 1].end = faces[i + 1];
+        } else {
+            runs[n] = faces[i]..faces[i + 1];
+            n += 1;
+        }
+    }
+    runs.into_iter().take(n)
 }
 
 /// Draw all but the cables of `meshes`, see-through parts too, each in its
@@ -436,5 +478,53 @@ fn light_size(light: &Light) -> wgpu::Extent3d {
         width,
         height,
         depth_or_array_layers: deep * light.part.slabs().count() as u32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many quads face each way, by face: +x, -x, +y, -y, +z, -z.
+    const MANY: [u32; 6] = [1, 2, 4, 8, 16, 32];
+
+    fn faces() -> Faces {
+        let mut at = 0;
+        let mut faces = [0; 7];
+        for (i, face) in FACE_ORDER.into_iter().enumerate() {
+            at += MANY[face as usize];
+            faces[i + 1] = at;
+        }
+        faces
+    }
+
+    #[test]
+    fn only_what_is_known_to_have_no_daylight_casts_no_shadow() {
+        let lit = |day, glow| {
+            let part = crate::lit::Part {
+                day,
+                glow,
+                ..Default::default()
+            };
+            sunless(part.packed())
+        };
+        assert!(lit(false, false) && lit(false, true));
+        assert!(!lit(true, false) && !lit(true, true));
+        assert!(!sunless(DAYLIGHT) && !sunless(GLOOM));
+    }
+
+    #[test]
+    fn a_shadow_is_cast_by_all_the_faces_the_sun_sees_and_no_others() {
+        let [px, nx, py, ny, pz, nz] = MANY;
+        let lit = |faces, sun| sunny(63, faces, sun).map(|r| r.len() as u32).sum::<u32>();
+        let drawn = |x, y, z| lit(Some(faces()), Vec3::new(x, y, z));
+        assert_eq!(drawn(0.5, 0.7, 0.5), px + py + pz);
+        assert_eq!(drawn(-0.5, 0.7, 0.5), nx + py + pz);
+        assert_eq!(drawn(0.5, 0.7, -0.5), px + py + nz);
+        assert_eq!(drawn(-0.5, -0.1, -0.5), nx + ny + nz);
+        // Edge on, they'd cover nothing.
+        assert_eq!(drawn(0.0, 1.0, 0.0), py);
+        // Not known which face where: all of them.
+        assert_eq!(lit(None, Vec3::Y), 63);
     }
 }

@@ -103,7 +103,7 @@ impl Layouts {
                 &[
                     buffer(0, ShaderStages::VERTEX_FRAGMENT, uniform),
                     storage(1, PIXELS),
-                    storage(2, ShaderStages::VERTEX),
+                    storage(2, ShaderStages::VERTEX_FRAGMENT),
                     storage(3, ShaderStages::VERTEX_FRAGMENT),
                 ],
             ),

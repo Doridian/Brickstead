@@ -142,12 +142,16 @@ impl Renderer {
     /// Find where corners are darker, and darken them.
     pub(super) fn draw_ao(&self, frame: &mut Frame) {
         let found = cleared(&self.targets.ao, wgpu::Color::WHITE);
+        // (It's half as wide as the scene.)
+        let within = frame.within;
+        frame.within = within.map(|[x, y, w, h]| [x / 2, y, (x + w).div_ceil(2) - x / 2, h]);
         let mut pass = frame.pass("ao", &[found], None);
         pass.set_pipeline(&self.pipelines.ao);
         pass.set_bind_group(0, &self.shared.bind, &[]);
         pass.set_bind_group(1, &self.targets.depth_bind, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
+        frame.within = within;
         let mut pass = frame.pass("ao blend", &[over(&self.targets.scene_view)], None);
         pass.set_bind_group(0, &self.shared.bind, &[]);
         pass.set_bind_group(1, &self.targets.depth_bind, &[]);
