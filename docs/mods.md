@@ -59,7 +59,7 @@ Looking at bricks, keeping notes, timers and the log need none.
 
 ### What it hears
 
-`Started`, `Tick` (if it asks for it), `Timer`, `Joined`, `Left`, `Placed`, `Broken`, `Used`, `Command`, `Refused` (something it wanted built, given or taken wasn't), `Traded` and `Stopping`. They come in the order they happened, a little late if there's much to do. [`wire.rs`](../crates/mod/src/wire.rs) says what's in each.
+`Started`, `Tick` (if it asks for it), `Timer`, `Joined`, `Left`, `Placed`, `Broken`, `Used`, `Command`, `Refused` (something it wanted built, given or taken wasn't), `Traded` and `Stopping`. They come in the order they happened, a little late if there's much to do. If over a thousand wait, what players build and use meanwhile is left out; that they come, go and write commands only past two thousand. [`wire.rs`](../crates/mod/src/wire.rs) says what's in each.
 
 ### What it does
 

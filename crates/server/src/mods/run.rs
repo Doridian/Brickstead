@@ -12,7 +12,7 @@ use brickstead_mod::wire::{Event, Record, Wish, read_all};
 use web_time::Instant;
 
 use super::engine::PORTION;
-use super::{Is, LATELY, Mod, PAUSE, PAUSE_AT_MOST, STRIKES, WAITING};
+use super::{Is, LATELY, Mod, PAUSE, PAUSE_AT_MOST, STRIKES, WAITING, room_for};
 use crate::{Server, TICK_HZ};
 
 /// What all of them take of a tick at most, give or take a portion.
@@ -143,10 +143,11 @@ impl Server {
             it.muted.retain(|_, till| now < *till);
             it.asked.retain(|_, till| now < *till);
             if it.may(super::Right::Players) {
-                let all = heard.iter().filter(|h| !it.muted.contains_key(&h.0));
-                let room = WAITING.saturating_sub(it.waiting.len());
-                let some = all.take(room).map(|(p, e)| (Some(*p), e.clone()));
-                it.waiting.extend(some);
+                for (p, e) in heard.iter().filter(|h| !it.muted.contains_key(&h.0)) {
+                    if it.waiting.len() < room_for(e) {
+                        it.waiting.push_back((Some(*p), e.clone()));
+                    }
+                }
             }
             // (Those there's no room for yet wait.)
             let mut room = WAITING.saturating_sub(it.waiting.len());

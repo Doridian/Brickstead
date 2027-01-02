@@ -638,8 +638,8 @@ fn what_a_mod_asks_for_waits_within_bounds() {
             ticks(&mut s, 1);
         }
     }
-    assert!(s.mods.all[0].waiting.len() <= WAITING + 1);
-    assert!(s.mods.heard.len() <= WAITING);
+    assert!(s.mods.all[0].waiting.len() <= WAITING_AT_MOST + 1);
+    assert!(s.mods.heard.len() <= WAITING_AT_MOST);
 }
 
 /// A copy of King's pack, with `was` in its `pack.toml` made `is`.

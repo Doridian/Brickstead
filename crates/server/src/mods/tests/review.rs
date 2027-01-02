@@ -377,3 +377,32 @@ fn who_a_mod_moves_all_the_time_isnt_safe_for_good() {
     }
     assert!(safe > 0 && safe <= crate::survival::SAFE_AT_MOST, "{safe}");
 }
+
+#[test]
+fn who_does_much_in_a_tick_keeps_no_mod_from_hearing_of_others() {
+    let code = code("a", plain("(loop (br 0)) unreachable"), &ALL);
+    let mut s = running(with(vec![code]), None);
+    let base = floor(&mut s);
+    let (i, _end) = comes(&mut s, EYE);
+    let (j, other) = comes(&mut s, EYE);
+    ticks(&mut s, 1);
+    for _ in 0..3 * WAITING {
+        s.mods_hear(i, Did::Placed, &base);
+    }
+    s.mods_hear_left(s.clients[j].player);
+    s.command_mod(j, "a", "x".into());
+    ticks(&mut s, 1);
+    let waiting = &s.mods.all[0].waiting;
+    let left = |h: &&(_, Event)| matches!(h.1, Event::Left { .. });
+    let asked = |h: &&(_, Event)| matches!(h.1, Event::Command { .. });
+    assert_eq!(waiting.iter().filter(left).count(), 1);
+    assert_eq!(waiting.iter().filter(asked).count(), 1);
+    // And whose command can't wait is told.
+    drain(&other);
+    for _ in 0..WAITING_AT_MOST {
+        s.command_mod(j, "a", "x".into());
+    }
+    s.clients[j].flush();
+    let said = lines(&other);
+    assert!(said.iter().any(|l| l.contains("try again")), "{said:?}");
+}

@@ -36,6 +36,9 @@ const PIECE: usize = 64 << 10;
 const PIECES: usize = 4096;
 /// Events wait for a mod that's behind, as many as that.
 const WAITING: usize = 1024;
+/// But of who comes and goes, and commands, so many: one player who builds fast
+/// mustn't keep a mod from hearing of those.
+const WAITING_AT_MOST: usize = 2 * WAITING;
 /// It pauses once it's gone wrong so often in `LATELY` ticks, counted three
 /// times if it wasn't over something a player did: who did won't be heard by it
 /// for as long. (Off for good, anybody who finds what it goes wrong on a little
@@ -402,9 +405,18 @@ impl Mods {
 
     /// Tell mods of what `player` did, once it's their turn.
     fn hear(&mut self, player: Option<PlayerId>, event: Event) {
-        if let Some(player) = player.filter(|_| self.any() && self.heard.len() < WAITING) {
+        let room = room_for(&event);
+        if let Some(player) = player.filter(|_| self.any() && self.heard.len() < room) {
             self.heard.push((player, event));
         }
+    }
+}
+
+/// How many may wait already for `event` to do so too.
+fn room_for(event: &Event) -> usize {
+    match event {
+        Event::Joined { .. } | Event::Left { .. } | Event::Command { .. } => WAITING_AT_MOST,
+        _ => WAITING,
     }
 }
 
@@ -467,15 +479,17 @@ impl Server {
             let line = format!("{pack} went wrong, and begins again in {secs} s");
             return self.clients[i].send(ServerMsg::Chat(line));
         }
-        it.asked.insert(player, now + 30 * TICK_HZ as u64);
-        if it.waiting.len() < WAITING {
-            let event = Event::Command {
-                player: 0,
-                op,
-                words,
-            };
-            it.waiting.push_back((Some(player), event));
+        let event = Event::Command {
+            player: 0,
+            op,
+            words,
+        };
+        if it.waiting.len() >= room_for(&event) {
+            let line = format!("{pack} is behind with what it has to do: try again in a while");
+            return self.clients[i].send(ServerMsg::Chat(line));
         }
+        it.asked.insert(player, now + 30 * TICK_HZ as u64);
+        it.waiting.push_back((Some(player), event));
     }
 
     /// The packs are read: run what code they have. What's the same as before
