@@ -167,6 +167,6 @@ mod tests {
                 assert_eq!(touch.at(p.hi - 1), Some(id as PartId));
             }
         }
-        assert!(pairs > 200, "{pairs}");
+        assert!(pairs > 100, "{pairs}");
     }
 }

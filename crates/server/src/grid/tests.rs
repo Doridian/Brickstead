@@ -591,7 +591,7 @@ fn much_thats_found_at_once_is_put_together_over_some_ticks() {
     assert!(grid.has(at(1999)));
     let new = I64Vec3::new(4, 3, 10) * power::CELL;
     assert!(grid.lit_lamps().contains(&new));
-    for _ in 0..3 {
+    for _ in 0..4000 / FOUND_PER_TICK {
         grid.update(0.5, true);
     }
     assert_eq!(grid.lit_lamps().len(), 2001);
