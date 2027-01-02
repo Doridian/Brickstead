@@ -488,12 +488,11 @@ pub(in crate::realms) fn course(wg: &WorldGen, origin: I64Vec3, p: I64Vec3) -> V
         return Vec::new();
     };
     // (One in each section it reaches into: a funnel lies across borders.)
-    let of = |(_, p): &(Slide, Piece)| {
-        let (lo, hi) = over(wg, p);
+    let of = |((lo, hi), y): (Patch, i64)| {
         let corners = [lo, (hi.0 - 1, lo.1), (lo.0, hi.1 - 1), (hi.0 - 1, hi.1 - 1)];
         let mut all: Vec<DVec3> = Vec::new();
         for (x, z) in corners {
-            let at = I64Vec3::new(x * STUD, p.0.y, z * STUD);
+            let at = I64Vec3::new(x * STUD, y, z * STUD);
             let pos = SectionPos::containing(at);
             if (all.iter()).all(|q| SectionPos::containing(q.as_i64vec3()) != pos) {
                 all.push(at.as_dvec3());
@@ -501,7 +500,10 @@ pub(in crate::realms) fn course(wg: &WorldGen, origin: I64Vec3, p: I64Vec3) -> V
         }
         all
     };
-    ride.pieces().flat_map(of).collect()
+    // (And the pool: beyond the last piece, that may be in the next.)
+    let low = ride.pieces().map(|(_, p)| p.0.y).min().unwrap_or(p.y);
+    let pieces = ride.pieces().map(|(_, p)| (over(wg, p), p.0.y));
+    pieces.chain([(ride.pool, low)]).flat_map(of).collect()
 }
 
 /// The springs of slides in the section at `origin`.

@@ -296,15 +296,22 @@ fn leaks_of_many_slides() {
     }
 }
 
-/// Some of them, with and without a funnel: none gets out of any.
+/// Some of them, with and without a funnel: none gets out of any. Two go over
+/// the border of a section right at their end, one in a funnel and one to a pool:
+/// that's loaded as well, or it'd be a wall.
 #[test]
 fn water_stays_in_the_slides_of_the_pools() {
     let seed = 192071750;
     let some = tops(seed, 6);
     assert!(some.len() >= 3, "{}", some.len());
     std::thread::scope(|s| {
-        let all: Vec<_> = (some.iter().take(4))
-            .map(|&t| s.spawn(move || fares(seed, t, 700, "")))
+        let over = [
+            (3018, DVec3::new(3510.0, -28372.0, 245.0)),
+            (1001, DVec3::new(2450.0, -28372.0, 2235.0)),
+        ];
+        let some = some.iter().take(4).map(|&t| (seed, t));
+        let all: Vec<_> = (some.chain(over))
+            .map(|(seed, t)| s.spawn(move || fares(seed, t, 700, "")))
             .collect();
         for f in all.into_iter().filter_map(|j| j.join().unwrap()) {
             println!("{}", f.way);

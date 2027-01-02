@@ -166,7 +166,8 @@ impl WorldGen {
     }
 
     /// Where what the land's spring at `p` gives runs: a place in each section
-    /// that a piece of its slide reaches into (and of those beside it). Nothing
+    /// that a piece of its slide, or of those beside it, or the pool at its end
+    /// reaches into. Nothing
     /// if it's not at the top of one.
     pub fn course(&self, p: I64Vec3) -> Vec<DVec3> {
         let pos = SectionPos::containing(p);
