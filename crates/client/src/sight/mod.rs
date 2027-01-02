@@ -72,6 +72,15 @@ pub enum Whose {
     Headlamp(u32, usize),
     /// The beam of a lamp that stands here.
     Beam(I64Vec3),
+    /// A bolt's: gone before it'd be known what it falls on.
+    Bolt(u32),
+}
+
+impl Whose {
+    /// Whether it's drawn without looking what's in its way.
+    fn is_plain(self) -> bool {
+        matches!(self, Whose::Own | Whose::Bolt(_))
+    }
 }
 
 /// A light, and the point it's surely on the same side of a wall as: a hand
@@ -163,7 +172,7 @@ impl Sights {
             else {
                 continue;
             };
-            if l.whose == Whose::Own {
+            if l.whose.is_plain() {
                 out[k] = Some((l.shines, None));
             }
             let slot = self.slots[k].get_or_insert(Slot {
@@ -173,7 +182,7 @@ impl Sights {
                 waits: false,
                 ticket: 0,
             });
-            if l.whose == Whose::Own {
+            if l.whose.is_plain() {
                 continue;
             }
             // (Until there's a map it isn't drawn: that's a frame or two.)

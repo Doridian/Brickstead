@@ -24,6 +24,7 @@ use crate::sight::{Light, Whose};
 use crate::sky::Sky;
 use crate::sound::{Ambience, Sound};
 use crate::terrain::TerrainEvent;
+use crate::tools::Tool;
 
 /// Longest frame step fed to movement, so a stall doesn't teleport the camera.
 const MAX_DT: f32 = 0.1;
@@ -275,7 +276,7 @@ impl App {
             self.fly.shove(push);
         }
         self.take_tool(riding);
-        if self.busy() && matches!(self.fly.gear.held(), Some(crate::tools::Tool::Rifle(_))) {
+        if self.busy() && matches!(self.fly.gear.held(), Some(Tool::Rifle(_) | Tool::Given(_))) {
             self.fly.gear.hold(None);
         }
         if riding {
@@ -292,6 +293,7 @@ impl App {
             self.fly
                 .gear
                 .step_rifle(&self.camera, sprint, elapsed.min(0.25));
+            (self.fly.gear).step_blaster(&self.camera, sprint, elapsed.min(0.25));
             let clock = self.weather_clock();
             (self.fly).feel(&self.weather, self.camera.pos, self.day(), clock);
             self.fly
@@ -343,6 +345,7 @@ impl App {
                 self.particles.brass(at, right);
             }
         }
+        self.hear_packs();
         if update.is_err() {
             log::error!("lost connection to the server");
             if self.dev.picture.is_some() {
@@ -500,6 +503,7 @@ impl App {
             light: self.fly.gear.light(),
             posture: self.fly.posture(),
             kit: self.kit(),
+            grips: self.session.grips(self.fly.gear.holding()),
         };
         // The player's own is kept apart from the others' by its number,
         // which the server doesn't give out.
@@ -577,7 +581,10 @@ impl App {
         let bags: Vec<_> = (self.bags_lying())
             .map(|at| crate::tools::show::left_lying(tool_parts, at, going))
             .collect();
-        let bolts: Vec<_> = self.animals.thrown.placed().collect();
+        let given = tool_parts + crate::tools::show::given();
+        let bolts: Vec<_> = (self.animals.thrown.placed())
+            .chain(self.bolts.placed(given))
+            .collect();
         let secs = self.weather_clock().map_or(0.0, |c| c.0);
         let Some(renderer) = &mut self.renderer else {
             return;
@@ -628,6 +635,7 @@ impl App {
             }));
         }
         drop(air);
+        lights.extend(self.bolts.lights(view.pos));
         if let Some(terrain) = self.session.terrain_mut() {
             lights.extend(terrain.lamps());
             lights.extend(terrain.beams(secs).filter_map(|b| b.light()));

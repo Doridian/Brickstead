@@ -331,9 +331,9 @@ fn unpacked(blob: &[u8], reg: &ShapeRegistry) -> Result<Section, String> {
     Ok(section)
 }
 
-/// Shared context for a seed.
-pub fn context(seed: u64) -> Arc<Context> {
-    let reg = ShapeRegistry::builtin();
+/// Shared context for a seed, and `things` of packs.
+pub fn context(seed: u64, things: &[brickstead_common::pack::Held]) -> Arc<Context> {
+    let reg = ShapeRegistry::with(things);
     let wg = WorldGen::new(seed, &reg);
     Arc::new(Context {
         reg,

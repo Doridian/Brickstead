@@ -383,6 +383,16 @@ impl App {
             self.fly.gear.hold(None);
             return;
         }
+        let held = match tool {
+            crate::tools::Tool::Given(k) => {
+                self.packs.things.get(k as usize).map(|t| (k, t.clone()))
+            }
+            _ => None,
+        };
+        let gear = &mut self.fly.gear;
+        if gear.blaster.held().map(|h| h.0) != held.as_ref().map(|h| h.0) {
+            gear.blaster.take(held);
+        }
         if self.fly.gear.hold(Some(tool)) && !self.tools_known.contains(&tool) {
             self.tools_known.push(tool);
             self.chat.push(tool.hint(self.keys(), self.touch.on));

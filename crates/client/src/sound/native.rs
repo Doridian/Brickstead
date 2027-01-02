@@ -312,6 +312,10 @@ impl Output {
 
     pub fn load_more(&mut self, _until: Instant) {}
 
+    pub fn forget(&mut self, key: Key) {
+        self.clips.remove(&key);
+    }
+
     /// The player's ears are `ears`, for what's playing as well.
     pub fn hear_from(&mut self, ears: &Ears) {
         for v in &mut self.voices.lock().unwrap().voices {

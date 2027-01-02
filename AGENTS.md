@@ -1,6 +1,6 @@
 # Working on Brickstead
 
-What it is is in [README.md](README.md), which is for people who've never seen it: keep it short. How to build, run and look at it is in [docs/development.md](docs/development.md), why it's built as it is in [docs/tech-design.md](docs/tech-design.md), controls and commands in [docs/playing.md](docs/playing.md), servers and the hub in [docs/servers.md](docs/servers.md), and releases in [docs/releasing.md](docs/releasing.md). Keep them true when you change what they say.
+What it is is in [README.md](README.md), which is for people who've never seen it: keep it short. How to build, run and look at it is in [docs/development.md](docs/development.md), why it's built as it is in [docs/tech-design.md](docs/tech-design.md), controls and commands in [docs/playing.md](docs/playing.md), servers and the hub in [docs/servers.md](docs/servers.md), packs in [docs/packs.md](docs/packs.md), and releases in [docs/releasing.md](docs/releasing.md). Keep them true when you change what they say.
 
 ## Crates
 

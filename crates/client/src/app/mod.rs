@@ -119,6 +119,9 @@ struct App {
     wilds: wilds::Wilds,
     particles: crate::particles::Particles,
     fights: fights::Fights,
+    /// What the server's packs add, and what that's fired.
+    packs: crate::packs::Packs,
+    bolts: crate::bolts::Bolts,
     audio: crate::sound::Audio,
     /// Rings on the water, where wading started its last one, and where
     /// each construct last made one.

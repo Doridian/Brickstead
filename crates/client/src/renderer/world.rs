@@ -297,6 +297,13 @@ impl Renderer {
         self.world.figure_parts = parts.iter().map(|m| self.meshes.take(m)).collect();
     }
 
+    /// Another mesh for part `i` of them.
+    pub fn set_figure_part(&mut self, i: usize, part: &SectionMesh) {
+        if let Some(at) = self.world.figure_parts.get_mut(i) {
+            *at = self.meshes.take(part);
+        }
+    }
+
     /// The parts to draw this frame: which, where, and turned how; and which
     /// light each part's joint is in (`LitAir::packed`). Of `shades` only the
     /// shadows are drawn.

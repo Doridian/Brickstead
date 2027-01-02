@@ -62,6 +62,7 @@ impl App {
             roll: 0.0,
         };
         self.fly.gear.rifle.view(&mut view);
+        self.fly.gear.blaster.view(&mut view);
         if self.fly.gear.rifle.aiming() {
             view.pos = self.camera.pos;
             return view;

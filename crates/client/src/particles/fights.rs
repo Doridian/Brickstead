@@ -7,6 +7,7 @@ use std::f64::consts::TAU;
 
 use brickstead_common::colour as c;
 use brickstead_common::fauna::{Blow, BoltKind, How, On};
+use brickstead_common::pack::Shows;
 use brickstead_common::shape::Colour;
 use glam::DVec3;
 
@@ -121,6 +122,27 @@ impl Particles {
         for k in 0..24 {
             let at = muzzle + dir * (length * k as f64 / 24.);
             self.fly(Kind::Slash, at, DVec3::ZERO, 0.155, c::LAMP.0);
+        }
+    }
+
+    /// A bolt of colour `colour` leaves `at`, along `way`.
+    pub fn fizzes(&mut self, at: DVec3, way: DVec3, colour: u16) {
+        self.flash(5, at, 38.0, Some(way), [colour, c::WHITE.0]);
+    }
+
+    /// One ends there.
+    pub fn bolt_ends(&mut self, shows: Shows, at: DVec3, dir: DVec3, colour: u16) {
+        let at = at - 2.0 * dir;
+        let (sparks, ring, wide) = match shows {
+            Shows::Nothing => return,
+            Shows::Sparks => (8, 8, 70.0),
+            Shows::Burst => (18, 22, 190.0),
+        };
+        self.flash(ring, at, wide, None, [colour, c::WHITE.0]);
+        for _ in 0..sparks {
+            let off = self.any();
+            let late = 0.5 + 0.5 * self.next();
+            self.fly(Kind::Spark, at, wide * off - 60.0 * dir, late, colour);
         }
     }
 

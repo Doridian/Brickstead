@@ -660,7 +660,7 @@ impl App {
     /// Whether a piece is for holding rather than building with.
     fn is_held(reg: &ShapeRegistry, shape: ShapeId) -> bool {
         reg.get(shape).is_some_and(|s| {
-            crate::tools::Tool::of(&s.name).is_some() || s.name.ends_with("_spool")
+            crate::tools::Tool::in_shape(s).is_some() || s.name.ends_with("_spool")
         })
     }
 

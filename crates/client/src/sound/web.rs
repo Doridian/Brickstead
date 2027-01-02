@@ -211,6 +211,11 @@ impl Output {
         self.clips.contains_key(&key)
     }
 
+    pub fn forget(&mut self, key: Key) {
+        self.clips.remove(&key);
+        self.loading.retain(|l| l.key != key);
+    }
+
     /// Take `clip`: a short one at once, a long one by `load_more`.
     pub fn load(&mut self, key: Key, clip: Clip) {
         let Some(ctx) = &self.ctx else {

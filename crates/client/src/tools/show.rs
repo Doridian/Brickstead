@@ -42,6 +42,11 @@ pub(crate) const RIFLE: usize = NET + 4;
 /// Better tools, swords and armour (`kit.rs`).
 pub(super) const KIT: usize = RIFLE + rifle::PARTS;
 
+/// How many there are of the game's own: what packs add comes after.
+pub(crate) fn given() -> usize {
+    KIT + kit::parts().len()
+}
+
 /// A pick's tip, from where it's held; and what touches the wall of a claw
 /// and a glove, from the palm.
 const TIP: DVec3 = DVec3::new(0.0, 12.6, -8.6);
@@ -485,6 +490,7 @@ fn at_rest(tool: Tool, k: usize, back: f64, chop: f64, breath: f64) -> (DVec3, D
         }
         Tool::Compass
         | Tool::Rifle(_)
+        | Tool::Given(_)
         | Tool::Flashlight
         | Tool::Trowel
         | Tool::SteelTrowel
@@ -542,7 +548,7 @@ pub fn in_hands(
     // Hanging down, they point ahead; in a wall, they're upright.
     let carried = |turned: DQuat| turned * DQuat::from_rotation_x(-1.3);
     match holding {
-        Holding::Nothing | Holding::Rifle { .. } => Vec::new(),
+        Holding::Nothing | Holding::Rifle { .. } | Holding::Given { .. } => Vec::new(),
         Holding::Picks(_) | Holding::Claws(_) | Holding::Gloves(_) => hands
             .iter()
             .map(|&(at, turned)| {
@@ -701,6 +707,14 @@ impl Gear {
         if matches!(tool, Tool::Rifle(_)) {
             return self.rifle.shown(view, first + RIFLE, look, breath);
         }
+        if matches!(tool, Tool::Given(_)) {
+            let mut out = self.blaster.shown(view, first + given(), look, breath);
+            // (Three or more: both hands are on it.)
+            if out.len() < 3 {
+                out.extend(self.light_hand(view, first + LIGHT));
+            }
+            return out;
+        }
         // Looking to the side from a wall, that arm goes along; both are
         // wanted to climb with.
         let wall = self.climb.as_ref().map(|c| {
@@ -795,7 +809,7 @@ impl Gear {
                 }
             }
             // (That's in `light_hand`.)
-            Tool::Flashlight | Tool::Rifle(_) => {}
+            Tool::Flashlight | Tool::Rifle(_) | Tool::Given(_) => {}
             Tool::Trowel | Tool::SteelTrowel | Tool::GoldenTrowel => {
                 let which = match tool {
                     Tool::Trowel => 0,

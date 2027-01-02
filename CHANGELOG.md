@@ -6,6 +6,7 @@ What's new for those who play, or run a server. Versions with only small fixes a
 
 Players and servers have to update together: this version and older ones can't play with each other.
 
+- **Packs**: a world or server can add things of its own, with their models and sounds, and everybody who joins has them without installing anything. So far that's things to hold that fire. Two toy laser blasters come as an example; [how to add and make packs](docs/packs.md).
 - **Rails and trains**: straight track, bends, ramps and points to build railways with, which snap on to each other's ends, and wheels to go on them. Anything with those wheels holds to the track: wagons roll downhill by themselves, and with motors, a seat and keys wired to them it's a train you drive like any vehicle. Too fast round a tight bend it jumps the rails. E throws points.
 - **A minecart and a wagon** are among the ready vehicles. Couplers on their ends hold on to each other when they meet, so you can pull a whole train.
 - **Railways between cities**: some bigger cities are joined by a track over bridges and through tunnels, with a station at each end and a minecart waiting to be driven to the other. They come to worlds you have as well: what's been changed there stays as it is, so a track may stop at it.

@@ -35,6 +35,8 @@ pub enum Source {
     /// Lamps on a vehicle: how strong, and how much of it goes the one way
     /// (0 all round to 1).
     Lamp(f32, f32),
+    /// Something that glows, as it flies: its colour, and how far it reaches.
+    Glow(Vec3, f32),
     /// One that throws a beam (`terrain/beams.rs`): how far, whether by a
     /// mirror, and whether it turns.
     Beam {
@@ -69,6 +71,7 @@ impl Shines {
                 let much = if mirror { 2.8 } else { 1.5 };
                 (Vec3::new(1.0, 0.90, 0.68) * much, 0.35 * reach, reach)
             }
+            Source::Glow(colour, reach) => (colour * 2.2, 0.35 * reach, reach),
             Source::Lamp(much, _) => (Vec3::new(1.0, 0.86, 0.6) * 2.4 * much, 320.0, 1800.0),
         }
     }

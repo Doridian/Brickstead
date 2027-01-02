@@ -176,6 +176,7 @@ impl App {
         self.plans.buttons.clear();
         if let Some(size) = size.filter(|_| !self.busy()) {
             self.fly.gear.rifle_hud(size, &mut life);
+            self.fly.gear.blaster_hud(size, &mut life);
             let bar = self.plans_bar(size);
             life.extend(self.goals_ui(size, &bar));
             life.extend(bar);

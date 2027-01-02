@@ -353,6 +353,12 @@ impl<'a> Drawn<'a> {
         }
     }
 
+    /// The figures' parts.
+    pub(super) fn figures(&self) -> impl Iterator<Item = Draw<'a>> + use<'a> {
+        let (at, world) = (self.figures_at, self.figures);
+        (at..).zip(world.figures.iter().map(|f| &world.figure_parts[f.0]))
+    }
+
     /// Draw the figures with the pipeline that's set, but for what's nearer
     /// the eye than `from`.
     pub(super) fn draw_figures(&self, pass: &mut wgpu::RenderPass, from: f64) {

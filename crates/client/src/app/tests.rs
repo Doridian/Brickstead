@@ -757,3 +757,87 @@ fn the_bound_break_key_fires_after_the_server_hears_which_rifle_we_hold() {
     app.set_inventory(true);
     assert!(!app.fly.gear.rifle.reloading());
 }
+
+/// All there is to it, with a server as it is: a game that never heard of a
+/// pack's thing gets it, holds it and fires it.
+#[test]
+fn a_game_that_never_heard_of_it_gets_a_blaster_and_fires_it() {
+    use brickstead_common::protocol::Holding;
+    let mut app = app();
+    let packs = crate::packs::tests::blasters();
+    let mut server = brickstead_server::Server::with_packs(1, None, packs);
+    let end = server.connect();
+    let hello = ClientMsg::Hello {
+        gen_version: brickstead_worldgen::GEN_VERSION,
+        player: [5; 16],
+    };
+    end.send(hello).unwrap();
+    app.start(Session::blank(Some(end)), None);
+    let mut go_on = |app: &mut App| {
+        server.tick();
+        app.hear_server();
+        app.take_spawn(Instant::now());
+        app.session.skip_loading();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    let has_all = |app: &App| {
+        let mut all = app.packs.things.iter().flat_map(|t| t.files());
+        !app.packs.things.is_empty() && all.all(|h| app.packs.files.get(&h).is_some())
+    };
+    for _ in 0..3000 {
+        go_on(&mut app);
+        if has_all(&app) {
+            break;
+        }
+    }
+    assert!(has_all(&app));
+    for t in &app.packs.things {
+        let model = app.packs.files.get(&t.model).unwrap();
+        assert!(brickstead_common::pack::model::faces(model).is_some());
+    }
+    let called = crate::ui::inventory::display_name("blasters:pistol");
+    assert_eq!(called, "Blaster pistol");
+    let reg = app.session.terrain().unwrap().registry();
+    let shape = reg.by_name("blasters:pistol").unwrap();
+    app.builder.set_shape(shape);
+    app.take_tool(false);
+    app.fly.gear.button(true, true);
+    app.camera.pitch = 1.2;
+    app.fly.gear.step_blaster(&app.camera, false, 1.0 / 60.0);
+    let holds = app.fly.gear.holding();
+    assert!(matches!(holds, Holding::Given { aiming: false, .. }));
+    assert!(app.session.grips(holds).is_some());
+    go_on(&mut app);
+    assert_eq!(app.bolts.placed(0).count(), 1);
+    app.show_fights(0.05);
+    assert_eq!(app.bolts.lights(app.camera.pos).len(), 1);
+}
+
+#[test]
+fn packs_that_make_no_sense_are_a_reason_to_leave_not_to_break() {
+    use brickstead_common::pack::Held;
+    let mut bad: Vec<Vec<Held>> = Vec::new();
+    let good = crate::packs::tests::blasters().things;
+    for change in [
+        |t: &mut Held| t.name = "../x".into(),
+        |t: &mut Held| t.grips.scale = f32::NAN,
+        |t: &mut Held| t.boxes.clear(),
+        |t: &mut Held| t.fires.as_mut().unwrap().pace = f32::INFINITY,
+        |t: &mut Held| t.fires.as_mut().unwrap().bolt.colour = 60_000,
+    ] {
+        let mut all = good.clone();
+        change(&mut all[1]);
+        bad.push(all);
+    }
+    bad.push(vec![good[0].clone(); 2]);
+    for things in bad {
+        let (end, server) = in_process();
+        let mut app = app();
+        app.start(Session::blank(Some(end)), None);
+        server.send(ServerMsg::Packs(things)).unwrap();
+        app.hear_server();
+        assert!(app.lost && app.packs.things.is_empty());
+        let why = app.session.take_ended().unwrap();
+        assert!(why.contains("packs the game can't take"), "{why}");
+    }
+}

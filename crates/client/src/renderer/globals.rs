@@ -377,7 +377,7 @@ impl Renderer {
             }),
             hand_dir: self.hand_lights(|l, _| {
                 let how = match l.what {
-                    Source::Torch => 0.0,
+                    Source::Torch | Source::Glow(..) => 0.0,
                     Source::Flashlight | Source::Beam { .. } => l.edge(),
                     Source::Lamp(_, lean) => -lean,
                 };

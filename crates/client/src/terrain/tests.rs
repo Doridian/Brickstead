@@ -12,7 +12,7 @@ use super::*;
 fn job_costs() {
     const ROUND: i32 = 2;
     for seed in [1, 55] {
-        let ctx = jobs::context(seed);
+        let ctx = jobs::context(seed, &[]);
         let mut t = Terrain::with_context(ctx.clone());
         let round = |r: i32| (-r..=r).flat_map(move |z| (-r..=r).map(move |x| (x, z)));
         let took = |start: Instant, n: usize| {
@@ -137,7 +137,7 @@ fn joining_costs() {
 #[test]
 #[ignore]
 fn a_fall_costs() {
-    let ctx = jobs::context(1);
+    let ctx = jobs::context(1, &[]);
     let mut t = Terrain::with_context(ctx.clone());
     let (_, top) = ctx.wg.column_bounds(0, 0);
     for z in -1..=1 {

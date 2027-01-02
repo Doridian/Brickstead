@@ -46,6 +46,7 @@ cargo run --release -p brickstead-client
 | [Development](docs/development.md) | Building, testing, the browser version, and tools for screenshots and measuring |
 | [Technical design](docs/tech-design.md) | How it works, and why it's built that way |
 | [Survival](docs/survival.md), [progression](docs/progression.md), [building](docs/building.md) | How those parts of the game are designed |
+| [Packs](docs/packs.md) | Adding things of your own to a world or server |
 | [Releasing](docs/releasing.md) | Making and signing a release |
 
 ## License

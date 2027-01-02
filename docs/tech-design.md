@@ -294,6 +294,18 @@ Pipes, hoses, pumps, valves, tanks and mouths (`common/src/plumb.rs`: pieces, po
 - **Others see it** through `ClientMsg::Hold` and `PlayerState.holding`: which tool, and where it's dug in or caught. The server passes it on if it's near the player, and doesn't check movement, as for walking.
 - **Crouching and crawling** (`Posture`): the feet stay put and the eye moves, so `ClientMsg::Pose` goes just before the `Position` with the new eye. Heights are in `common`, as the server needs the feet for animals, which let someone low come nearer (`Posture::noticed`). Saved positions are always a standing eye's. Using a tool takes standing up.
 
+### 6.2 Packs
+
+What a pack's author writes is in [packs.md](packs.md). A pack is data: it sets the numbers of what the game can do (so far: fire a bolt), and names models and sounds.
+
+- **Only the server reads what people write** (TOML and Ogg, `server/src/packs/read.rs`), from the world's folder and nowhere else. It makes plain forms of it (`common/src/pack`): a list of things (`Held`), models as up to 2000 coloured faces of 18 bytes, sounds as 4-bit ADPCM at 24 kHz. A client has no parser for anything richer, nor ever a path or a name of a file.
+- **Both sides check alike** (`pack::checked`, `model::faces`, `sound::unpack`). A list with anything wrong in it is a reason for a client to leave, as the things go by their places in it.
+- **Things are shapes** in the registry after the game's own (`ShapeRegistry::with`), called `pack:thing`. So the game's shapes have the numbers they always have, the land comes out the same (`the_land_is_the_same_with_packs`), and what's saved goes by name as ever. Names that aren't there any more stay in bags and hotbars (`Builder::missing`).
+- **On the wire**: `Packs` goes before `Welcome`, as the registry has to be whole by then. Files are known by their SHA-256. A client asks for one at a time (`Want`), models first and only once its land is there. It comes in pieces of 16 kB, one every other tick, and none while land's on its way to them. What isn't what its hash says isn't used. Files stay in memory for the next world with the same packs, up to 8 MB.
+- **Changing them** while a world runs: a thread of the server's looks at the files once a second and reads them anew. They're taken if nothing's wrong and the names and recipes are the same, and `Packs` is sent again. New names would need another registry, which every thread has a copy of: that takes a restart.
+- **Firing** (`server/src/shots.rs`): the client shows its shot at once and sends the direction, as with the rifles. The server counts the pace and the heat itself, a little more generously as messages come in bursts, and flies the bolt: each tick it looks at the stretch the bolt covers in it, so a bolt can be stepped out of. At most 120 are in the air. Others hear of it as it leaves (`Fired`) and fly it themselves (`client/src/bolts.rs`); where it ends and what it hit is the server's to say (`Shot`).
+- **Meshes** of things and bolts are among the figures' parts, in places kept free for as many as there can be, so nothing about drawing them is special. The three nearest bolts light what's round them, without shadows.
+
 ## 7. Multiplayer
 
 ### 7.1 Topology

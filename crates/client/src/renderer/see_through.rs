@@ -33,7 +33,7 @@ impl<'a> SeeThrough<'a> {
             far_water: (far.map(|(i, far, _)| (i, &far.mesh)))
                 .filter(|(_, g)| g.clear_quads > 0)
                 .collect(),
-            glass: (drawn.seen().chain(drawn.moving()))
+            glass: (drawn.seen().chain(drawn.moving()).chain(drawn.figures()))
                 .filter(|(_, g)| g.glass_quads + g.glass_studs + g.glass_free > 0)
                 .collect(),
         }

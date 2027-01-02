@@ -21,6 +21,7 @@ mod unpack;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use brickstead_common::pack::{Hash, Sounds, sound};
 use glam::DVec3;
 use web_time::{Duration, Instant};
 
@@ -130,6 +131,8 @@ pub struct Audio {
     waiting: Vec<(Key, Voice, Instant)>,
     /// The takes last played of each sound (by its first).
     last: HashMap<Key, VecDeque<usize>>,
+    /// Packs' sounds, each known by how far down from the top its key is.
+    given: Vec<Hash>,
     /// How loud each ambience is to be, whether it's going, and when it
     /// was last heard.
     wanted: Mix,
@@ -159,6 +162,7 @@ impl Audio {
             unpacking: HashSet::new(),
             waiting: Vec::new(),
             last: HashMap::new(),
+            given: Vec::new(),
             wanted: [0.0; AMBIENCES],
             going: [false; AMBIENCES],
             heard: [None; AMBIENCES],
@@ -277,6 +281,66 @@ impl Audio {
         if volume > 0.04 {
             self.play_towards(sound, volume as f32, at);
         }
+    }
+
+    /// Play one of a pack's `sounds`, whose files `files` has: made at `at`, or
+    /// else by the player.
+    pub fn play_given(&mut self, sounds: &Sounds, files: &crate::packs::Files, at: Option<DVec3>) {
+        let far = at.map_or(0.0, |at| at.distance(self.ears.at));
+        let volume = 1.0 / (1.0 + (far / sounds.heard as f64).powi(2)) as f32;
+        if self.muted || volume <= 0.04 || sounds.takes.is_empty() {
+            return;
+        }
+        let Some(out) = self.out.as_mut().filter(|o| o.ready() && o.hears()) else {
+            return;
+        };
+        let of = |known: &mut Vec<Hash>, h: &Hash| {
+            let k = known.iter().position(|o| o == h).unwrap_or_else(|| {
+                known.push(*h);
+                known.len() - 1
+            });
+            // (Nowhere the game's own have theirs.)
+            usize::MAX - k
+        };
+        let first = of(&mut self.given, &sounds.takes[0]);
+        let last = self.last.entry(first).or_default();
+        let take = &sounds.takes[another(&mut self.rng, last, sounds.takes.len())];
+        let key = of(&mut self.given, take);
+        if !out.has(key) {
+            let Some(samples) = files.get(take).and_then(|f| sound::unpack(f)) else {
+                return;
+            };
+            let clip = Clip {
+                channels: 1,
+                rate: sound::RATE as f32,
+                samples,
+            };
+            out.load(key, clip);
+        }
+        let voice = Voice {
+            volume: volume * sounds.loud * self.volume * OVERALL,
+            pitch: 1.0 + sounds.varies * (2.0 * self.rng.next() - 1.0),
+            from: at,
+            delay: 0.0,
+            steady: false,
+            outside: false,
+        };
+        match out.has(key) {
+            true => out.play(key, voice, &self.ears),
+            false => self.waiting.push((key, voice, Instant::now())),
+        }
+    }
+
+    /// The packs are others: forget what theirs sounded like.
+    pub fn forget_given(&mut self) {
+        for k in 0..self.given.len() {
+            self.last.remove(&(usize::MAX - k));
+            if let Some(out) = &mut self.out {
+                out.forget(usize::MAX - k);
+            }
+        }
+        self.given.clear();
+        self.waiting.retain(|w| w.0 < usize::MAX - (1 << 16));
     }
 
     /// Play `sound`, one of a quick row of them, `delay` seconds from now.

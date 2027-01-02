@@ -240,9 +240,15 @@ const SHOW_BUDGET: Duration = Duration::from_millis(2);
 pub type Detail = Vec<Layer>;
 
 impl Terrain {
+    #[cfg(test)]
     pub fn new(seed: u64) -> Self {
+        Self::with(seed, &[])
+    }
+
+    /// The world of `seed`, with `things` of packs.
+    pub fn with(seed: u64, things: &[brickstead_common::pack::Held]) -> Self {
         crate::mesh::RIVER_SEED.store(seed, std::sync::atomic::Ordering::Relaxed);
-        Self::with_context(jobs::context(seed))
+        Self::with_context(jobs::context(seed, things))
     }
 
     /// The world's seed.
@@ -527,6 +533,10 @@ impl Terrain {
             | ServerMsg::Blows(_)
             | ServerMsg::EmptyRifle(_)
             | ServerMsg::Shot { .. }
+            | ServerMsg::Packs(_)
+            | ServerMsg::Piece { .. }
+            | ServerMsg::Fired { .. }
+            | ServerMsg::Spent(_)
             | ServerMsg::Animals(..)
             | ServerMsg::Bands(_)
             | ServerMsg::Line(_)

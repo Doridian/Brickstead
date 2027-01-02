@@ -36,6 +36,7 @@ impl Fights {
 impl App {
     /// What the last frame's blows do, and what those before go on doing.
     pub(super) fn show_fights(&mut self, dt: f64) {
+        self.show_bolts(dt);
         self.show_shots();
         let Blows { fell, gave } = self.session.take_blows();
         let eye = self.camera.pos;
@@ -89,9 +90,21 @@ impl App {
         use brickstead_common::colour::COLOURS;
         use brickstead_common::protocol::Impact;
         let mut shots = std::mem::take(&mut self.session.shots);
-        for (who, from, to, hit) in shots.drain(..) {
+        for shot in shots.drain(..) {
+            let crate::session::Shot {
+                who,
+                from,
+                to,
+                hit,
+                of,
+            } = shot;
             let dir = (to - from).normalize_or_zero();
-            if let Some(id) = who {
+            if let Some(thing) = of {
+                // (Then what flew here ended here, too, and was seen to.)
+                if self.bolts.end(who, thing, to) && hit != Impact::Air {
+                    self.bolt_ends(thing, to, dir);
+                }
+            } else if let Some(id) = who {
                 let sound = if from.distance(self.camera.pos) > 1250. {
                     Sound::RifleFar
                 } else {
@@ -132,11 +145,100 @@ impl App {
                 Impact::Air => continue,
                 Impact::Foe | Impact::Player => brickstead_common::colour::DARK_GREY.0,
             };
-            if (colour as usize) < COLOURS.len() {
+            if of.is_none() && (colour as usize) < COLOURS.len() {
                 self.particles.impact(to, dir, colour);
             }
         }
         self.session.shots = shots;
+    }
+
+    /// What packs' things fire.
+    fn show_bolts(&mut self, dt: f64) {
+        for end in self.bolts.step(dt, self.session.terrain()) {
+            self.bolt_ends(end.thing, end.at, end.dir);
+        }
+        let mut fired = std::mem::take(&mut self.session.fired);
+        for f in fired.drain(..) {
+            let Some(held) = self.packs.things.get(f.thing as usize) else {
+                continue;
+            };
+            let muzzle = self.figures.get(&f.who).and_then(|f| f.muzzle());
+            // (They may be seen elsewhere than they are.)
+            let near = muzzle.filter(|m| m.distance(f.from) < 100.0);
+            let muzzle = near.unwrap_or(f.from + f.dir * 30.0);
+            (self.bolts).add(Some(f.who), (f.thing, held), muzzle, (f.from, f.dir));
+            self.leaves(held.clone(), muzzle, f.dir, Some(f.from));
+        }
+        self.session.fired = fired;
+    }
+
+    /// A bolt of `held` leaves `muzzle`: heard at `at`, or else by who fires.
+    fn leaves(
+        &mut self,
+        held: std::sync::Arc<brickstead_common::pack::Held>,
+        muzzle: DVec3,
+        dir: DVec3,
+        at: Option<DVec3>,
+    ) {
+        let Some(fires) = &held.fires else { return };
+        self.particles.fizzes(muzzle, dir, fires.bolt.colour);
+        if let Some(sound) = &fires.sound {
+            self.audio.play_given(sound, &self.packs.files, at);
+        }
+    }
+
+    /// What the player's own has fired, and how it is.
+    fn fire_bolts(&mut self) {
+        for thing in self.session.spent.drain(..) {
+            self.fly.gear.blaster.spent(thing);
+        }
+        if std::mem::take(&mut self.fly.gear.blaster.steams)
+            && let Some(steam) = self.fly.gear.blaster.steam()
+        {
+            self.audio.play_given(steam, &self.packs.files, None);
+        }
+        let shots = std::mem::take(&mut self.fly.gear.blaster.shots);
+        let Some((thing, held)) = self.fly.gear.blaster.held().cloned() else {
+            return;
+        };
+        let eye = self.camera.pos;
+        let first = self.view == super::aim::View::First;
+        for dir in shots {
+            self.session.shoot(dir);
+            let own = self.figures.get(&super::OWN_FIGURE);
+            let muzzle = match first {
+                true => self.fly.gear.blaster.muzzle(&self.view_camera()),
+                false => own.and_then(|f| f.muzzle()),
+            };
+            let muzzle = muzzle.unwrap_or(eye + dir * 30.0);
+            (self.bolts).add(None, (thing, &held), muzzle, (eye, dir));
+            self.leaves(held.clone(), muzzle, dir, None);
+        }
+    }
+
+    /// The packs the server has, as far as they've come, and what the player's
+    /// fired of them.
+    pub(super) fn hear_packs(&mut self) {
+        let first = self.tool_parts + crate::tools::show::given();
+        let draw = self.renderer.as_mut().map(|r| (r, first));
+        if self.packs.step(&mut self.session, draw) {
+            self.audio.forget_given();
+            self.fly.gear.blaster.forget();
+            self.bolts.clear();
+        }
+        self.fire_bolts();
+    }
+
+    /// A bolt of the packs' `thing` ends at `at`.
+    fn bolt_ends(&mut self, thing: u8, at: DVec3, dir: DVec3) {
+        let held = self.packs.things.get(thing as usize).cloned();
+        let Some(fires) = held.as_ref().and_then(|h| h.fires.as_ref()) else {
+            return;
+        };
+        (self.particles).bolt_ends(fires.hits.shows, at, dir, fires.bolt.colour);
+        if let Some(sound) = &fires.hits.sound {
+            self.audio.play_given(sound, &self.packs.files, Some(at));
+        }
     }
 
     /// Something thrown bursts at `at`.

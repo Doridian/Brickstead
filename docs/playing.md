@@ -227,6 +227,7 @@ For ops, which you are in worlds of your own (those for running a server are in 
 | `/give metal 48 [NAME]` | Put things in a bag, in survival |
 | `/gamemode creative [NAME]` | Play in another mode than the world's: `creative`, `survival` or `spectator`; `world` goes back |
 | `/rule NAME VALUE` | Change a rule |
+| `/packs` | What [packs](packs.md) add to the world, and what's wrong with any; `/packs reload` reads them again |
 
 Spectators fly about unseen, through walls too, and touch nothing. The rule `spectating` lets everybody do it, not only ops.
 

@@ -60,6 +60,10 @@ All this is kept in `access.json`; edit it only while the server's stopped. With
 
 With accounts, the server hears from the hub when a player signs a device out or deletes their account, and sends them off at once if they're there. If the hub is away at the time, it hears of it later; what players signed in with runs out after a day at most.
 
+## Packs
+
+A server can add things to its world that players get as they join: see [packs.md](packs.md). Everybody who joins is sent them, so only add packs you trust to be fine for your players.
+
 ## Metrics
 
 The server can tell [Prometheus](https://prometheus.io), or anything else that reads its text format, how it's doing. It doesn't unless asked to, with `--metrics 127.0.0.1:9433` or in `server.toml`:

@@ -190,7 +190,11 @@ fn category(name: &str) -> usize {
         "hose_",
     ]) {
         9
-    } else if name == TORCH || name.ends_with("trowel") || crate::tools::Tool::of(name).is_some() {
+    } else if name.contains(':')
+        || name == TORCH
+        || name.ends_with("trowel")
+        || crate::tools::Tool::of(name).is_some()
+    {
         10
     } else {
         11
@@ -213,6 +217,9 @@ fn is_left_out(name: &str) -> bool {
 
 /// A shape's or colour's name as shown: words, not identifiers.
 pub fn display_name(name: &str) -> String {
+    if name.contains(':') {
+        return crate::packs::title_of(name);
+    }
     if let Some(crate::tools::Tool::Rifle(skin)) = crate::tools::Tool::of(name) {
         return format!("{} rifle", crate::tools::rifle::brand(skin));
     }

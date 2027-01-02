@@ -245,7 +245,10 @@ impl Session {
             Ok(saves) => saves,
             Err(err) => return Self::unopened(world, &err),
         };
-        let mut server = Server::new(seed, Some(saves));
+        let packs = crate::worlds::root().join(&world.id).join("packs");
+        let read = brickstead_server::packs::Packs::read(&packs);
+        let mut server = Server::with_packs(seed, Some(saves), read);
+        server.watch_packs(packs, true);
         if let Some(mode) = world.mode {
             server.made_with(Rules::new(mode));
         }

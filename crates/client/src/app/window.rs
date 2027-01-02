@@ -578,6 +578,9 @@ impl App {
         self.sealife.row = self.dev.sealife;
         self.tool_parts = parts.len();
         parts.extend(crate::tools::show::parts());
+        debug_assert_eq!(parts.len(), self.tool_parts + crate::tools::show::given());
+        parts.extend((0..crate::packs::PARTS).map(|_| Default::default()));
+        self.packs.redraw();
         renderer.set_figure_parts(&parts);
         self.renderer = Some(renderer);
     }

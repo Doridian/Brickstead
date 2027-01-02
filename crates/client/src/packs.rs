@@ -1,0 +1,200 @@
+//! What the server's packs add (docs/packs.md): which things there are, and
+//! their models and sounds, asked for one at a time once the land's there.
+//! All of it comes from a stranger: `pack::checked` has been over the list
+//! (`Session::hear`), and every file is what its hash says or isn't kept.
+
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError, RwLock};
+
+use brickstead_common::colour::{is_crystal, is_glass};
+use brickstead_common::pack::{BYTES, Hash, Held, PIECE, THINGS, hash, model};
+use brickstead_common::shape::Colour;
+use glam::Vec3;
+
+use crate::avatar::Model;
+use crate::mesh::{FreeQuad, SectionMesh};
+use crate::renderer::Renderer;
+use crate::session::Session;
+
+/// So many bytes of files are kept, for other worlds with the same packs.
+const KEPT: usize = 8 * BYTES;
+/// As many of the figures' parts are kept free: for each thing its model and
+/// its bolt.
+pub const PARTS: usize = 2 * THINGS;
+
+/// A piece of a file, as it came.
+pub struct Piece {
+    pub of: Hash,
+    pub at: u32,
+    pub all: u32,
+    pub bytes: Vec<u8>,
+}
+
+/// The files there are, and the one that's coming.
+#[derive(Default)]
+pub struct Files {
+    all: HashMap<Hash, Arc<[u8]>>,
+    coming: Option<(Hash, Vec<u8>)>,
+}
+
+impl Files {
+    pub fn get(&self, of: &Hash) -> Option<&Arc<[u8]>> {
+        self.all.get(of)
+    }
+
+    fn room(&self) -> usize {
+        self.all.values().map(|f| f.len()).sum()
+    }
+
+    /// The next one to ask for of what `things` want, if it's time to.
+    fn next(&mut self, things: &[Arc<Held>]) -> Option<Hash> {
+        if self.coming.is_some() {
+            return None;
+        }
+        // (What's seen comes before what's heard.)
+        let models = things.iter().map(|t| t.model);
+        let mut wanted = models.chain(things.iter().flat_map(|t| t.files()));
+        let next = wanted.find(|h| !self.all.contains_key(h))?;
+        self.coming = Some((next, Vec::new()));
+        Some(next)
+    }
+
+    /// A piece of the one that's coming. Anything else isn't wanted.
+    fn take(&mut self, p: &Piece, things: &[Arc<Held>]) {
+        let Some((of, so_far)) = self.coming.as_mut().filter(|c| c.0 == p.of) else {
+            return;
+        };
+        let all = p.all as usize;
+        let fits = p.at as usize == so_far.len()
+            && (1..=PIECE).contains(&p.bytes.len())
+            && so_far.len() + p.bytes.len() <= all
+            && all <= BYTES;
+        if fits {
+            so_far.extend_from_slice(&p.bytes);
+            if so_far.len() < all {
+                return;
+            }
+        }
+        // (One that isn't what it's called would come no better another time:
+        // it's kept as nothing, which no model or sound is.)
+        let whole = fits && hash(so_far) == *of;
+        let file = if whole {
+            std::mem::take(so_far)
+        } else {
+            Vec::new()
+        };
+        if !whole {
+            log::warn!("a file of the server's packs isn't what it's said to be");
+        }
+        let of = *of;
+        self.coming = None;
+        if self.room() + file.len() > KEPT {
+            let wanted: Vec<Hash> = things.iter().flat_map(|t| t.files()).collect();
+            self.all.retain(|h, _| wanted.contains(h));
+        }
+        if self.room() + file.len() <= KEPT {
+            self.all.insert(of, file.into());
+        }
+    }
+}
+
+/// What's drawn and heard of the packs.
+#[derive(Default)]
+pub struct Packs {
+    pub things: Vec<Arc<Held>>,
+    pub files: Files,
+    /// Which of the things' models the renderer has.
+    drawn: Vec<bool>,
+}
+
+impl Packs {
+    /// There's a new renderer, with none of the models.
+    pub fn redraw(&mut self) {
+        self.drawn.iter_mut().for_each(|d| *d = false);
+    }
+
+    /// What's new of them. Whether they're others than they were; `first` is
+    /// where their meshes are among the figures' parts.
+    pub fn step(&mut self, session: &mut Session, draw: Option<(&mut Renderer, usize)>) -> bool {
+        let new = session.take_things();
+        let changed = new.is_some();
+        if let Some(new) = new {
+            name_them(&new);
+            self.things = new.into_iter().map(Arc::new).collect();
+            self.drawn = vec![false; self.things.len()];
+            self.files.coming = None;
+        }
+        for piece in session.take_pieces() {
+            self.files.take(&piece, &self.things);
+        }
+        if session.has_loaded()
+            && let Some(of) = self.files.next(&self.things)
+        {
+            session.want(of);
+        }
+        let Some((renderer, first)) = draw else {
+            return changed;
+        };
+        for ((k, t), drawn) in self.things.iter().enumerate().zip(&mut self.drawn) {
+            let Some(file) = self.files.get(&t.model).filter(|_| !*drawn) else {
+                continue;
+            };
+            *drawn = true;
+            renderer.set_figure_part(first + 2 * k, &model_of(file));
+            renderer.set_figure_part(first + 2 * k + 1, &bolt_of(t));
+        }
+        changed
+    }
+}
+
+fn model_of(file: &[u8]) -> SectionMesh {
+    let mut m = Model::default();
+    for f in model::faces(file).unwrap_or_default() {
+        m.face(f.corners, Colour(f.colour));
+    }
+    // (What's seen through goes last, and is drawn after all else.)
+    let clear = |q: &FreeQuad| {
+        let c = Colour(q.colour_edges as u16);
+        is_glass(c) || is_crystal(c)
+    };
+    m.0.free.sort_by_key(clear);
+    m.0.glass_free = m.0.free.iter().filter(|q| clear(q)).count() as u32;
+    m.0
+}
+
+/// A bolt, which is as long as it is, its middle in the middle.
+fn bolt_of(t: &Held) -> SectionMesh {
+    let mut m = Model::default();
+    if let Some(f) = &t.fires {
+        let (half, r) = (f.bolt.long / 2.0, f.bolt.thick / 2.0);
+        let v = |z: f32| Vec3::new(0.0, 0.0, z);
+        let tip = (2.0 * r).min(half * 0.4);
+        let line = [
+            (-half, 0.3 * r),
+            (tip - half, r),
+            (half - tip, r),
+            (half, 0.3 * r),
+        ];
+        m.tube(&line.map(|(z, r)| (v(z), r)), Colour(f.bolt.colour));
+    }
+    m.0
+}
+
+/// What things are called, by their names: the menus only have those.
+static TITLES: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
+
+fn name_them(things: &[Held]) {
+    let titles = things.iter().map(|t| (t.name.clone(), t.title.clone()));
+    *TITLES.write().unwrap_or_else(PoisonError::into_inner) = titles.collect();
+}
+
+/// What the thing of a pack's that's `name` is called.
+pub fn title_of(name: &str) -> String {
+    let titles = TITLES.read().unwrap_or_else(PoisonError::into_inner);
+    let title = titles.iter().find(|t| t.0 == name).map(|t| t.1.clone());
+    // (Of a pack that isn't there any more.)
+    title.unwrap_or_else(|| name.rsplit(':').next().unwrap_or(name).replace('_', " "))
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

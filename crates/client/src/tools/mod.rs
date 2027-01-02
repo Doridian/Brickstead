@@ -7,6 +7,7 @@
 //! ([`Gear::carry`]), through the same sweeps against bricks that walking
 //! uses, so nothing it does can take them through a wall.
 
+pub(crate) mod blaster;
 mod compass;
 mod fishing;
 mod glider;
@@ -56,6 +57,8 @@ pub enum Tool {
     Rod,
     /// One that's been caught: any of them, by what piece it is.
     Fish,
+    /// The packs' thing of that number.
+    Given(u8),
 }
 
 impl Tool {
@@ -94,6 +97,8 @@ impl Tool {
             Tool::Net => "fishing_net",
             Tool::Rod => "fishing_rod",
             Tool::Fish => "fish_herring",
+            // (Those have names of their own.)
+            Tool::Given(_) => "",
         }
     }
 
@@ -103,6 +108,14 @@ impl Tool {
             return Some(Self::Fish);
         }
         Self::ALL.into_iter().find(|t| t.name() == name)
+    }
+
+    /// The tool that `shape` is, if it's one.
+    pub fn in_shape(shape: &brickstead_common::shape::BrickShape) -> Option<Self> {
+        match &shape.given {
+            Some(g) => Some(Self::Given(g.thing)),
+            None => Self::of(&shape.name),
+        }
     }
 
     /// What to do with it, for who hasn't held one before.
@@ -165,6 +178,7 @@ impl Tool {
                 "{first} at water lets it go, and it lives there: in the sea, a pond or a \
                  tank. {second} eats it, if it's one to eat and you're hurt"
             ),
+            Tool::Given(_) => format!("{second} fires, hold {first} to aim"),
             Tool::Trowel | Tool::SteelTrowel | Tool::GoldenTrowel => {
                 let t = trowel::TROWELS.iter().find(|t| t.name == Some(self.name()));
                 format!(
@@ -404,6 +418,7 @@ pub struct Gear {
     chips: Vec<(DVec3, Colour)>,
     hands: show::Hands,
     pub(crate) rifle: rifle::Rifle,
+    pub(crate) blaster: blaster::Blaster,
     /// What's mined with, while they do.
     pub mining: Option<material::Tool>,
     /// Seconds the sword's still out, having struck.
@@ -424,6 +439,7 @@ impl Gear {
         self.let_go();
         (self.right, self.left, self.pressed) = (false, false, [false; 2]);
         self.rifle.reset();
+        self.blaster.reset();
         if let Some(Tool::Rifle(skin)) = tool {
             self.rifle.skin = skin;
         }
@@ -468,6 +484,7 @@ impl Gear {
     pub fn unhand(&mut self) {
         self.latched |= self.climb.is_some();
         self.rifle.reset();
+        self.blaster.reset();
         (self.right, self.left, self.pressed) = (false, false, [false; 2]);
     }
 
@@ -501,7 +518,11 @@ impl Gear {
     /// Whether it's in use, or about to be: nobody crouches with it then.
     pub fn busy(&self) -> bool {
         let idle = |t| {
-            matches!(t, Tool::Compass | Tool::Flashlight | Tool::Rifle(_)) || t.lays() || t.angles()
+            matches!(
+                t,
+                Tool::Compass | Tool::Flashlight | Tool::Rifle(_) | Tool::Given(_)
+            ) || t.lays()
+                || t.angles()
         };
         (self.right || self.left) && self.held.is_some_and(|t| !idle(t))
             || self.climb.is_some()
@@ -746,6 +767,10 @@ impl Gear {
             Some(Tool::Net) => Holding::Net,
             Some(Tool::Rod) => Holding::Rod,
             Some(Tool::Fish) => Holding::Nothing,
+            Some(Tool::Given(thing)) => Holding::Given {
+                thing,
+                aiming: self.blaster.aiming(),
+            },
             Some(Tool::Rifle(skin)) => Holding::Rifle {
                 skin,
                 aiming: self.rifle.aiming(),

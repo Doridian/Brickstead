@@ -235,7 +235,14 @@ pub struct Builder {
     /// How a placed piece is turned: R turns it about the vertical, V
     /// tips it over (§3.2).
     orient: Orientation,
+    /// What was kept of packs that aren't there now: page and slot, what
+    /// stands in for it, and what it was. It's there again when they are.
+    missing: Vec<Missing>,
 }
+
+/// Something in a hotbar that there isn't here: its page and slot, what stands
+/// in for it, and its name and colour.
+type Missing = ((usize, usize), Slot, (String, u16));
 
 /// A quarter turn about `axis` (by the right-hand rule).
 pub fn quarter_turn(axis: Dir) -> Orientation {
@@ -262,6 +269,7 @@ impl Builder {
             selected: 0,
             empty: false,
             orient: Orientation::IDENTITY,
+            missing: Vec::new(),
         }
     }
 
@@ -310,7 +318,12 @@ impl Builder {
                     } else {
                         &self.pages[p]
                     };
-                    page.iter().map(name).collect()
+                    let slots = page.iter().enumerate();
+                    let kept = |(i, slot): (usize, &Slot)| {
+                        let missing = (self.missing.iter()).find(|m| m.0 == (p, i) && m.1 == *slot);
+                        missing.map_or_else(|| name(slot), |m| m.2.clone())
+                    };
+                    slots.map(kept).collect()
                 })
                 .collect(),
             page: self.page as u8,
@@ -325,6 +338,8 @@ impl Builder {
     /// start.
     pub fn restore(&mut self, reg: &ShapeRegistry, kept: &Hotbar) {
         let fresh = Self::new(reg);
+        let missing = &mut self.missing;
+        missing.clear();
         let as_it_was = |p: usize, page: &[(String, u16)]| {
             let before = match p {
                 WATER => std::slice::from_ref(&WATER_BEFORE),
@@ -349,7 +364,11 @@ impl Builder {
                             .filter(|k| !as_it_was(p, k))
                             .and_then(|k| k.get(i))
                             .and_then(|(name, colour)| {
-                                let shape = reg.by_name(name)?;
+                                let shape = reg.by_name(name);
+                                if shape.is_none() && name.contains(':') {
+                                    missing.push(((p, i), slot, (name.clone(), *colour)));
+                                }
+                                let shape = shape?;
                                 brickstead_common::colour::is_buildable(Colour(*colour))
                                     .then_some((shape, *colour))
                             })
@@ -426,7 +445,7 @@ impl Builder {
     /// The tool in hand, if that's what the slot holds.
     pub fn tool(&self, reg: &ShapeRegistry) -> Option<Tool> {
         let shape = reg.get(self.shape()).filter(|_| !self.empty)?;
-        Tool::of(&shape.name)
+        Tool::in_shape(shape)
     }
 
     /// Take the shape, colour and turn of the brick under the crosshair:
@@ -1091,6 +1110,16 @@ mod tests {
         assert_eq!(back.shape(), b.shape());
         assert_eq!(back.colour(), b.colour());
         assert_eq!(back.page, 1);
+
+        // What a pack had that isn't there now is kept, for when it is,
+        // till something else goes there.
+        let mut packed = kept.clone();
+        packed.pages[1][2] = ("gone:thing".into(), brickstead_common::colour::RED.0);
+        back.restore(&reg, &packed);
+        assert_eq!(back.kept(&reg), packed);
+        back.act(Act::Slot(2));
+        back.set_shape(reg.by_name("plate_2x4").unwrap());
+        assert_eq!(back.kept(&reg).pages[1][2].0, "plate_2x4");
 
         // One kept before there were tools: those are on the page that's
         // come since, and the rest as it was.

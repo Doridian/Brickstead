@@ -5,7 +5,6 @@ use crate::input::bindings::Act;
 use std::time::Duration;
 
 use brickstead_common::protocol::Kept;
-use brickstead_common::shape::ShapeRegistry;
 use glam::DVec3;
 use web_time::Instant;
 
@@ -202,6 +201,7 @@ impl App {
         self.driven = Default::default();
         self.particles = Default::default();
         self.fights = Default::default();
+        self.bolts.clear();
         self.inventory.set_open(false);
         self.book = Default::default();
         self.goals = Default::default();
@@ -243,14 +243,17 @@ impl App {
         self.spawn = spawn;
         // A returning player's hotbar and way of moving; a new one's are
         // as they start.
-        let reg = ShapeRegistry::builtin();
-        self.builder = Builder::new(&reg);
+        let Some(terrain) = self.session.terrain() else {
+            return;
+        };
+        let reg = terrain.registry();
+        self.builder = Builder::new(reg);
         self.kept_sent = None;
         self.survive.newcomer = kept.is_none();
         if let Some(k) = kept {
             self.fly.walking = k.walking;
             self.fly.set_speed(k.speed);
-            self.builder.restore(&reg, &k.hotbar);
+            self.builder.restore(reg, &k.hotbar);
             self.kept_sent = Some((k, now));
         }
     }

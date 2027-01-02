@@ -24,7 +24,7 @@ fn what_would_be_hidden() {
         ("the backrooms", 54, Layer::Rooms(-20), at(0, 0, 0)),
     ];
     for (name, seed, layer, at) in places {
-        let ctx = jobs::context(seed);
+        let ctx = jobs::context(seed, &[]);
         let (wg, reg) = (&ctx.wg, &ctx.reg);
         let r = 7;
         let mid = SectionPos::containing(at).0;
@@ -109,7 +109,7 @@ fn whatever_a_ray_gets_to_is_seen() {
         (54, IVec3::new(0, Layer::Rooms(-20).span().0, 0), (0, 0)),
     ];
     for (seed, eye, (down, up)) in places {
-        let ctx = jobs::context(seed);
+        let ctx = jobs::context(seed, &[]);
         let reg = &ctx.reg;
         const R: i32 = 3;
         let (lo, hi) = (eye + IVec3::new(-R, down, -R), eye + IVec3::new(R, up, R));

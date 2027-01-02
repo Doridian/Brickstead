@@ -11,6 +11,7 @@ use brickstead_common::fauna::Line;
 use brickstead_common::fauna::band::BandNews;
 use brickstead_common::goals::{GOALS, Progress};
 use brickstead_common::lattice::SectionPos;
+use brickstead_common::pack::{self, Held};
 use brickstead_common::protocol::{
     ClientEnd, ClientMsg, Crash, Disconnected, EditOp, HandLight, Holding, Kept, PlayerState,
     Posture, Ride, ServerMsg, Sighting, sighted_every,
@@ -25,6 +26,7 @@ use glam::DVec3;
 use web_time::Instant;
 
 use crate::avatar::Stance;
+use crate::packs::Piece;
 use crate::terrain::{Terrain, TerrainEvent};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -165,12 +167,15 @@ pub struct Session {
     bolts: Vec<brickstead_common::fauna::Bolt>,
     blows: brickstead_common::fauna::Blows,
     pub empty_rifles: [bool; 2],
-    pub shots: Vec<(
-        Option<u32>,
-        DVec3,
-        DVec3,
-        brickstead_common::protocol::Impact,
-    )>,
+    pub shots: Vec<Shot>,
+    /// What others have fired of the packs' things.
+    pub fired: Vec<Fired>,
+    /// Those of ours the server says are too hot.
+    pub spent: Vec<u8>,
+    /// The packs' things, and whether they're new.
+    things: Vec<Held>,
+    things_new: bool,
+    pieces: Vec<Piece>,
     /// Where the server's put us, till it's taken.
     put: Option<DVec3>,
     /// Bags lying about where somebody died.
@@ -185,6 +190,24 @@ pub struct Session {
     seed: Option<u64>,
     /// Which world this is, for `/report`: its name, or the server joined.
     place: String,
+}
+
+/// Where a shot went, and what it hit. (Of nobody else, it's the player's.)
+pub struct Shot {
+    pub who: Option<u32>,
+    pub from: DVec3,
+    pub to: DVec3,
+    pub hit: brickstead_common::protocol::Impact,
+    /// What of the packs' things fired it, or else it was a rifle.
+    pub of: Option<u8>,
+}
+
+/// A bolt's on its way, of somebody else's.
+pub struct Fired {
+    pub who: u32,
+    pub thing: u8,
+    pub from: DVec3,
+    pub dir: DVec3,
 }
 
 /// An edit of ours, on its way.
@@ -282,6 +305,11 @@ impl Session {
             blows: Default::default(),
             empty_rifles: [false; 2],
             shots: Vec::new(),
+            fired: Vec::new(),
+            spent: Vec::new(),
+            things: Vec::new(),
+            things_new: false,
+            pieces: Vec::new(),
             put: None,
             dropped: Vec::new(),
             riding: None,
@@ -559,7 +587,7 @@ impl Session {
             Some((_, l, _)) if l != light => true,
             Some((h, _, t)) => {
                 h != holding
-                    && (matches!(holding, Holding::Rifle { .. })
+                    && (matches!(holding, Holding::Rifle { .. } | Holding::Given { .. })
                         || std::mem::discriminant(&h) != std::mem::discriminant(&holding)
                         || now - t >= REPORT_INTERVAL)
             }
@@ -591,7 +619,7 @@ impl Session {
             } => {
                 log::info!("joined: seed {seed}, generator v{gen_version}");
                 self.seed = Some(seed);
-                self.terrain = Some(Terrain::new(seed));
+                self.terrain = Some(Terrain::with(seed, &self.things));
                 self.spawn = Some((spawn, yaw));
                 self.kept = kept;
                 self.day = Some((sane(day), Instant::now()));
@@ -667,13 +695,53 @@ impl Session {
                 self.bolts.push(b);
             }
             ServerMsg::EmptyRifle(skin) => self.empty_rifles[skin as usize] = true,
-            ServerMsg::Shot { who, from, to, hit } => {
+            ServerMsg::Shot {
+                who,
+                from,
+                to,
+                hit,
+                of,
+            } => {
                 if self.shots.len() < 128
                     && from.is_finite()
                     && to.is_finite()
                     && from.distance(to) <= brickstead_common::protocol::SHOT_RANGE + 1.0
                 {
-                    self.shots.push((who, from, to, hit));
+                    self.shots.push(Shot {
+                        who,
+                        from,
+                        to,
+                        hit,
+                        of,
+                    });
+                }
+            }
+            ServerMsg::Packs(things) => return self.take_packs(things),
+            ServerMsg::Piece { of, at, all, bytes } => {
+                // (They come one at a time, as they're asked for.)
+                if self.pieces.len() < 128 {
+                    self.pieces.push(Piece { of, at, all, bytes });
+                }
+            }
+            ServerMsg::Fired {
+                who,
+                thing,
+                from,
+                dir,
+            } => {
+                let dir = dir.try_normalize().filter(|_| from.is_finite());
+                if let Some(dir) = dir.filter(|_| self.fired.len() < 128) {
+                    self.fired.push(Fired {
+                        who,
+                        thing,
+                        from,
+                        dir,
+                    });
+                }
+            }
+            ServerMsg::Spent(thing) => {
+                if self.spent.len() < 8 {
+                    self.spent.push(thing);
                 }
             }
             ServerMsg::Blows(b) => {
@@ -746,6 +814,43 @@ impl Session {
             },
         }
         Ok(())
+    }
+
+    /// The server's packs have these things.
+    fn take_packs(&mut self, things: Vec<Held>) -> Result<(), Disconnected> {
+        let same = |a: &Held, b: &Held| a.name == b.name && a.recipe == b.recipe;
+        let wrong = match pack::checked(&things) {
+            Err(why) => Some(format!("this server has packs the game can't take: {why}")),
+            // (The world's made with them by then.)
+            Ok(())
+                if self.terrain.is_some()
+                    && (things.len() != self.things.len()
+                        || !things.iter().zip(&self.things).all(|(a, b)| same(a, b))) =>
+            {
+                Some("this server has other packs now: join again".into())
+            }
+            Ok(()) => None,
+        };
+        if wrong.is_some() {
+            self.ended = wrong;
+            return Err(Disconnected);
+        }
+        (self.things, self.things_new) = (things, true);
+        Ok(())
+    }
+
+    /// The packs' things, if they've changed since last asked.
+    pub fn take_things(&mut self) -> Option<Vec<Held>> {
+        std::mem::take(&mut self.things_new).then(|| self.things.clone())
+    }
+
+    pub fn take_pieces(&mut self) -> Vec<Piece> {
+        std::mem::take(&mut self.pieces)
+    }
+
+    /// Ask for a file of the packs'.
+    pub fn want(&self, of: pack::Hash) {
+        self.send(ClientMsg::Want(of));
     }
 
     /// Only while playing: `update` checks first.
@@ -1018,9 +1123,18 @@ impl Session {
                 light: p.light,
                 posture: p.posture,
                 kit: p.kit,
+                grips: self.grips(p.holding),
             };
             (id, at)
         })
+    }
+
+    /// How what's held so is held, if it's of a pack.
+    pub fn grips(&self, holding: Holding) -> Option<pack::Grips> {
+        let Holding::Given { thing, .. } = holding else {
+            return None;
+        };
+        self.things.get(thing as usize).map(|t| t.grips)
     }
 
     /// What player `id` is called.
@@ -1052,6 +1166,16 @@ impl Session {
     /// server has sent it.
     pub fn take_spawn(&mut self) -> Option<(DVec3, Option<f32>)> {
         self.spawn.take()
+    }
+
+    #[cfg(test)]
+    pub fn skip_loading(&mut self) {
+        self.started = None;
+    }
+
+    /// All the land there's to see has come once.
+    pub fn has_loaded(&self) -> bool {
+        self.terrain.is_some() && self.started.is_none()
     }
 
     /// Terrain around the camera has finished loading.

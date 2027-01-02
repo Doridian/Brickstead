@@ -12,6 +12,7 @@ fn standing(eye: DVec3, yaw: f64) -> Stance {
         light: HandLight::None,
         posture: Posture::Standing,
         kit: Kit::default(),
+        grips: None,
     }
 }
 

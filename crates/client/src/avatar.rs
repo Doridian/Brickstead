@@ -9,6 +9,7 @@
 use std::f64::consts::{PI, TAU};
 
 use brickstead_common::colour as c;
+use brickstead_common::pack::model::{self, FINE, MIDDLE};
 use brickstead_common::protocol::{HandLight, Holding, Posture};
 use brickstead_common::shape::Colour;
 use brickstead_common::survival::gear::Kit;
@@ -22,9 +23,6 @@ pub use armour::armour;
 
 /// How big parts are drawn, of the size they're meshed.
 pub const SCALE: f32 = 1.0 / FINE;
-const FINE: f32 = 8.0;
-/// Where a part's joint is in its mesh, in its units (all three axes).
-const MIDDLE: f32 = 512.0;
 /// The same in world units, for a part drawn at its own size.
 pub const MIDDLE_AT: f64 = (MIDDLE / FINE) as f64;
 
@@ -175,64 +173,23 @@ pub(crate) struct Model(pub(crate) SectionMesh);
 impl Model {
     /// One face, its corners counter-clockwise from outside.
     pub(crate) fn quad(&mut self, at: [Vec3; 4], colour: Colour) {
-        let corners = at.map(|p| {
-            let p = (p * FINE + MIDDLE).round().as_ivec3();
-            debug_assert!(p.min_element() >= 0 && p.max_element() < 1024, "{p}");
-            (p.x | p.y << 10 | p.z << 20) as u32
-        });
-        // The first three have to be apart (the shader takes the way it
-        // faces from them).
-        let [a, b, d, e] = corners;
-        let corners = match () {
-            _ if a == b => [b, d, e, e],
-            _ if b == d => [a, b, e, e],
-            _ if a == e => [a, b, d, d],
-            _ => corners,
-        };
-        if corners[0] != corners[1] && corners[1] != corners[2] && corners[0] != corners[2] {
-            self.0.free.push(FreeQuad {
-                corners,
-                colour_edges: colour.0 as u32,
-            });
+        debug_assert!(at.iter().all(|p| p.abs().max_element() <= MIDDLE / FINE));
+        if let Some(corners) = model::packed(at) {
+            self.face(corners, colour);
         }
     }
 
-    /// A solid through `rings` (outlines with as many points each, all
-    /// going round the same way, from one end to the other), closed at both
-    /// ends.
+    /// One that's packed already.
+    pub(crate) fn face(&mut self, corners: [u32; 4], colour: Colour) {
+        self.0.free.push(FreeQuad {
+            corners,
+            colour_edges: colour.0 as u32,
+        });
+    }
+
+    /// A solid through `rings` ([`model::loft`]).
     pub(crate) fn loft(&mut self, rings: &[Vec<Vec3>], colour: Colour) {
-        let middle = |r: &[Vec3]| r.iter().sum::<Vec3>() / r.len() as f32;
-        let axis = middle(&rings[rings.len() - 1]) - middle(&rings[0]);
-        // Whether the outlines go round so the sides face out as they are.
-        let r = &rings[rings.len() / 2];
-        let m = middle(r);
-        let round: Vec3 = (0..r.len())
-            .map(|k| (r[k] - m).cross(r[(k + 1) % r.len()] - m))
-            .sum();
-        let out = round.dot(axis) > 0.0;
-        let mut face = |mut q: [Vec3; 4]| {
-            if !out {
-                q.reverse();
-            }
-            self.quad(q, colour);
-        };
-        for pair in rings.windows(2) {
-            let n = pair[0].len();
-            for k in 0..n {
-                let l = (k + 1) % n;
-                face([pair[0][k], pair[0][l], pair[1][l], pair[1][k]]);
-            }
-        }
-        for (r, top) in [(&rings[0], false), (&rings[rings.len() - 1], true)] {
-            for k in (1..r.len() - 1).step_by(2) {
-                let last = r[(k + 2).min(r.len() - 1)];
-                let mut q = [r[0], r[k], r[k + 1], last];
-                if !top {
-                    q.reverse();
-                }
-                face(q);
-            }
-        }
+        model::loft(rings, |q| self.quad(q, colour));
     }
 
     /// A box with its corners cut, through levels of (y, half width, half
@@ -266,16 +223,7 @@ impl Model {
                     path[i.saturating_sub(1)].0,
                     path[(i + 1).min(path.len() - 1)].0,
                 );
-                let along = (b - a).normalize();
-                let u = along.cross(Vec3::X).normalize_or(Vec3::Z);
-                let u = u.cross(along).normalize();
-                let v = along.cross(u);
-                (0..8)
-                    .map(|k| {
-                        let (s, c) = ((k as f32 + 0.5) / 8.0 * TAU as f32).sin_cos();
-                        path[i].0 + (u * c + v * s) * path[i].1
-                    })
-                    .collect()
+                model::ring(path[i].0, (b - a).normalize(), path[i].1, 8)
             })
             .collect();
         self.loft(&rings, colour);
@@ -701,6 +649,8 @@ pub struct Stance {
     pub posture: Posture,
     /// How good its tools, sword and armour are.
     pub kit: Kit,
+    /// How what it holds is held, if that's of a pack.
+    pub grips: Option<brickstead_common::pack::Grips>,
 }
 
 /// How far (units) it goes in two steps.
@@ -928,11 +878,10 @@ impl Figure {
                 }
                 Part::Hips => DQuat::from_rotation_y(0.1 * swing) * x(-0.6 * lean),
                 Part::Arm => {
-                    if let Some(rifle) = self.rifle() {
-                        let k = usize::from(side < 0.);
+                    if let Some(on_it) = self.on_it(usize::from(side < 0.)) {
                         let ready = light::looks(self.at.yaw, self.at.pitch) * x(PI * 0.5);
                         let palm = ready * (PALM * DVec3::new(side, 1., 1.));
-                        let reach = rifle.hand(k) - at;
+                        let reach = on_it - at;
                         let aim = DQuat::from_rotation_arc(
                             palm.normalize(),
                             reach.normalize_or(DVec3::NEG_Z),
@@ -1012,9 +961,9 @@ impl Figure {
             let middle = DVec3::splat((MIDDLE * SCALE) as f64);
             // Keep each arm on its shoulder as the two grips rise together.
             let size = if let Some(k) = ARMS.iter().position(|&a| a == i - first)
-                && let Some(rifle) = self.rifle()
+                && let Some(on_it) = self.on_it(k)
             {
-                rifle.hand(k).distance(at) / PALM.length()
+                on_it.distance(at) / PALM.length()
             } else {
                 1.0
             };
@@ -1052,7 +1001,23 @@ impl Figure {
     }
 
     pub fn muzzle(&self) -> Option<DVec3> {
-        Some(self.rifle()?.muzzle())
+        let given = || Some(self.given()?.muzzle());
+        self.rifle().map(|r| r.muzzle()).or_else(given)
+    }
+
+    /// Where its right (0) or left palm is on what it aims, if it is.
+    fn on_it(&self, k: usize) -> Option<DVec3> {
+        let given = || self.given()?.hand(k);
+        self.rifle().map(|r| r.hand(k)).or_else(given)
+    }
+
+    /// What it holds of a pack's.
+    fn given(&self) -> Option<crate::tools::blaster::Pose> {
+        let at = &self.at;
+        if at.seated {
+            return None;
+        }
+        crate::tools::blaster::carried(at.holding, at.grips, at.eye, (at.yaw, at.pitch))
     }
 
     fn rifle(&self) -> Option<crate::tools::rifle::Pose> {
@@ -1081,6 +1046,12 @@ impl Figure {
             self.climbing,
             self.at.kit,
         );
+        if let (Some(pose), Holding::Given { thing, .. }) = (self.given(), self.at.holding) {
+            out.push(pose.draw(first + crate::tools::show::given() + 2 * thing as usize));
+            if pose.hand(1).is_some() {
+                return out;
+            }
+        }
         if self.climbing < 0.5 && self.gliding < 0.5 {
             let look = light::looks(self.at.yaw, self.at.pitch);
             let hand = hands[1].0;
