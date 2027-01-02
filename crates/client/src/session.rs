@@ -1096,4 +1096,6 @@ fn angle_between(a: f32, b: f32) -> f32 {
 }
 
 #[cfg(test)]
+mod joining;
+#[cfg(test)]
 mod tests;
