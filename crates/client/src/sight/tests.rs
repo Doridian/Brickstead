@@ -239,9 +239,10 @@ fn a_gap_has_the_directions_round_it_over_the_edges_too() {
             let wide = wide.fold(0.0, f32::max);
             // (A gap is 0.133 across where the map's most stretched.)
             assert!(wide < 0.135, "gap {k}: {wide} radians between {round:?}");
-            // All round there are no ends: four different ones everywhere.
-            let other = (0..4).all(|i| !round[..i].contains(&round[i]));
-            assert!(other || beam.is_some(), "gap {k}: {round:?}");
+            // All round there are no ends, where one would be its own neighbour.
+            let beside = [(0, 1), (2, 3), (0, 2), (1, 3)];
+            let goes_on = beside.iter().all(|&(a, b)| round[a] != round[b]);
+            assert!(goes_on || beam.is_some(), "gap {k}: {round:?}");
         }
         // The first one within the map.
         let side = SIDE as f32;
