@@ -62,7 +62,7 @@ With accounts, the server hears from the hub when a player signs a device out or
 
 ## Packs
 
-A server can add things to its world that players get as they join: see [packs.md](packs.md). Everybody who joins is sent them, so only add packs you trust to be fine for your players.
+A server can add things to its world that players get as they join: see [packs.md](packs.md). Everybody who joins is sent them, so only add packs you trust to be fine for your players. Packs can have code in them, which runs on the server once an op allows it: see [mods.md](mods.md#running-one) for what it can and can't do.
 
 ## Metrics
 

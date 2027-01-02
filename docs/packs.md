@@ -1,6 +1,6 @@
 # Packs
 
-A pack adds things to a world: its own models and sounds, and what they do. Whoever joins gets them from the server, with nothing to install or update. So far packs add things to have in hand that fire bolts. What's in a pack is numbers, models and sounds, never code.
+A pack adds things to a world: its own models and sounds, and what they do. Whoever joins gets them from the server, with nothing to install or update. So far packs add things to have in hand that fire bolts, and [mods](mods.md): code that the server runs, once an op lets it.
 
 [`packs/blasters`](../packs/blasters) is one to copy from: two toy blasters.
 

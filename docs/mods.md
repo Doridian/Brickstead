@@ -1,0 +1,101 @@
+# Mods
+
+A mod is code in a [pack](packs.md). It runs on the server, hears what players do, and builds, hands things out, moves players and writes in the chat. Nobody who joins has anything to install, and nothing of it runs on their computers.
+
+Two are there to copy from: [`mods/king`](../mods/king/src/lib.rs), a game of King of the Hill, and [`mods/tower`](../mods/tower/src/lib.rs), which builds. Their packs, ready to use, are [`packs/king`](../packs/king) and [`packs/tower`](../packs/tower).
+
+## Running one
+
+Put its pack where [packs go](packs.md#installing-one). It doesn't run yet: ops are told what it wants to do, and one of them has to let it, with `/mods allow king`. If a later version wants to do more, it asks again.
+
+| | |
+|---|---|
+| `/mods` | Which there are, and how they're doing |
+| `/mods NAME` | What it may do, and how much it keeps |
+| `/mods allow NAME` | Let it run |
+| `/mods stop NAME` | Stop it, until it's allowed again |
+| `/mods restart NAME` | Begin anew, also if it was turned off |
+
+Players talk to a mod with its pack's name: `/king start`.
+
+**How safe is it?** A mod gets at nothing but the world it's in, and there only at what it has the right to: no files, no network, no addresses of players, nor who they are elsewhere (each mod knows them by numbers of its own). It can't hold the server up, as all mods together have 3 ms of a tick. But what it may do in the world it can do badly or meanly, so only allow `build` or `items` to one you trust with your builds. The server's log says each minute how much a mod has changed.
+
+Mods don't run in worlds kept in the browser.
+
+## Writing one
+
+You need [Rust](https://rustup.rs), with `rustup target add wasm32-unknown-unknown`. Copy the folder `mods` of the game's source with one of the two in it, and `crates/mod`, which is what a mod is written with (MIT or Apache 2.0, so yours can have any licence). Then:
+
+```
+cd mods && cargo build --release
+```
+
+Put `target/wasm32-unknown-unknown/release/NAME.wasm` into the pack's folder, next to a `pack.toml` with
+
+```toml
+[mod]
+api = 1
+server = "king.wasm"
+rights = ["players", "chat"]
+```
+
+After a change to the file the mod stops, and goes on as the new one ([when that is](packs.md#changing-one)). A pack with a mod can't be called like one of the game's commands.
+
+Another language does as well, if it makes WebAssembly: [what's in the file](#without-rust).
+
+### Rights
+
+| | |
+|---|---|
+| `players` | Hear who joins, leaves, builds and uses things, and ask who's where |
+| `build` | Place bricks, and take away any |
+| `items` | See what's in bags, put things in and take them out |
+| `move` | Move players |
+| `chat` | Write in the chat. Answers to a mod's own command need no right |
+| `show` | Play the pack's sounds, and fire bolts of its things, which do no harm |
+
+Looking at bricks, keeping notes, timers and the log need none.
+
+### What it hears
+
+`Started`, `Tick` (if it asks for it), `Timer`, `Joined`, `Left`, `Placed`, `Broken`, `Used`, `Command`, `Refused` (something it wanted built couldn't be) and `Stopping`. They come in the order they happened, a little late if there's much to do. [`wire.rs`](../crates/mod/src/wire.rs) says what's in each.
+
+### What it does
+
+Questions are answered at once: which bricks are somewhere, who's here, what's in a bag, what it saved. What it wants done is done after the call, in order, and only if the call ends well. It goes through the checks a player's doing goes through: a brick has to fit and hold on to something, players can't be put into rock, and land has to be loaded, which it is round players.
+
+`World::save` keeps something with the world, which is written when the world is. Shapes and colours have other numbers after a restart: save their names.
+
+### Limits
+
+| | |
+|---|---|
+| The file | 2 MB |
+| Memory | 64 MB, and at most 1.5 MB more at a time |
+| Steps | Some 2 million a tick, saved up to 20 million; 200 million in one call |
+| Wishes | 4096 and 512 kB a call |
+| Bricks placed and taken | 200 a tick |
+| Chat | Two lines a second to everybody, or ten to one, of 500 letters |
+| Sounds and bolts | Four a tick |
+| `bricks_in` | 64 studs each way, and 8 million cubic units in all: 20 studs each way, say |
+| Saved | 1 MB in 4096 pieces of at most 64 kB |
+| Timers | 256 |
+| Log | 20 lines a minute |
+
+What's over is left out, and the log says so.
+
+### When it goes wrong
+
+If a call panics or never ends, nothing it wished for is done, and the mod begins anew with what it had saved. Ops are told why. If it was over something one player did, the mod doesn't hear that player for ten minutes, so that nobody can turn it off for everybody. After three times in ten minutes it's off until an op restarts it.
+
+### What there isn't yet
+
+Saying no to what a player's about to do; areas that tell who comes and goes; mods that talk to each other; harm; weather and time; things of its own that a mod hears the use of; anything on players' screens but chat lines. If you need one, [open an issue](https://git.foxden.network/FoxDen/Brickstead/issues).
+
+## Without Rust
+
+A module has to import its memory as `env.memory`, and export `brickstead_hear(n: i32) -> i64`. That's called with the length of what there is to hear, which `events` writes to memory, and gives back where in memory its wishes are: the address in the upper 32 bits, the length in the lower.
+
+What it asks is imported from `brickstead_1`. Each function takes four `i64` and gives one, or -1 if there's no answer. Those that give more than a number take an address and how much room there is, and give how much there would be: if that's more than the room, nothing's written. The functions are listed in [`guest.rs`](../crates/mod/src/guest.rs).
+
+Events and wishes are records one after another: the kind (`u16`), the length of the rest (`u32`), and the fields in order, little-endian with nothing between. Texts and lists have their length (`u32`) first. Kinds that aren't known are passed over, and new fields only come at the end.

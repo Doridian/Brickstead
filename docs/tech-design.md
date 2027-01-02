@@ -306,6 +306,32 @@ What a pack's author writes is in [packs.md](packs.md). A pack is data: it sets 
 - **Firing** (`server/src/shots.rs`): the client shows its shot at once and sends the direction, as with the rifles. The server counts the pace and the heat itself, a little more generously as messages come in bursts, and flies the bolt: each tick it looks at the stretch the bolt covers in it, so a bolt can be stepped out of. At most 120 are in the air. Others hear of it as it leaves (`Fired`) and fly it themselves (`client/src/bolts.rs`); where it ends and what it hit is the server's to say (`Shot`).
 - **Meshes** of things and bolts are among the figures' parts, in places kept free for as many as there can be, so nothing about drawing them is special. The three nearest bolts light what's round them, without shadows.
 
+### 6.3 Mods
+
+What a mod's author and a server's owner need is in [mods.md](mods.md). A mod is a stranger's code, and is held to this (`server/src/mods`):
+
+- **An interpreter** (wasmi) runs it, in one file (`engine.rs`) that another engine can take the place of. Nothing's compiled to machine code, so a mistake in the engine is less likely to let code out, and there's no compiler to keep busy with a module made for it.
+- **Everything costs fuel**, by what it takes: growing memory and tables more than a sum, and copying by the byte. A call runs 50,000 at a time. Where a portion ends it waits, and goes on in the next as if nothing had been (`a_call_that_waits_goes_on_as_if_nothing_had_been` tries that on programs made by chance). The clock is looked at after each portion, so the 3 ms that all mods have of a tick are kept but for one.
+- **The server's never called from within the engine.** A question ends the portion as a trap would; the server answers with all of itself at hand, and the call goes on. So the engine holds no pointer to the server.
+- **Wishes, not deeds.** What a call wants done comes as a list at its end, which is read like a message from a client, and done only if the call ended well. So a mod that dies half way leaves nothing half done. It begins anew with what it had saved, which is why it has to save what matters.
+- **What it keeps** is written with the rest of the world, so that the two agree after a crash.
+- **Players' ids** in a mod are hashed with a secret of the world's and the pack's name: two mods, or two servers with the same mod, can't find out that they know the same player.
+
+Reading a module takes up to 0.1 s, and letting go of one some milliseconds, so both are done on threads of their own.
+
+With 40 players building ten bricks a second each, in a release build on a Ryzen 9 8945HS (`what_mods_take_of_a_tick`), in ms of a tick:
+
+| | middle | 99% | 99.9% | longest |
+|---|---|---|---|---|
+| King of the Hill | 0.005 | 0.01 | 0.06 | 0.3 |
+| Five of them | 0.02 | 0.05 | 0.2 | 1.1 |
+| One that only asks for bricks | 0.8 | 2.1 | 2.5 | 3.1 |
+| One that never ends | 1.5 | 2.9 | 3.0 | 3.2 |
+| One that fills all its memory, over and over | 0.5 | 3.4 | 3.6 | 4.5 |
+| Five that do their worst | 3.0 | 3.4 | 3.7 | 4.8 |
+
+(That's the time it ran. With others at work on the same computer it takes longer, as all else does.)
+
 ## 7. Multiplayer
 
 ### 7.1 Topology

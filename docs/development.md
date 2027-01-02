@@ -50,6 +50,7 @@ location / {
 cargo test
 cargo test -p brickstead-worldgen --target wasm32-unknown-unknown --lib   # worldgen is the same in wasm (needs Node)
 cargo run --release -p brickstead-worldgen --example worldgen_stats       # brick counts, sizes, timings
+cargo +nightly miri test -p brickstead-server --lib the_room_a_mod       # the `unsafe` in the engine for mods (needs Miri)
 ```
 
 ## Pictures
