@@ -174,3 +174,43 @@ fn what_sleeps_in_a_dry_dock_floats_when_its_filled() {
         }
     }
 }
+
+/// Where four sections meet, it goes on falling whichever of them loads first,
+/// as somebody comes from one side or from the other: none gets lost, none is
+/// made, and none stays hanging at their borders.
+#[test]
+fn falling_water_goes_on_whichever_side_it_loads_from() {
+    for (seed, ticks) in [(0, 8), (1, 20), (2, 35)] {
+        let (dir, saves) = temp_saves("wet-sides");
+        let mut server = Server::new(1, Some(saves()));
+        let at = I64Vec3::new(640, 5120 - 60, 640);
+        let a = join(&mut server, at.as_dvec3());
+        let all = about_to_fall(&mut server, at, seed);
+        for _ in 0..ticks {
+            server.tick();
+        }
+        let whole = |s: &Server| held_in(s, all.0, all.1).values().sum::<i64>();
+        let begun = whole(&server);
+        server.save();
+        drop((a, server));
+
+        // (Not saved again, so each finds the same.)
+        let mut ends = Vec::new();
+        for from in [[-1, -1], [1, 1], [1, -1]] {
+            let mut server = Server::new(1, Some(saves()));
+            let off = DVec3::new(from[0] as f64, 0.0, from[1] as f64) * 1500.0;
+            let _a = join(&mut server, at.as_dvec3() + off);
+            assert!(rest(&mut server), "{seed}: comes to rest");
+            server.load_around(WorldBox {
+                min: all.0,
+                max: all.1,
+            });
+            assert!(rest(&mut server), "{seed}: comes to rest");
+            assert_eq!(hanging(&server, all), [], "{seed}: none hangs in the air");
+            ends.push(whole(&server));
+        }
+        let same = ends.iter().all(|&n| n == ends[0]);
+        assert!(same && ends[0] <= begun, "{seed}: {begun} became {ends:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
