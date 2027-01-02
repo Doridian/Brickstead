@@ -2,17 +2,19 @@
 //!
 //! Bricks are kept as a struct-of-arrays with slot reuse. A section owns
 //! the bricks whose origin (bounding box minimum corner) lies inside it;
-//! those bricks may reach up to [`MAX_BRICK_EXTENT`] units past its far
+//! those bricks may reach up to [`crate::lattice::MAX_BRICK_EXTENT`] units past its far
 //! faces. Overlap rules across sections are enforced by [`crate::world`].
 
-use glam::IVec3;
-
 use crate::cable::LocalCable;
-use crate::lattice::{LocalPos, MAX_BRICK_EXTENT, SECTION_SIZE, UnitBox};
+use crate::lattice::{LocalPos, UnitBox};
 use crate::orientation::Orientation;
 use crate::quick::Map;
 use crate::shape::{BrickKind, ShapeRegistry};
 use crate::water::{Span, Water};
+
+mod grid;
+
+use self::grid::SpatialGrid;
 
 /// Index of a brick within its section. Slots are reused after removal,
 /// so a slot only identifies a brick until that brick is removed.
@@ -126,86 +128,6 @@ impl Palette {
 /// Palette index marking an empty slot.
 const EMPTY: u16 = u16::MAX;
 
-/// Bucket edge length of the spatial grid, in units. Tunable; see the
-/// size test for typical bucket occupancy.
-const BUCKET: i32 = 80;
-/// The grid covers the section plus the reach of its bricks past it.
-const GRID_EXTENT: i32 = SECTION_SIZE + MAX_BRICK_EXTENT;
-const GRID_DIM: i32 = (GRID_EXTENT + BUCKET - 1) / BUCKET;
-
-/// Uniform grid of slot lists over a section's bricks, keyed by every
-/// bucket each brick's bounding box touches.
-#[derive(Clone, Debug)]
-struct SpatialGrid {
-    buckets: Vec<Vec<u32>>,
-}
-
-impl Default for SpatialGrid {
-    fn default() -> Self {
-        Self {
-            buckets: vec![Vec::new(); (GRID_DIM * GRID_DIM * GRID_DIM) as usize],
-        }
-    }
-}
-
-impl SpatialGrid {
-    /// Bucket index ranges covering a section-local box, clamped to the grid.
-    fn range(b: UnitBox) -> Option<(IVec3, IVec3)> {
-        let lo = (b.min / BUCKET).max(IVec3::ZERO);
-        let hi = ((b.max - 1).div_euclid(IVec3::splat(BUCKET))).min(IVec3::splat(GRID_DIM - 1));
-        lo.cmple(hi).all().then_some((lo, hi))
-    }
-
-    fn index(c: IVec3) -> usize {
-        ((c.z * GRID_DIM + c.y) * GRID_DIM + c.x) as usize
-    }
-
-    fn bucket_of(p: IVec3) -> IVec3 {
-        (p / BUCKET).clamp(IVec3::ZERO, IVec3::splat(GRID_DIM - 1))
-    }
-
-    fn for_each_bucket(b: UnitBox, mut f: impl FnMut(IVec3, usize)) {
-        let Some((lo, hi)) = Self::range(b) else {
-            return;
-        };
-        for z in lo.z..=hi.z {
-            for y in lo.y..=hi.y {
-                for x in lo.x..=hi.x {
-                    let c = IVec3::new(x, y, z);
-                    f(c, Self::index(c));
-                }
-            }
-        }
-    }
-
-    fn insert(&mut self, slot: u32, b: UnitBox) {
-        Self::for_each_bucket(b, |_, i| self.buckets[i].push(slot));
-    }
-
-    /// Put the slots with these bounds in an empty grid.
-    fn fill(&mut self, bounds: &[UnitBox]) {
-        let mut sizes = vec![0u32; self.buckets.len()];
-        for &b in bounds {
-            Self::for_each_bucket(b, |_, i| sizes[i] += 1);
-        }
-        for (bucket, n) in self.buckets.iter_mut().zip(sizes) {
-            bucket.reserve_exact(n as usize);
-        }
-        for (slot, &b) in bounds.iter().enumerate() {
-            self.insert(slot as u32, b);
-        }
-    }
-
-    fn remove(&mut self, slot: u32, b: UnitBox) {
-        Self::for_each_bucket(b, |_, i| {
-            let bucket = &mut self.buckets[i];
-            if let Some(at) = bucket.iter().position(|&s| s == slot) {
-                bucket.swap_remove(at);
-            }
-        });
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Section {
     palette: Palette,
@@ -221,7 +143,8 @@ pub struct Section {
     grid: SpatialGrid,
     /// Cables whose first end is here (§5.4).
     cables: Vec<LocalCable>,
-    /// Each slot's brick's setting (a key sensor's key), 0 for most.
+    /// Each slot's brick's setting (a key sensor's key), once one has any:
+    /// most sections have none, and this would be a third of what they take.
     state: Vec<u32>,
     /// Its water (`water.rs`).
     water: Water,
@@ -242,7 +165,6 @@ impl Section {
         out.pos.reserve_exact(most);
         out.orient.reserve_exact(most);
         out.flags.reserve_exact(most);
-        out.state.reserve_exact(most);
         let mut bounds = Vec::with_capacity(most);
         // (Most are the same kind as the one before.)
         let mut last = None;
@@ -261,7 +183,7 @@ impl Section {
             out.pos.push(brick.pos);
             out.orient.push(brick.orient);
             out.flags.push(brick.flags);
-            out.state.push(brick.state);
+            out.keep_state(out.kind.len() - 1, brick.state);
         }
         u32::try_from(bounds.len()).expect("section slot space full");
         out.grid.fill(&bounds);
@@ -355,9 +277,17 @@ impl Section {
         if self.get(slot).is_none() {
             return false;
         }
-        self.state[slot.0 as usize] = v;
+        self.keep_state(slot.0 as usize, v);
         self.version += 1;
         true
+    }
+
+    /// The setting of slot `i` is `v`.
+    fn keep_state(&mut self, i: usize, v: u32) {
+        if v != 0 || !self.state.is_empty() {
+            self.state.resize(self.kind.len(), 0);
+            self.state[i] = v;
+        }
     }
 
     /// Incremented on every change. Network edits are ordered by it.
@@ -381,7 +311,6 @@ impl Section {
                 self.pos[i] = brick.pos;
                 self.orient[i] = brick.orient;
                 self.flags[i] = brick.flags;
-                self.state[i] = brick.state;
                 s
             }
             None => {
@@ -390,10 +319,10 @@ impl Section {
                 self.pos.push(brick.pos);
                 self.orient.push(brick.orient);
                 self.flags.push(brick.flags);
-                self.state.push(brick.state);
                 s
             }
         };
+        self.keep_state(slot as usize, brick.state);
         self.grid.insert(slot, bounds);
         self.len += 1;
         self.clips += clips(reg, brick.kind);
@@ -423,7 +352,7 @@ impl Section {
             pos: self.pos[i],
             orient: self.orient[i],
             flags: self.flags[i],
-            state: self.state[i],
+            state: self.state.get(i).copied().unwrap_or(0),
         })
     }
 
@@ -440,7 +369,7 @@ impl Section {
         mut f: impl FnMut(Slot, SectionBrick),
     ) {
         SpatialGrid::for_each_bucket(query, |c, i| {
-            for &s in &self.grid.buckets[i] {
+            for &s in self.grid.bucket(i) {
                 let b = self.get(Slot(s)).expect("grid points at live slots");
                 let bounds = b.bounds(reg);
                 // A brick spanning several buckets is listed in each; report
@@ -454,14 +383,16 @@ impl Section {
         });
     }
 
-    /// Largest number of bricks in any grid bucket (for tuning [`BUCKET`]).
+    /// Largest number of bricks in any grid bucket (for tuning them).
     pub fn max_bucket_len(&self) -> usize {
-        self.grid.buckets.iter().map(Vec::len).max().unwrap_or(0)
+        self.grid.fullest()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use glam::IVec3;
+
     use super::*;
     use crate::shape::Colour;
 

@@ -721,15 +721,18 @@ fn logic_parts_show_what_they_do() {
     );
     assert!(!has(&rest, colour::fiber(100)));
     assert_eq!(
-        box_colours(reg.get(shape).unwrap(), colour::RED, 0)[shutter(true)],
+        box_colours(reg.get(shape).unwrap(), colour::RED, 0).collect::<Vec<_>>()[shutter(true)],
         None
     );
-    assert!(box_colours(reg.get(shape).unwrap(), colour::RED, 0)[shutter(false)].is_some());
+    assert!(
+        box_colours(reg.get(shape).unwrap(), colour::RED, 0).collect::<Vec<_>>()[shutter(false)]
+            .is_some()
+    );
     let look = PartLook::default().with(Signal::A, 1.0).powered(true);
     let on = mesh(colour::LOOKED, look.0);
     assert!(has(&on, colour::LIME), "powered");
     assert!(has(&on, colour::fiber(100)), "its input lit");
-    let drawn = box_colours(reg.get(shape).unwrap(), colour::LOOKED, look.0);
+    let drawn = box_colours(reg.get(shape).unwrap(), colour::LOOKED, look.0).collect::<Vec<_>>();
     assert!(
         drawn[shutter(true)].is_some() && drawn[shutter(false)].is_none(),
         "shutter across"

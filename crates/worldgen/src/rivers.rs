@@ -499,15 +499,25 @@ fn near_tile(seed: u64, ti: i64, tj: i64) -> Arc<Vec<Near>> {
                     at.distance(at.clamp(lo, hi)) < LAKE_REACH
                 })
                 .collect();
+            stretches.shrink_to_fit();
             (!stretches.is_empty() || !lakes.is_empty()).then(|| Near {
                 plan: plan.clone(),
                 stretches,
                 lakes,
             })
         };
-        Arc::new(region.iter().filter_map(near).collect())
+        let mut all: Vec<Near> = region.iter().filter_map(near).collect();
+        // (A hundred thousand of these are kept, most of them with nothing.)
+        if all.is_empty() {
+            return NONE.get_or_init(Default::default).clone();
+        }
+        all.shrink_to_fit();
+        Arc::new(all)
     })
 }
+
+/// What's near most tiles.
+static NONE: OnceLock<Arc<Vec<Near>>> = OnceLock::new();
 
 thread_local! {
     static LAST: Latest<Arc<Vec<Near>>> = const { Latest::new() };

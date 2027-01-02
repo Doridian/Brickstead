@@ -201,22 +201,31 @@ pub(super) fn light_rank(wg: &WorldGen, cx: i64, cz: i64) -> Option<u64> {
     ((h >> 50) % 100 < LIGHTHOUSES).then(|| rnd(h, 1))
 }
 
-/// Where a lighthouse could stand in cell (cx, cz): the middle of its lamp.
-pub(super) fn light_site(wg: &WorldGen, cx: i64, cz: i64) -> Option<(i64, i64)> {
+/// Where the lighthouse of cell (cx, cz) is, if it has one: the middle of its
+/// lamp.
+pub(super) fn light_place(wg: &WorldGen, cx: i64, cz: i64) -> (i64, i64) {
+    let h = hash2(wg.seed ^ SALT, cx, cz);
+    let (x, z) = spot((cx, cz), h, 8, 2);
+    (x + 4 * STUD, z + 4 * STUD)
+}
+
+/// Whether a lighthouse could stand in cell (cx, cz).
+pub(super) fn light_fits(wg: &WorldGen, cx: i64, cz: i64) -> bool {
     let mid = (cx * CELL + CELL / 2, cz * CELL + CELL / 2);
     let ground = wg.surface_height(mid.0, mid.1);
     if ground < SEA_LEVEL + super::BEACH_HEIGHT
         || !coast(wg, mid, ground)
         || wg.by_river(mid.0, mid.1)
-        || super::structures::taken(wg, cx, cz)
     {
-        return None;
+        return false;
     }
     let mut b = Build::new(&wg.structures);
     let h = hash2(wg.seed ^ SALT, cx, cz);
-    let (x, z) = spot((cx, cz), h, 8, 2);
-    lighthouse(wg, &mut b, (x, z), h)?;
-    clear_of_ground(wg, &wg.structures, &b.out).then_some((x + 4 * STUD, z + 4 * STUD))
+    // (What else may have its place is asked last: for that caves, roads and
+    // railways are planned a long way round.)
+    lighthouse(wg, &mut b, spot((cx, cz), h, 8, 2), h).is_some()
+        && clear_of_ground(wg, &wg.structures, &b.out)
+        && !super::structures::taken(wg, cx, cz)
 }
 
 /// Where in cell (cx, cz) something `size` studs across is, by its hash.

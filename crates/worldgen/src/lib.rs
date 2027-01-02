@@ -18,6 +18,7 @@
 //! whose origin lies inside it. No section depends on its neighbours.
 
 pub mod biome;
+mod calm;
 mod cells;
 pub mod city;
 mod columns;

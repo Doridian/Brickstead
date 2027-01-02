@@ -7,6 +7,7 @@
 //! streets can climb.
 
 use crate::biome;
+use crate::calm::{Calm, calm, sway};
 use crate::noise::{fbm2, gradient2, mix, smoothstep};
 use crate::relief;
 
@@ -34,7 +35,7 @@ pub const HOME: (f64, f64) = (12_000.0, 19_000.0);
 /// a big one, and under `OFF` out in the country.
 pub fn urban(seed: u64, x: f64, z: f64) -> f64 {
     let d2 = x * x + z * z;
-    if d2 < HOME.0 * HOME.0 {
+    if d2 < HOME.0 * HOME.0 || calm(seed, x, z).is(Calm::NO_CITY) {
         return NONE;
     }
     // Most places can be told by the first noise alone.
@@ -60,6 +61,13 @@ pub fn urban(seed: u64, x: f64, z: f64) -> f64 {
     // Rather by the sea than not, but not far out in it.
     let sea = biome::oceanness(seed, x, z);
     u + SHORE * smoothstep(0.02, 0.2, sea) - 0.8 * (sea - 0.36).max(0.0)
+}
+
+/// Whether all of the block round (x, z) is far from any city (`calm.rs`).
+pub(crate) fn is_country(seed: u64, x: f64, z: f64) -> bool {
+    let s = mix(seed ^ SALT);
+    let u = gradient2(s, x / BROAD, z / BROAD) - OVER + fbm2(s.wrapping_add(1), x, z, LOBES);
+    u + const { sway(&[(BROAD, 1.0)]) + sway(LOBES) } < OFF - SHORE
 }
 
 /// How far the land is the city's gentle own, by how `urban` it is there:

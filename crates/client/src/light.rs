@@ -132,8 +132,6 @@ struct Grid {
     paint: Vec<Paint>,
     /// Set in every cell anything's rastered to.
     mark: u32,
-    // Scratch per axis: (cell offset, sub-cell bits).
-    axes: [Vec<(i32, u32)>; 3],
 }
 
 impl Grid {
@@ -144,7 +142,6 @@ impl Grid {
             cells: vec![0; (size.x * size.y * size.z) as usize],
             paint: Vec::new(),
             mark: 0,
-            axes: Default::default(),
         }
     }
 
@@ -163,49 +160,59 @@ impl Grid {
         // Sub-cells per cell and their size, per axis.
         const PER: [i32; 3] = [2, 5, 2];
         const SUB: [i32; 3] = [10, 4, 10];
+        // From and to which of the grid's sub-cells it has the middles of.
+        let (mut from, mut to) = ([0u32; 3], [0u32; 3]);
         for a in 0..3 {
-            let out = &mut self.axes[a];
-            out.clear();
-            let (sub, per) = (SUB[a], PER[a]);
-            let ceil = |v: i32| -((-v).div_euclid(sub));
-            // Sub-cells whose middles are inside the box.
-            let lo = ceil(b.min[a] - sub / 2).max(self.lo[a] * per);
-            let hi = ceil(b.max[a] - sub / 2).min((self.lo[a] + self.size[a]) * per);
-            for s in lo..hi {
-                let cell = s.div_euclid(per) - self.lo[a];
-                let bit = 1 << (s.rem_euclid(per));
-                match out.last_mut() {
-                    Some((c, bits)) if *c == cell => *bits |= bit,
-                    _ => out.push((cell, bit)),
-                }
+            let (sub, lo) = (SUB[a], self.lo[a] * CELL);
+            let first = |v: i32| (v - lo - sub / 2 + sub - 1).max(0) as u32 / sub as u32;
+            from[a] = first(b.min[a]);
+            to[a] = first(b.max[a]).min((self.size[a] * PER[a]) as u32);
+            if from[a] >= to[a] {
+                return;
             }
         }
-        let [xs, ys, zs] = std::mem::take(&mut self.axes);
-        for &(z, zm) in &zs {
-            for &(x, xm) in &xs {
-                let xz = if zm & 1 != 0 { xm } else { 0 } | if zm & 2 != 0 { xm << 2 } else { 0 };
-                for &(y, ym) in &ys {
-                    let mut m = 0;
-                    for sy in 0..5 {
-                        if ym >> sy & 1 != 0 {
-                            m |= xz << (4 * sy);
-                        }
-                    }
-                    let i = self.index(IVec3::new(x, y, z));
+        // Which cells those are in, and a bit for each in one of these.
+        let cells = |a: usize| from[a] / PER[a] as u32..=(to[a] - 1) / PER[a] as u32;
+        let bits = |a: usize, cell: u32| {
+            let (per, at) = (PER[a] as u32, cell * PER[a] as u32);
+            let (lo, hi) = (from[a].max(at) - at, to[a].min(at + per) - at);
+            (1u32 << hi) - (1 << lo)
+        };
+        // (Each axis's bits spread out to where they go in a cell's, so that
+        // times each other they're the box's. This is done for some hundred
+        // thousand bricks a mesh: no branches or lists.)
+        for z in cells(2) {
+            let zs = [0, 1, 4, 5][bits(2, z) as usize];
+            for y in cells(1) {
+                let b = bits(1, y);
+                let ys = b & 1 | (b & 2) << 3 | (b & 4) << 6 | (b & 8) << 9 | (b & 16) << 12;
+                for x in cells(0) {
+                    let m = bits(0, x) * zs * ys;
+                    let at = IVec3::new(x as i32, y as i32, z as i32);
+                    let i = self.index(at);
                     self.cells[i] |= self.mark | if flag == 0 { m } else { flag };
-                    let seen = (flag == 0 && !self.paint.is_empty())
-                        .then(|| gi::index(IVec3::new(x, y, z) + self.lo));
-                    if let Some(at) = seen.flatten() {
-                        let mut left = m;
-                        while left != 0 {
-                            self.paint[at][left.trailing_zeros() as usize] = c.0 as u8;
-                            left &= left - 1;
-                        }
+                    if flag == 0 && !self.paint.is_empty() {
+                        self.paint(at, m, c);
                     }
                 }
             }
         }
-        self.axes = [xs, ys, zs];
+    }
+
+    /// The solid sub-cells `m` of the cell `at` are of colour `c`.
+    fn paint(&mut self, at: IVec3, m: u32, c: Colour) {
+        let Some(at) = gi::index(at + self.lo) else {
+            return;
+        };
+        if m == SOLID {
+            self.paint[at] = [c.0 as u8; 20];
+            return;
+        }
+        let mut left = m;
+        while left != 0 {
+            self.paint[at][left.trailing_zeros() as usize] = c.0 as u8;
+            left &= left - 1;
+        }
     }
 
     /// Every brick of `section`, whose origin is `offset` units from ours,
@@ -348,26 +355,23 @@ pub fn light(reg: &ShapeRegistry, world: &World, pos: SectionPos, roofs: &Roofs)
     let mut sky = vec![0u8; len];
     let mut queue = Buckets::default();
     for k in 0..size.z {
-        for i in 0..size.x {
-            let (cx, cz) = (lo.x + i, lo.z + k);
-            let roof = &roofs[((cz.div_euclid(N) + 1) * 3 + cx.div_euclid(N) + 1) as usize];
-            let bit = (cx.rem_euclid(N) + N * cz.rem_euclid(N)) as usize;
-            let mut level = if roof[bit / 64] >> (bit % 64) & 1 != 0 {
-                0
-            } else {
-                MAX
-            };
-            for j in (0..size.y).rev() {
-                let idx = grid.index(IVec3::new(i, j, k));
-                let m = cells[idx];
-                if opaque(m) {
-                    level = 0;
-                } else if level > 0 {
-                    if m & WATER != 0 && level > DEEP_SEA {
-                        level -= 1;
-                    }
-                    sky[idx] = level;
-                }
+        // (A row at a time, as they lie in memory.)
+        let mut row: Vec<u8> = (0..size.x)
+            .map(|i| {
+                let (cx, cz) = (lo.x + i, lo.z + k);
+                let roof = &roofs[((cz.div_euclid(N) + 1) * 3 + cx.div_euclid(N) + 1) as usize];
+                let bit = (cx.rem_euclid(N) + N * cz.rem_euclid(N)) as usize;
+                let covered = roof[bit / 64] >> (bit % 64) & 1 != 0;
+                if covered { 0 } else { MAX }
+            })
+            .collect();
+        for j in (0..size.y).rev() {
+            let at = grid.index(IVec3::new(0, j, k));
+            let to = &mut sky[at..at + sx];
+            for ((level, to), &m) in row.iter_mut().zip(to).zip(&cells[at..]) {
+                let dimmed = m & WATER != 0 && *level > DEEP_SEA;
+                *level = if opaque(m) { 0 } else { *level - dimmed as u8 };
+                *to = *level;
             }
         }
     }
@@ -481,6 +485,38 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    /// What fills a cell is every sub-cell whose middle a box has.
+    #[test]
+    fn a_box_fills_the_sub_cells_whose_middles_it_has() {
+        let (lo, size) = (IVec3::new(-3, -2, 1), IVec3::new(6, 5, 7));
+        for n in 0..3000u64 {
+            let r = |k: u64, lo: i32, hi: i32| {
+                let h = brickstead_worldgen::noise::hash2(n, k as i64, 0);
+                lo + (h % (hi - lo) as u64) as i32
+            };
+            let min = IVec3::new(r(0, -90, 90), r(1, -70, 90), r(2, -10, 180));
+            let long = IVec3::new(r(3, 1, 90), r(4, 1, 60), r(5, 1, 90));
+            let b = UnitBox::new(min, min + long);
+            let mut grid = Grid::new(lo, size);
+            grid.raster(b, 0, colour::ROCK);
+            let mut flagged = Grid::new(lo, size);
+            flagged.raster(b, WATER, colour::WATER);
+            for i in 0..size.element_product() {
+                let c = IVec3::new(i % size.x, i / size.x % size.y, i / (size.x * size.y));
+                let mut m = 0;
+                for s in 0..20 {
+                    let sub = IVec3::new(s % 2 * 10 + 5, s / 4 * 4 + 2, s / 2 % 2 * 10 + 5);
+                    let mid = (c + lo) * CELL + sub;
+                    let has = mid.cmpge(b.min).all() && mid.cmplt(b.max).all();
+                    m |= (has as u32) << s;
+                }
+                assert_eq!(grid.cells[i as usize], m, "{b:?} in {c}");
+                let wet = if m == 0 { 0 } else { WATER };
+                assert_eq!(flagged.cells[i as usize], wet, "{b:?} in {c}");
+            }
+        }
     }
 
     /// Light at section cell (x, y, z): sky, lamp, crystal (0..=255).

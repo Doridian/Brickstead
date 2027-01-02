@@ -1,6 +1,8 @@
 //! The way one road takes: its legs, how high it runs, its bridges and
 //! tunnels.
 
+use std::cell::OnceCell;
+
 use super::*;
 
 /// Which way a road goes, before anything is known of its heights.
@@ -155,9 +157,43 @@ fn eased(
         .collect()
 }
 
-/// A road from `a` to `b`, along x first (or z first), with tunnels
-/// through hills if `bored`.
-pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) -> Option<Road> {
+/// The land along the way a road may go.
+pub(super) struct Survey {
+    class: Class,
+    way: Way,
+    x_first: bool,
+    /// How high the land is, every `STEP` along it.
+    raw: Vec<i64>,
+    /// How high the banks are of the river it crosses there, once asked for.
+    rivers: OnceCell<Vec<Option<i64>>>,
+}
+
+impl Way {
+    /// How far along it turns.
+    fn turn(&self) -> i64 {
+        let [pa, _] = self.ends;
+        (self.corner.0 - pa.0).abs() + (self.corner.1 - pa.1).abs()
+    }
+
+    /// The point `d` units along it.
+    fn at(&self, d: i64) -> (i64, i64) {
+        let ([pa, pb], first) = (self.ends, self.turn());
+        let d = d.clamp(0, self.total);
+        let (p, q, d) = if d <= first {
+            (pa, self.corner, d)
+        } else {
+            (self.corner, pb, d - first)
+        };
+        (
+            p.0 + (q.0 - p.0).signum() * d,
+            p.1 + (q.1 - p.1).signum() * d,
+        )
+    }
+}
+
+/// The land from `a` to `b`, along x first (or z first); none if no road goes
+/// there.
+pub(super) fn survey(seed: u64, a: &Town, b: &Town, x_first: bool) -> Option<Survey> {
     let paved = |k: Kind| matches!(k, Kind::Station | Kind::Resort | Kind::Airstrip);
     let class = match (a.kind, b.kind) {
         (p, q) if by_freeway(p, q) => Class::Freeway,
@@ -165,56 +201,89 @@ pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) ->
         (p, q) if paved(p) && paved(q) => Class::Road,
         _ => Class::Lane,
     };
-    let Way {
-        legs,
-        ends: [pa, pb],
-        corner,
-        meets,
-        open,
-        total,
-    } = way(seed, a, b, x_first)?;
-    if !clear_of_all(seed, (a, b), &legs, open) {
+    let way = way(seed, a, b, x_first)?;
+    if !clear_of_all(seed, (a, b), &way.legs, way.open) {
         return None;
     }
-    // Heights along the whole L, then smoothed, kept above the sea.
-    let at = |d: i64| -> (i64, i64) {
-        let d = d.clamp(0, total);
-        let first = (corner.0 - pa.0).abs() + (corner.1 - pa.1).abs();
-        let (p, q, d) = if d <= first {
-            (pa, corner, d)
-        } else {
-            (corner, pb, d - first)
-        };
-        (
-            p.0 + (q.0 - p.0).signum() * d,
-            p.1 + (q.1 - p.1).signum() * d,
-        )
-    };
-    let raw: Vec<i64> = (0..=total / STEP + 1)
+    // Heights along the whole L.
+    let raw: Vec<i64> = (0..=way.total / STEP + 1)
         .map(|k| {
-            let (x, z) = at(k * STEP);
+            let (x, z) = way.at(k * STEP);
             land(seed, x, z)
         })
         .collect();
-    let mut heights = eased(&raw, &meets, at);
-    let turn = (corner.0 - pa.0).abs() + (corner.1 - pa.1).abs();
+    if sea_in_the_way(&raw, |k| {
+        let (x, z) = way.at(k as i64 * STEP);
+        inside(a, x, z) || inside(b, x, z)
+    }) {
+        return None;
+    }
+    Some(Survey {
+        class,
+        way,
+        x_first,
+        raw,
+        rivers: OnceCell::new(),
+    })
+}
+
+impl Survey {
+    /// Where it crosses a river, how high its banks are. (For that the rivers
+    /// all along it are planned, which takes longer than all else about it:
+    /// ask when nothing else is in the way.)
+    fn rivers(&self, seed: u64) -> &[Option<i64>] {
+        let (way, n) = (&self.way, self.raw.len() as i64);
+        self.rivers.get_or_init(|| {
+            (0..n)
+                .map(|i| {
+                    let (x, z) = way.at(i * STEP);
+                    let away = (way.open.0..way.open.1).contains(&(i * STEP));
+                    if !away || towns::at(seed, x, z, true).is_some_and(|t| t.is_some()) {
+                        return None;
+                    }
+                    crate::rivers::at(seed, x as f64, z as f64)
+                        .filter(|r| r.off < r.width + STEP as f64)
+                        .map(|r| r.bank)
+                })
+                .collect()
+        })
+    }
+}
+
+/// Whether a road over land with the heights `raw` would need a bridge over
+/// too much sea, or too deep, whatever else there is: see [`bridges`].
+pub(super) fn sea_in_the_way(raw: &[i64], in_town: impl Fn(usize) -> bool) -> bool {
+    let mut wide = 0;
+    (0..raw.len()).any(|k| {
+        let sea = raw[k] < SEA_LEVEL && !in_town(k);
+        wide = if sea { wide + STEP } else { 0 };
+        sea && (wide > MAX_SPAN || raw[k] < DEEPEST)
+    })
+}
+
+/// A road from `a` to `b` the way that was surveyed, with tunnels through
+/// hills if `bored`.
+pub(super) fn plan(
+    seed: u64,
+    (a, b): (&Town, &Town),
+    survey: &Survey,
+    bored: bool,
+) -> Option<Road> {
+    let Survey {
+        class,
+        way,
+        x_first,
+        raw,
+        ..
+    } = survey;
+    let (class, x_first) = (*class, *x_first);
+    let (at, turn) = (|d: i64| way.at(d), way.turn());
+    // Smoothed, and kept above the sea.
+    let mut heights = eased(raw, &way.meets, at);
     let in_town = |k: usize| {
         let (x, z) = at(k as i64 * STEP);
         inside(a, x, z) || inside(b, x, z)
     };
-    // Where it crosses a river, how high its banks are.
-    let rivers: Vec<Option<i64>> = (0..raw.len())
-        .map(|i| {
-            let (x, z) = at(i as i64 * STEP);
-            let away = (open.0..open.1).contains(&(i as i64 * STEP));
-            if !away || towns::at(seed, x, z, true).is_some_and(|t| t.is_some()) {
-                return None;
-            }
-            crate::rivers::at(seed, x as f64, z as f64)
-                .filter(|r| r.off < r.width + STEP as f64)
-                .map(|r| r.bank)
-        })
-        .collect();
     let mut bores = Vec::new();
     // Where tunnels can be: clear of the towns and their edges, and of the
     // corner.
@@ -263,18 +332,22 @@ pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) ->
     let bridges = loop {
         heights.clone_from(&own);
         if free.contains(&true) {
-            bores = tunnels::bore(&raw, &mut heights, STEP, class, &free, deep);
+            bores = tunnels::bore(raw, &mut heights, STEP, class, &free, deep);
         }
         let inside_hill = |k: usize| bores.iter().any(|b: &tunnels::Bore| b.covers(k));
         if (0..raw.len()).any(|k| raw[k] - heights[k] > MAX_CUT && !inside_hill(k)) {
             return None;
         }
         let level = heights.clone();
+        // (If it can't be without the rivers, it can't be with them.)
+        let dry = vec![None; raw.len()];
+        bridges(raw, &dry, &mut level.clone(), turn, in_town)?;
+        let rivers = survey.rivers(seed);
         // (A river over a tunnel runs on as it is.)
         let crossed: Vec<Option<i64>> = (0..raw.len())
             .map(|k| rivers[k].filter(|_| !inside_hill(k)))
             .collect();
-        let bridges = bridges(&raw, &crossed, &mut heights, turn, in_town)?;
+        let bridges = bridges(raw, &crossed, &mut heights, turn, in_town)?;
         // No tunnel where a bridge's way up would be.
         let mut spoilt = false;
         for k in 0..raw.len() {
@@ -291,8 +364,7 @@ pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) ->
     // there.
     let on = |k: usize| {
         let s = k as i64 * STEP;
-        legs.iter()
-            .any(|l| (l.s0..=l.s0 + l.hi - l.lo).contains(&s))
+        (way.legs.iter()).any(|l| (l.s0..=l.s0 + l.hi - l.lo).contains(&s))
     };
     if (1..heights.len())
         .any(|k| (on(k) || on(k - 1)) && (heights[k] - heights[k - 1]).abs() > STEEPEST)
@@ -301,10 +373,10 @@ pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) ->
     }
     let mut road = Road {
         class,
-        legs,
+        legs: way.legs.clone(),
         heights,
         ends: [(a.x0, a.z0, a.size), (b.x0, b.z0, b.size)],
-        corner,
+        corner: way.corner,
         bridges,
         tunnels: Vec::new(),
     };
@@ -324,6 +396,9 @@ pub(super) fn plan(seed: u64, a: &Town, b: &Town, x_first: bool, bored: bool) ->
     }
     Some(road)
 }
+
+/// The deepest water a bridge can stand in.
+const DEEPEST: i64 = SEA_LEVEL - 24 * COURSE;
 
 /// Bridges along a road with the land's heights `raw`, the levels of the
 /// `rivers` it crosses and its own
@@ -360,7 +435,7 @@ pub(super) fn bridges(
         }
         let len = (j - i + 1) as i64 * STEP;
         let deepest = raw[i..=j].iter().min().copied().unwrap_or(0);
-        if len > MAX_SPAN || deepest < SEA_LEVEL - 24 * COURSE {
+        if len > MAX_SPAN || deepest < DEEPEST {
             return None;
         }
         total += len;
