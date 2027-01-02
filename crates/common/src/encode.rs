@@ -38,6 +38,10 @@ use crate::shape::{BrickKind, Colour, ShapeRegistry};
 /// before it.
 pub const FORMAT_VERSION: u16 = 1;
 
+/// Most bytes (unpacked) the blob of a section from a server may have. One as
+/// full as it can be, of 655,360 1 × 1 plates, has 2.2 MB.
+pub const MOST: usize = 8 << 20;
+
 /// Section metadata stored alongside its bricks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SectionMeta {

@@ -17,14 +17,17 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>, DecompressError> {
     zstd::decode_all(data).map_err(|e| DecompressError(e.to_string()))
 }
 
+/// How far back what comes from a stranger may look, as a power of two: 8 MB,
+/// which whoever unpacks it needs room for.
+const WINDOW_LOG: u32 = 23;
+
 /// The same for what may come from a stranger: refused if it comes to more
 /// than `max` bytes, before there's room made for more than that.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn decompress_upto(data: &[u8], max: usize) -> Result<Vec<u8>, DecompressError> {
     let new = || {
         let mut d = zstd::Decoder::with_buffer(data)?;
-        // (How far back it may look: 8 MB, which it needs room for.)
-        d.window_log_max(23)?;
+        d.window_log_max(WINDOW_LOG)?;
         Ok::<_, std::io::Error>(d)
     };
     read_upto(new().map_err(|e| DecompressError(e.to_string()))?, max)
@@ -32,8 +35,17 @@ pub fn decompress_upto(data: &[u8], max: usize) -> Result<Vec<u8>, DecompressErr
 
 #[cfg(target_arch = "wasm32")]
 pub fn decompress_upto(data: &[u8], max: usize) -> Result<Vec<u8>, DecompressError> {
-    let read = ruzstd::decoding::StreamingDecoder::new(data);
-    read_upto(read.map_err(|e| DecompressError(e.to_string()))?, max)
+    read_upto(ruzstd_bounded(data)?, max)
+}
+
+/// (Without being told it takes windows of up to 100 MB, and a browser never
+/// gives memory back.)
+#[cfg(any(test, target_arch = "wasm32"))]
+fn ruzstd_bounded(data: &[u8]) -> Result<impl std::io::Read, DecompressError> {
+    let mut d = ruzstd::decoding::FrameDecoder::new();
+    d.set_max_window_size(1 << WINDOW_LOG);
+    ruzstd::decoding::StreamingDecoder::new_with_decoder(data, d)
+        .map_err(|e| DecompressError(e.to_string()))
 }
 
 fn read_upto(from: impl std::io::Read, max: usize) -> Result<Vec<u8>, DecompressError> {
@@ -88,6 +100,20 @@ mod tests {
         assert_eq!(decompress_upto(&small, data.len()).unwrap(), data);
         assert!(decompress_upto(&small, data.len() - 1).is_err());
         assert!(decompress_upto(&small[..small.len() / 2], data.len()).is_err());
+    }
+
+    #[test]
+    fn what_looks_too_far_back_is_refused_in_the_browser_too() {
+        let data = vec![7; 1_000_000];
+        let read = ruzstd_bounded(&compress(&data)).map(|r| read_upto(r, data.len()));
+        assert_eq!(read.unwrap().unwrap(), data);
+        // A frame of no size given, whose window is 16 MB: 2^(10 + 14).
+        let far = [0x28, 0xb5, 0x2f, 0xfd, 0, 14 << 3, 1, 0, 0];
+        assert!(ruzstd_bounded(&far).is_err());
+        assert!(decompress_upto(&far, 100).is_err());
+        let near = [0x28, 0xb5, 0x2f, 0xfd, 0, 13 << 3, 1, 0, 0];
+        assert!(ruzstd_bounded(&near).is_ok());
+        assert!(decompress_upto(&near, 100).unwrap().is_empty());
     }
 
     /// Native and wasm builds must read each other's output.
