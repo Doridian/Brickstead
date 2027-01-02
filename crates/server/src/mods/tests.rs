@@ -1,5 +1,6 @@
 //! Mods in a world: the two examples, and those that mean harm.
 
+mod costs;
 mod measures;
 mod review;
 
