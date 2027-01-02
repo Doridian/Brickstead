@@ -166,7 +166,7 @@ pub struct Terrain {
     /// How light it is in the sections meshed (`lit_air.rs`).
     pub(crate) levels: Map<SectionPos, Arc<Levels>>,
     meshing: Set<SectionPos>,
-    meshed: Set<SectionPos>,
+    pub(crate) meshed: Set<SectionPos>,
     /// Known sections not meshed yet, and whether one may have become
     /// ready since the last check.
     unmeshed: Set<SectionPos>,

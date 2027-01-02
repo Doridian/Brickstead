@@ -205,8 +205,10 @@ impl Terrain {
         if !self.known.contains(&pos) {
             return Some(DAY);
         }
-        if self.world.section(pos).is_some_and(|s| !s.is_empty()) {
-            // Nothing in it shows: it's solid all through.
+        let meshed = self.meshed.contains(&pos);
+        if meshed && self.world.section(pos).is_some_and(|s| !s.is_empty()) {
+            // Nothing in it shows: it's solid all through. (What's only just here
+            // gets its light with its mesh, and nobody's black till then.)
             return None;
         }
         // Under the open sky, or as far as light gets from beside there.

@@ -76,6 +76,18 @@ fn areas(quads: &[Quad]) -> [i64; 6] {
     a
 }
 
+/// How far over its place a sheet's corners are (`Quad::slope`).
+fn rises(q: &Quad) -> [i32; 4] {
+    let top = q.colour >> 16;
+    [
+        q.size & 255,
+        q.size >> 8 & 255,
+        q.size >> 16 & 15 | (top & 15) << 4,
+        top >> 4 & 255,
+    ]
+    .map(|r| r as i32 - 128)
+}
+
 #[test]
 fn lone_brick_has_six_faces() {
     let reg = ShapeRegistry::builtin();
@@ -342,9 +354,18 @@ fn a_fall_stands_on_its_pool() {
         let pos = SectionPos::containing(I64Vec3::new(100, y, 100));
         let base = pos.origin().y as i32;
         let quads = mesh_section(&reg, &world, pos).quads;
-        assert!(quads.iter().all(|q| q.size >> 27 & 1 == 0), "all level");
+        // (The fall's own top says how white it is, and is level like the others.)
+        let sheet = |q: &Quad| q.size >> 27 & 1 == 1;
+        let level = quads
+            .iter()
+            .filter(|q| sheet(q))
+            .all(|q| rises(q) == [0; 4]);
+        assert!(level, "all level");
         let up = quads.iter().filter(|q| q.face() == 2);
-        tops.extend(up.map(|q| (base + (q.pos >> 10 & 1023) as i32, q.size >> 10 & 1023)));
+        tops.extend(up.map(|q| {
+            let wide = if sheet(q) { 10 } else { q.size >> 10 & 1023 };
+            (base + (q.pos >> 10 & 1023) as i32, wide)
+        }));
     }
     let one = CELL / Q;
     let (ledge, floor) = ((340 * one + 1) as i32, (300 * one + 1) as i32);
@@ -820,4 +841,104 @@ fn loose_lava_slopes_and_the_lands_own_lies_flat() {
     assert_eq!(heat.len(), 8 * 4);
     let (least, most) = (heat.iter().min().unwrap(), heat.iter().max().unwrap());
     assert!(*least > 0 && most > least, "{heat:?}");
+}
+
+/// A thin sheet's edge goes down into the floor it lies on, but not out of
+/// that again at the other side, were it only a plate thick.
+#[test]
+fn a_sheets_edge_stays_inside_a_floor_of_one_plate() {
+    use brickstead_common::water::Q;
+    let reg = ShapeRegistry::builtin();
+    let mut world = World::new();
+    for (x, z) in (0..4).flat_map(|x| (0..4).map(move |z| (x, z))) {
+        place(
+            &mut world,
+            &reg,
+            "plate_2x2",
+            [40 + 20 * x, 96, 40 + 20 * z],
+            0,
+        );
+    }
+    for (x, z) in [(5, 5), (7, 7), (8, 7), (9, 10), (10, 9)] {
+        world.set_water(x, z, 100 * Q, 120 * Q, &[(100 * Q, 102 * Q, false)]);
+    }
+    let m = mesh_section(&reg, &world, SectionPos::default());
+    let sheets: Vec<&Quad> = (m.quads.iter())
+        .filter(|q| q.face() == 2 && q.size >> 27 & 1 == 1)
+        .collect();
+    assert_eq!(sheets.len(), 5);
+    for q in sheets {
+        let lowest = rises(q).iter().min().unwrap() + (q.pos >> 10 & 1023) as i32;
+        assert!(lowest > 96, "{lowest}");
+    }
+}
+
+/// Water falling in a full column over an edge is told apart from a pool as
+/// deep: one sees through it, however far down the land behind it is.
+#[test]
+fn a_full_column_that_falls_is_no_deep_pool() {
+    use brickstead_common::water::Q;
+    let reg = ShapeRegistry::builtin();
+    // Whether the top of the column at (8, 8) is drawn as a sheet, and which of
+    // its corners fall: in a pool
+    // two studs long with walls all round it, or off a floor that ends there.
+    let thin = |pool: bool| {
+        let mut world = World::new();
+        let round = [(7, 8), (8, 7), (8, 9), (9, 7), (9, 9), (10, 8)];
+        for (x, z) in round {
+            for k in (0..8).filter(|k| pool || (x, *k) == (7, 7)) {
+                let at = [x * 10, 100 + 12 * k, z * 10];
+                place(&mut world, &reg, "brick_1x1", at, 0);
+            }
+        }
+        // (Its other stud lower, so that it slopes.)
+        if pool {
+            world.set_water(9, 8, 100 * Q, 220 * Q, &[(100 * Q, 190 * Q, false)]);
+        } else {
+            world.set_water(7, 8, 196 * Q, 220 * Q, &[(196 * Q, 200 * Q, false)]);
+        }
+        world.set_water(8, 8, 100 * Q, 220 * Q, &[(100 * Q, 195 * Q, false)]);
+        let m = mesh_section(&reg, &world, SectionPos::default());
+        (m.quads.iter())
+            .filter(|q| q.face() == 2 && q.size >> 27 & 1 == 1)
+            .filter(|q| q.pos & 1023 == 80 && q.pos >> 10 & 1023 == 195)
+            .map(|q| (q.colour >> 28 & 1 == 1, q.size >> 28))
+            .collect::<Vec<_>>()
+    };
+    // (White at the two corners away from the floor, so it gets so bit by bit.)
+    assert_eq!(thin(false), [(true, 0b1100)]);
+    assert_eq!(thin(true), [(false, 0)]);
+}
+
+/// Water that falls thin, with cells left empty between its drops, is drawn as
+/// one fall from top to bottom, also past a section's edge; but not through a
+/// plate that's between them.
+#[test]
+fn a_thin_fall_has_no_holes() {
+    use brickstead_common::water::{CELL, Q};
+    let reg = ShapeRegistry::builtin();
+    // How much of the column's side (units) is drawn in the section at `y`.
+    let side = |plate: bool, y: i32| {
+        let mut world = World::new();
+        if plate {
+            place(&mut world, &reg, "plate_1x1", [80, 588, 80], 0);
+        }
+        // (A cell with a bit in it, and three or four with none.)
+        for lo in [500, 516, 536, 552, 572, 592, 608, 628, 644, 660, 680] {
+            world.set_water(8, 8, lo * Q, lo * Q + CELL, &[(lo * Q, lo * Q + 20, false)]);
+        }
+        let m = mesh_section(&reg, &world, SectionPos(glam::IVec3::new(0, y, 0)));
+        let (mut low, mut high, mut sum) = (i64::MAX, i64::MIN, 0);
+        for q in m.quads.iter().filter(|q| q.face() == 0) {
+            let (from, tall) = ((q.pos >> 10 & 1023) as i64, q.area() / 10);
+            (low, high, sum) = (low.min(from), high.max(from + tall), sum + tall);
+        }
+        (low, high, sum)
+    };
+    let (low, high, sum) = side(false, 0);
+    assert_eq!((low, high, sum), (500, 640, 140));
+    let (low, high, sum) = side(false, 1);
+    assert!(low == 0 && sum == high && high > 40, "{low} {high} {sum}");
+    let (_, _, sum) = side(true, 0);
+    assert!(sum < 130, "{sum}");
 }
