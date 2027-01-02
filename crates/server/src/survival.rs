@@ -55,6 +55,9 @@ const ABOARD: f64 = 3000.0;
 /// safe for so long in all.
 const SAFE: u64 = 3 * TICK_HZ as u64;
 pub(crate) const SAFE_AT_MOST: u64 = 15 * TICK_HZ as u64;
+/// How long it is till who's moved by a mod is kept safe for that again: moved
+/// all the time, nothing would ever hurt them.
+const SAFE_AGAIN: u64 = 120 * TICK_HZ as u64;
 /// The land round about: so many sections to each side. They have it with no
 /// more messages than this on their way to them.
 const ROUND_ABOUT: i32 = 2;
@@ -225,6 +228,8 @@ pub(crate) struct AtWork {
     /// wait for the land round them.
     safe_until: u64,
     pub waits_since: Option<u64>,
+    /// When they were last kept safe as a mod moved them.
+    moved_safe: Option<u64>,
     hit_at: u64,
     /// The part of a half heart their armour has let through so far.
     owed: f32,
@@ -243,6 +248,14 @@ pub(crate) struct AtWork {
 }
 
 impl AtWork {
+    /// A mod puts them at `to`, where they may have to wait for the land.
+    pub(crate) fn is_moved(&mut self, to: DVec3, now: u64) {
+        self.was = Some((to, now));
+        if self.moved_safe.is_none_or(|t| now >= t + SAFE_AGAIN) {
+            (self.moved_safe, self.waits_since) = (Some(now), Some(now));
+        }
+    }
+
     /// Whether they've only just built it, so that it comes down at once.
     pub(crate) fn just_built(&self, key: &BrickKey) -> bool {
         self.built.contains(key)

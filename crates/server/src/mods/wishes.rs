@@ -293,7 +293,7 @@ impl Server {
 
     /// Put a player where `it` wants them, if that's in land that's loaded and
     /// they'd not be stuck there.
-    fn mod_moves(&mut self, it: &mut Mod, player: u64, to: DVec3) {
+    pub(super) fn mod_moves(&mut self, it: &mut Mod, player: u64, to: DVec3) {
         if !self.has(it, Right::Move) {
             return;
         }
@@ -316,8 +316,7 @@ impl Server {
         self.release(id);
         let now = self.ticks;
         let c = &mut self.clients[i];
-        c.at_work.was = Some((to, now));
-        c.at_work.waits_since = Some(now);
+        c.at_work.is_moved(to, now);
         c.send(ServerMsg::Place(to));
         log::debug!("mod {} moved {} to {to:.0}", it.code.pack, c.name);
         it.did.moved += 1;

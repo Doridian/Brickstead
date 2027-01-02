@@ -354,3 +354,26 @@ fn a_mod_that_somebody_has_go_wrong_comes_back_by_itself() {
     }
     assert_eq!(s.mods.all[0].paused.1, 1);
 }
+
+#[test]
+fn who_a_mod_moves_all_the_time_isnt_safe_for_good() {
+    use brickstead_common::survival::health::Harm;
+    let only = code("a", plain("(i64.const 0)"), &[Right::Move]);
+    let mut s = running(with(vec![only]), None);
+    s.rules.mode = Mode::Survival;
+    let base = floor(&mut s);
+    let (i, _end) = comes(&mut s, EYE);
+    let to = base.pos.as_dvec3() + DVec3::Y * 60.0;
+    let mut it = s.mods.all.remove(0);
+    let id = it.id_of(&s.mods.allowed.secret, s.clients[i].player.unwrap());
+    let mut safe = 0;
+    for _ in 0..60 * TICK_HZ {
+        s.mod_moves(&mut it, id, to);
+        s.tick();
+        s.life(i).unwrap().health = Default::default();
+        let was = s.life(i).unwrap().health.halves;
+        s.hurt(i, Harm::Fall, 1);
+        safe += u64::from(s.life(i).unwrap().health.halves == was);
+    }
+    assert!(safe > 0 && safe <= crate::survival::SAFE_AT_MOST, "{safe}");
+}

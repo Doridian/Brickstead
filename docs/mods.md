@@ -51,7 +51,7 @@ Another language does as well, if it makes WebAssembly: [what's in the file](#wi
 | `players` | Hear who joins, leaves, builds and uses things, and ask who's where |
 | `build` | Place bricks, and take away any |
 | `items` | See what's in bags, put things in and take them out |
-| `move` | Move players |
+| `move` | Move players. Nothing hurts who's moved till they have the land there, for at most 15 seconds, and that only once in two minutes |
 | `chat` | Write in the chat. Answers to a mod's own command need no right |
 | `show` | Play the pack's sounds, and fire bolts of its things, which do no harm |
 
