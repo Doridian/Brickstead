@@ -110,7 +110,7 @@ fn run_with(
         let steps = steps.split("longest: ").last().unwrap_or_default();
         // (Mean and longest are the same, of one.)
         let steps: Vec<&str> = (steps.split(", "))
-            .filter(|s| (s.rsplit('/').next()).is_some_and(|t| !t.starts_with("0.")))
+            .filter(|s| (s.rsplit('/').next()).is_some_and(|t| !t.starts_with("0.0")))
             .map(|s| s.split('/').next().unwrap_or_default())
             .collect();
         println!(
