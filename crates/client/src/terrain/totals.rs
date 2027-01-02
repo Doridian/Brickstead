@@ -1,11 +1,11 @@
-//! How much a server may have the game keep: some ten times what there's been
-//! of it in any real world, and little enough that a computer with a few
-//! gigabytes has room for it. A server with more is left (`session/room.rs`).
+//! How much a server may have the game keep: ten times what's been counted in
+//! real worlds, or more. A server with more is left (`session/room.rs`).
 
 use super::*;
 
 /// The most bricks and cables in one construct, and sections it may be in. (The
-/// largest plan has 20,000 bricks; the longest train goes through some 15.)
+/// largest plan has 20,000 bricks; what's as long as a vehicle may be goes
+/// through some 15 sections.)
 const BRICKS: usize = 200_000;
 const CABLES: usize = 20_000;
 const SECTIONS: usize = 4096;
@@ -49,8 +49,9 @@ impl Terrain {
     }
 
     /// All there is that a server has more of whenever it says so.
-    // (In the comments, the most there's been, seen as far as it goes, in a
-    // town, a torn city and all the server's tests.)
+    // (In the comments, the most that was counted on joining `town_world` and
+    // `torn_city_world`, and of constructs in the server's tests as well. Of
+    // those without, there were none there.)
     pub fn totals(&self) -> Vec<Total> {
         let loose = |of: fn(&Loose) -> usize| self.constructs.values().map(of).sum::<usize>();
         let waiting = self.incoming.iter().map(|(_, data)| match data {
@@ -76,7 +77,7 @@ impl Terrain {
             ("lights of constructs", loose(|c| c.said.len()), 1_000_000),
             // 149 a layer
             ("columns", self.columns.len(), 20_000),
-            // 926, and 3,600 in the deep
+            // 926. (As many columns of all the deep would be 3,600.)
             ("sections", sections, 40_000),
             ("bytes of sections on their way", waiting.sum(), 256 << 20),
             // 6,100,000
@@ -88,8 +89,9 @@ impl Terrain {
             ("parts that turn", self.spins.len(), 100_000),
             ("dead circuits", self.power.dead(), 50_000),
             ("beams", self.beams.len(), 50_000),
-            // 72, of 300 kB
+            // 72
             ("sections far off", afar, 500_000),
+            // 300,000
             ("bytes of sections far off", packed, 512 << 20),
         ];
         all.map(|(what, is, most)| Total { what, is, most }).into()
