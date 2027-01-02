@@ -9,7 +9,7 @@ use brickstead_common::lattice::UNITS_PER_STUD;
 use brickstead_common::lattice::{SECTION_SIZE, SectionPos, WorldBox};
 use brickstead_common::plumb::{self, Fixture, Says};
 use brickstead_common::power::{self, Role, Roles};
-use brickstead_common::protocol::{EditOp, FAR_MOVES, ServerMsg, WireBrick};
+use brickstead_common::protocol::{EditOp, FAR_MOVES, Moved, ServerMsg, WireBrick};
 use brickstead_common::quick::Set;
 use brickstead_common::rules::Storms;
 use brickstead_common::shape::{PartLook, ShapeRegistry};
@@ -289,7 +289,8 @@ impl Construct {
         if !self.lit.is_empty() || !self.levels.is_empty() || !self.looks.is_empty() {
             out.push(self.lit_msg());
         }
-        out.push(physics.motion(self.id, self.body, self.centre));
+        let at = physics.motion(self.id, self.body, self.centre);
+        out.push(ServerMsg::ConstructsMove(vec![at]));
         out
     }
 
@@ -618,6 +619,7 @@ impl Server {
     /// every tick, those further off now and then. (Where one comes to
     /// rest, everyone's told: it's not told again.)
     fn tell_motions(&mut self) {
+        let mut told: Vec<Vec<Moved>> = vec![Vec::new(); self.clients.len()];
         for c in &mut self.constructs {
             let asleep = self.physics.asleep(c.body);
             if asleep && c.asleep {
@@ -625,12 +627,12 @@ impl Server {
             }
             c.asleep = asleep;
             self.constructs_unsaved |= c.berth.is_none() && c.crumb.is_none();
-            let msg = self.physics.motion(c.id, c.body, c.centre);
+            let moved = self.physics.motion(c.id, c.body, c.centre);
             let (at, _) = self.physics.pose(c.body);
             let driver = c.ride.as_ref().map(|r| r.client);
             // (Not all in the same tick.)
             let turn = self.ticks.wrapping_add(c.id as u64);
-            for client in &mut self.clients {
+            for (client, told) in self.clients.iter().zip(&mut told) {
                 let every = match client.pos {
                     Some(p) if !asleep && driver != Some(client.id) => {
                         told_every((p - at).with_y(0.0).length())
@@ -638,8 +640,13 @@ impl Server {
                     _ => 1,
                 };
                 if turn.is_multiple_of(every) {
-                    client.send(msg.clone());
+                    told.push(moved);
                 }
+            }
+        }
+        for (client, moved) in self.clients.iter_mut().zip(told) {
+            if !moved.is_empty() {
+                client.send(ServerMsg::ConstructsMove(moved));
             }
         }
     }

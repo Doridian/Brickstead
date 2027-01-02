@@ -20,7 +20,8 @@ struct VsOut {
     @location(4) @interpolate(flat) normal: vec3<f32>,
     // For a brick's own bottom face: bit 0, then where the stud grid starts
     // (offset from the brick's corner along u and v, 4 bits each), then
-    // how deep its hollow is (units, 7 bits). For water's top, whether it's a
+    // how deep its hollow is (units, 7 bits). On others of rock that was lava
+    // just now, when that was: from bit 3 (`still_hot`). For water's top, whether it's a
     // river's or the like, with a current: bit 16.
     @location(5) @interpolate(flat) under: u32,
     // The quad's u and v axes, as drawn.
@@ -52,6 +53,7 @@ const CORNERS = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.
 const MOVES = 7u;
 // Seconds in which that dies down (glide.rs).
 const LIFT_FADES = 0.13;
+const LAVA_FADES = 0.3;
 const FOAM_FADES = 1.1;
 
 // How long ago (seconds) what `moves` says was so: its clock goes round after
@@ -64,6 +66,17 @@ fn moved_ago(moves: Quad) -> f32 {
 // How far over where it is the corner (0 to 3) of water is drawn by that.
 fn lift_of(moves: Quad, corner: u32) -> f32 {
     return (f32((moves.pos >> (8u * corner)) & 255u) - 128.0) / 4.0;
+}
+
+// How far over where they are all four are by now.
+fn lifts(moves: Quad, lava: bool) -> vec4<f32> {
+    let fades = select(LIFT_FADES, LAVA_FADES, lava);
+    return vec4(lift_of(moves, 0u), lift_of(moves, 1u), lift_of(moves, 2u), lift_of(moves, 3u)) * exp(-moved_ago(moves) / fades);
+}
+
+// How much a corner of it foams by now, or how hot lava is there, which stays.
+fn foams(moves: Quad, corner: u32, lava: bool) -> f32 {
+    return f32((moves.size >> (4u * corner)) & 15u) / 15.0 * select(exp(-moved_ago(moves) / FOAM_FADES), 1.0, lava);
 }
 
 // Where corner `c` of a wall that's so high at either end, and `wide`, is on it
@@ -144,7 +157,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         // (u is z, v is x.)
         slope = vec2(mix(r.w - r.x, r.z - r.y, c.x), mix(r.y - r.x, r.z - r.w, c.y)) / 10.0;
         // Where it comes down to the sea it moves with it.
-        if abs(rel.y - g.shore.x) < 0.5 {
+        if water && abs(rel.y - g.shore.x) < 0.5 {
             rel.y += surge(rel.xz, 0.0);
         }
         flows = top >> 15u;
@@ -188,15 +201,14 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         }
     }
     // On its way to where it is.
-    if water && d.origin.w == 1.0 {
+    if (water || kind == LAVA_COLOUR) && d.origin.w == 1.0 {
         let moves = quads[vi / 4u + 1u];
         if ((moves.size >> 20u) & 7u) == MOVES {
-            let ago = moved_ago(moves);
             let k = u32(c.x + 2.0 * c.y);
             let corner = select(k, 5u - k, k >= 2u);
-            let lift = vec4(lift_of(moves, 0u), lift_of(moves, 1u), lift_of(moves, 2u), lift_of(moves, 3u)) * exp(-ago / LIFT_FADES);
+            let lift = lifts(moves, !water);
             rel.y += lift[corner];
-            foam = f32((moves.size >> (4u * corner)) & 15u) / 15.0 * exp(-ago / FOAM_FADES);
+            foam = foams(moves, corner, !water);
             if runs {
                 slope += vec2(mix(lift.w - lift.x, lift.z - lift.y, c.x), mix(lift.y - lift.x, lift.z - lift.w, c.y)) / 10.0;
             }
@@ -259,7 +271,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
     out.scale = d.origin.w;
     out.at = p + u * local.x + v * local.y;
     if runs {
-        // (Water has no finish; this is whether it falls here.)
+        // (Water has no finish; this is whether it falls here, or lava has its
+        // edge.)
         let k = u32(c.x + 2.0 * c.y);
         out.at = vec3(f32((q.size >> (28u + select(k, 5u - k, k >= 2u))) & 1u), 0.0, foam);
     } else if water {
@@ -553,7 +566,10 @@ fn colour(in: VsOut) -> vec3<f32> {
         tip = normalize(mix(tip, n, 0.8 * lies));
         skin = snowed_skin(skin, lies);
     }
-    let lit = lapped(lit_surface(col, tip, n, in.rel, light, skin), in.rel, in.side, footprint);
+    var lit = lapped(lit_surface(col, tip, n, in.rel, light, skin), in.rel, in.side, footprint);
+    if in.scale == 1.0 && (in.under & 1u) == 0u && (in.under >> 3u) != 0u {
+        lit += still_hot((in.under >> 3u) & 0x1fffu, in.rel);
+    }
     return fogged(swash(lit, in.rel, n, in.side, footprint), in.rel);
 }
 

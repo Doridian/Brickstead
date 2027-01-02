@@ -39,7 +39,7 @@ use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, Uni
 use brickstead_common::layer::{GROUND_FROM, Layer, Mask, Slab, slab as column};
 use brickstead_common::orientation::Dir;
 use brickstead_common::protocol::{
-    ClientMsg, EditOp, SectionData, ServerMsg, WaterColumn, WireBrick,
+    ClientMsg, EditOp, Moved, SectionData, ServerMsg, WaterColumn, WireBrick,
 };
 use brickstead_common::quick::{Map, Set};
 use brickstead_common::shape::ShapeRegistry;
@@ -89,7 +89,7 @@ pub enum TerrainEvent {
         Vec<crate::mesh::Turner>,
         Option<crate::hulls::Hull>,
     ),
-    /// Construct `id`'s offset and rotation (see `ServerMsg::ConstructMove`).
+    /// Construct `id`'s offset and rotation (see `protocol::Moved`).
     ConstructMove(u32, DVec3, glam::DQuat),
     /// Construct `id` set down: glide it (over [`SETTLE_GLIDE`]) to the
     /// offset and rotation where its bricks went. Its `ConstructGone`
@@ -139,6 +139,7 @@ pub struct Terrain {
     /// Water that's drawn on its way, and the time that goes by: the one
     /// it's drawn at (seconds).
     glides: crate::glide::Glides,
+    cooling: crate::cooling::Cooling,
     trickles: crate::trickle::Trickles,
     pub clock: f64,
     /// The middle of the player's body, if that's in the dry room of a boat.
@@ -256,6 +257,7 @@ impl Terrain {
             beams: Default::default(),
             news: Default::default(),
             glides: Default::default(),
+            cooling: Default::default(),
             trickles: Default::default(),
             clock: 0.0,
             in_hold: None,
@@ -492,10 +494,12 @@ impl Terrain {
                     self.out(TerrainEvent::Moored(id, ropes), emit);
                 }
             }
-            ServerMsg::ConstructMove { id, offset, rot } => {
-                let rot = glam::Quat::from_array(rot).normalize().as_dquat();
-                self.moved(id, offset, rot);
-                self.out(TerrainEvent::ConstructMove(id, offset, rot), emit)
+            ServerMsg::ConstructsMove(all) => {
+                for Moved { id, offset, rot } in all {
+                    let rot = glam::Quat::from_array(rot).normalize().as_dquat();
+                    self.moved(id, offset, rot);
+                    self.out(TerrainEvent::ConstructMove(id, offset, rot), emit)
+                }
             }
             ServerMsg::ConstructGone { id, landed } => {
                 self.gone(id, landed, emit);
@@ -601,6 +605,7 @@ impl Terrain {
         self.extents.retain(|p, _| !here(p));
         self.blinking.forget(|p| here(&p));
         self.glides.forget(|p| here(&p));
+        self.cooling.forget(|p| here(&p));
         self.trickles.forget(|p| here(&p));
         self.turns.forget(here);
         self.pending_edits.retain(|p, _| !here(p));
@@ -682,6 +687,9 @@ impl Terrain {
             self.draw_water(pos, columns);
         }
         for p in self.glides.rested(self.clock) {
+            self.relight(p);
+        }
+        for p in self.cooling.cooled(self.clock) {
             self.relight(p);
         }
         let start = Instant::now();
@@ -832,7 +840,8 @@ impl Terrain {
             self.unmeshed.remove(&pos);
             self.meshing.insert(pos);
             let roofs = Box::new(self.roofs_over(pos));
-            let glide = self.glides.by(pos, self.clock);
+            let mut glide = self.glides.by(pos, self.clock);
+            glide.cooled = self.cooling.by(pos);
             self.jobs.submit(Job::Mesh(pos, snapshot, roofs, glide));
         }
     }

@@ -33,8 +33,13 @@ const STEP: i64 = 24;
 const FREE: i64 = 24;
 /// Water no deeper than this (units) is a sheet.
 const THIN: i64 = 8;
+/// The same of lava, which has a thick front.
+const THICK: i64 = 12;
 /// How far it goes down there for it to be white.
 const FALLS: i64 = 16;
+/// Lava told to run this fast (`creeping.rs` in the server) is as hot as it
+/// gets.
+const HOTTEST: f32 = 190.0;
 /// How far (units) under what it lies on a thin sheet is drawn at its edge.
 const DIVES: i64 = 4;
 /// How far up and down (units) the water meeting at a corner is looked at.
@@ -93,16 +98,21 @@ impl Quad {
     /// (in the shader's order) as far over `p` as `corners` has it: eight bits
     /// each, in the bits other quads have their sides and `top_bits` in.
     /// Bit 27 of `size` says so, and those over it which of them are where
-    /// it falls.
-    fn slope(p: [i32; 3], corners: [(i32, bool); 4], river: bool) -> Self {
+    /// it falls. `thin`: it's lava no deeper than a tongue of it, not a pool.
+    fn slope(
+        p: [i32; 3],
+        corners: [(i32, bool); 4],
+        (fluid, river, thin): (Fluid, bool, bool),
+    ) -> Self {
         let r = corners.map(|(r, _)| (r + 128).clamp(0, 255) as u32);
         let falls: u32 = (0..4).map(|k| (corners[k].1 as u32) << k).sum();
         Quad {
             pos: pack_pos(p),
             size: r[0] | r[1] << 8 | (r[2] & 15) << 16 | 2 << 20 | 1 << 27 | falls << 28,
-            colour: brickstead_common::colour::WATER.0 as u32
+            colour: fluid.colour().0 as u32
                 | (r[2] >> 4) << 16
                 | r[3] << 20
+                | (thin as u32) << 28
                 | (river as u32) << 31,
         }
     }
@@ -144,6 +154,7 @@ pub(super) fn water_faces(
         sea: SEA_LEVEL - origin.y,
         seen: HashMap::new(),
         near: HashMap::new(),
+        of: Fluid::Water,
         planes,
         glide,
         slopes: none,
@@ -156,6 +167,7 @@ pub(super) fn water_faces(
             .map(move |f| (x, z, f))
     });
     for (x, z, fluid) in columns {
+        faces.of = fluid;
         for piece in faces.pieces(fluid, x as i64, z as i64, 0, TOP) {
             faces.add(x, z, fluid, piece);
         }
@@ -218,9 +230,11 @@ struct Corner {
     /// The height (section units) they share; none if they don't go
     /// together, and each column keeps its own.
     height: Option<i64>,
-    /// Whether it goes down there by so much that it's white.
+    /// Whether it goes down there by so much that it's white; of lava, whether
+    /// its edge is there.
     falls: bool,
-    /// How far over that it's drawn, and how much it foams (`glide.rs`).
+    /// How far over that it's drawn, and how much it foams (`glide.rs`); how
+    /// hot it is, if it's lava.
     lift: f32,
     foam: f32,
 }
@@ -250,10 +264,10 @@ pub(super) struct Slopes {
 /// slant (`SLANTED`) or move (`MOVING`).
 pub(super) fn fit_walls(quads: &mut Vec<Quad>, slopes: &Slopes, stamp: u32) {
     const STANDS: u16 = 0x4000;
-    let water = brickstead_common::colour::WATER.0;
+    let [water, lava] = [Fluid::Water, Fluid::Lava].map(|f| f.colour().0);
     let fits = |q: &Quad| {
         let (face, bits) = (q.size >> 20 & 7, (q.colour >> 16) as u16);
-        let side = q.colour as u16 == water && face / 2 != 1;
+        let side = [water, lava].contains(&(q.colour as u16)) && face / 2 != 1;
         (side && bits & STANDS == 0 && bits & (SLANTED | MOVING) != 0).then_some((face, bits))
     };
     if !quads.iter().any(|q| fits(q).is_some()) {
@@ -355,13 +369,15 @@ struct WaterFaces<'a> {
     /// Aether's runs by column, with whether they rise free, and water's as
     /// seen from a height, as they've been looked up.
     seen: HashMap<(i64, i64), Vec<AetherRun>>,
-    near: HashMap<(i64, i64, i64), Vec<Piece>>,
+    near: HashMap<(i64, i64, i64, Fluid), Vec<Piece>>,
+    /// Which of them is being drawn.
+    of: Fluid,
     planes: &'a mut Planes,
     glide: &'a Gliding,
     slopes: Slopes,
     /// Where what runs goes on into what holds it in (`reach`): by column and
     /// about how high, the heights of its corners that are known.
-    reaches: BTreeMap<(i64, i64, i64), [Option<i64>; 4]>,
+    reaches: BTreeMap<(i64, i64, i64, Fluid), [Option<i64>; 4]>,
 }
 
 impl WaterFaces<'_> {
@@ -381,7 +397,7 @@ impl WaterFaces<'_> {
     fn pieces(&self, fluid: Fluid, x: i64, z: i64, lo: i64, hi: i64) -> Vec<Piece> {
         let mut out = Vec::new();
         for (p, foot) in self.joined(fluid, x, z, lo, hi) {
-            let falls = fluid == Fluid::Water && p.hi - foot > FREE * Q;
+            let falls = !fluid.rises() && p.hi - foot > FREE * Q;
             let parts = if falls {
                 [
                     Some(Piece { hi: foot, ..p }),
@@ -418,7 +434,7 @@ impl WaterFaces<'_> {
         let mut out: Vec<(Piece, i64)> = Vec::new();
         let mut join = |(a, mut b, natural): (i64, i64, bool)| {
             // (A film that runs is seen, however thin.)
-            if fluid == Fluid::Water && !natural && b - a >= FILM {
+            if !fluid.rises() && !natural && b - a >= FILM {
                 b = b.max(a + Q);
             }
             match out.last_mut() {
@@ -556,7 +572,7 @@ impl WaterFaces<'_> {
         hi - lo < 2 * CELL
             && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| {
                 let (lo, hi) = (lo - CELL, hi + CELL);
-                let beside = self.runs(Fluid::Water, x + dx, z + dz, lo, hi);
+                let beside = self.runs(self.of, x + dx, z + dz, lo, hi);
                 beside == [(lo, hi)]
             })
             && (1..=2).all(|under| !self.solid(x, z, unit(lo) as i64 - under, |_| true))
@@ -575,13 +591,11 @@ impl WaterFaces<'_> {
                 continue;
             }
             let wet = (own * Q - 2 * CELL, own * Q + 2 * CELL);
-            if !self.rounder(bx, bz, own)
-                || !self.runs(Fluid::Water, bx, bz, wet.0, wet.1).is_empty()
-            {
+            if !self.rounder(bx, bz, own) || !self.runs(self.of, bx, bz, wet.0, wet.1).is_empty() {
                 continue;
             }
             // (Two sheets one over the other in a column are further apart.)
-            let near = (bx, bz, own.div_euclid(2 * STEP));
+            let near = (bx, bz, own.div_euclid(2 * STEP), self.of);
             let known = self.reaches.entry(near).or_default();
             for (k, (ex, ez)) in corners.into_iter().enumerate() {
                 let of_ours = corners
@@ -597,7 +611,7 @@ impl WaterFaces<'_> {
 
     /// Draw those.
     fn fill_reaches(&mut self) {
-        for ((x, z, _), known) in std::mem::take(&mut self.reaches) {
+        for ((x, z, _, fluid), known) in std::mem::take(&mut self.reaches) {
             let all = || known.iter().flatten().copied();
             let (Some(top), Some(low)) = (all().max(), all().min()) else {
                 continue;
@@ -607,10 +621,42 @@ impl WaterFaces<'_> {
             let stud = UNITS_PER_STUD;
             self.slopes.quads.push(Quad::slope(
                 [x as i32 * stud, top as i32, z as i32 * stud],
-                known.map(|h| ((h.unwrap_or(far) - top) as i32, false)),
-                true,
+                known.map(|h| ((h.unwrap_or(far) - top) as i32, fluid == Fluid::Lava)),
+                (fluid, true, fluid == Fluid::Lava),
             ));
         }
+    }
+
+    /// What's in column (x, z) that may meet what has its top at `y` beside it,
+    /// in units.
+    fn near(&mut self, x: i64, z: i64, y: i64) -> &[Piece] {
+        let key = (x, z, y, self.of);
+        if !self.near.contains_key(&key) {
+            let (lo, hi) = ((y - SLOPE_SEEN) * Q, (y + SLOPE_SEEN) * Q);
+            let there = self
+                .pieces(self.of, x, z, lo, hi)
+                .into_iter()
+                .map(|p| Piece {
+                    lo: unit(p.lo) as i64,
+                    hi: unit(p.hi) as i64,
+                    ..p
+                });
+            let there = there.filter(|p| p.lo < p.hi).collect();
+            self.near.insert(key, there);
+        }
+        &self.near[&key]
+    }
+
+    /// How much of what's round corner (gx, gz) of a tongue of lava, a stud on,
+    /// is its like at about `y`, 0 to 1: less by its edges, where it's colder.
+    fn within(&mut self, (gx, gz): (i64, i64), y: i64) -> f32 {
+        let round = (-2..2).flat_map(|dx| (-2..2).map(move |dz| (dx, dz)));
+        let outer = round.filter(|&(dx, dz)| !(-1..1).contains(&dx) || !(-1..1).contains(&dz));
+        let there = |f: &mut Self, (dx, dz): (i64, i64)| {
+            let near = f.near(gx + dx, gz + dz, y);
+            near.iter().any(|p| (p.hi - y).abs() <= STEP)
+        };
+        outer.filter(|&d| there(self, d)).count() as f32 / 12.0
     }
 
     /// How the water with its top at `y` in one of the four columns at a
@@ -622,26 +668,7 @@ impl WaterFaces<'_> {
             .into_iter()
             .enumerate()
         {
-            if !self.near.contains_key(&(x, z, y)) {
-                let there = self
-                    .pieces(
-                        Fluid::Water,
-                        x,
-                        z,
-                        (y - SLOPE_SEEN) * Q,
-                        (y + SLOPE_SEEN) * Q,
-                    )
-                    .into_iter()
-                    .map(|p| Piece {
-                        lo: unit(p.lo) as i64,
-                        hi: unit(p.hi) as i64,
-                        ..p
-                    })
-                    .filter(|p| p.lo < p.hi)
-                    .collect();
-                self.near.insert((x, z, y), there);
-            }
-            let there = &self.near[&(x, z, y)];
+            let there = self.near(x, z, y);
             all.extend(there.iter().map(|&p| (k, p)));
         }
         // What touches the one at `y`, and what touches that.
@@ -671,8 +698,9 @@ impl WaterFaces<'_> {
         let (lo, hi) = ends(&one);
         let at = |k: usize| [(gx - 1, gz - 1), (gx, gz - 1), (gx - 1, gz), (gx, gz)][k];
         // How those move, all together.
+        let lava = self.of == Fluid::Lava;
         let moving = |one: &[(usize, Piece)]| {
-            if self.glide.is_empty() {
+            if self.glide.is_empty() && !lava {
                 return (0.0, 0.0);
             }
             let (mut lift, mut foam) = (0.0, 0.0f32);
@@ -680,7 +708,7 @@ impl WaterFaces<'_> {
                 let (x, z) = at(r.0);
                 let (l, f) = (self.glide).at(self.sx + x, self.sz + z, self.origin.y + r.1.hi);
                 lift += l;
-                foam += f;
+                foam += if lava { self.heat(x, z, r.1.hi) } else { f };
             }
             (lift / one.len() as f32, foam / one.len() as f32)
         };
@@ -716,10 +744,17 @@ impl WaterFaces<'_> {
             return apart(lo, hi);
         }
         // The sea stays as it is, and what runs into it comes down to it.
-        if one.iter().any(|r| r.1.hi == sea) {
+        if !lava && one.iter().any(|r| r.1.hi == sea) {
             return Corner {
                 height: Some(sea),
                 falls: hi - lo > FALLS,
+                ..Corner::default()
+            };
+        }
+        // (So does the land's lava.)
+        if let Some(r) = one.iter().find(|r| lava && !r.1.loose) {
+            return Corner {
+                height: Some(r.1.hi),
                 ..Corner::default()
             };
         }
@@ -733,7 +768,8 @@ impl WaterFaces<'_> {
         }
         // At its edge a thin sheet runs out: it ends where it meets the floor
         // that goes on beside it, and has no side a stud wide.
-        let loose = one.iter().all(|r| r.1.loose && r.1.hi - r.1.lo <= THIN);
+        let thin = if lava { THICK } else { THIN };
+        let loose = one.iter().all(|r| r.1.loose && r.1.hi - r.1.lo <= thin);
         if loose && n < 4 {
             let here = |k: usize| one.iter().any(|r| r.0 == k);
             let bed = one.iter().map(|r| r.1.lo).min().unwrap_or(lo);
@@ -748,7 +784,7 @@ impl WaterFaces<'_> {
                 let (lift, foam) = moving(&one);
                 return Corner {
                     height: Some(beds - DIVES),
-                    falls: hi - lo > FALLS,
+                    falls: lava || hi - lo > FALLS,
                     lift,
                     foam,
                 };
@@ -760,10 +796,18 @@ impl WaterFaces<'_> {
         let (lift, foam) = moving(&one);
         Corner {
             height: Some(mean.max((bed + 3).min(hi))),
-            falls: hi - lo > FALLS,
+            falls: if lava { n < 4 } else { hi - lo > FALLS },
             lift,
             foam,
         }
+    }
+
+    /// How hot the lava with its top at `top` in column (x, z) is, 0 to 1: as
+    /// it runs.
+    fn heat(&self, x: i64, z: i64, top: i64) -> f32 {
+        let top = (self.origin.y + top) * Q;
+        (self.world.run_at(self.sx + x, self.sz + z, top))
+            .map_or(0.0, |[x, z]| (x.hypot(z) / HOTTEST).min(1.0))
     }
 
     fn push(&mut self, face: u8, plane: i32, rect: Rect, fluid: Fluid, bits: u16) {
@@ -792,7 +836,7 @@ impl WaterFaces<'_> {
         if uh <= ul {
             return;
         }
-        if fluid == Fluid::Water && piece.loose && self.is_drop(x, z, piece) {
+        if !fluid.rises() && piece.loose && self.is_drop(x, z, piece) {
             return;
         }
         let bits = if fluid == Fluid::Aether {
@@ -806,20 +850,33 @@ impl WaterFaces<'_> {
         // order: u is z, v is x).
         let mut slope = None;
         let own = uh as i64;
-        if open_top && fluid == Fluid::Water && own != self.sea {
-            let c = [(x, z), (x, z + 1), (x + 1, z + 1), (x + 1, z)]
-                .map(|(gx, gz)| self.corner(gx, gz, own));
+        // (The land's lava stays as it is.)
+        let sheet = fluid == Fluid::Water && own != self.sea || fluid == Fluid::Lava && piece.loose;
+        // (A tongue of it has one look all over, where it lies flat too.)
+        let thin = fluid == Fluid::Lava && piece.loose && own - ul as i64 <= THICK;
+        if open_top && sheet {
+            let c = [(x, z), (x, z + 1), (x + 1, z + 1), (x + 1, z)].map(|(gx, gz)| {
+                let mut c = self.corner(gx, gz, own);
+                if fluid == Fluid::Lava && c.foam > 0.0 {
+                    c.foam *= 0.25 + 0.75 * self.within((gx, gz), c.height.unwrap_or(own));
+                }
+                c
+            });
             if c.iter()
                 .any(|c| c.height.is_some_and(|h| h != own || c.falls) || c.moves())
+                || thin
             {
                 slope = Some(c);
             }
         }
         // What has run here runs on, by how it slopes (`runoff.rs`).
         let loose = (self.water.column(cx, cz).iter()).any(|s| {
-            s.fluid == Fluid::Water && !s.natural && (lo..hi).contains(&(s.hi as i64 - 1))
+            s.fluid == fluid
+                && !fluid.rises()
+                && !s.natural
+                && (lo..hi).contains(&(s.hi as i64 - 1))
         });
-        if loose && open_top && own != self.sea && !piece.falls {
+        if loose && open_top && sheet && !piece.falls {
             self.reach((x, z), own, slope.unwrap_or_default());
         }
         if let Some(c) = slope {
@@ -833,7 +890,7 @@ impl WaterFaces<'_> {
             self.slopes.quads.push(Quad::slope(
                 [x0, uh, z0],
                 c.map(|c| ((c.height.unwrap_or(own) - own) as i32, c.falls)),
-                river,
+                (fluid, river, thin),
             ));
             if c.iter().any(Corner::moves) {
                 let stamp = self.glide.stamp();
@@ -841,7 +898,7 @@ impl WaterFaces<'_> {
                 self.slopes.quads.push(moves);
             }
         } else if open_top {
-            let runs = loose && own != self.sea;
+            let runs = loose && fluid == Fluid::Water && own != self.sea;
             self.push(2, uh, flat, fluid, bits | if runs { RUNS } else { 0 });
         }
         // (Nor where a fall meets its pool.)
@@ -907,7 +964,7 @@ impl WaterFaces<'_> {
                 let (mut ua, mut ub) = (unit(a), unit(b));
                 // (A thin sheet's edge isn't seen against what holds it in,
                 // rounder than its boxes as that may be.)
-                let thin = fluid == Fluid::Water && hi - lo <= THIN * Q;
+                let thin = !fluid.rises() && hi - lo <= THIN * Q;
                 let mid = (ua as i64 + ub as i64) / 2;
                 if thin && self.solid(x + dx, z + dz, mid, |b| !is_clear(b.kind.colour)) {
                     continue;
@@ -919,7 +976,7 @@ impl WaterFaces<'_> {
                     4 => [(x, z + 1), (x + 1, z + 1)],
                     _ => [(x, z), (x + 1, z)],
                 };
-                if fluid == Fluid::Water && a > lo {
+                if !fluid.rises() && a > lo {
                     // Down to where the water beside it has its edge, which
                     // may slope down from its top.
                     let top = ua as i64;

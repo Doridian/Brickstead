@@ -319,12 +319,23 @@ impl Terrain {
         });
         let cols = cols.collect();
         self.draw_water(section, cols);
+        let mut heats = false;
         for c in columns {
             let at = (
                 c.index as usize % brickstead_common::water::COLS,
                 c.index as usize / brickstead_common::water::COLS,
             );
+            // (Lava's drawn hotter for it; water reads it as it's drawn.)
+            let water = self.world.section(section).map(|s| s.water());
+            heats |= water.is_some_and(|w| {
+                let lava =
+                    |s: &brickstead_common::water::Span| s.fluid == Fluid::Lava && !s.natural;
+                w.runs(at.0, at.1) != c.runs && w.column(at.0, at.1).iter().any(lava)
+            });
             self.world.set_runs(section, at, c.runs.clone());
+        }
+        if heats {
+            self.relight(section);
         }
         let version = self.world.section(section).map_or(0, |s| s.version());
         self.world.set_version(section, version + 1);

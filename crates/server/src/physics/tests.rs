@@ -485,3 +485,67 @@ fn what_is_let_go_falls_less_the_higher_it_is() {
     }
     assert!(was < 1e-3, "{was}");
 }
+
+/// A plate that goes where it's put, and one loose over it.
+fn one_led(reg: &ShapeRegistry) -> (Scene, BodyId) {
+    let mut p = Scene::new(World::new());
+    let centre = I64Vec3::new(30, 5002, 30);
+    let led = p.add_body(
+        reg,
+        &[plate(reg, [0, 5000, 0])],
+        centre,
+        DVec3::ZERO,
+        DVec3::ZERO,
+    );
+    p.set_kinematic(led);
+    (p, led)
+}
+
+/// What goes where it's put, whatever's there, is there at once, without
+/// Rapier being asked; but what comes down on it then lies on it, and is
+/// carried.
+#[test]
+fn what_is_led_alone_still_carries_what_lands_on_it() {
+    let reg = ShapeRegistry::builtin();
+    let (mut p, led) = one_led(&reg);
+    let up = |t: i32| DVec3::new(30.0, 5002.0 + t as f64, 30.0);
+    for t in 1..100 {
+        p.move_to(led, up(t), DQuat::IDENTITY);
+        p.step();
+        assert!(p.yard(led).is_led());
+        assert!(p.pose(led).0.distance(up(t)) < 0.01);
+        assert!((p.bounds(led).max.y - 5004 - t as i64).abs() <= 1);
+    }
+    let centre = I64Vec3::new(30, 5202, 30);
+    let over = [plate(&reg, [0, 5200, 0])];
+    let loose = p.add_body(&reg, &over, centre, DVec3::ZERO, DVec3::ZERO);
+    for t in 100..220 {
+        p.move_to(led, up(t), DQuat::IDENTITY);
+        p.step();
+    }
+    assert!(!p.yard(led).is_led(), "in one yard");
+    let gap = p.pose(loose).0.y - p.pose(led).0.y;
+    assert!((3.5..8.0).contains(&gap), "lies on it: {gap}");
+}
+
+/// There are waves for a player only where something may come to float on
+/// them: a windmill's sails don't.
+#[test]
+fn only_what_could_float_makes_waves() {
+    let reg = ShapeRegistry::builtin();
+    let (mut p, led) = one_led(&reg);
+    let players = [(1, DVec3::new(0.0, 5000.0, 0.0))];
+    let patches = |p: &mut Scene| {
+        p.move_to(led, DVec3::new(30.0, 5002.0, 30.0), DQuat::IDENTITY);
+        p.step();
+        p.p.follow(&p.world, &players);
+        p.around.waves.len()
+    };
+    assert_eq!(patches(&mut p), 0);
+    let at = I64Vec3::new(2000, 5002, 30);
+    let other = [plate(&reg, [1970, 5000, 0])];
+    let loose = p.add_body(&reg, &other, at, DVec3::ZERO, DVec3::ZERO);
+    assert_eq!(patches(&mut p), 1, "it falls");
+    p.place_asleep(loose, DVec3::new(30.0, 5012.0, 30.0), DQuat::IDENTITY);
+    assert_eq!(patches(&mut p), 0, "asleep by what turns");
+}
