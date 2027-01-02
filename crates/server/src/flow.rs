@@ -33,8 +33,8 @@
 //! round it to run in. Neither touches natural water: a spring under the
 //! sea has nothing to do, and a drain can't empty it.
 //!
-//! The other fluids (`water::Fluid`) run by the same rules. Lava moves
-//! only every `LAVA_PACE` ticks. Aether is upside down: it rises, rests
+//! The other fluids (`water::Fluid`) fall by the same rules. Lava is thick
+//! and creeps (`flow/creeping.rs`), a round now and then (`LAVA_PACE`). Aether is upside down: it rises, rests
 //! against what's over it, held at its cell's top, and pools under
 //! ceilings; rising with nothing over it, it's gone after `water::RISE`.
 //! One fluid doesn't go into a cell with another in it: where they touch,
@@ -46,6 +46,7 @@
 //! a section at a time (`ServerMsg::Water`).
 
 mod cells;
+mod creeping;
 mod running;
 
 use std::collections::{BTreeSet, VecDeque};
@@ -96,7 +97,8 @@ const LOOKS: u32 = 3;
 /// Most cells waiting: a breach into a huge dry space floods it bit by bit.
 const MAX_WAITING: usize = 200_000;
 
-/// Lava moves once in this many ticks.
+/// In this many ticks lava moves on twice, a round in the last of them and one
+/// halfway there. Players are told of it, and it hardens, once in so many.
 const LAVA_PACE: u32 = 5;
 
 /// A cell: stud column x, plate layer, stud column z.
@@ -126,7 +128,7 @@ pub struct Flow {
     doubtful: Set<SectionPos>,
     /// Columns whose water others changed since the last tick.
     stale: Vec<(SectionPos, (usize, usize))>,
-    /// Those of them with lava in, till it's lava's turn; and ticks so far.
+    /// Those of them with lava in, till it's run again; and ticks so far.
     slow: Vec<Cell>,
     tick: u32,
     /// Where two fluids touch (`quench.rs`).
@@ -136,6 +138,8 @@ pub struct Flow {
     /// Whether to keep it though nothing's running: a pool's being worked.
     pub(crate) keep: bool,
     changed: Map<SectionPos, BTreeSet<(usize, usize)>>,
+    /// The same for lava, till players are told.
+    later: Map<SectionPos, BTreeSet<(usize, usize)>>,
     /// Sections whose bricks changed since pools were last looked at
     /// (`plumbing.rs`).
     pub(crate) news: Vec<SectionPos>,
@@ -152,6 +156,7 @@ impl Flow {
             && self.slow.is_empty()
             && self.meets.is_empty()
             && self.changed.is_empty()
+            && self.later.is_empty()
     }
 
     /// Section `pos` was loaded or unloaded.
@@ -527,7 +532,8 @@ impl Server {
     /// changed.
     pub(crate) fn flow(&mut self) {
         let mut flow = std::mem::take(&mut self.flow);
-        let still = flow.queue.is_empty() && flow.woken.is_empty() && !flow.keep;
+        let waits = !flow.queue.is_empty() || !flow.woken.is_empty() || !flow.slow.is_empty();
+        let still = !waits && !flow.keep;
         if still || flow.solid.values().map(Map::len).sum::<usize>() > MOST_SOLID {
             flow.solid.clear();
         }
@@ -551,11 +557,14 @@ impl Server {
             next: &mut flow.queue,
             met: Vec::new(),
             round: flow.tick as i64 * ROUNDS as i64,
+            hot: false,
+            crept: Vec::new(),
         };
         // (Sorted, as what's woken comes out of a set.)
         let mut woken: Vec<Cell> = flow.woken.drain().collect();
         woken.sort_unstable();
-        if lava {
+        let creeps = matches!(flow.tick % LAVA_PACE, 0 | 2);
+        if creeps {
             woken.append(&mut flow.slow);
         }
         woken.into_iter().for_each(|c| run.wake(c));
@@ -579,15 +588,18 @@ impl Server {
             }
         }
         let mut budget = BUDGET;
-        for _ in 0..ROUNDS {
+        let hot = lava && !self.hot.is_empty();
+        for round in 1..=ROUNDS {
             run.round += 1;
+            run.hot = hot && round == 1;
+            let creeps = creeps && round == 1;
             for _ in 0..run.next.len().min(budget) {
                 let Some(c) = run.next.pop_front() else {
                     break;
                 };
                 budget -= 1;
                 run.cells.work(land, c);
-                if !lava && matches!(run.cells.held(land, c), (1.., _, Fluid::Lava)) {
+                if !creeps && matches!(run.cells.held(land, c), (1.., _, Fluid::Lava)) {
                     flow.slow.push(c);
                 } else if run.step(c) {
                     run.wake_round(c);
@@ -597,25 +609,32 @@ impl Server {
                 }
             }
         }
-        let met = run.met;
-        let changed = &mut flow.changed;
-        let hot = lava && !self.hot.is_empty();
-        let mut moved = Vec::new();
-        (flow.cells).settle(&mut self.world, |pos, col| {
-            changed.entry(pos).or_default().insert(col);
-            if hot {
-                moved.push((pos, col));
-            }
+        let (met, crept) = (run.met, run.crept);
+        let (changed, later) = (&mut flow.changed, &mut flow.later);
+        (flow.cells).settle(&mut self.world, |pos, col, lava| {
+            let into = if lava { &mut *later } else { &mut *changed };
+            into.entry(pos).or_default().insert(col);
         });
-        if flow.queue.is_empty() {
+        let moved = if lava {
+            std::mem::take(later)
+        } else {
+            Map::default()
+        };
+        for (pos, cols) in &moved {
+            changed.entry(*pos).or_default().extend(cols);
+        }
+        if flow.queue.is_empty() && flow.slow.is_empty() {
             // (Others may change the world before it's asked again.)
             flow.cells.clear();
         }
         self.flow = flow;
         if hot {
-            let cells = (moved.into_iter()).flat_map(|(pos, col)| self.lava_in(pos, col));
+            let moved =
+                (moved.into_iter()).flat_map(|(p, cols)| cols.into_iter().map(move |c| (p, c)));
+            let cells = moved.flat_map(|(pos, col)| self.lava_in(pos, col));
             let cells = cells.collect();
             self.hot.all_moved(cells, self.ticks);
+            self.hot.still_run(&crept, self.ticks);
         }
         for (a, b) in met {
             self.meet(a, b);
@@ -692,6 +711,9 @@ struct Running<'a> {
     met: Vec<((Cell, Held), (Cell, Held))>,
     /// Counts on from tick to tick.
     round: i64,
+    /// Whether what lava goes on is noted, and where it did.
+    hot: bool,
+    crept: Vec<Cell>,
 }
 
 impl Running<'_> {
@@ -816,7 +838,7 @@ impl Running<'_> {
             }
             b + m >= CELL
         };
-        if nature.is_some() {
+        if fluid != Fluid::Aether {
             self.cells.lies(self.land, c, floor);
         }
         if !floor || a == 0 {
@@ -824,6 +846,9 @@ impl Running<'_> {
         }
         if let Some(by) = nature {
             return self.run(c, (a, natural, fluid), by) || moved;
+        }
+        if fluid == Fluid::Lava {
+            return self.creep(c, (a, natural, fluid)) || moved;
         }
         // Spread to the cells beside that hold less, lowest first, each a
         // share of the difference to what's left here.

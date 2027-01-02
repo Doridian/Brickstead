@@ -316,8 +316,12 @@ impl Cells {
     }
 
     /// Write what changed back into `world`, and say which columns did, in
-    /// what's in them or how it runs.
-    pub fn settle(&mut self, world: &mut World, mut did: impl FnMut(SectionPos, (usize, usize))) {
+    /// what's in them or how it runs, and whether it's lava.
+    pub fn settle(
+        &mut self,
+        world: &mut World,
+        mut did: impl FnMut(SectionPos, (usize, usize), bool),
+    ) {
         let mut all = std::mem::take(&mut self.changed);
         // By column, then up.
         let tall = (BLOCKS * LAYERS) as i64;
@@ -345,7 +349,7 @@ impl Cells {
                 let fluid = Fluid::from_index(b.kind[k] & FLUID).unwrap_or_default();
                 let layer = c.1.rem_euclid(tall) as u16;
                 cells.push((layer, b.amount[k] as u16, fluid));
-                let lies = b.amount[k] > 0 && fluid == Fluid::Water && b.kind[k] & LIES != 0;
+                let lies = b.amount[k] > 0 && fluid != Fluid::Aether && b.kind[k] & LIES != 0;
                 let speed = if lies { b.speed[k] } else { [0; 2] };
                 runs.push((layer as u8, speed));
             }
@@ -360,7 +364,7 @@ impl Cells {
                 world.set_runs(pos, col, told.clone());
             }
             if world.refill(pos, col, &cells) || told.is_some() {
-                did(pos, col);
+                did(pos, col, cells.iter().any(|c| c.2 == Fluid::Lava));
             }
         }
         all.clear();

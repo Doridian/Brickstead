@@ -553,6 +553,11 @@ impl WeatherState {
         self.shut[1]
     }
 
+    /// Whether rain falls here.
+    pub fn rains(&self) -> bool {
+        (self.here).is_some_and(|[_, rain, snow, _]| rain * (1.0 - snow) > 0.1)
+    }
+
     /// How much of what's overhead is roof, 0 to 1.
     pub fn under_roof(&self) -> f32 {
         self.muffled
