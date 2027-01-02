@@ -718,8 +718,9 @@ async fn reach(target: &Target) -> anyhow::Result<Reached> {
         use wtransport::error::{ConnectingError::ConnectionError as Lost, ConnectionError};
         tries += 1;
         match endpoint.connect(url).await {
-            // On a busy computer the library now and then loses its place in
-            // the greeting, at either end, and hangs up over it.
+            // On a busy computer a server with wtransport 0.7 now and then loses
+            // its place in the greeting, and hangs up over it (1 in 1000; with
+            // 0.8 none of 30,000 did).
             Err(Lost(ConnectionError::ApplicationClosed(_) | ConnectionError::LocalH3Error(_)))
                 if tries < 4 => {}
             other => break other.with_context(|| format!("connecting to {url}"))?,
@@ -764,7 +765,9 @@ pub async fn probe(target: &Target) -> anyhow::Result<(Key, ServerStatus, Durati
     let rtt = r.connection.rtt();
     // Done, properly: it's waiting to hear who we are.
     let _ = tokio::time::timeout(Duration::from_millis(500), r.send.finish()).await;
-    r.connection.close(0u32.into(), b"thanks");
+    // (Not `close`, which waits up to two seconds for the other end's answer:
+    // we go before that.)
+    r.connection.abort(0u32.into(), b"thanks");
     let _ = tokio::time::timeout(Duration::from_millis(500), r.endpoint.wait_idle()).await;
     Ok((r.hello.server, r.status, rtt))
 }
@@ -805,14 +808,14 @@ pub async fn connect(target: &Target, login: &Login) -> anyhow::Result<Joined> {
     };
     if let Some(why) = refused {
         // It waits for that. (Said before the runtime goes away.)
-        connection.close(0u32.into(), b"bye");
+        connection.abort(0u32.into(), b"bye");
         let _ = tokio::time::timeout(Duration::from_millis(100), endpoint.wait_idle()).await;
         return Err(why);
     }
     let (end, net) = protocol::in_process();
     let task = tokio::spawn(async move {
         pump(net, send, recv, protocol::MAX_FRAME, usize::MAX, None).await;
-        connection.close(0u32.into(), b"bye");
+        connection.abort(0u32.into(), b"bye"); // (As in `probe`.)
         let _ = tokio::time::timeout(Duration::from_millis(500), endpoint.wait_idle()).await;
     });
     Ok(Joined {
