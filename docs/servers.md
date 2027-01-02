@@ -64,6 +64,8 @@ With accounts, the server hears from the hub when a player signs a device out or
 
 A server can add things to its world that players get as they join: see [packs.md](packs.md). Everybody who joins is sent them, so only add packs you trust to be fine for your players. Packs can have code in them, which runs on the server once an op allows it: see [mods.md](mods.md#running-one) for what it can and can't do.
 
+A mod runs in a box that it shouldn't get out of. In case one ever does, give a server with mods you didn't write an account of its own on its computer, without a password or `sudo`, that can write to nothing but the server's folder: then that's all there is to lose. With systemd, `DynamicUser=yes` and `StateDirectory=brickstead` in the service do that, as do most containers.
+
 ## Metrics
 
 The server can tell [Prometheus](https://prometheus.io), or anything else that reads its text format, how it's doing. It doesn't unless asked to, with `--metrics 127.0.0.1:9433` or in `server.toml`:

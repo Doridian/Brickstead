@@ -113,9 +113,10 @@ impl Server {
             Wish::Move { player, to } => self.mod_moves(it, player, DVec3::from_array(to)),
             Wish::Say { line } => {
                 if self.has(it, Right::Chat) && talks(it, self.ticks, TO_ALL) {
-                    let line = signed(it, &line);
-                    log::info!("{line}");
-                    self.chat(line);
+                    // (With what else it logs: at two lines a second it could
+                    // fill a disk.)
+                    it.log(self.ticks, &format!("says: {line}"));
+                    self.chat(signed(it, &line));
                 }
             }
             Wish::Tell { player, line } => {

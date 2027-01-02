@@ -311,10 +311,12 @@ What a pack's author writes is in [packs.md](packs.md). A pack is data: it sets 
 What a mod's author and a server's owner need is in [mods.md](mods.md). A mod is a stranger's code, and is held to this (`server/src/mods`):
 
 - **An interpreter** (wasmi) runs it, in one file (`engine.rs`) that another engine can take the place of. Nothing's compiled to machine code, so a mistake in the engine is less likely to let code out, and there's no compiler to keep busy with a module made for it.
-- **Everything costs fuel**, by what it takes: growing memory and tables more than a sum, and copying by the byte. A call runs 50,000 at a time. Where a portion ends it waits, and goes on in the next as if nothing had been (`a_call_that_waits_goes_on_as_if_nothing_had_been` tries that on programs made by chance). The clock is looked at after each portion, so the 3 ms that all mods have of a tick are kept but for one.
+- **Everything costs fuel**, by what it takes: growing memory and tables more than a sum, and copying by the byte. A call runs 50,000 at a time. Where a portion ends it waits, and goes on in the next as if nothing had been (`a_call_that_waits_goes_on_as_if_nothing_had_been` tries that on programs made by chance). The clock is looked at after each portion, so the 3 ms that all mods have of a tick are kept but for one. What comes of what they did isn't in that: bricks that have come loose fall afterwards, in the same share of the tick as anybody's.
 - **The server's never called from within the engine.** A question ends the portion as a trap would; the server answers with all of itself at hand, and the call goes on. So the engine holds no pointer to the server.
 - **Wishes, not deeds.** What a call wants done comes as a list at its end, which is read like a message from a client, and done only if the call ended well. So a mod that dies half way leaves nothing half done. It begins anew with what it had saved, which is why it has to save what matters.
-- **What it keeps** is written with the rest of the world, so that the two agree after a crash.
+- **What it keeps** is only ever written with the rest of the world, so that the two agree after a crash. What's in bags may change between a call and its wishes, so a trade (`Wish::Trade`) is looked at as it's done, and takes its note with it.
+- **Permission** is for a module, by its hash: a pack's name is anybody's.
+- **What players do** may make a mod go wrong, so that's no reason to turn it off: it begins anew, after ever longer pauses.
 - **Players' ids** in a mod are hashed with a secret of the world's and the pack's name: two mods, or two servers with the same mod, can't find out that they know the same player.
 
 Reading a module takes up to 0.1 s, and letting go of one some milliseconds, so both are done on threads of their own.

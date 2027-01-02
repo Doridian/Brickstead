@@ -19,7 +19,7 @@ Put its pack where [packs go](packs.md#installing-one). It doesn't run yet: ops 
 
 Players talk to a mod with its pack's name: `/king start`.
 
-**How safe is it?** A mod gets at nothing but the world it's in, and there only at what it has the right to: no files, no network, no addresses of players, nor who they are elsewhere (each mod knows them by numbers of its own). It can't hold the server up, as all mods together have 3 ms of a tick. But what it may do in the world it can do badly or meanly, so only allow `build` or `items` to one you trust with your builds. The server's log says each minute how much a mod has changed.
+**How safe is it?** A mod gets at nothing but the world it's in, and there only at what it has the right to: no files, no network, no addresses of players, nor who they are elsewhere (each mod knows them by numbers of its own). Its own work can't hold the server up, as all mods together have 3 ms of a tick. What it does in the world can, as if players did it: bricks it has come loose fall, water it lets out runs, and one that means to can make ticks take up to 22 ms with that, and single ones longer than the 33 there are (67 was the longest seen, as a house of 2,000 pieces lost the one it stood on). And what it may do it can do badly or meanly, so only allow `build` or `items` to one you trust with your builds. The server's log says each minute how much a mod has changed.
 
 Mods don't run in worlds kept in the browser.
 
@@ -84,7 +84,7 @@ So what it asks is as things were before any of that. `carries` doesn't know of 
 | `bricks_in` | 64 studs each way, and 8 million cubic units in all: 20 studs each way, say |
 | Saved | 1 MB in 4096 pieces of at most 64 kB |
 | Timers | 256 |
-| Log | 20 lines a minute |
+| Log | 20 lines a minute of 300 letters, with what it says to everybody |
 
 What's over is left out, and the log says so.
 

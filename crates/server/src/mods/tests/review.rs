@@ -406,3 +406,17 @@ fn who_does_much_in_a_tick_keeps_no_mod_from_hearing_of_others() {
     let said = lines(&other);
     assert!(said.iter().any(|l| l.contains("try again")), "{said:?}");
 }
+
+#[test]
+fn what_a_mod_says_goes_to_the_log_with_what_else_it_writes_there() {
+    let mut s = running(with(vec![code("a", plain("(i64.const 0)"), &ALL)]), None);
+    let mut it = s.mods.all.remove(0);
+    it.logged = (0, 0);
+    for _ in 0..99 {
+        it.talk = 60;
+        it.wishes.push_back(Wish::Say { line: "x".into() });
+        s.grant(&mut it);
+    }
+    assert_eq!(it.logged.1, 99);
+    assert!(it.logged.1 > LOGGED);
+}
