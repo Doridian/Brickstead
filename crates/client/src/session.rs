@@ -19,6 +19,7 @@ use brickstead_common::rules::Rules;
 use brickstead_common::shape::{BrickKind, ShapeRegistry};
 use brickstead_common::survival::bag::Bag;
 use brickstead_common::survival::health::{self, Harm};
+use brickstead_common::weather::Forced;
 use brickstead_worldgen::GEN_VERSION;
 use glam::DVec3;
 use web_time::Instant;
@@ -593,7 +594,7 @@ impl Session {
                 self.terrain = Some(Terrain::new(seed));
                 self.spawn = Some((spawn, yaw));
                 self.kept = kept;
-                self.day = Some((day, Instant::now()));
+                self.day = Some((sane(day), Instant::now()));
             }
             // (In one's own world there's nobody to tell.)
             ServerMsg::Chat(line) if self.is_own && line.ends_with(" joined") => {}
@@ -610,7 +611,7 @@ impl Session {
                 }
                 self.waves.extend(pushes);
             }
-            ServerMsg::Day(day) => self.day = Some((day, Instant::now())),
+            ServerMsg::Day(day) => self.day = Some((sane(day), Instant::now())),
             ServerMsg::Rules(rules) => self.rules = rules,
             ServerMsg::Bag(bag) => {
                 self.bag_told = Some(bag);
@@ -635,7 +636,13 @@ impl Session {
             ServerMsg::Place(at) => self.put = Some(at),
             ServerMsg::Dropped(all) => self.dropped = all,
             ServerMsg::Weather { secs, forced } => {
-                self.weather = Some((secs, forced, Instant::now()));
+                let forced = forced.map(|f| Forced {
+                    x: sane(f.x),
+                    z: sane(f.z),
+                    since: sane(f.since),
+                    ..f
+                });
+                self.weather = Some((sane(secs), forced, Instant::now()));
             }
             ServerMsg::Riding(ride) => self.riding = ride,
             ServerMsg::Crash(c) => self.crashes.push(c),
@@ -1055,6 +1062,17 @@ impl Drop for Session {
         {
             log::error!("server thread panicked");
         }
+    }
+}
+
+/// A time or a place for the weather, as a server says it: some centuries or
+/// light seconds off at most, which reckoning with it can take.
+pub(crate) fn sane(x: f64) -> f64 {
+    const MOST: f64 = 1e10;
+    if x.is_finite() {
+        x.clamp(-MOST, MOST)
+    } else {
+        0.0
     }
 }
 

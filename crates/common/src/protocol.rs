@@ -12,6 +12,7 @@ use crate::survival::bag::Bag;
 use crate::survival::gear::Kit;
 use crate::survival::health::Harm;
 
+pub mod bounds;
 mod edits;
 mod frames;
 mod moving;
@@ -20,6 +21,7 @@ mod player;
 pub mod running;
 pub mod works;
 
+pub use bounds::Bounded;
 pub use edits::*;
 pub use frames::*;
 pub use moving::*;
@@ -175,8 +177,9 @@ pub struct Push {
     pub dh: i16,
 }
 
-/// `msgs` with edits that follow on from one another as one message each: a
-/// big building is twenty thousand of them.
+/// `msgs` with edits that follow on from one another as one message each (a
+/// big building is twenty thousand of them), and those with very much to say
+/// as several.
 pub fn condensed(msgs: Vec<ServerMsg>) -> Vec<ServerMsg> {
     let mut out: Vec<ServerMsg> = Vec::with_capacity(msgs.len().min(1024));
     for msg in msgs {
@@ -187,7 +190,7 @@ pub fn condensed(msgs: Vec<ServerMsg>) -> Vec<ServerMsg> {
             seq: None,
         } = msg
         else {
-            out.push(msg);
+            bounds::parted(msg, &mut out);
             continue;
         };
         match out.last_mut() {
@@ -195,7 +198,12 @@ pub fn condensed(msgs: Vec<ServerMsg>) -> Vec<ServerMsg> {
                 section: at,
                 from_version: first,
                 ops,
-            }) if *at == section && *first + ops.len() as u64 == from_version => ops.push(op),
+            }) if *at == section
+                && *first + ops.len() as u64 == from_version
+                && ops.len() < bounds::PART =>
+            {
+                ops.push(op)
+            }
             _ => out.push(ServerMsg::Edits {
                 section,
                 from_version,

@@ -66,6 +66,7 @@ mod stopped;
 mod strain;
 mod streaming;
 mod survival;
+mod torrents;
 mod town;
 mod turning;
 mod twisters;

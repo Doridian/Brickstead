@@ -96,6 +96,9 @@ const WITHIN: f64 = 1600.0;
 const LOOKS: u32 = 3;
 /// Most cells waiting: a breach into a huge dry space floods it bit by bit.
 const MAX_WAITING: usize = 200_000;
+/// Cells said to run in one message; the rest of a section's with the next.
+/// (All 655,360 would be 2 MB, and a message may have one.)
+const MOST_RUNS: usize = 200_000;
 
 /// In this many ticks lava moves on twice, a round in the last of them and one
 /// halfway there. Players are told of it, and it hardens, once in so many.
@@ -660,10 +663,19 @@ impl Server {
 
     /// Send the water changed since the last time, a section at a time.
     pub(crate) fn send_water(&mut self) {
-        for (pos, cols) in std::mem::take(&mut self.flow.changed) {
+        for (pos, mut cols) in std::mem::take(&mut self.flow.changed) {
             let Some(section) = self.world.section(pos) else {
                 continue;
             };
+            let mut runs = 0;
+            let later = cols.extract_if(.., |&(x, z)| {
+                runs += section.water().runs(x, z).len();
+                runs > MOST_RUNS
+            });
+            let later: Vec<_> = later.collect();
+            if !later.is_empty() {
+                self.flow.changed.entry(pos).or_default().extend(later);
+            }
             #[cfg(test)]
             {
                 self.flow.sent += 1;
