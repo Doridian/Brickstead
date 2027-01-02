@@ -202,6 +202,8 @@ impl App {
         self.particles = Default::default();
         self.fights = Default::default();
         self.bolts.clear();
+        self.packs.leave();
+        self.audio.forget_given();
         self.inventory.set_open(false);
         self.book = Default::default();
         self.goals = Default::default();

@@ -3,13 +3,15 @@
 //! All of it comes from a stranger: `pack::checked` has been over the list
 //! (`Session::hear`), and every file is what its hash says or isn't kept.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use brickstead_common::colour::{is_crystal, is_glass};
-use brickstead_common::pack::{BYTES, Hash, Held, PIECE, THINGS, hash, model};
+use brickstead_common::pack::{BYTES, Bolt, Hash, Held, PIECE, THINGS, hash, model};
 use brickstead_common::shape::Colour;
 use glam::Vec3;
+use web_time::Instant;
 
 use crate::avatar::Model;
 use crate::mesh::{FreeQuad, SectionMesh};
@@ -30,16 +32,29 @@ pub struct Piece {
     pub bytes: Vec<u8>,
 }
 
-/// The files there are, and the one that's coming.
+/// How often packs that change are taken, and how many of their things' models
+/// are made in a frame: a server could have all of them change each frame.
+const EVERY: Duration = Duration::from_secs(1);
+const MADE: usize = 4;
+
+/// The files there are, each what its hash says, whichever server sent it;
+/// and of this server's the one that's coming, and those it sent wrong.
 #[derive(Default)]
 pub struct Files {
     all: HashMap<Hash, Arc<[u8]>>,
     coming: Option<(Hash, Vec<u8>)>,
+    spoilt: HashSet<Hash>,
 }
 
 impl Files {
     pub fn get(&self, of: &Hash) -> Option<&Arc<[u8]>> {
         self.all.get(of)
+    }
+
+    /// Forget what's between us and this server.
+    fn leave(&mut self) {
+        self.coming = None;
+        self.spoilt.clear();
     }
 
     fn room(&self) -> usize {
@@ -54,7 +69,7 @@ impl Files {
         // (What's seen comes before what's heard.)
         let models = things.iter().map(|t| t.model);
         let mut wanted = models.chain(things.iter().flat_map(|t| t.files()));
-        let next = wanted.find(|h| !self.all.contains_key(h))?;
+        let next = wanted.find(|h| !self.all.contains_key(h) && !self.spoilt.contains(h))?;
         self.coming = Some((next, Vec::new()));
         Some(next)
     }
@@ -75,19 +90,15 @@ impl Files {
                 return;
             }
         }
-        // (One that isn't what it's called would come no better another time:
-        // it's kept as nothing, which no model or sound is.)
-        let whole = fits && hash(so_far) == *of;
-        let file = if whole {
-            std::mem::take(so_far)
-        } else {
-            Vec::new()
-        };
-        if !whole {
-            log::warn!("a file of the server's packs isn't what it's said to be");
-        }
         let of = *of;
+        let file = std::mem::take(so_far);
         self.coming = None;
+        // (It would come no better from this server another time.)
+        if !fits || hash(&file) != of {
+            log::warn!("a file of the server's packs isn't what it's said to be");
+            self.spoilt.insert(of);
+            return;
+        }
         if self.room() + file.len() > KEPT {
             let wanted: Vec<Hash> = things.iter().flat_map(|t| t.files()).collect();
             self.all.retain(|h, _| wanted.contains(h));
@@ -103,26 +114,41 @@ impl Files {
 pub struct Packs {
     pub things: Vec<Arc<Held>>,
     pub files: Files,
-    /// Which of the things' models the renderer has.
-    drawn: Vec<bool>,
+    /// What the renderer has for each thing: its model, and its bolt.
+    drawn: Vec<Option<Drawn>>,
+    /// When they were last others.
+    changed: Option<Instant>,
 }
+
+type Drawn = (Hash, Option<Bolt>);
 
 impl Packs {
     /// There's a new renderer, with none of the models.
     pub fn redraw(&mut self) {
-        self.drawn.iter_mut().for_each(|d| *d = false);
+        self.drawn.clear();
+    }
+
+    /// The world's left, and so is all its server had.
+    pub fn leave(&mut self) {
+        self.things.clear();
+        self.files.leave();
+        self.changed = None;
+        name_them(&[]);
     }
 
     /// What's new of them. Whether they're others than they were; `first` is
     /// where their meshes are among the figures' parts.
     pub fn step(&mut self, session: &mut Session, draw: Option<(&mut Renderer, usize)>) -> bool {
-        let new = session.take_things();
+        let waits = self.changed.is_some_and(|t| t.elapsed() < EVERY);
+        let new = if waits { None } else { session.take_things() };
+        let same = |new: &Vec<Held>| new.iter().eq(self.things.iter().map(|t| &**t));
+        let new = new.filter(|n| !same(n));
         let changed = new.is_some();
         if let Some(new) = new {
             name_them(&new);
             self.things = new.into_iter().map(Arc::new).collect();
-            self.drawn = vec![false; self.things.len()];
             self.files.coming = None;
+            self.changed = Some(Instant::now());
         }
         for piece in session.take_pieces() {
             self.files.take(&piece, &self.things);
@@ -135,19 +161,26 @@ impl Packs {
         let Some((renderer, first)) = draw else {
             return changed;
         };
+        let mut made = 0;
+        self.drawn.resize(THINGS, None);
         for ((k, t), drawn) in self.things.iter().enumerate().zip(&mut self.drawn) {
-            let Some(file) = self.files.get(&t.model).filter(|_| !*drawn) else {
+            let file = self.files.get(&t.model);
+            let want = file.map(|_| (t.model, t.fires.as_ref().map(|f| f.bolt)));
+            if *drawn == want || made == MADE {
                 continue;
-            };
-            *drawn = true;
-            renderer.set_figure_part(first + 2 * k, &model_of(file));
+            }
+            // (Without its file there's nothing, rather than another's.)
+            let model = file.map_or_else(SectionMesh::default, |f| model_of(f));
+            renderer.set_figure_part(first + 2 * k, &model);
             renderer.set_figure_part(first + 2 * k + 1, &bolt_of(t));
+            *drawn = want;
+            made += 1;
         }
         changed
     }
 }
 
-fn model_of(file: &[u8]) -> SectionMesh {
+pub(crate) fn model_of(file: &[u8]) -> SectionMesh {
     let mut m = Model::default();
     for f in model::faces(file).unwrap_or_default() {
         m.face(f.corners, Colour(f.colour));

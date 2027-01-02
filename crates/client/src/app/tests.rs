@@ -15,6 +15,7 @@ use super::*;
 use crate::input::bindings::{Act, Bind, On};
 use crate::ui::menu::Screen;
 
+mod hostile;
 mod plans;
 mod shaping;
 

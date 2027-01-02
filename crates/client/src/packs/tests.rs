@@ -83,8 +83,11 @@ fn what_isnt_what_it_says_is_neither_kept_nor_asked_for_again() {
         files.take(&piece(hash(&other), 0, &other), &all);
         assert!(files.get(&hash(&other)).is_none());
         files.take(&bad, &all);
-        assert_eq!(files.get(&of).unwrap().len(), 0);
+        assert!(files.get(&of).is_none());
         assert_ne!(files.next(&all), Some(of));
+        // Another server may have it.
+        files.leave();
+        assert_eq!(files.next(&all), Some(of));
     }
 }
 
