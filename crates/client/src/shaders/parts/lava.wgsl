@@ -312,6 +312,60 @@ fn lava_surface(rel: vec3<f32>, contact: f32, footprint: f32) -> vec3<f32> {
     return max(col, lava_glow(contact * (0.78 + 0.1 * lap + 0.14 * streak)));
 }
 
+// The crust of lava going down a slope, `across` and `down` it: how far (in
+// plates) the nearest seam is (x), and ropes of it, drawn out the way it goes
+// (y, 0 to 1).
+fn lava_crust(across: f32, down: f32) -> vec2<f32> {
+    let bend = 34.0 * (tiled_noise(vec2(across, 0.5 * down), 130.0) - 0.5);
+    let p = vec2(across + bend, down);
+    let rope = 0.6 * tiled_noise(p * vec2(2.0, 1.0), 210.0) + 0.4 * tiled_noise(p * vec2(3.0, 1.0), 400.0);
+    let big = plates(p * vec2(2.0, 1.0), 150.0);
+    let small = plates(p * vec2(2.0, 1.0) + 300.0, 370.0);
+    return vec2(min(big.x, 0.45 * small.x + 0.12), rope);
+}
+
+// Lava creeping down a slope at camera-relative `rel`, before fog. `slope`: how
+// its surface does along x and z. `heat`: how fast it goes, 0 to 1; `edge`: 1
+// at its edge, where it's cold, to 0.
+fn lava_creeps(rel: vec3<f32>, slope: vec2<f32>, heat: f32, edge: f32, footprint: f32) -> vec3<f32> {
+    let at = rel.xz + g.water.yz;
+    let steep = length(slope);
+    // (By its height, so it needn't be known which way it goes: all of it
+    // comes down alike. Whole times 6.4 units a second fit CLOCK.)
+    let down = 2.0 * (rel.y + g.refract.y) + 25.6 * g.water.x;
+    // Down x it's drawn out along that, and down z along z.
+    let along = smoothstep(0.3, 0.7, slope.x * slope.x / max(steep * steep, 1e-4));
+    var crust = vec2(0.0);
+    if along < 1.0 {
+        crust += (1.0 - along) * lava_crust(at.x, down);
+    }
+    if along > 0.0 {
+        crust += along * lava_crust(at.y + 1900.0, down);
+    }
+    let patches = tiled_noise(at + vec2(0.0, 0.5 * down), 90.0);
+    let cold = edge * (0.75 + 0.5 * patches);
+    let hot = clamp(0.2 + 0.75 * heat + 0.55 * (patches - 0.5) + 0.5 * (crust.y - 0.5) - 0.9 * cold, 0.0, 1.0);
+    // Seams of it lie open, the wider the hotter it is.
+    let fine = 1.0 - smoothstep(5.0, 22.0, footprint);
+    let open = mix(0.03, 0.62, hot * hot);
+    let soft = max(0.05, footprint / 30.0);
+    let bare = mix(smoothstep(0.1, 0.8, hot), 1.0 - smoothstep(open - soft, open + soft, crust.x), fine);
+    let melt = lava_glow(0.56 + 0.3 * hot + 0.3 * (crust.y - 0.5));
+    let halo = exp(-max(crust.x - open, 0.0) / 0.12) * fine;
+    // Its crust lies in folds, drawn up where it goes slower, and catches the
+    // light.
+    let bow = 110.0 * (patches - 0.5) + 26.0 * crust.y;
+    let fold = sin((down + bow) * (TAU / WAVE_PERIOD) * 850.0) * (1.0 - smoothstep(1.0, 4.0, footprint));
+    let grain = tiled_noise(at + vec2(0.0, down), 1700.0) - 0.5;
+    let out = normalize(slope + 1e-4);
+    let rough = vec2(crust.y - 0.5, patches - 0.5) * 0.9 * fine + out * 0.3 * fold + grain * 0.7 * fine;
+    let n = normalize(vec3(rough.x - slope.x, 1.0, rough.y - slope.y));
+    let key = max(dot(n, normalize(vec3(0.55, 0.6, 0.35))), 0.0);
+    let skin = vec3(0.05, 0.036, 0.033) * (0.15 + 1.4 * key * key) * (0.8 + 0.8 * grain)
+        + lava_glow(0.05 + 0.2 * hot + 0.3 * halo + 0.05 * fold * hot);
+    return mix(skin, melt, bare);
+}
+
 // Rock by the lava sea, `lit` (before fog) at camera-relative `rel`, as
 // the lava laps over it: under it up to where it reaches now, and still
 // glowing from it for a little above. Streamed terrain only (`side` 1).
@@ -343,4 +397,26 @@ fn smoulder(base: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let xz = rel.xz + g.water.yz + rel.y + g.refract.y;
     let heat = 0.6 * tiled_noise(xz + vec2(t, 0.0), 71.0) + 0.4 * tiled_noise(xz - vec2(0.0, 2.0 * t), 190.0);
     return mix(base, lava_glow(mix(0.4, 0.74, smoothstep(0.2, 0.85, heat))), 0.8);
+}
+
+// Seconds till lava that went cold is dark (cooling.rs).
+const COOLS = 30.0;
+
+// What rock glows that was lava till `hardened` (`Cooled::stamp`): less and
+// less, and longest in the cracks of its crust.
+fn still_hot(hardened: u32, rel: vec3<f32>) -> vec3<f32> {
+    var age = g.water.x - f32(hardened - 1u) / 8.0;
+    age = max(select(age, age + CLOCK, age < -0.5 * CLOCK), 0.0);
+    if age >= COOLS {
+        return vec3(0.0);
+    }
+    let xz = rel.xz + g.water.yz + 0.7 * (rel.y + g.refract.y);
+    // (Not all of it as fast.)
+    let cold = clamp(age / COOLS * mix(1.3, 0.9, tiled_noise(xz, 130.0)), 0.0, 1.0);
+    let seam = plates(xz, 420.0).x;
+    let crack = 1.0 - smoothstep(0.02, 0.3 - 0.2 * cold, seam);
+    // (It had its crust already as it ran.)
+    let skin = 0.4 * exp(-4.0 * cold);
+    let heat = mix(skin, max(0.86 - 0.5 * cold, skin), crack);
+    return lava_glow(heat) * (1.0 - smoothstep(0.7, 1.0, cold));
 }

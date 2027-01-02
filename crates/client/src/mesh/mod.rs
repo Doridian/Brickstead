@@ -113,7 +113,8 @@ impl SectionMesh {
 ///
 /// - `pos`: section-local centre of the stud's base, 3 × 10 bits.
 /// - `face_colour`: direction it points (face index, 3 bits) and colour
-///   index (shifted left by 3).
+///   index (shifted left by 3); over its 16 bits, when it was still lava
+///   (`cooling.rs`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Stud {
@@ -132,7 +133,8 @@ pub struct Stud {
 ///   modulo a stud along u and v (4 bits each), and how deep its hollow
 ///   is in units (7 bits), for drawing the hollow underside. On other faces
 ///   of bricks, bits 17 and 18: which axis the material's grain runs along
-///   (0 y, 1 x, 2 z).
+///   (0 y, 1 x, 2 z); and the 13 over those, when it was still lava
+///   (`cooling.rs`).
 ///
 /// Faces are numbered +X, -X, +Y, -Y, +Z, -Z. For a face on axis `a`, u is
 /// axis `(a + 1) % 3` and v is axis `(a + 2) % 3`, so u × v points along +a.
@@ -290,7 +292,8 @@ struct Collected {
 }
 
 impl Collected {
-    fn add(&mut self, brick: &SectionBrick, sh: &BrickShape, still: usize) {
+    /// (`hot`: if it's lava that went cold, when: `Cooled::stamp`.)
+    fn add(&mut self, brick: &SectionBrick, sh: &BrickShape, still: usize, hot: u16) {
         let origin = brick.pos.get();
         let paint = sh.paint.as_ref();
         let base = paint.map_or(brick.kind.colour, |p| p.base());
@@ -341,7 +344,7 @@ impl Collected {
                         under: (hollow && face == bottom && plane == bottom_plane)
                             .then(|| b.max[axis] - b.min[axis]),
                         grain,
-                        fluid: 0,
+                        fluid: hot << 3,
                     });
                 } else {
                     side.carry.push(rect);
@@ -385,7 +388,11 @@ impl Collected {
             let a = (face / 2) as usize;
             let colour = paint.map_or(brick.kind.colour, |p| p.studs);
             let side = self.layers[layer(colour)].side(face, p[a]);
-            side.studs.push((p[(a + 1) % 3], p[(a + 2) % 3], colour.0));
+            side.studs.push((
+                p[(a + 1) % 3],
+                p[(a + 2) % 3],
+                colour.0 as u32 | (hot as u32) << 16,
+            ));
         }
     }
 
@@ -448,7 +455,7 @@ pub fn mesh_gliding(
             true => turning::still_faces(reg, &brick, sh),
             false => sh.faces.len(),
         };
-        faces.add(&brick, sh, still);
+        faces.add(&brick, sh, still, glide.cooled.stamp(brick.pos.get()));
     }
     let Collected {
         mut layers,

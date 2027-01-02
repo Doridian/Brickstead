@@ -29,7 +29,8 @@ pub(super) struct Emitter {
     /// Which axis its grain runs along, as in [`Quad`].
     pub grain: u8,
     /// A fluid's: what its quad's upper bits say, besides a top's
-    /// (`water_faces`). Only faces with the same merge.
+    /// (`water_faces`). Only faces with the same merge. Or when rock was still
+    /// lava (`cooling.rs`).
     pub fluid: u16,
 }
 
@@ -42,7 +43,7 @@ pub(super) struct Side {
     pub hide: Vec<Rect>,
     /// Where there's a pane of glass against it that it shows through.
     pub glazed: Vec<Rect>,
-    pub studs: Vec<(i32, i32, u16)>,
+    pub studs: Vec<(i32, i32, u32)>,
     pub carry: Vec<Rect>,
     /// How many of `emit`, its last, nothing hides.
     pub over: usize,
@@ -381,7 +382,7 @@ pub(super) fn mesh_side(
         if shown {
             out.studs.push(Stud {
                 pos: at(u, v),
-                face_colour: face as u32 | (colour as u32) << 3,
+                face_colour: face as u32 | colour << 3,
             });
         }
     }

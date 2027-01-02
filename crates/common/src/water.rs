@@ -27,7 +27,7 @@ pub const FILM: i64 = 2;
 const STUD: i64 = UNITS_PER_STUD as i64;
 
 /// What fills a span.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Fluid {
     #[default]
     Water,

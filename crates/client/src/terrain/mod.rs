@@ -139,6 +139,7 @@ pub struct Terrain {
     /// Water that's drawn on its way, and the time that goes by: the one
     /// it's drawn at (seconds).
     glides: crate::glide::Glides,
+    cooling: crate::cooling::Cooling,
     trickles: crate::trickle::Trickles,
     pub clock: f64,
     /// The middle of the player's body, if that's in the dry room of a boat.
@@ -256,6 +257,7 @@ impl Terrain {
             beams: Default::default(),
             news: Default::default(),
             glides: Default::default(),
+            cooling: Default::default(),
             trickles: Default::default(),
             clock: 0.0,
             in_hold: None,
@@ -601,6 +603,7 @@ impl Terrain {
         self.extents.retain(|p, _| !here(p));
         self.blinking.forget(|p| here(&p));
         self.glides.forget(|p| here(&p));
+        self.cooling.forget(|p| here(&p));
         self.trickles.forget(|p| here(&p));
         self.turns.forget(here);
         self.pending_edits.retain(|p, _| !here(p));
@@ -682,6 +685,9 @@ impl Terrain {
             self.draw_water(pos, columns);
         }
         for p in self.glides.rested(self.clock) {
+            self.relight(p);
+        }
+        for p in self.cooling.cooled(self.clock) {
             self.relight(p);
         }
         let start = Instant::now();
@@ -832,7 +838,8 @@ impl Terrain {
             self.unmeshed.remove(&pos);
             self.meshing.insert(pos);
             let roofs = Box::new(self.roofs_over(pos));
-            let glide = self.glides.by(pos, self.clock);
+            let mut glide = self.glides.by(pos, self.clock);
+            glide.cooled = self.cooling.by(pos);
             self.jobs.submit(Job::Mesh(pos, snapshot, roofs, glide));
         }
     }

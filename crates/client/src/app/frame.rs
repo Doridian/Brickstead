@@ -830,7 +830,11 @@ impl App {
             for at in news.blown {
                 self.particles.blows_up(at);
             }
-            self.particles.quenched(news.steam, self.camera.pos, dt);
+            let mut steam = news.steam;
+            if self.weather.rains() {
+                steam.extend(news.cooled);
+            }
+            self.particles.quenched(steam, self.camera.pos, dt);
             self.particles.rushes(self.camera.pos, &news.fronts);
             (self.soundscape).rush(dt, self.camera.pos, &news.fronts);
             for (at, open) in news.doors {
