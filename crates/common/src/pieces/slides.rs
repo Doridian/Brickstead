@@ -123,16 +123,17 @@ fn in_wall(slide: Slide, p: DVec3) -> bool {
     let off = p - slide.way(s).at;
     let (flat, up) = (off.x.hypot(off.z), off.y);
     let r = flat.hypot(up);
-    // (A stud's corner may be nearer than its middle: what's beside it mustn't
+    // (Right at its bore there'd be room for a stud of water as far out as its
+    // outside. A stud's corner may be nearer than its middle: what's beside it mustn't
     // come through the wall. Nor may water, which goes from stud to stud, so
     // where that stands it's a stud thick in a bend; and a slope goes down
     // more than a plate a stud.)
     let (bore, mid) = (BORE, MID as f64);
     let thick = match slide {
         Slide::Left | Slide::Right if up < 0.0 => bore - 0.4..bore + 9.7,
-        Slide::Left | Slide::Right => bore - 0.4..mid + 2.2,
-        Slide::Slope => bore + 0.1..mid + 6.0,
-        _ => bore + 0.1..mid + 2.2,
+        Slide::Left | Slide::Right => bore - 1.0..mid + 2.2,
+        Slide::Slope => bore - 0.4..mid + 6.0,
+        _ => bore - 0.4..mid + 2.2,
     };
     thick.contains(&r)
 }
@@ -367,14 +368,30 @@ fn funnel() -> BrickShape {
         let beside = (q.x - FUNNEL_SIDE as f64).abs() < 45.0 && q.z < 80.0;
         if beside && q.z > FUNNEL_PIPE as f64 && (112.0..140.0).contains(&r) {
             // (A wall to either side: what came to lie on it would be seen to
-            // hang in the air.)
-            let side = (q.x - FUNNEL_SIDE as f64).abs() > 20.0;
-            let top = FUNNEL_IN as f64 + if side { 6.0 } else { -14.0 };
+            // hang in the air. In its middle it's level with the pipe's floor:
+            // higher, it would turn what comes out in towards the hole.)
+            let top = match (q.x - FUNNEL_SIDE as f64).abs() {
+                off if off > 20.0 => 6.0,
+                off if off > 10.0 => -14.0,
+                _ => -24.0,
+            } + FUNNEL_IN as f64;
             return (BOWL[5].1 as f64 - 20.0..top).contains(&q.y);
         }
-        let (top, _) = bowl(r);
         let out = (rim.0 + THICK) as f64;
-        (BOWL[0].0 as f64..out).contains(&r) && (top - 20.0..top).contains(&q.y)
+        // (Its outermost studs reach as far as the rim is high, and a plate
+        // more: what goes round fast up there would run over it.)
+        let edge = [(S, 0), (-S, 0), (0, S), (0, -S)]
+            .iter()
+            .any(|&(x, z)| (q.x + x as f64 - FUNNEL_MID).hypot(q.z + z as f64 - FUNNEL_MID) >= out);
+        let low = bowl(r).0;
+        // (Not in the pipe's mouth, where it would dam it.)
+        let mouth = q.z < FUNNEL_PIPE as f64 && (q.x - FUNNEL_SIDE as f64).abs() < BORE;
+        let top = if edge && !mouth {
+            (rim.1 + P) as f64
+        } else {
+            low
+        };
+        (BOWL[0].0 as f64..out).contains(&r) && (low - 20.0..top).contains(&q.y)
     });
     let mut holds = vec![joint(IVec3::new(FUNNEL_SIDE, FUNNEL_IN, 0), DVec3::NEG_Z)];
     let mut solid = vec![bx(
