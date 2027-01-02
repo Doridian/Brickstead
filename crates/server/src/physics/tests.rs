@@ -11,6 +11,8 @@ use super::pools::{Pool, Pools};
 use super::solid::merged;
 use super::*;
 
+mod steady;
+
 /// A world, and the physics in it.
 struct Scene {
     p: Physics,

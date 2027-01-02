@@ -547,6 +547,7 @@ impl Yard {
         self.keep_held();
         self.weigh();
         self.couple();
+        let led = self.led();
         let dt = self.rapier.integration_parameters.dt as f64;
         for n in 0..SUBSTEPS {
             self.now = around.sea.map_or(0.0, |s| s.now) + n as f64 * dt;
@@ -566,6 +567,10 @@ impl Yard {
             self.pull();
             self.shove();
             self.hold_together();
+            for l in &led {
+                let to = l.at((n + 1) as f32 / SUBSTEPS as f32);
+                self.rapier.bodies[l.body].set_next_kinematic_position(to);
+            }
             let before = self.minds_blows.then(|| self.courses());
             self.rapier.step_with_events(&Seams, &());
             if let Some(before) = before {
@@ -578,6 +583,18 @@ impl Yard {
             b.bounds = bounds_of(&self.rapier, self.origin, b.handle);
         }
         self.stir(around, dt * SUBSTEPS as f64)
+    }
+
+    /// What goes where it's put, and where to this tick.
+    fn led(&self) -> Vec<Led> {
+        (self.rapier.bodies.iter())
+            .filter(|(_, b)| b.is_kinematic() && !b.is_sleeping())
+            .map(|(body, b)| Led {
+                body,
+                from: *b.position(),
+                to: *b.next_position(),
+            })
+            .collect()
     }
 
     /// The bodies `which` says.
@@ -627,6 +644,26 @@ impl Yard {
                 b.add_force_at_point(rv(dir * f), point, true);
             }
         }
+    }
+}
+
+/// A body that goes where it's put, and its way there over a tick. All of it
+/// in the first substep, it'd be four times as fast and then stand, and throw
+/// off what's on it.
+struct Led {
+    body: RigidBodyHandle,
+    from: rapier3d::math::Pose,
+    to: rapier3d::math::Pose,
+}
+
+impl Led {
+    /// Where it is `t` of the way (0 to 1).
+    fn at(&self, t: f32) -> rapier3d::math::Pose {
+        let (a, b) = (&self.from, &self.to);
+        rapier3d::math::Pose::from_parts(
+            a.translation.lerp(b.translation, t),
+            a.rotation.slerp(b.rotation, t),
+        )
     }
 }
 

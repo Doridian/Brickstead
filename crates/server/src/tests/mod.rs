@@ -40,6 +40,7 @@ mod far;
 mod flowing;
 mod foes;
 mod goals;
+mod handling;
 mod harbour;
 mod hovering;
 mod killed;
