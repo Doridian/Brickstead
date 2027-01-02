@@ -410,7 +410,7 @@ impl Fauna {
             Sea | Flock => return None,
             RustHound => (vec![variant; two(rng, 3, 4)], 0),
             Cinder => (vec![variant; two(rng, 1, 3)], 0),
-            Wrecker | Witch | Colossus | Wireman | Papercut => (vec![variant], 0),
+            Wrecker | Witch | Colossus | Wireman | Papercut | BathDuck => (vec![variant], 0),
             Grin => (vec![variant; two(rng, 2, 3)], 0),
             Bramble | Snowman => (vec![variant; two(rng, 2, 3)], 0),
             Scarecrow => (vec![variant; two(rng, 1, 3)], 0),

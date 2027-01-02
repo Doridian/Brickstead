@@ -162,7 +162,51 @@ impl Animal {
                 sink: if self.act == Act::Huddle { 6.0 } else { 0.0 },
                 ..stand
             },
+            _ if self.info.species == Species::BathDuck => self.hold_bath_duck(stand),
             _ => stand,
+        }
+    }
+
+    /// It rides high, looking straight before it; tips over, its tail up;
+    /// leaps; and rolls about, dizzy.
+    fn hold_bath_duck(&self, stand: Held) -> Held {
+        let slow = |every: f64| self.slow(every);
+        let float = Held {
+            turn: 0.0,
+            pitch: 0.03 * slow(3.1),
+            side: 0.04 * slow(4.3),
+            sink: 7.0 - 0.6 * slow(3.7),
+            ..stand
+        };
+        match self.act {
+            Act::Dabble => Held {
+                pitch: -1.15,
+                head: -0.3,
+                ..float
+            },
+            // (It looks up at one, its eyes just out.)
+            Act::Hide => Held {
+                head: 0.25,
+                ..float
+            },
+            Act::Pounce => Held {
+                pitch: 0.55,
+                head: -0.2,
+                sink: -26.0,
+                ..float
+            },
+            Act::Huddle => Held {
+                pitch: 0.16 * slow(0.9),
+                side: 0.3 * slow(1.3),
+                head: 0.2 * slow(0.7),
+                ..float
+            },
+            Act::Flinch => Held {
+                pitch: 0.35,
+                side: 0.25 * slow(0.2),
+                ..float
+            },
+            _ => float,
         }
     }
 

@@ -699,7 +699,14 @@ pub fn layer_of(p: DVec3) -> Layer {
 /// What `species` gets about in.
 fn medium(species: Species) -> Medium {
     match species {
-        Species::Sea => Medium::Water { deep: 4.0 },
+        Species::Sea => Medium::Water {
+            deep: 4.0,
+            tall: 0.0,
+        },
+        Species::BathDuck => Medium::Water {
+            deep: foes::DEEP,
+            tall: 34.0,
+        },
         s => Medium::land(s.traits(), s.swims()),
     }
 }
@@ -708,7 +715,7 @@ fn medium(species: Species) -> Medium {
 fn surface(species: Species, s: &Spot) -> f64 {
     match species {
         Species::Sea => s.ground + 0.5 * s.depth(),
-        Species::Duck | Species::Gull => s.footing(true),
+        Species::Duck | Species::Gull | Species::BathDuck => s.footing(true),
         Species::Bee | Species::Butterfly | Species::Moth => s.ground + 20.0,
         Species::Fairy => s.ground + 30.0,
         Species::Cinder | Species::Witch => s.footing(true) + 60.0,

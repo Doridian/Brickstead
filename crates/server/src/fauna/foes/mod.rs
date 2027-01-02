@@ -2,7 +2,7 @@
 //! wreckers in hell, witches over the sky islands; and where the rules have
 //! it harder further out (docs/progression.md §1), brambles, scarecrows,
 //! snowmen and colossi on the land; and in the backrooms grins and wiremen,
-//! who keep to the dark, and papercuts, who don't.
+//! who keep to the dark, and papercuts and bath ducks, who don't.
 //!
 //! They're animals as far as getting about, being told of and being gone
 //! when nobody's there go; what's theirs is a [`Fight`]: how much they can
@@ -14,7 +14,8 @@
 //! handed to the server as [`Deed`]s (`crate::foes`).
 //!
 //! A group shares what it sees and whom it's after (`plan_foes`); each then
-//! goes about it its own way (`ways.rs`, `land.rs`, `dark.rs`, `paper.rs`).
+//! goes about it its own way (`ways.rs`, `land.rs`, `dark.rs`, `paper.rs`,
+//! `bath.rs`).
 //! When and where they come is in `coming.rs`, and for the backrooms in
 //! `dark.rs`.
 //!
@@ -32,6 +33,7 @@ use super::mind::{act, face, go, halt};
 use super::way::{self, Look};
 use super::*;
 
+mod bath;
 mod coming;
 mod dark;
 mod flying;
@@ -41,6 +43,7 @@ mod paper;
 mod tests;
 mod ways;
 
+pub(super) use bath::{DEEP, DIVES};
 pub use ways::BURNS;
 
 /// Most foes in the world, and round one player.
@@ -134,6 +137,11 @@ pub fn nature(species: Species) -> Nature {
             flinches: false,
             ..it
         },
+        Species::BathDuck => Nature {
+            health: 14,
+            sees: 1200.0,
+            ..it
+        },
         Species::Papercut => Nature {
             health: 10,
             sees: 1000.0,
@@ -166,6 +174,8 @@ enum Blow {
     },
     Rake,
     Stomp,
+    /// Up from under somebody, in a few steps.
+    Dive(bath::Dive),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -625,6 +635,10 @@ impl Fauna {
             self.stands_still(i, now);
             return;
         }
+        if a.species == Species::BathDuck && self.is_stranded(i, now) {
+            return;
+        }
+        let a = &self.animals[i];
         if dark::is_dark(a.species) && self.shuns_light(i, now) {
             return;
         }
@@ -653,6 +667,7 @@ impl Fauna {
             Species::Grin => self.grin(i, g, &w, now),
             Species::Wireman => self.wireman(i, g, &w, now),
             Species::Papercut => self.papercut(i, g, &w, now),
+            Species::BathDuck => self.bath_duck(i, g, &w, now),
             _ => self.witch(i, g, &w, now),
         }
     }
@@ -665,6 +680,7 @@ impl Fauna {
             Blow::Leap | Blow::Bite | Blow::Roll { .. } | Blow::Rake => Act::Warn,
             Blow::Throw(_) => Act::Cast,
             Blow::Smash { .. } | Blow::Stomp => Act::Smash,
+            Blow::Dive(_) => Act::Dabble,
         };
         act(a, what, now, ticks + 12);
         if let Some(f) = &mut a.fight {
@@ -782,6 +798,7 @@ impl Fauna {
                 }
             }
             Blow::Stomp => self.stomps(i, now),
+            Blow::Dive(at) => self.dives(i, s, at, now),
         }
     }
 

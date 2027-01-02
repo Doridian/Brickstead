@@ -174,7 +174,8 @@ impl Animal {
                     lift += 2.0 * (t * 21.0).sin().abs();
                 }
             }
-            Gait::Still => {}
+            // (A beehive hangs there, and a bath duck rolls on the water.)
+            Gait::Still => roll = h.side,
         }
         let body = root * y(sway) * x(pitch) * z(roll);
         let place = |p: DVec3| {

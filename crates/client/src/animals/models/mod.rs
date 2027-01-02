@@ -11,6 +11,7 @@ use glam::{DVec3, Vec3};
 
 use crate::avatar::Model;
 
+mod bath_duck;
 mod beasts;
 mod birds;
 mod cats;
@@ -384,6 +385,7 @@ pub fn shape(species: Species, look: u8, lit: bool) -> Shape {
         Species::Grin => lurkers::grin(),
         Species::Wireman => lurkers::wireman(),
         Species::Papercut => papercut::papercut(look),
+        Species::BathDuck => bath_duck::bath_duck(),
         Species::Unicorn => skyborn::unicorn(look, lit),
         Species::Fairy => skyborn::fairy(look, lit),
         Species::Moth => skyborn::moth(look, lit),

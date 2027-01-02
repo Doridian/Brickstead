@@ -8,6 +8,7 @@ use brickstead_worldgen::realms::rooms::{Floor, Kind};
 use glam::IVec2;
 
 use super::*;
+use crate::fauna::foes::bath::Dive;
 use crate::ground::{Changed, Lamp, Store, tile};
 
 const SEED: u64 = 5;
@@ -137,6 +138,103 @@ fn a_papercut_is_best_hit_as_it_unfolds() {
         f.takes(Species::Papercut, 3, s.now)
     };
     assert_eq!((blows(false), blows(true)), (2, 6));
+}
+
+/// A pool 60 units deep, in land as high as its brim is.
+fn pool() -> Map {
+    land(|x, _| {
+        if x.abs() < 400 {
+            (-60, Some(-4))
+        } else {
+            (0, None)
+        }
+    })
+}
+
+/// Somebody at `feet` with a bath duck 300 units off, for so many seconds.
+fn with_a_duck(feet: DVec3, secs: usize) -> (Fighting, u16) {
+    let mut s = Fighting::new(pool(), feet);
+    let g = s.put(Species::BathDuck, DVec3::new(0.0, -4.0, 300.0));
+    s.run(secs);
+    (s, g)
+}
+
+#[test]
+fn a_bath_duck_never_leaves_its_water() {
+    for off in [470.0, 700.0] {
+        let (mut s, g) = with_a_duck(DVec3::new(off, 0.0, 0.0), 0);
+        for _ in 0..30 * TICK_HZ {
+            s.step();
+            assert!(s.first(g).unwrap().at.x < 400.0);
+        }
+        assert!(s.hurt().is_empty(), "{off}");
+    }
+    let (s, _) = with_a_duck(DVec3::new(0.0, -60.0, 0.0), 12);
+    assert!(!s.hurt().is_empty());
+}
+
+/// It tips over, is under, and there are bubbles: that's 1.9 s at least.
+#[test]
+fn who_swims_on_when_a_bath_duck_dives_gets_away() {
+    for swims in [false, true] {
+        let (mut s, g) = with_a_duck(DVec3::new(0.0, -50.0, 0.0), 0);
+        let (mut tipped, mut bubbles) = (None, 0u32);
+        for _ in 0..12 * TICK_HZ {
+            let a = s.first(g).unwrap();
+            if a.act == Act::Dabble {
+                tipped = tipped.or(Some(s.now.tick));
+            }
+            // (Out from where there are bubbles, a third of a second after
+            // they've begun.)
+            let strike = a.fight.as_ref().and_then(|f| f.strike.as_ref());
+            let soon = strike.is_some_and(|s| matches!(s.blow, Blow::Dive(Dive::Bubbles)));
+            bubbles = if soon { bubbles + 1 } else { 0 };
+            if swims && bubbles > TICK_HZ / 3 {
+                s.feet -= DVec3::Z * 90.0 / TICK_HZ as f64;
+            }
+            s.step();
+        }
+        let hit = s.hurt().first().map(|h| h.0);
+        assert_eq!(hit.is_none(), swims);
+        if let Some(hit) = hit {
+            assert!(hit > tipped.unwrap() + 56, "{tipped:?} {hit}");
+        }
+    }
+}
+
+#[test]
+fn a_bath_duck_whose_water_is_let_out_only_lies_there() {
+    let (mut s, g) = with_a_duck(DVec3::new(0.0, -50.0, 0.0), 0);
+    s.f.map = land(|x, _| (if x.abs() < 400 { -60 } else { 0 }, None));
+    s.run(15);
+    assert!(s.hurt().is_empty());
+    assert!(
+        s.first(g)
+            .is_some_and(|a| a.act == Act::Huddle && a.at.y < -50.0)
+    );
+}
+
+#[test]
+fn bath_ducks_come_in_deep_pools_lit_or_not() {
+    let mut came = 0;
+    for n in 0..4 {
+        let f = floor_of(Kind::Pools, 0);
+        let p = DVec3::new(905.0 + 3000.0 * n as f64, f.floor as f64, 905.0);
+        let s = Fighting::new(map_round(f, p, 3), p);
+        let m = medium(Species::Wireman);
+        let at = nearest(&s.f, p, |q| s.f.map.at(q).is_some_and(|c| m.holds(&c)));
+        let mut s = Fighting::new(s.f.map, at);
+        s.f.wild = true;
+        for _ in 0..180 * TICK_HZ {
+            s.step();
+            for a in s.f.animals.iter().filter(|a| a.born == s.now.tick) {
+                let deep = s.f.map.at(a.at).is_some_and(|c| c.depth() >= DEEP);
+                assert_eq!(deep, a.species == Species::BathDuck);
+                came += deep as u32;
+            }
+        }
+    }
+    assert!(came > 0);
 }
 
 /// Of those who come, only some do where it's lit, and not at once.
@@ -277,6 +375,7 @@ fn what_those_of_the_rooms_cost() {
         (Some(Species::Grin), Kind::Lobby),
         (Some(Species::Wireman), Kind::Lobby),
         (Some(Species::Papercut), Kind::Lobby),
+        (Some(Species::BathDuck), Kind::Pools),
     ] {
         let f = floor_of(kind, 0);
         let p = DVec3::new(905.0, f.floor as f64, 905.0);

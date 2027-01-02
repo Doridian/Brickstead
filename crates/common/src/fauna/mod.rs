@@ -88,6 +88,8 @@ pub enum Species {
     // And those there who don't mind the light.
     /// Somebody cut out of the wallpaper, who comes edge on.
     Papercut,
+    /// A rubber duck as large as a bath, in the pools.
+    BathDuck,
 }
 
 /// How many grades there are of each foe: plain, hardened and dread ones.
@@ -168,7 +170,7 @@ impl Body {
 }
 
 impl Species {
-    pub const ALL: [Species; 41] = [
+    pub const ALL: [Species; 42] = [
         Self::Bear,
         Self::Wolf,
         Self::Coyote,
@@ -210,6 +212,7 @@ impl Species {
         Self::Grin,
         Self::Wireman,
         Self::Papercut,
+        Self::BathDuck,
     ];
 
     /// What its variants are called, in order.

@@ -201,6 +201,13 @@ const fn foe(species: Species) -> Kind {
             body: body(16.0, 11.0, 11.0, 14.0, 14.0, 24.0),
             ..FOE
         },
+        // (Only ever in the water.)
+        Species::BathDuck => Kind {
+            variants: &["bath duck"],
+            traits: traits(38.0, 24.0, 35.0, 120.0, (0, 0, 4000), 0.0),
+            swims: true,
+            ..FOE
+        },
         // (As it goes about, edge on.)
         Species::Papercut => Kind {
             variants: &["papercut", "hotel papercut"],
@@ -427,7 +434,7 @@ const fn kind(species: Species) -> Kind {
             foe(species)
         }
         Species::Grin | Species::Wireman => foe(species),
-        Species::Papercut => foe(species),
+        Species::Papercut | Species::BathDuck => foe(species),
         Species::Unicorn | Species::Fairy | Species::Moth => skyborn(species),
     }
 }

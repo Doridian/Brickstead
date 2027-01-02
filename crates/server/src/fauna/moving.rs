@@ -186,6 +186,9 @@ impl Animal {
             self.at.y = self.at.y.clamp(lo.min(hi), hi);
         } else {
             let mut y = here.footing(self.species.swims());
+            if self.species == Species::BathDuck && self.act == Act::Hide {
+                y = (y - super::foes::DIVES).max(here.ground);
+            }
             let mut lean = 0.0;
             if let Some(legs) = self.species.legs(self.young) {
                 // Those whose bodies don't matter now do lie along a slope.

@@ -288,17 +288,24 @@ impl Fauna {
     }
 
     /// Who'd come to be at a place in a storey of `kind`, and its variant:
-    /// where it's lit, only those who don't mind.
-    fn who_lurks(&mut self, now: Now, w: &Watcher, kind: Kind, lit: bool) -> Option<(Species, u8)> {
+    /// where it's lit, or there's `deep` water, only those who don't mind.
+    fn who_lurks(
+        &mut self,
+        now: Now,
+        w: &Watcher,
+        kind: Kind,
+        (lit, deep): (bool, bool),
+    ) -> Option<(Species, u8)> {
         let at_ease = now.tick >= w.since + SETTLES_BY_LIGHT;
         if at_ease && self.rng.chance(BY_LIGHT) {
             match kind {
                 Kind::Lobby => return Some((Species::Papercut, 0)),
                 Kind::Hotel => return Some((Species::Papercut, 1)),
+                Kind::Pools if deep => return Some((Species::BathDuck, 0)),
                 _ => {}
             }
         }
-        if lit {
+        if lit || deep {
             return None;
         }
         let blind = self.rng.chance(WIREMEN);
@@ -325,10 +332,11 @@ impl Fauna {
         let Some(floor) = Floor::at(now.seed, p.y.floor() as i64 + 1) else {
             return;
         };
-        let lit = self.in_light(p);
-        let Some((species, variant)) = self.who_lurks(now, w, floor.kind, lit) else {
+        let (lit, deep) = (self.in_light(p), medium(Species::BathDuck).holds(&s));
+        let Some((species, variant)) = self.who_lurks(now, w, floor.kind, (lit, deep)) else {
             return;
         };
+        let p = p.with_y(surface(species, &s));
         let seen = |o: &Watcher| self.in_sight(species, p, o);
         // (Not up on the shelves, nor where somebody lives.)
         let alone = !matches!(species, Species::Grin);

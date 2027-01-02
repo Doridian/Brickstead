@@ -551,6 +551,10 @@ impl App {
         for (at, colour) in self.animals.take_motes() {
             self.particles.mote(at, colour.0);
         }
+        for at in self.animals.take_bubbles() {
+            let white = brickstead_common::colour::WHITE.0;
+            self.particles.chip(at, white);
+        }
         for (at, dir) in self.animals.take_puffs() {
             self.particles.puff(at, dir);
         }

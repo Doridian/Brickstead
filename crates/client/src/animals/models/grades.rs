@@ -17,6 +17,7 @@ fn head(species: Species) -> (Role, Vec3, f32) {
         Species::Snowman => (Role::Head, v(0.0, 14.2, 0.0), 7.4),
         Species::Grin => (Role::Head, v(0.0, 9.6, 1.0), 6.0),
         Species::Wireman => (Role::Head, v(0.0, 8.2, 0.0), 3.4),
+        Species::BathDuck => (Role::Head, v(0.0, 17.0, 0.0), 6.6),
         Species::Papercut => (Role::Head, v(0.0, 10.6, 0.0), 1.4),
         _ => (Role::Head, v(0.0, 17.6, -2.0), 11.0),
     }

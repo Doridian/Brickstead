@@ -63,6 +63,7 @@ fn bits_of(species: Species) -> u16 {
         Species::Grin => brickstead_common::colour::BLACK.0,
         Species::Wireman => brickstead_common::colour::COPPER.0,
         Species::Papercut => brickstead_common::colour::WALLPAPER.0,
+        Species::BathDuck => brickstead_common::colour::YELLOW.0,
         _ => brickstead_common::colour::ASH.0,
     }
 }
@@ -77,6 +78,11 @@ const SCREAMS: f64 = 0.4;
 const SCREAM: f64 = 1.2;
 /// How long (seconds) one that leaps after something is off the ground.
 const LEAP: f64 = 0.55;
+/// How often (seconds) a bath duck that's under leaves a bubble, on its way
+/// and where it'll come up; how far over it that is (units); and how wide.
+const BUBBLES: (f64, f64) = (0.14, 0.035);
+const OVER: f64 = 23.0;
+const ROUND: f64 = 34.0;
 /// And a skunk takes to turn its tail on somebody.
 const TAIL_UP: f64 = 0.45;
 /// One look as it's drawn: where its parts are among the figures' meshes.
@@ -193,6 +199,8 @@ pub struct Animals {
     /// Where bits are to fly, and of what colour: one's come to bits, or is
     /// gone from there and elsewhere.
     bits: Vec<(DVec3, u16)>,
+    /// Where bubbles burst on the water.
+    bubbles: Vec<DVec3>,
     /// What skunks have let off: from where, and which way.
     puffs: Vec<(DVec3, DVec3)>,
     rng: u64,
@@ -428,6 +436,24 @@ impl Animals {
                     self.motes.push((a.at + DVec3::Y * 8.0, colour));
                 }
             }
+            if a.info.species == Species::BathDuck && near {
+                let over = a.at + DVec3::Y * OVER;
+                if a.act == Act::Hide {
+                    a.dust += dt;
+                    let goes = a.speed > 30.0;
+                    let every = if goes { BUBBLES.0 } else { BUBBLES.1 };
+                    if a.dust > every {
+                        a.dust = 0.0;
+                        // (All round where it'll be, as wide as it strikes.)
+                        let (s, c) = (a.time * 41.0).sin_cos();
+                        let out = if goes { 8.0 } else { ROUND };
+                        self.bubbles.push(over + DVec3::new(c, 0.0, s) * out);
+                    }
+                } else if a.act == Act::Pounce && a.acting == 0.0 {
+                    let white = brickstead_common::colour::WHITE.0;
+                    self.bits.extend([(over, white), (a.at, white)]);
+                }
+            }
             let was = a.acting;
             a.acting += dt;
             let down = a.arms_up();
@@ -483,6 +509,10 @@ impl Animals {
     /// It's `hour` (0 to 1 from midnight): some glow from dusk on.
     pub fn set_hour(&mut self, hour: f64) {
         self.hour = hour;
+    }
+
+    pub fn take_bubbles(&mut self) -> Vec<DVec3> {
+        std::mem::take(&mut self.bubbles)
     }
 
     pub fn take_motes(&mut self) -> Vec<(DVec3, Colour)> {

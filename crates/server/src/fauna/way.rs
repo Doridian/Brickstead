@@ -150,8 +150,8 @@ pub enum Medium {
         tall: f64,
         swims: bool,
     },
-    /// On or in water at least this deep.
-    Water { deep: f64 },
+    /// On or in water at least this deep, with so much room over it.
+    Water { deep: f64, tall: f64 },
 }
 
 impl Medium {
@@ -170,7 +170,9 @@ impl Medium {
             Self::Land {
                 wade, tall, swims, ..
             } => s.depth() <= wade && s.roof - s.footing(swims) >= tall,
-            Self::Water { deep } => s.depth() >= deep,
+            Self::Water { deep, tall } => {
+                s.depth() >= deep && (tall == 0.0 || s.roof - s.footing(true) >= tall)
+            }
         }
     }
 
@@ -543,7 +545,10 @@ pub mod tests {
                 (4, None)
             }
         });
-        let m = Medium::Water { deep: 8.0 };
+        let m = Medium::Water {
+            deep: 8.0,
+            tall: 0.0,
+        };
         let mut at = DVec3::ZERO;
         for i in 0..300 {
             let (yaw, _) = steer(
