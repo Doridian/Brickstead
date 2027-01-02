@@ -140,9 +140,10 @@ const AO_SAME = 0.8;
 
 // The mean over those of the four by four pixels round this one that it was
 // found for and that are on the same surface: any four by four hold every way
-// the samples were turned, so none of their pattern is left. Drawn twice: first how much it darkens goes
-// into the scene's alpha, times how much that's to be shaded (`shaded`);
-// then the colour's darkened by that (`create_ao_pipelines`).
+// the samples were turned, so none of their pattern is left. Drawn twice:
+// first how much it darkens goes into the scene's alpha, times how much
+// that's to be shaded (`shaded`); then the colour's darkened by that
+// (`create_ao_pipelines`).
 @fragment
 fn fs_blend(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
