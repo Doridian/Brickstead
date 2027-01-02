@@ -15,7 +15,7 @@ Put its pack where [packs go](packs.md#installing-one). It doesn't run yet: ops 
 | `/mods allow NAME` | Let it run |
 | `/mods allow NAME always` | And whatever its pack has later, without asking, unless it wants to do more. For one you're writing yourself |
 | `/mods stop NAME` | Stop it, until it's allowed again |
-| `/mods restart NAME` | Begin anew, also if it was turned off |
+| `/mods restart NAME` | Begin anew, also if it's off or pauses |
 
 Players talk to a mod with its pack's name: `/king start`.
 
@@ -90,7 +90,9 @@ What's over is left out, and the log says so.
 
 ### When it goes wrong
 
-If a call panics or never ends, nothing it wished for is done, and the mod begins anew with what it had saved. Ops are told why. If it was over something one player did, the mod doesn't hear that player for ten minutes, so that nobody can turn it off for everybody. After three times in ten minutes it's off until an op restarts it.
+If a call panics or never ends, nothing it wished for is done, and the mod begins anew with what it had saved. Ops are told why. For the next ten minutes it hears of one thing at a time, and if it goes wrong over something a player did it doesn't hear that player for ten minutes. If it goes wrong a third time in ten minutes otherwise, it begins again only after a pause: of ten seconds at first, and twice as long each time, up to ten minutes. `/mods restart` ends that.
+
+So whoever finds a way to have a mod go wrong a little later than what they did, by a timer say, can keep it from the others for as long as they go on with it. It's not a way into the server, but find the mistake: the log says what it was.
 
 A mod that's stopped, by an op, a change of its pack or the server's end, has a moment to do what it still has wished for and to hear `Stopping`. If that isn't enough the rest is left out, from the first thing that wasn't done: what it saved after that isn't kept either.
 

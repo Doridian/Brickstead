@@ -553,7 +553,7 @@ fn who_makes_a_mod_go_wrong_isnt_heard_and_others_are() {
 }
 
 #[test]
-fn a_mod_that_keeps_going_wrong_is_turned_off() {
+fn a_mod_that_keeps_going_wrong_pauses_longer_and_longer() {
     for body in [
         "unreachable",
         "(i64.const -1)",
@@ -565,12 +565,19 @@ fn a_mod_that_keeps_going_wrong_is_turned_off() {
         let wasm = plain(body);
         let mut s = Server::with_packs(1, None, with(vec![code("a", wasm, &ALL)]));
         s.tell_mods("x", &["allow", "a"]);
-        settle(&mut s);
-        let Is::Off(why) = &s.mods.all[0].is else {
-            panic!("{body} goes on");
-        };
-        println!("{why}");
-        assert!(s.mods.all[0].told().len() < 400);
+        let mut long = Vec::new();
+        for _ in 0..8 {
+            until(&mut s, |s| matches!(s.mods.all[0].is, Is::Waits(_)));
+            long.push((s.mods.all[0].paused.0 - s.ticks) / TICK_HZ as u64);
+            assert!(s.mods.all[0].told().len() < 400);
+            s.ticks = s.mods.all[0].paused.0;
+            // (A long pause forgets what was before it.)
+            s.mods.all[0].strikes.iter_mut().for_each(|k| k.0 = s.ticks);
+            ticks(&mut s, 1);
+            assert!(!matches!(s.mods.all[0].is, Is::Waits(_)));
+        }
+        println!("{}", s.mods.all[0].told());
+        assert_eq!(long, [10, 20, 40, 80, 160, 320, 600, 600]);
     }
 }
 

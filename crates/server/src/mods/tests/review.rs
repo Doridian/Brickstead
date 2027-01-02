@@ -307,3 +307,50 @@ fn a_mod_thats_stopped_keeps_no_note_of_what_it_never_gave() {
         assert_eq!(has(&mut s, i, "red"), if all { 9 } else { 0 });
     }
 }
+
+/// One that goes wrong a tick after a command, as one that has been brought
+/// out of step would.
+fn dies_later() -> Vec<u8> {
+    let wake = bytes_of(&[Wish::Wake { id: 1, after: 1 }]);
+    wat::parse_str(format!(
+        r#"(module (import "env" "memory" (memory 2))
+        (import "brickstead_1" "events" (func $e (param i64 i64 i64 i64) (result i64)))
+        (data (i32.const 64) "{}")
+        (func (export "brickstead_hear") (param i32) (result i64)
+          (drop (call $e (i64.const 1000) (i64.const 60000) (i64.const 0) (i64.const 0)))
+          (if (i32.eq (i32.load8_u (i32.const 1000)) (i32.const 3)) (then (unreachable)))
+          (if (result i64) (i32.eq (i32.load8_u (i32.const 1000)) (i32.const 9))
+            (then (i64.const {})) (else (i64.const 0)))))"#,
+        hex(&wake),
+        64u64 << 32 | wake.len() as u64
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_mod_that_somebody_has_go_wrong_comes_back_by_itself() {
+    let mut s = running(with(vec![code("a", dies_later(), &ALL)]), None);
+    let (i, end) = comes(&mut s, EYE);
+    settle(&mut s);
+    for _ in 0..3 {
+        writes(&mut s, i, &end, "/a x");
+        ticks(&mut s, 3);
+        settle(&mut s);
+    }
+    assert!(matches!(s.mods.all[0].is, Is::Waits(_)));
+    let said = writes(&mut s, i, &end, "/a x");
+    assert!(said.iter().any(|l| l.contains("again in 10 s")), "{said:?}");
+    ticks(&mut s, 9 * TICK_HZ);
+    assert!(matches!(s.mods.all[0].is, Is::Waits(_)));
+    ticks(&mut s, TICK_HZ);
+    settle(&mut s);
+    assert!(matches!(s.mods.all[0].is, Is::Runs(_)));
+    // Once it's gone well for long the next pause is a short one again.
+    s.ticks += LATELY + 1;
+    for _ in 0..3 {
+        writes(&mut s, i, &end, "/a x");
+        ticks(&mut s, 3);
+        settle(&mut s);
+    }
+    assert_eq!(s.mods.all[0].paused.1, 1);
+}

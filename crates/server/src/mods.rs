@@ -36,11 +36,15 @@ const PIECE: usize = 64 << 10;
 const PIECES: usize = 4096;
 /// Events wait for a mod that's behind, as many as that.
 const WAITING: usize = 1024;
-/// It's off once it's gone wrong so often in `LATELY` ticks, counted three
+/// It pauses once it's gone wrong so often in `LATELY` ticks, counted three
 /// times if it wasn't over something a player did: who did won't be heard by it
-/// for as long.
+/// for as long. (Off for good, anybody who finds what it goes wrong on a little
+/// later would have turned it off for all.)
 const STRIKES: u32 = 9;
 const LATELY: u64 = 600 * TICK_HZ as u64;
+/// The first pause, in ticks. Each is twice the last one.
+const PAUSE: u64 = 10 * TICK_HZ as u64;
+const PAUSE_AT_MOST: u64 = 600 * TICK_HZ as u64;
 /// How many lines it may write to the log in a minute, and how long.
 const LOGGED: u32 = 20;
 const LOG_LINE: usize = 300;
@@ -151,6 +155,9 @@ enum Is {
     /// It's being read, for the how manieth time of all.
     Loading(u64),
     Runs(Box<Machine>),
+    /// It's gone wrong too often, last over this, and begins again after a
+    /// while (`Mod::paused`).
+    Waits(String),
     Off(String),
 }
 
@@ -190,6 +197,8 @@ struct Mod {
     wakes: Vec<(u64, u32)>,
     /// When it went wrong, and how much that counts.
     strikes: Vec<(u64, u32)>,
+    /// Till when it pauses, or last did, and how many times in a row it has.
+    paused: (u64, u32),
     /// Till then it's told one thing at a time, to find what it goes wrong on.
     careful: u64,
     /// Whom it doesn't hear till when, and whom it owes an answer.
@@ -221,6 +230,7 @@ impl Mod {
             ticks: false,
             wakes: Vec::new(),
             strikes: Vec::new(),
+            paused: (0, 0),
             careful: 0,
             muted: HashMap::new(),
             asked: HashMap::new(),
@@ -280,6 +290,7 @@ impl Mod {
             Is::Asking => format!("doesn't run till an op says /mods allow {}", self.code.pack),
             Is::Loading(_) => "is being read".into(),
             Is::Runs(_) => "runs".into(),
+            Is::Waits(why) => format!("keeps going wrong, and begins again soon: {why}"),
             Is::Off(why) => format!("is off: {why}"),
         };
         format!("{} {} {is}", self.code.pack, self.code.version)
@@ -377,7 +388,8 @@ impl Mods {
 
     /// Whether `/name` is for a mod.
     pub fn has_command(&self, name: &str) -> bool {
-        let runs = |m: &Mod| m.code.pack == name && matches!(m.is, Is::Runs(_));
+        let is = |m: &Mod| matches!(m.is, Is::Runs(_) | Is::Loading(_) | Is::Waits(_));
+        let runs = |m: &Mod| m.code.pack == name && is(m);
         self.all.iter().any(runs)
     }
 
@@ -450,6 +462,11 @@ impl Server {
             let line = format!("{pack} went wrong over what you did, and won't hear you for now");
             return self.clients[i].send(ServerMsg::Chat(line));
         }
+        if matches!(it.is, Is::Waits(_)) {
+            let secs = it.paused.0.saturating_sub(now) / TICK_HZ as u64 + 1;
+            let line = format!("{pack} went wrong, and begins again in {secs} s");
+            return self.clients[i].send(ServerMsg::Chat(line));
+        }
         it.asked.insert(player, now + 30 * TICK_HZ as u64);
         if it.waiting.len() < WAITING {
             let event = Event::Command {
@@ -517,6 +534,7 @@ impl Server {
     fn begin_again(&mut self, k: usize) {
         let mut it = self.mods.all.remove(k);
         it.strikes.clear();
+        it.paused = (0, 0);
         it.muted.clear();
         self.mods.begin(&mut it);
         self.mods.all.insert(k, it);

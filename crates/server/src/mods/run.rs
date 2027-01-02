@@ -12,7 +12,7 @@ use brickstead_mod::wire::{Event, Record, Wish, read_all};
 use web_time::Instant;
 
 use super::engine::PORTION;
-use super::{Is, LATELY, Mod, STRIKES, WAITING};
+use super::{Is, LATELY, Mod, PAUSE, PAUSE_AT_MOST, STRIKES, WAITING};
 use crate::{Server, TICK_HZ};
 
 /// What all of them take of a tick at most, give or take a portion.
@@ -91,8 +91,17 @@ impl Server {
         self.mods.all = all;
     }
 
-    /// Those that have been read begin.
+    /// Those that have been read begin, and those whose pause is over are read
+    /// again.
     pub(super) fn take_read(&mut self) {
+        for k in 0..self.mods.all.len() {
+            let it = &self.mods.all[k];
+            if matches!(it.is, Is::Waits(_)) && self.ticks >= it.paused.0 {
+                let mut it = self.mods.all.remove(k);
+                self.mods.begin(&mut it);
+                self.mods.all.insert(k, it);
+            }
+        }
         while let Ok((n, read)) = self.mods.read.1.try_recv() {
             let waits = |m: &Mod| matches!(m.is, Is::Loading(k) if k == n);
             let Some(it) = self.mods.all.iter_mut().find(|m| waits(m)) else {
@@ -237,8 +246,8 @@ impl Server {
         }
     }
 
-    /// `it` went wrong: it begins anew, without what it wished for, unless it's
-    /// done so too often.
+    /// `it` went wrong: it begins anew, without what it wished for. If it's done
+    /// so too often that's after a pause, and a longer one each time.
     fn dies(&mut self, it: &mut Mod, why: String) {
         let now = self.ticks;
         // (Only if it was told of nothing else is it clear whose doing it is.)
@@ -250,18 +259,23 @@ impl Server {
         }
         it.careful = now + LATELY;
         it.forget();
-        let often = it.strikes.iter().map(|s| s.1).sum::<u32>() >= STRIKES;
         let pack = &it.code.pack;
         let why = brickstead_common::hub::one_line(&why, 200);
-        if often {
-            self.tell_ops(&format!(
-                "mod {pack} is off, as it keeps going wrong: {why}"
-            ));
-            super::Mods::turn(it, Is::Off(why));
-            return;
+        if it.strikes.iter().map(|s| s.1).sum::<u32>() < STRIKES {
+            self.tell_ops(&format!("mod {pack} went wrong, and begins anew: {why}"));
+            return self.mods.begin(it);
         }
-        self.tell_ops(&format!("mod {pack} went wrong, and begins anew: {why}"));
-        self.mods.begin(it);
+        // (Since the last pause it's gone well for long.)
+        if now > it.paused.0 + LATELY {
+            it.paused.1 = 0;
+        }
+        let long = (PAUSE << it.paused.1.min(10)).min(PAUSE_AT_MOST);
+        it.paused = (now + long, it.paused.1 + 1);
+        self.tell_ops(&format!(
+            "mod {pack} keeps going wrong, and begins again in {} s: {why}",
+            long / TICK_HZ as u64
+        ));
+        super::Mods::turn(it, Is::Waits(why));
     }
 
     /// Tell mod `k` that it stops, and give it so long to say what to keep.
