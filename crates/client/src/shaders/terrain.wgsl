@@ -498,10 +498,23 @@ fn underside(uv: vec2<f32>, d: f32, aa: f32, size: vec2<f32>, edges: u32) -> f32
 // Whether there turned out to be nothing here (far aether has gaps).
 var<private> nothing: bool = false;
 
+// How big a pixel is there, on the face and over the ground (units).
+// Derivatives: they need uniform control flow, so this goes before any branch.
+fn pixel_size(in: VsOut) -> vec2<f32> {
+    return vec2(
+        max(fwidth(in.local.x), fwidth(in.local.y)),
+        max(length(fwidth(in.rel.xz)), 1e-3),
+    );
+}
+
 fn colour(in: VsOut) -> vec3<f32> {
-    // Derivatives first: they need uniform control flow (no branch above).
-    let aa = max(fwidth(in.local.x), fwidth(in.local.y));
-    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
+    return colour_by(in, pixel_size(in));
+}
+
+// The same where there may have been a branch already: `pixel` is its size.
+fn colour_by(in: VsOut, pixel: vec2<f32>) -> vec3<f32> {
+    let aa = pixel.x;
+    let footprint = pixel.y;
     let px = max(aa, 1e-3);
     let face = in.face_edges_colour.x;
     let edges = in.face_edges_colour.y;
@@ -666,12 +679,14 @@ fn fs_glass_behind(sent: Sent) -> @location(0) vec4<f32> {
 }
 
 fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
-    let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
-    let c = colour(in);
+    let pixel = pixel_size(in);
+    let footprint = pixel.y;
     let kind = in.face_edges_colour.z;
     if is_crystal(colours[kind]) || blended_out(in.side, in.rel, in.clip.xy) || nearest_glass(in.clip) != nearest {
         discard;
+        return vec4(0.0);
     }
+    let c = colour_by(in, pixel);
     let through = through_water(in.rel, in.clip.xy);
     if kind == ICE_COLOUR {
         var aside = vec3(0.0);
@@ -700,6 +715,12 @@ fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
         out = in.tu * select(1.0, -1.0, e.x < e.y);
     }
     return glass(c, in.rel, in.normal, d, out, light, in.clip.xy, nearest);
+}
+
+// One more layer, to be counted.
+@fragment
+fn fs_layers(sent: Sent) -> Counted {
+    return counted(sent.clip);
 }
 
 // Crystal, drawn by itself: over the scene, which it shows bent.
