@@ -8,6 +8,7 @@
 //! the same kind.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use crate::lattice::{SECTION_SIZE, UNITS_PER_PLATE, UNITS_PER_STUD};
 
@@ -221,16 +222,28 @@ impl Water {
 
     /// Have cells of column (x, z), each (its layer, how much is in it, of
     /// what) and in order up, hold loose fluid in place of what's in them.
-    /// Returns whether that changed anything.
-    pub fn refill(&mut self, x: usize, z: usize, cells: &[(u16, u16, Fluid)]) -> bool {
-        let old = self.column(x, z);
-        let mut new: Vec<Span> = Vec::with_capacity(old.len() + cells.len());
+    /// Returns whether that changed anything. `new` is for the work, and can be
+    /// used again: this is asked thousands of times a tick.
+    pub fn refill(
+        &mut self,
+        x: usize,
+        z: usize,
+        cells: &[(u16, u16, Fluid)],
+        new: &mut Vec<Span>,
+    ) -> bool {
+        // (Looked up once: that's most of the work.)
+        let entry = self.cols.entry(key(x, z));
+        let was = match &entry {
+            Entry::Occupied(e) => e.get().as_slice(),
+            Entry::Vacant(_) => &[],
+        };
+        new.clear();
         let mut add = |s: Span| match new.last_mut() {
             _ if s.lo >= s.hi => {}
             Some(l) if l.hi == s.lo && (l.natural, l.fluid) == (s.natural, s.fluid) => l.hi = s.hi,
             _ => new.push(s),
         };
-        let mut old = old.iter().copied().peekable();
+        let mut old = was.iter().copied().peekable();
         for &(y, amount, fluid) in cells {
             let (lo, hi) = (y * CELL as u16, (y + 1) * CELL as u16);
             // What's under it stays, and what reaches over it does there.
@@ -269,14 +282,13 @@ impl Water {
             }
         }
         old.for_each(add);
-        let k = key(x, z);
-        if self.column(x, z) == new.as_slice() {
+        if was == new.as_slice() {
             return false;
         }
-        if new.is_empty() {
-            self.cols.remove(&k);
-        } else {
-            self.cols.insert(k, new);
+        match entry {
+            Entry::Occupied(e) if new.is_empty() => drop(e.remove()),
+            Entry::Occupied(mut e) => e.get_mut().clone_from(new),
+            Entry::Vacant(e) => drop(e.insert(new.clone())),
         }
         true
     }
@@ -451,17 +463,23 @@ mod tests {
         ];
         let mut w = Water::default();
         w.set(1, 2, old.to_vec());
-        assert!(w.refill(1, 2, &cells));
+        let mut new = Vec::new();
+        assert!(w.refill(1, 2, &cells, &mut new));
         let aether = Span {
             fluid: Fluid::Aether,
             ..s(4 * cell, 5 * cell, false)
         };
         let want = vec![s(10, cell, true), s(cell, cell + 20, false), aether];
         assert_eq!(w.column(1, 2), want);
-        assert!(!w.refill(1, 2, &cells), "no change");
+        assert!(!w.refill(1, 2, &cells, &mut new), "no change");
         let dry: Vec<_> = (0..5).map(|y| (y, 0, Fluid::Water)).collect();
-        assert!(w.refill(1, 2, &dry) && w.is_empty());
-        assert!(w.refill(1, 2, &[(3, 64, Fluid::Water), (4, 5, Fluid::Water)]));
+        assert!(w.refill(1, 2, &dry, &mut new) && w.is_empty());
+        assert!(w.refill(
+            1,
+            2,
+            &[(3, 64, Fluid::Water), (4, 5, Fluid::Water)],
+            &mut new
+        ));
         assert_eq!(w.column(1, 2), [s(3 * cell, 4 * cell + 5, false)]);
     }
 

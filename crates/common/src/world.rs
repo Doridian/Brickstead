@@ -12,7 +12,7 @@ use crate::orientation::{Dir, Orientation};
 use crate::quick::Map;
 use crate::section::{BrickFlags, Section, SectionBrick, Slot};
 use crate::shape::{BrickKind, ShapeId, ShapeRegistry};
-use crate::water::Fluid;
+use crate::water::{Fluid, Span};
 
 /// A brick with a world position: the minimum corner of its bounding box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -461,8 +461,9 @@ impl World {
         pos: SectionPos,
         (x, z): (usize, usize),
         cells: &[(u16, u16, Fluid)],
+        new: &mut Vec<Span>,
     ) -> bool {
-        Arc::make_mut(self.sections.entry(pos).or_default()).refill(x, z, cells)
+        Arc::make_mut(self.sections.entry(pos).or_default()).refill(x, z, cells, new)
     }
 
     /// Look a brick up by its [`BrickKey`].

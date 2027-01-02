@@ -740,13 +740,20 @@ impl Running<'_> {
 
     /// Whether what's in cell `c`, `mine`, can't go into `n`: it's blocked,
     /// or there's another fluid in it, and they've met.
-    fn shut(&mut self, (c, mine): (Cell, Held), n: Cell) -> bool {
-        let other = self.held(n);
-        if other.0 > 0 && other.2 != mine.2 {
-            self.met.push(((c, mine), (n, other)));
-            return true;
+    fn shut(&mut self, mine: (Cell, Held), n: Cell) -> bool {
+        let at = self.cells.place(self.land, n);
+        let other = self.cells.held_at(at);
+        self.keeps_out(mine, (n, other)) || self.cells.blocked_at(self.land, n, at)
+    }
+
+    /// Whether what's in `other` keeps `mine` out: it's another fluid, and
+    /// they've met.
+    fn keeps_out(&mut self, mine: (Cell, Held), other: (Cell, Held)) -> bool {
+        let out = other.1.0 > 0 && other.1.2 != mine.1.2;
+        if out {
+            self.met.push((mine, other));
         }
-        self.cells.blocked(self.land, n)
+        out
     }
 
     /// Whether the aether in cell `c` has risen as far as it can: the

@@ -82,13 +82,18 @@ const SLOPE: i64 = 6;
 /// What's in the cell beside, and under that.
 #[derive(Clone, Copy, Default)]
 struct Side {
-    to: Cell,
     shut: bool,
-    held: i64,
+    held: i16,
     /// How far (plates) what goes there falls, if it isn't a film.
-    drop: i64,
+    drop: i16,
     /// The land's own water takes it in.
     sea: bool,
+}
+
+/// The cell beside `c`, by `BESIDE`.
+fn beside(c: Cell, way: usize) -> Cell {
+    let (dx, dz) = BESIDE[way];
+    (c.0 + dx, c.1, c.2 + dz)
 }
 
 fn root(v: i64) -> i64 {
@@ -97,39 +102,38 @@ fn root(v: i64) -> i64 {
 
 impl Running<'_> {
     /// What's `beside` cell `c`, which holds `mine`.
-    fn side(&mut self, c: Cell, mine: Held, (dx, dz): (i64, i64)) -> Side {
-        let to = (c.0 + dx, c.1, c.2 + dz);
+    fn side(&mut self, c: Cell, mine: Held, way: usize) -> Side {
+        let to = beside(c, way);
+        let at = self.cells.place(self.land, to);
+        let other = self.cells.held_at(at);
+        if self.keeps_out((c, mine), (to, other)) || self.cells.blocked_at(self.land, to, at) {
+            return Side {
+                shut: true,
+                ..Side::default()
+            };
+        }
+        let (held, lands, _) = other;
         let it = Side {
-            to,
+            held: held as i16,
             ..Side::default()
         };
-        if self.shut((c, mine), to) {
-            return Side { shut: true, ..it };
-        }
-        let (held, lands, _) = self.held(to);
         if held >= CELL {
-            return Side { held, ..it };
+            return it;
         }
         let under = (to.0, to.1 - 1, to.2);
-        let (b, under_lands, f) = self.held(under);
+        let at = self.cells.place(self.land, under);
+        let (b, under_lands, f) = self.cells.held_at(at);
         let full = b >= CELL && f == mine.2;
         Side {
-            held,
             drop: if full || mine.0 < FILM {
                 0
             } else {
-                self.drop(under)
+                let room = self.cells.room(self.land, under, at, SLOPE);
+                room.unwrap_or(1) as i16
             },
             sea: lands || held == 0 && full && under_lands,
             ..it
         }
-    }
-
-    /// How many cells from `c` down there's room in.
-    fn drop(&mut self, c: Cell) -> i64 {
-        (0..=SLOPE)
-            .find(|&k| self.cells.stops(self.land, (c.0, c.1 - k, c.2)))
-            .unwrap_or(1)
     }
 
     /// What slows water in `c` down for a round.
@@ -178,7 +182,7 @@ impl Running<'_> {
     /// a round as is its nature. Returns whether any moved.
     pub(super) fn run(&mut self, c: Cell, mine: Held, by: Nature) -> bool {
         let (a, natural, fluid) = mine;
-        let sides = BESIDE.map(|to| self.side(c, mine, to));
+        let sides = [0, 1, 2, 3].map(|way| self.side(c, mine, way));
         let old = self.cells.speed(self.land, c).map(i64::from);
         let mut v = old;
         if v != [0; 2] {
@@ -189,8 +193,8 @@ impl Running<'_> {
                 s if s.shut => a,
                 // (Natural water doesn't spill over the same lower down.)
                 s if natural && s.sea => a,
-                s if s.drop > 0 => -CELL * s.drop * STEEP / 8,
-                s => s.held,
+                s if s.drop > 0 => -CELL * i64::from(s.drop) * STEEP / 8,
+                s => i64::from(s.held),
             };
             for (k, v) in v.iter_mut().enumerate() {
                 let [mut pos, mut neg] = [high(&sides[2 * k]), high(&sides[2 * k + 1])];
@@ -231,8 +235,12 @@ impl Running<'_> {
                 if natural && s.sea {
                     continue;
                 }
-                let goes = if s.sea { goes } else { goes.min(CELL - s.held) };
-                self.give(s, (goes, fluid), v);
+                let goes = if s.sea {
+                    goes
+                } else {
+                    goes.min(CELL - i64::from(s.held))
+                };
+                self.give((beside(c, way), s), (goes, fluid), v);
                 left -= goes;
             } else if let Some((to, still)) = self.climbs((c, fluid), way, speed).filter(|_| on_bed)
             {
@@ -260,21 +268,22 @@ impl Running<'_> {
         let least = if a >= DEEP { EVENS } else { 0 };
         let share = (SPREADS * (HOLDS - fast).max(0) / HOLDS).max(least);
         if share > 0 {
-            let mut order = [0, 1, 2, 3];
-            order.sort_by_key(|&w| sides[w].held);
-            for way in order {
+            for way in lowest_first(&sides) {
                 let s = sides[way];
                 let here = if natural { a } else { left };
                 if s.shut || natural && s.sea {
                     continue;
                 }
-                let h = if s.sea { s.held } else { self.held(s.to).0 };
+                let h = match s.sea {
+                    true => i64::from(s.held),
+                    false => self.held(beside(c, way)).0,
+                };
                 if h + 1 >= here {
                     continue;
                 }
                 // (At least a step, if it's slow.)
                 let goes = ((here - h) * share / 256).max(i64::from(fast < FALLS));
-                self.give(s, (goes, fluid), v);
+                self.give((beside(c, way), s), (goes, fluid), v);
                 left -= goes;
             }
         }
@@ -304,13 +313,24 @@ impl Running<'_> {
     }
 
     /// `goes` of what runs at `v` goes to the cell beside.
-    fn give(&mut self, s: Side, (goes, fluid): (i64, Fluid), v: [i64; 2]) {
+    fn give(&mut self, (to, s): (Cell, Side), (goes, fluid): (i64, Fluid), v: [i64; 2]) {
         if goes > 0 && !s.sea {
-            let h = self.held(s.to).0;
+            let h = self.held(to).0;
             self.cells
-                .pour(self.land, s.to, (h, goes, fluid), v.map(|v| v as i16));
+                .pour(self.land, to, (h, goes, fluid), v.map(|v| v as i16));
         }
     }
+}
+
+/// The ways to `sides`, by how much is there. (Always four, so it needn't be a
+/// sort that's ready for any number: that took a tenth of `run`.)
+fn lowest_first(sides: &[Side; 4]) -> [usize; 4] {
+    // (The same height: in order.)
+    let mut by: [i16; 4] = std::array::from_fn(|way| sides[way].held << 2 | way as i16);
+    for (i, j) in [(0, 1), (2, 3), (0, 2), (1, 3), (1, 2)] {
+        (by[i], by[j]) = (by[i].min(by[j]), by[i].max(by[j]));
+    }
+    by.map(|k| (k & 3) as usize)
 }
 
 /// How what runs at `v` goes on that has something solid in its way along
@@ -334,4 +354,23 @@ fn turned(v: [i64; 2], k: usize, sides: &[Side; 4]) -> [i64; 2] {
     out[k] = v[k] - v[k] / 4 - v[k].signum();
     out[j] = to * root(v[j] * v[j] + (v[k] * v[k] - out[k] * out[k]) * 15 / 16).min(FASTEST);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn water_spreads_to_the_lowest_first_and_in_order_to_those_as_high() {
+        for k in 0..256 {
+            let held = [k & 3, k >> 2 & 3, k >> 4 & 3, k >> 6].map(|h| h as i16 * 21);
+            let sides = held.map(|held| Side {
+                held,
+                ..Side::default()
+            });
+            let mut want = [0, 1, 2, 3];
+            want.sort_by_key(|&w| held[w]);
+            assert_eq!(lowest_first(&sides), want, "{held:?}");
+        }
+    }
 }
