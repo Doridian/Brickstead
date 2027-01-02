@@ -1,9 +1,15 @@
 // The air over lava, wavering with its heat, after the scene and its water:
 // what's seen through it is drawn a little aside, by waves that rise, and
-// dimmed by wisps of smoke. A fullscreen triangle; only what's behind hot air is drawn. (Its parts: shaders.rs.)
+// dimmed by wisps of smoke. Fullscreen triangles: where there's lava
+// (`fs_lava`), what of it is under each place (`fs_under`) and about there
+// (`fs_about`), all at a part of the scene's size, and then the scene's drawn,
+// where it's behind hot air.
+// (Its parts: shaders.rs.)
 
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
 @group(1) @binding(1) var scene_tex: texture_2d<f32>;
+// What the drawing before found.
+@group(2) @binding(0) var found_tex: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -15,9 +21,14 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 const HOT_AIR = 110.0;
 // And how high its smoke goes.
 const SMOKE_UP = 260.0;
-// How far down the screen (in its height) lava is looked for, and how often.
+// How far down the screen (in its height) lava is looked for.
 const HEAT_LOOK = 0.4;
-const HEAT_TAPS = 12;
+// How many of the scene's pixels across one is that it's looked for in
+// (targets.rs).
+const HEAT_PART = 4;
+// How far (units) to the sides of lava there's still some heat and smoke, and
+// over its edge already less: they'd stand there as if cut out otherwise.
+const HEAT_ASIDE = 150.0;
 // How far aside things are seen at most (pixels at 1080 lines).
 const HEAT_BEND = 3.4;
 
@@ -27,9 +38,12 @@ const HEAT_BEND = 3.4;
 const SHEETS = 800.0;
 const SHEET_COUNT = 9;
 
-// How much smoke there is before what's `far` off along `dir`, over lava at
-// camera-relative height `level`, in the sheets square to x, or to z.
-fn sheets(dir: vec3<f32>, far: f32, level: f32, across_x: bool) -> f32 {
+// How much smoke there is before what's `far` off along `dir`, over lava that
+// goes back as far as `lava.x` at camera-relative height `lava.y`, in the
+// sheets square to x, or to z.
+fn sheets(dir: vec3<f32>, far: f32, lava: vec2<f32>, across_x: bool) -> f32 {
+    let level = lava.y;
+    let crater = g.crater.w > 0.0 && abs(level - g.crater.y) < 16.0;
     let d = select(dir.zyx, dir, across_x);
     let cam = select(g.water.zy, g.water.yz, across_x);
     let way = select(-1.0, 1.0, d.x > 0.0);
@@ -47,6 +61,14 @@ fn sheets(dir: vec3<f32>, far: f32, level: f32, across_x: bool) -> f32 {
         if up < 0.0 || up > 3.5 * SMOKE_UP {
             continue;
         }
+        // None behind the lava, nor on the land before a crater.
+        var over = 1.0 - smoothstep(0.0, HEAT_ASIDE, t - lava.x);
+        if crater {
+            over *= 1.0 - smoothstep(0.0, HEAT_ASIDE, length(dir.xz * t - g.crater.xz) - g.crater.w);
+        }
+        if over <= 0.0 {
+            continue;
+        }
         // (None springs up as the first's walked through, nor as the last
         // comes near.)
         let shown = smoothstep(60.0, 500.0, off) * smoothstep(last, last - 2.0 * SHEETS, off)
@@ -61,7 +83,7 @@ fn sheets(dir: vec3<f32>, far: f32, level: f32, across_x: bool) -> f32 {
         let wisp = 0.6 * tiled_noise(vec2(along + curl, high * 0.4 - 6.0 * up_by), 50.0)
             + 0.4 * tiled_noise(vec2(along - curl, high * 0.5 - 13.0 * up_by), 125.0);
         let thick = exp(-up / SMOKE_UP) * smoothstep(0.0, 90.0, up) * smoothstep(0.43, 0.72, wisp);
-        clear *= 1.0 - 0.75 * shown * thick;
+        clear *= 1.0 - 0.75 * over * shown * thick;
     }
     return 1.0 - clear;
 }
@@ -93,6 +115,85 @@ fn lava_at(px: vec2<i32>) -> vec2<f32> {
     return vec2(min(far, near.r), f32(sea || pool));
 }
 
+// The nearest lava in each `HEAT_PART` pixels square: how far it is, how high
+// (camera-relative), and 1 if there's any.
+@fragment
+fn fs_lava(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let corner = vec2<i32>(frag.xy) * HEAT_PART;
+    let last = vec2<i32>(g.screen.xy) - 1;
+    var found = vec4(0.0);
+    for (var k = 0; k < 4; k++) {
+        let px = min(corner + vec2(k & 1, k >> 1u) * (HEAT_PART / 2) + HEAT_PART / 4, last);
+        let it = lava_at(px);
+        if it.y > 0.0 && (found.z == 0.0 || it.x < found.x) {
+            found = vec4(it.x, it.x * normalize(place(vec2<f32>(px) + 0.5, 0.5)).y, 1.0, 0.0);
+        }
+    }
+    return found;
+}
+
+// The first of that straight down the screen from each place, and how much it
+// counts for. (Every row's looked at: with any left out, lava that's seen as
+// narrower than the gaps has its heat and smoke cut into slices of its own
+// shape.)
+@fragment
+fn fs_under(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(frag.xy);
+    let rows = i32(HEAT_LOOK * g.screen.y) / HEAT_PART;
+    let most = min(rows, i32(textureDimensions(found_tex).y) - px.y);
+    for (var k = 0; k < most; k++) {
+        let it = textureLoad(found_tex, vec2(px.x, px.y + k), 0);
+        if it.z > 0.0 {
+            return vec4(it.xy, 1.0 - smoothstep(0.6, 1.0, f32(k) / f32(rows)), 0.0);
+        }
+    }
+    return vec4(0.0);
+}
+
+// That and what's to the sides of it, which counts for less the further off.
+// (Looked at further and further apart.)
+@fragment
+fn fs_about(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(frag.xy);
+    let wide = i32(textureDimensions(found_tex).x);
+    // How many of these pixels a unit is, a unit off.
+    let close = 0.5 * f32(wide) * length(vec3(g.view_proj[0].x, g.view_proj[1].x, g.view_proj[2].x));
+    var sum = vec4(0.0);
+    for (var k = -8; k <= 8; k++) {
+        let off = k * (abs(k) + 1) / 2;
+        let x = px.x + off;
+        if x < 0 || x >= wide {
+            continue;
+        }
+        let it = textureLoad(found_tex, vec2(x, px.y), 0);
+        if it.z > 0.0 {
+            let reach = clamp(HEAT_ASIDE * close / it.x, 1.0, 36.0);
+            let much = max(1.0 - abs(f32(off)) / reach, 0.0) / reach * (f32(abs(k)) + select(0.5, 1.0, k == 0));
+            sum += vec4(it.xy, 1.0, 0.0) * it.z * much;
+        }
+    }
+    return vec4(sum.xy / max(sum.z, 1e-6), min(sum.z, 1.0), 0.0);
+}
+
+// What `fs_about` found for `at` (pixels), between the four places round it,
+// but for lava that's behind what's seen there, `far` off.
+fn lava_under(at: vec2<f32>, far: f32) -> vec3<f32> {
+    let p = at / f32(HEAT_PART) - 0.5;
+    let c = floor(p);
+    let f = p - c;
+    let last = vec2<i32>(textureDimensions(found_tex)) - 1;
+    var sum = vec3(0.0);
+    for (var k = 0; k < 4; k++) {
+        let o = vec2(k & 1, k >> 1u);
+        let it = textureLoad(found_tex, clamp(vec2<i32>(c) + o, vec2(0), last), 0);
+        if it.z > 0.0 && it.x < far * 1.02 + 20.0 {
+            let near = mix(1.0 - f, f, vec2<f32>(o));
+            sum += vec3(it.xy, 1.0) * it.z * near.x * near.y;
+        }
+    }
+    return vec3(sum.xy / max(sum.z, 1e-6), sum.z);
+}
+
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
@@ -100,35 +201,16 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let here = lava_at(px);
     let dir = normalize(place(frag.xy, 0.5));
     // Heat goes straight up: the lava it's from is further down the screen.
-    var heat = here.y;
-    var smoke = 0.0;
-    var level = 0.0;
-    for (var k = 1; k <= HEAT_TAPS; k++) {
-        let f = f32(k) / f32(HEAT_TAPS);
-        let down = f * f * HEAT_LOOK * g.screen.y;
-        let q = vec2(px.x, px.y + i32(down));
-        if q.y > last.y {
-            break;
-        }
-        let there = lava_at(q);
-        // (Not of what's in front of it.)
-        if there.y > 0.0 && there.x < here.x * 1.02 + 20.0 {
-            let down_there = normalize(place(vec2<f32>(q) + 0.5, 0.5)).y;
-            let up = there.x * max(dir.y - down_there, 0.0);
-            heat = max(heat, exp(-up / HOT_AIR));
-            let much = exp(-up / (2.0 * SMOKE_UP)) * smoothstep(0.0, 30.0, up);
-            if much > smoke {
-                smoke = much;
-                level = there.x * down_there;
-            }
-        }
-    }
+    let under = lava_under(frag.xy, here.x);
+    let up = max(under.x * dir.y - under.y, 0.0);
+    var heat = max(here.y, exp(-up / HOT_AIR) * under.z);
+    var smoke = exp(-up / (2.0 * SMOKE_UP)) * smoothstep(0.0, 30.0, up);
     // The more hot air is looked through, the more: little of it from
     // straight above.
     let through = min(here.x, HOT_AIR / max(abs(dir.y), 0.02));
     heat *= smoothstep(40.0, 700.0, through);
     smoke *= smoothstep(150.0, 1200.0, through);
-    if max(heat, smoke) < 0.02 {
+    if max(heat, smoke * under.z) < 0.02 {
         discard;
     }
     // Where it's looked, so the waves stay put as the camera turns.
@@ -161,15 +243,17 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let flat = dir.xz * dir.xz / max(dot(dir.xz, dir.xz), 1e-6);
         let by_x = smoothstep(0.3, 0.7, flat.x);
         if by_x > 0.0 {
-            thick += by_x * sheets(dir, here.x, level, true);
+            thick += by_x * sheets(dir, here.x, under.xy, true);
         }
         if by_x < 1.0 {
-            thick += (1.0 - by_x) * sheets(dir, here.x, level, false);
+            thick += (1.0 - by_x) * sheets(dir, here.x, under.xy, false);
         }
-        thick *= smoothstep(0.0, 0.35, smoke);
+        thick *= smoothstep(0.0, 0.35, smoke) * under.z;
     }
-    // Dark, lit red from under.
-    let grey = mix(vec3(0.05, 0.042, 0.04), vec3(0.2, 0.06, 0.025), 0.6 * smoke) * (0.5 + g.sun.w);
+    // Dark, lit red from under. (Not far up, where it's before the smoke the
+    // volcano stands in: it'd be a pale patch on that.)
+    let lit = 0.6 * smoke * exp(-up / 160.0);
+    let grey = mix(vec3(0.05, 0.042, 0.04), vec3(0.2, 0.06, 0.025), lit) * (0.5 + g.sun.w);
     // (Blended over what's there.)
     let all = 1.0 - (1.0 - seen) * (1.0 - thick);
     return vec4((sum * seen * (1.0 - thick) + grey * thick) / max(all, 1e-3), all);

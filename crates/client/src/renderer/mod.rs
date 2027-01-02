@@ -676,10 +676,10 @@ impl Renderer {
             targets.copy_scene(&mut f.encoder);
         }
         if soft {
-            self.draw_over(f, "dof", &self.pipelines.dof);
+            self.draw_far_soft(f);
         }
         if hot {
-            self.draw_over(f, "heat", &self.pipelines.heat);
+            self.draw_heat(f);
         }
         self.draw_glow_mask(f, drawn);
         self.draw_glass_behind(f, drawn, &clear);

@@ -5,7 +5,7 @@ use super::layouts::Layouts;
 use super::making::{Jobs, Pipeline, Shader};
 use super::meshes::{CLOSE_SIDES, FAR_SIDES, STUD_SIDES};
 use super::progress::Progress;
-use super::targets::{AO_FORMAT, DEPTH_FORMAT, GLOW_FORMAT, NEAR_FORMAT};
+use super::targets::{AO_FORMAT, DEPTH_FORMAT, GLOW_FORMAT, LAVA_FORMAT, NEAR_FORMAT};
 use crate::post::SCENE;
 use crate::shaders;
 
@@ -47,8 +47,9 @@ pub(super) struct Pipelines {
     pub(super) far_water: Pipeline,
     /// What's far off a little soft.
     pub(super) dof: Pipeline,
-    /// The air wavering over lava (`heat.wgsl`).
-    pub(super) heat: Pipeline,
+    /// The air wavering over lava (`heat.wgsl`): where there's lava, what's
+    /// under each place, and about there, and then the air.
+    pub(super) heat: [Pipeline; 4],
     /// Glass: just how deep it is, that behind other glass, and the nearest.
     pub(super) glass_depth: Bricks,
     pub(super) glass_behind: Bricks,
@@ -185,12 +186,29 @@ impl Pipelines {
             jobs.add(move || create_water_pipeline(device, &layout, shader.get(device), far))
         };
         let (water, far_water) = (surface(false), surface(true));
-        let mut over = |label, blend, source| {
-            jobs.add(move || create_over_scene_pipeline(device, layouts, (label, blend, source)))
+        let mut over = |shader: &Shader, found, entry, target| {
+            let shader = shader.clone();
+            jobs.add(move || {
+                let shader = shader.get(device);
+                create_over_scene_pipeline(device, layouts, (shader, entry), found, target)
+            })
         };
-        let dof = over("dof", None, shaders::DOF);
+        let onto_scene = |blend| wgpu::ColorTargetState {
+            format: SCENE,
+            blend,
+            write_mask: wgpu::ColorWrites::COLOR,
+        };
+        let dof = Jobs::shader("dof", shaders::DOF);
+        let dof = over(&dof, None, "fs_main", onto_scene(None));
+        let air = Jobs::shader("heat", shaders::HEAT);
         let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
-        let heat = over("heat", blend, shaders::HEAT);
+        let heat = [
+            ("fs_lava", LAVA_FORMAT.into()),
+            ("fs_under", LAVA_FORMAT.into()),
+            ("fs_about", LAVA_FORMAT.into()),
+            ("fs_main", onto_scene(blend)),
+        ]
+        .map(|(entry, target)| over(&air, Some(&layouts.texels), entry, target));
         let ao = Jobs::shader("ao", shaders::AO);
         let [ao, darkens, darken] = [Ao::Find, Ao::Darkens, Ao::Darken].map(|what| {
             let shader = ao.clone();
@@ -532,32 +550,30 @@ fn create_ao_pipeline(
 
 /// A pass over the finished scene (depth of field, the air over lava): a
 /// fullscreen triangle that draws it again from its copy (`scene`: its depth
-/// and colour, the water's group; and how far the water in front is,
-/// `water_near`).
+/// and colour, the water's group; how far the water in front is,
+/// `water_near`; and what a drawing before it has `found`, if it reads that).
 fn create_over_scene_pipeline(
     device: &wgpu::Device,
     layouts: &Layouts,
-    (label, blend, source): (&str, Option<wgpu::BlendState>, &str),
+    (shader, entry): (&wgpu::ShaderModule, &str),
+    found: Option<&wgpu::BindGroupLayout>,
+    target: wgpu::ColorTargetState,
 ) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(label),
+        label: Some("over the scene"),
         bind_group_layouts: &[
             Some(&layouts.globals),
             Some(&layouts.water),
-            None,
+            found,
             Some(&layouts.near),
         ],
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
+        label: Some("over the scene"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
-            module: &shader,
+            module: shader,
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
             buffers: &[],
@@ -566,14 +582,10 @@ fn create_over_scene_pipeline(
         depth_stencil: None,
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
+            module: shader,
+            entry_point: Some(entry),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: SCENE,
-                blend,
-                write_mask: wgpu::ColorWrites::COLOR,
-            })],
+            targets: &[Some(target)],
         }),
         multiview_mask: None,
         cache: None,

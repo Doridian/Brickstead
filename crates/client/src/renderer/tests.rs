@@ -5,6 +5,7 @@ use super::constructs::{Glide, SERVER_TICK, followers, roll};
 use super::globals::WAVE_PERIOD;
 use super::meshes::STUD_SIDES;
 use super::see_through::CLOUD_BASE;
+use super::targets::HEAT_PART;
 use crate::shaders;
 /// The number a shader has as `const name`.
 fn shader_const(source: &str, name: &str) -> f64 {
@@ -42,6 +43,7 @@ fn shaders_agree_on_constants() {
         (terrain, "ICE_COLOUR", colour::ICE.0 as f64),
         (shaders::STUDS, "SEGMENTS", STUD_SIDES as f64),
         (clouds, "CLOUD_BASE", CLOUD_BASE),
+        (shaders::HEAT, "HEAT_PART", HEAT_PART as f64),
     ] {
         assert_eq!(shader_const(source, name), ours, "{name}");
     }

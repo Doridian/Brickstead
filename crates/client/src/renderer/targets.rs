@@ -17,6 +17,10 @@ pub(super) const NO_WATER: f32 = 65504.0;
 /// The ghost's box, as seen, for its glow: 1 where it is.
 pub(super) const GLOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
+/// What `heat.wgsl` finds of lava, and how many pixels across one is for.
+pub(super) const LAVA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(super) const HEAT_PART: u32 = 4;
+
 pub(super) struct Targets {
     pub(super) size: wgpu::Extent3d,
     pub(super) depth: wgpu::TextureView,
@@ -52,6 +56,10 @@ pub(super) struct Targets {
     /// What ambient occlusion finds, before it's smoothed into the scene.
     pub(super) ao: wgpu::TextureView,
     pub(super) ao_bind: wgpu::BindGroup,
+    /// Where there's lava, and what of it is under each place on the screen
+    /// (`heat.wgsl`), `HEAT_PART` pixels to one: each drawn from the other.
+    pub(super) lava: [wgpu::TextureView; 2],
+    pub(super) lava_bind: [wgpu::BindGroup; 2],
     /// The placement preview, to glow round.
     pub(super) glow: wgpu::TextureView,
     pub(super) glow_bind: wgpu::BindGroup,
@@ -120,6 +128,12 @@ impl Targets {
         let water_near = view(texture("water near", NEAR_FORMAT, Use::empty()));
         let ao = view(texture("ao", AO_FORMAT, Use::empty()));
         let glow = view(texture("glow mask", GLOW_FORMAT, Use::empty()));
+        let small = extent((
+            drawn.0.div_ceil(HEAT_PART).max(1),
+            drawn.1.div_ceil(HEAT_PART).max(1),
+        ));
+        let lava = ["lava", "lava again"]
+            .map(|label| view(sized(label, small, LAVA_FORMAT, Use::empty())));
         Self {
             size,
             depth_bind: bind("depth", &layouts.depth, &[&depth]),
@@ -131,6 +145,7 @@ impl Targets {
             ),
             ao_bind: bind("ao", &layouts.texels, &[&ao]),
             glow_bind: bind("glow mask", &layouts.texels, &[&glow]),
+            lava_bind: [0, 1].map(|i| bind("lava", &layouts.texels, &[&lava[i]])),
             depth,
             water_depth,
             glass_depth,
@@ -144,6 +159,7 @@ impl Targets {
             shown_depth,
             water_near,
             ao,
+            lava,
             glow,
         }
     }

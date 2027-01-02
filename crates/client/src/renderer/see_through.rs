@@ -6,7 +6,7 @@ use wgpu::{LoadOp, StoreOp};
 
 use super::Renderer;
 use super::drawn::{Draw, Drawn};
-use super::frame::{Frame, cleared, over};
+use super::frame::{Colour, Frame, cleared, over};
 use super::meshes::{GpuSection, STUD, draw_whole};
 use super::pipelines::Bricks;
 use super::targets::NO_WATER;
@@ -121,18 +121,46 @@ impl Renderer {
         }
     }
 
-    /// Draw the scene again from its copy, as `with` has it: what's far off
-    /// a little soft, or the air wavering over lava.
-    pub(super) fn draw_over(
+    /// Draw the scene again from its copy, what's far off a little soft.
+    pub(super) fn draw_far_soft(&self, frame: &mut Frame) {
+        let onto = over(&self.targets.scene_view);
+        self.draw_over(frame, ("dof", onto), &self.pipelines.dof, None);
+    }
+
+    /// The air wavering over lava: once it's found where that is.
+    pub(super) fn draw_heat(&self, frame: &mut Frame) {
+        let [one, other] = &self.targets.lava;
+        let [by_one, by_other] = &self.targets.lava_bind;
+        let [find, under, about, air] = &self.pipelines.heat;
+        // (These are smaller than the scene, and so cheap that all of them is
+        // drawn for a part of it, too.)
+        let within = frame.within.take();
+        let onto = |view| cleared(view, wgpu::Color::TRANSPARENT);
+        // (The first reads neither, but has to be given one.)
+        self.draw_over(frame, ("lava", onto(one)), find, Some(by_other));
+        self.draw_over(frame, ("lava under", onto(other)), under, Some(by_one));
+        self.draw_over(frame, ("lava about", onto(one)), about, Some(by_other));
+        frame.within = within;
+        let onto = over(&self.targets.scene_view);
+        self.draw_over(frame, ("heat", onto), air, Some(by_one));
+    }
+
+    /// Draw `with` all over `onto`, from the scene's copy and what was
+    /// `found` before.
+    fn draw_over(
         &self,
         frame: &mut Frame,
-        name: &'static str,
+        (name, onto): (&'static str, Colour),
         with: &wgpu::RenderPipeline,
+        found: Option<&wgpu::BindGroup>,
     ) {
-        let mut pass = frame.pass(name, &[over(&self.targets.scene_view)], None);
+        let mut pass = frame.pass(name, &[onto], None);
         pass.set_pipeline(with);
         pass.set_bind_group(0, &self.shared.bind, &[]);
         pass.set_bind_group(1, &self.targets.water_bind, &[]);
+        if let Some(found) = found {
+            pass.set_bind_group(2, found, &[]);
+        }
         pass.set_bind_group(3, &self.targets.near_bind, &[]);
         pass.draw(0..3, 0..1);
     }
