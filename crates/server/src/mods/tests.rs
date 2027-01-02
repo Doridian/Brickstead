@@ -1,6 +1,7 @@
 //! Mods in a world: the two examples, and those that mean harm.
 
 mod measures;
+mod review;
 
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use brickstead_common::colour;
 use brickstead_common::lattice::WorldBox;
 use brickstead_common::protocol::ClientEnd;
 use brickstead_common::rules::Mode;
-use brickstead_mod::wire::{Record, read_all};
+use brickstead_mod::wire::{Record, Thing, read_all};
 use glam::{DVec3, I64Vec3};
 use web_time::Instant;
 
@@ -350,6 +351,7 @@ fn what_makes_no_sense_to_wish_for_isnt_done() {
             line: "x".into(),
         });
         wishes.push(Wish::Give {
+            tag: 9,
             player,
             what: "red".into(),
             count: 9,
@@ -357,6 +359,7 @@ fn what_makes_no_sense_to_wish_for_isnt_done() {
     }
     // (In a creative world there are no bags.)
     wishes.push(Wish::Give {
+        tag: 9,
         player: id,
         what: "red".into(),
         count: u32::MAX,
@@ -426,11 +429,13 @@ fn a_mod_does_only_what_it_has_the_right_to() {
                 block: good,
             },
             Wish::Give {
+                tag: 9,
                 player: id,
                 what: "red".into(),
                 count: 9,
             },
             Wish::Collect {
+                tag: 9,
                 player: id,
                 what: "red".into(),
                 count: 4,
@@ -771,19 +776,30 @@ fn no_wish_or_question_upsets_the_server() {
             block: above,
         },
         Wish::Give {
+            tag: 9,
             player: id,
             what: "red".into(),
             count: 3,
         },
         Wish::Give {
+            tag: 9,
             player: id,
             what: "brick_2x4".into(),
             count: 3,
         },
         Wish::Collect {
+            tag: 9,
             player: id,
             what: "red".into(),
             count: 2,
+        },
+        Wish::Trade {
+            tag: 9,
+            player: id,
+            take: vec![Thing::new("red", 1), Thing::new("brick_2x4", 1)],
+            give: vec![Thing::new("blue", 1)],
+            key: "b".into(),
+            value: vec![2; 9],
         },
         Wish::Move { player: id, to },
         Wish::Say { line: line.clone() },

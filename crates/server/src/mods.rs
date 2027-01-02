@@ -131,7 +131,9 @@ fn kept_file(pack: &str) -> String {
 
 /// Whether `name` is a file in which something of mods is kept.
 pub(crate) fn is_file(name: &str) -> bool {
-    let pack = name.strip_prefix("mod.").and_then(|n| n.strip_suffix(".bin"));
+    let pack = name
+        .strip_prefix("mod.")
+        .and_then(|n| n.strip_suffix(".bin"));
     name == ALLOWED_FILE || pack.is_some_and(is_name)
 }
 

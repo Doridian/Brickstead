@@ -2,7 +2,7 @@
 # write your own, copy one with this file and .cargo (docs/mods.md).
 [workspace]
 resolver = "3"
-members = ["king", "tower"]
+members = ["king", "tower", "vault"]
 
 [workspace.dependencies]
 brickstead-mod = { path = "../crates/mod", features = ["guest"] }

@@ -2,7 +2,7 @@
 
 A mod is code in a [pack](packs.md). It runs on the server, hears what players do, and builds, hands things out, moves players and writes in the chat. Nobody who joins has anything to install, and nothing of it runs on their computers.
 
-Two are there to copy from: [`mods/king`](../mods/king/src/lib.rs), a game of King of the Hill, and [`mods/tower`](../mods/tower/src/lib.rs), which builds. Their packs, ready to use, are [`packs/king`](../packs/king) and [`packs/tower`](../packs/tower).
+Three are there to copy from: [`mods/king`](../mods/king/src/lib.rs), a game of King of the Hill, [`mods/tower`](../mods/tower/src/lib.rs), which builds, and [`mods/vault`](../mods/vault/src/lib.rs), where players put things by. Their packs, ready to use, are [`packs/king`](../packs/king), [`packs/tower`](../packs/tower) and [`packs/vault`](../packs/vault).
 
 ## Running one
 
@@ -24,7 +24,7 @@ Mods don't run in worlds kept in the browser.
 
 ## Writing one
 
-You need [Rust](https://rustup.rs), with `rustup target add wasm32-unknown-unknown`. Copy the folder `mods` of the game's source with one of the two in it, and `crates/mod`, which is what a mod is written with (MIT or Apache 2.0, so yours can have any licence). Then:
+You need [Rust](https://rustup.rs), with `rustup target add wasm32-unknown-unknown`. Copy the folder `mods` of the game's source with one of the three in it, and `crates/mod`, which is what a mod is written with (MIT or Apache 2.0, so yours can have any licence). Then:
 
 ```
 cd mods && cargo build --release
@@ -58,11 +58,13 @@ Looking at bricks, keeping notes, timers and the log need none.
 
 ### What it hears
 
-`Started`, `Tick` (if it asks for it), `Timer`, `Joined`, `Left`, `Placed`, `Broken`, `Used`, `Command`, `Refused` (something it wanted built couldn't be) and `Stopping`. They come in the order they happened, a little late if there's much to do. [`wire.rs`](../crates/mod/src/wire.rs) says what's in each.
+`Started`, `Tick` (if it asks for it), `Timer`, `Joined`, `Left`, `Placed`, `Broken`, `Used`, `Command`, `Refused` (something it wanted built, given or taken wasn't), `Traded` and `Stopping`. They come in the order they happened, a little late if there's much to do. [`wire.rs`](../crates/mod/src/wire.rs) says what's in each.
 
 ### What it does
 
 Questions are answered at once: which bricks are somewhere, who's here, what's in a bag, what it saved. What it wants done is done after the call, in order, and only if the call ends well. It goes through the checks a player's doing goes through: a brick has to fit and hold on to something, players can't be put into rock, and land has to be loaded, which it is round players.
+
+So what it asks is as things were before any of that. `carries` doesn't know of what the same call has already taken out of a bag: if somebody presses a button twice in a tick, both look paid for. **To sell or swap something use `World::trade`**, which looks as it does it: all that's to be paid is taken and all that's for it is given, or neither is. `Traded` or `Refused` says which. `give` and `collect` are also done whole or not at all, and `Refused` if not. If the mod notes what it holds for somebody, it does that with `trade_and_save`: then its note is kept only if the trade's done, and the two agree even if the server's stopped in the midst of it. One that waits for the answer before it does the next for the same player can't lose count: [`mods/vault`](../mods/vault/src/lib.rs) does all this.
 
 `World::save` keeps something with the world, which is written when the world is. Shapes and colours have other numbers after a restart: save their names.
 
@@ -75,6 +77,7 @@ Questions are answered at once: which bricks are somewhere, who's here, what's i
 | Steps | Some 2 million a tick, saved up to 20 million; 200 million in one call |
 | Wishes | 4096 and 512 kB a call |
 | Bricks placed and taken | 200 a tick |
+| Things in a trade | 32 |
 | Chat | Two lines a second to everybody, or ten to one, of 500 letters |
 | Sounds and bolts | Four a tick |
 | `bricks_in` | 64 studs each way, and 8 million cubic units in all: 20 studs each way, say |

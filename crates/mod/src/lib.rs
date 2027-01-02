@@ -25,7 +25,7 @@ pub mod wire;
 
 #[cfg(feature = "guest")]
 pub use guest::{Mod, World, hear, keep_panics};
-pub use wire::{Block, Event, Person, Wish};
+pub use wire::{Block, Event, Person, Thing, Wish};
 
 /// Units in a stud, and in a plate's height. A brick is three plates.
 pub const STUD: i64 = 10;

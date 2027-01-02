@@ -7,11 +7,11 @@ use brickstead_common::lattice::{WorldBox, exists};
 use brickstead_common::protocol::{EditOp, ServerMsg, WireBrick};
 use brickstead_common::survival::bag::ROOM;
 use brickstead_common::world::Brick;
-use brickstead_mod::wire::{Block, Event, Wish};
+use brickstead_mod::wire::{Block, Event, Thing, Wish};
 use glam::DVec3;
 use web_time::{Duration, Instant};
 
-use super::{KEPT, Mod, PIECE, PIECES, Right, WAITING};
+use super::{KEPT, Mod, PIECE, PIECES, Right};
 use crate::Server;
 
 /// How long a mod's wishes are seen to at a time.
@@ -25,6 +25,11 @@ const LINE: usize = 500;
 /// Most timers, and furthest off.
 const WAKES: usize = 256;
 const KEY: usize = 64;
+/// Most things in one trade.
+const THINGS: usize = 32;
+/// Most answers that wait, with all else that does: as many as there can be
+/// wishes in a call.
+const ANSWERS: usize = 4096;
 /// How far off what it shows is seen (units).
 const SEEN: f64 = 6000.0;
 
@@ -66,15 +71,45 @@ impl Server {
                 self.say_refused(it, tag, done);
             }
             Wish::Give {
+                tag,
                 player,
                 what,
                 count,
-            } => self.mod_gives(it, player, &what, count),
+            } => {
+                let done = self.mod_trades(it, player, &[], &[Thing { what, count }]);
+                self.say_refused(it, tag, done);
+            }
             Wish::Collect {
+                tag,
                 player,
                 what,
                 count,
-            } => self.mod_collects(it, player, &what, count),
+            } => {
+                let done = self.mod_trades(it, player, &[Thing { what, count }], &[]);
+                self.say_refused(it, tag, done);
+            }
+            Wish::Trade {
+                tag,
+                player,
+                take,
+                give,
+                key,
+                value,
+            } => {
+                // (Nothing but this could take its room meanwhile.)
+                let fits = key.is_empty() || fits(it, &key, &value);
+                let done = match fits {
+                    true => self.mod_trades(it, player, &take, &give),
+                    false => Err("there's no room to save that"),
+                };
+                if done.is_ok() {
+                    if !key.is_empty() {
+                        self.keep(it, key, value);
+                    }
+                    say(it, Event::Traded { tag });
+                }
+                self.say_refused(it, tag, done);
+            }
             Wish::Move { player, to } => self.mod_moves(it, player, DVec3::from_array(to)),
             Wish::Say { line } => {
                 if self.has(it, Right::Chat) && talks(it, self.ticks, TO_ALL) {
@@ -131,11 +166,9 @@ impl Server {
     }
 
     fn say_refused(&self, it: &mut Mod, tag: u32, done: Result<(), &str>) {
-        if let Err(why) = done
-            && it.waiting.len() < WAITING
-        {
+        if let Err(why) = done {
             let why = why.into();
-            (it.waiting).push_back((None, Event::Refused { tag, why }));
+            say(it, Event::Refused { tag, why });
         }
     }
 
@@ -205,45 +238,57 @@ impl Server {
         })
     }
 
-    /// The client with a bag that `it` means by `player`.
-    fn with_bag(&self, it: &mut Mod, player: u64) -> Option<usize> {
+    /// Take all of `take` out of a player's bag and put all of `give` in, or
+    /// do neither.
+    fn mod_trades(
+        &mut self,
+        it: &mut Mod,
+        player: u64,
+        take: &[Thing],
+        give: &[Thing],
+    ) -> Result<(), &'static str> {
         if !self.has(it, Right::Items) {
-            return None;
+            return Err("it hasn't the right to what's in bags");
         }
-        self.player_of(it, player).filter(|&i| self.survives(i))
-    }
-
-    fn mod_gives(&mut self, it: &mut Mod, player: u64, what: &str, count: u32) {
-        let Some(i) = self.with_bag(it, player) else {
-            return;
-        };
-        let n = count.min(ROOM);
-        let Some(mut got) = self.as_bag(what, n).filter(|_| n > 0) else {
-            return it.log(self.ticks, &format!("there's no {what} to give"));
-        };
-        self.put_in_bag(i, &mut got);
+        if take.len() + give.len() > THINGS {
+            return Err("that's too many things at once");
+        }
+        let i = self.player_of(it, player).ok_or("they aren't here")?;
+        if !self.survives(i) {
+            return Err("they have no bag");
+        }
+        let life = self.life(i).ok_or("they have no bag")?;
+        let mut bag = life.bag.clone();
+        for Thing { what, count } in take {
+            let taken = match colour::by_name(what) {
+                Some(c) => bag.take(c, *count),
+                None => bag.take_part(what, *count),
+            };
+            if taken < *count {
+                return Err("they haven't got that");
+            }
+        }
+        for Thing { what, count } in give {
+            if *count > ROOM {
+                return Err("there's no room for that");
+            }
+            let mut got = self.as_bag(what, *count).ok_or("there's no such thing")?;
+            got.sort();
+            bag.take_from(&self.reg, &mut got);
+            if !got.is_empty() {
+                return Err("there's no room for that");
+            }
+        }
+        if let Some(life) = self.life(i) {
+            life.bag = bag;
+        }
+        self.lives.unsaved = true;
+        self.clients[i].at_work.tell_bag();
         let (pack, name) = (&it.code.pack, &self.clients[i].name);
-        log::debug!("mod {pack} gave {name} {n} {what}");
-        it.did.given += 1;
-    }
-
-    fn mod_collects(&mut self, it: &mut Mod, player: u64, what: &str, count: u32) {
-        let Some(i) = self.with_bag(it, player) else {
-            return;
-        };
-        let life = (self.clients[i].player).and_then(|p| self.lives.all.get_mut(&p));
-        let Some(life) = life else { return };
-        let taken = match colour::by_name(what) {
-            Some(c) => life.bag.take(c, count),
-            None => life.bag.take_part(what, count),
-        };
-        if taken > 0 {
-            self.lives.unsaved = true;
-            self.clients[i].at_work.bag_unsent = true;
-            let (pack, name) = (&it.code.pack, &self.clients[i].name);
-            log::debug!("mod {pack} took {taken} {what} from {name}");
-            it.did.collected += 1;
-        }
+        log::debug!("mod {pack} took {take:?} from {name}, and gave {give:?}");
+        it.did.given += u32::from(!give.is_empty());
+        it.did.collected += u32::from(!take.is_empty());
+        Ok(())
     }
 
     /// Put a player where `it` wants them, if that's in land that's loaded and
@@ -281,6 +326,9 @@ impl Server {
 
     /// Keep `value` for `it`, if there's room.
     pub(super) fn keep(&mut self, it: &mut Mod, key: String, value: Vec<u8>) {
+        if !fits(it, &key, &value) {
+            return it.log(self.ticks, "there's no room to save that: it's lost");
+        }
         let all = &mut it.kept.all;
         if value.is_empty() {
             if let Some(v) = all.remove(&key) {
@@ -290,17 +338,29 @@ impl Server {
             return;
         }
         let was = all.get(&key).map_or(0, |v| key.len() + v.len());
-        let fits = key.len() <= KEY
-            && value.len() <= PIECE
-            && (was > 0 || all.len() < PIECES)
-            && it.size - was + key.len() + value.len() <= KEPT;
-        if !fits {
-            return it.log(self.ticks, "there's no room to save that: it's lost");
-        }
         it.size = it.size - was + key.len() + value.len();
         it.kept.all.insert(key, value);
         it.kept.version.clone_from(&it.code.version);
         it.unsaved = true;
+    }
+}
+
+/// Whether `it` may keep `value` as `key`, with what it has.
+fn fits(it: &Mod, key: &str, value: &[u8]) -> bool {
+    let all = &it.kept.all;
+    let was = all.get(key).map_or(0, |v| key.len() + v.len());
+    let more = key.len() <= KEY
+        && value.len() <= PIECE
+        && (was > 0 || all.len() < PIECES)
+        && it.size - was + key.len() + value.len() <= KEPT;
+    value.is_empty() || more
+}
+
+/// `it` is to hear what became of a wish of its own. (More may wait than of
+/// what others do: a trade it hears nothing of would leave it in doubt.)
+fn say(it: &mut Mod, event: Event) {
+    if it.waiting.len() < ANSWERS {
+        it.waiting.push_back((None, event));
     }
 }
 

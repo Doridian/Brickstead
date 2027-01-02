@@ -1,0 +1,181 @@
+//! What a review of mods found could be done by a stranger's mod, or by a
+//! player who means harm, and can't.
+
+use brickstead_common::survival::bag::ROOM;
+
+use super::*;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("\\{b:02x}")).collect()
+}
+
+/// A shop with a button, as anybody would write it: whoever uses it gets five
+/// blue for five red, if they have them.
+fn shop() -> Vec<u8> {
+    let trade = bytes_of(&[Wish::Trade {
+        tag: 1,
+        player: 0,
+        take: vec![Thing::new("red", 5)],
+        give: vec![Thing::new("blue", 5)],
+        key: String::new(),
+        value: Vec::new(),
+    }]);
+    let n = trade.len();
+    // (For each event that's a use, kind 8, the trade with its player put in.)
+    wat::parse_str(format!(
+        r#"(module (import "env" "memory" (memory 4))
+        (import "brickstead_1" "events" (func $e (param i64 i64 i64 i64) (result i64)))
+        (data (i32.const 200) "{}")
+        (func (export "brickstead_hear") (param i32) (result i64)
+          (local $p i32) (local $end i32) (local $out i32)
+          (local.set $p (i32.const 1000)) (local.set $out (i32.const 100000))
+          (local.set $end (i32.add (i32.const 1000) (i32.wrap_i64
+            (call $e (i64.const 1000) (i64.const 90000) (i64.const 0) (i64.const 0)))))
+          (block $done (loop $next
+            (br_if $done (i32.ge_u (local.get $p) (local.get $end)))
+            (if (i32.eq (i32.load16_u (local.get $p)) (i32.const 8)) (then
+              (memory.copy (local.get $out) (i32.const 200) (i32.const {n}))
+              (i64.store (i32.add (local.get $out) (i32.const 10))
+                         (i64.load (i32.add (local.get $p) (i32.const 6))))
+              (local.set $out (i32.add (local.get $out) (i32.const {n})))))
+            (local.set $p (i32.add (i32.add (local.get $p) (i32.const 6))
+                                   (i32.load (i32.add (local.get $p) (i32.const 2)))))
+            (br $next)))
+          (i64.or (i64.const {}) (i64.extend_i32_u
+            (i32.sub (local.get $out) (i32.const 100000))))))"#,
+        hex(&trade),
+        100_000u64 << 32
+    ))
+    .unwrap()
+}
+
+fn has(s: &mut Server, i: usize, what: &str) -> u32 {
+    s.life(i).unwrap().bag.has(colour::by_name(what).unwrap())
+}
+
+#[test]
+fn who_uses_a_shop_often_in_a_tick_pays_for_each_time() {
+    let mut s = running(with(vec![code("a", shop(), &ALL)]), None);
+    s.rules.mode = Mode::Survival;
+    let button = floor(&mut s);
+    let (i, _end) = comes(&mut s, EYE);
+    settle(&mut s);
+    let mut some = s.as_bag("red", 12).unwrap();
+    s.put_in_bag(i, &mut some);
+    for _ in 0..40 {
+        s.mods_hear(i, Did::Used, &button);
+    }
+    settle(&mut s);
+    assert_eq!((has(&mut s, i, "red"), has(&mut s, i, "blue")), (2, 10));
+}
+
+#[test]
+fn a_trade_is_done_whole_or_not_at_all_and_the_mod_hears_which() {
+    let mut s = running(with(vec![code("a", plain("(i64.const 0)"), &ALL)]), None);
+    s.rules.mode = Mode::Survival;
+    floor(&mut s);
+    let (i, _end) = comes(&mut s, EYE);
+    settle(&mut s);
+    let mut it = s.mods.all.remove(0);
+    let player = it.id_of(&s.mods.allowed.secret, s.clients[i].player.unwrap());
+    let mut all = s.as_bag("red", ROOM).unwrap();
+    s.put_in_bag(i, &mut all);
+    let (red, blue) = (|n| Thing::new("red", n), |n| Thing::new("blue", n));
+    let brick = Thing::new("brick_2x4", 1);
+    let many = vec![Thing::new("red", 1); 40];
+    // Each with whether it's done.
+    let trades = [
+        // (A brick takes more room than what's paid for it leaves.)
+        (vec![red(5)], vec![brick.clone()], false),
+        (vec![red(5)], vec![blue(6)], false),
+        (vec![], vec![blue(1)], false),
+        (vec![red(ROOM + 1)], vec![], false),
+        (vec![red(ROOM), red(1)], vec![], false),
+        (vec![blue(1)], vec![], false),
+        (vec![red(5)], vec![Thing::new("no such thing", 1)], false),
+        (vec![red(5)], vec![blue(u32::MAX)], false),
+        (many, vec![], false),
+        (vec![red(5)], vec![blue(2), blue(3)], true),
+        (vec![red(40)], vec![brick, blue(1)], true),
+    ];
+    let mut reds = ROOM;
+    for (k, (take, give, done)) in trades.into_iter().enumerate() {
+        let tag = k as u32;
+        it.wishes.push_back(Wish::Trade {
+            tag,
+            player,
+            take: take.clone(),
+            give,
+            key: "k".into(),
+            value: vec![k as u8 + 1],
+        });
+        s.grant(&mut it);
+        let said = it.waiting.pop_front().unwrap().1;
+        reds -= if done { take[0].count } else { 0 };
+        assert_eq!(has(&mut s, i, "red"), reds, "{k}: {said:?}");
+        let kept = it.kept.all.get("k").is_some_and(|v| *v == [k as u8 + 1]);
+        assert_eq!((said == Event::Traded { tag }, kept), (done, done), "{k}");
+    }
+    assert_eq!(has(&mut s, i, "blue"), 6);
+    assert_eq!(s.life(i).unwrap().bag.count("brick_2x4"), 1);
+    // What can't be kept isn't traded either.
+    it.wishes.push_back(Wish::Trade {
+        tag: 99,
+        player,
+        take: vec![red(5)],
+        give: Vec::new(),
+        key: "k".into(),
+        value: vec![1; PIECE + 1],
+    });
+    // And what there's no room for, or isn't there, is said of the others.
+    it.wishes.push_back(Wish::Give {
+        tag: 99,
+        player,
+        what: "red".into(),
+        count: ROOM,
+    });
+    it.wishes.push_back(Wish::Collect {
+        tag: 99,
+        player,
+        what: "red".into(),
+        count: ROOM,
+    });
+    while !it.wishes.is_empty() {
+        s.grant(&mut it);
+    }
+    let refused = |w: &(_, Event)| matches!(w.1, Event::Refused { tag: 99, .. });
+    assert!(it.waiting.len() == 3 && it.waiting.iter().all(refused));
+    assert_eq!(has(&mut s, i, "red"), reds);
+}
+
+#[test]
+fn what_is_put_in_the_vault_is_there_after_a_restart() {
+    let (dir, saves) = temp_saves("mods-vault");
+    let mut s = running(examples(), Some(saves()));
+    s.rules.mode = Mode::Survival;
+    let (i, end) = comes(&mut s, EYE);
+    settle(&mut s);
+    let mut some = s.as_bag("red", 50).unwrap();
+    s.put_in_bag(i, &mut some);
+    for (says, told, left) in [
+        ("put red 60", "they haven't got that", 50),
+        ("put red 20", "there are 20 red", 30),
+        ("put red 20", "there are 40 red", 10),
+        ("get red 41", "there are 40 red in", 10),
+        ("get red -1", "how many", 10),
+        ("put nonsense 1", "there's no nonsense", 10),
+        ("get red 5", "there are 35 red", 15),
+    ] {
+        let said = writes(&mut s, i, &end, &format!("/vault {says}"));
+        assert!(said.iter().any(|l| l.contains(told)), "{says}: {said:?}");
+        assert_eq!(has(&mut s, i, "red"), left, "{says}");
+    }
+    drop(s);
+    let mut s = Server::with_packs(1, Some(saves()), examples());
+    settle(&mut s);
+    let (i, end) = comes(&mut s, EYE);
+    let said = writes(&mut s, i, &end, "/vault");
+    assert!(said.iter().any(|l| l.contains("35 red")), "{said:?}");
+    drop(s);
+    let _ = std::fs::remove_dir_all(dir);
+}

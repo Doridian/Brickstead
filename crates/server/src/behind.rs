@@ -103,9 +103,7 @@ fn make_up<B: Backend>(store: &mut RegionStore<B>, backend: &mut B) -> std::io::
 
 /// Whether a world has a file called `name`.
 fn is_saved(name: &str) -> bool {
-    SAVED.contains(&name)
-        || (0..FILES).any(|k| away_file(k) == name)
-        || crate::mods::is_file(name)
+    SAVED.contains(&name) || (0..FILES).any(|k| away_file(k) == name) || crate::mods::is_file(name)
 }
 
 /// All the files there are beside the regions, mods' and those of

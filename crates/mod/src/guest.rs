@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use crate::wire::{Block, Event, Field, Person, Reader, Record, Wish, read_all};
+use crate::wire::{Block, Event, Field, Person, Reader, Record, Thing, Wish, read_all};
 
 /// What the game answers. All take four numbers and give one, less than 0 if
 /// there's no answer.
@@ -93,6 +93,56 @@ impl World {
         self.wish(Wish::Take { tag, block });
     }
 
+    /// Put things in a player's bag, if there's room for all of them. Needs
+    /// `items`, as all about bags does.
+    pub fn give(&mut self, tag: u32, player: u64, thing: Thing) {
+        let Thing { what, count } = thing;
+        self.wish(Wish::Give {
+            tag,
+            player,
+            what,
+            count,
+        });
+    }
+
+    /// Take things out of a player's bag, if all of them are there.
+    pub fn collect(&mut self, tag: u32, player: u64, thing: Thing) {
+        let Thing { what, count } = thing;
+        self.wish(Wish::Collect {
+            tag,
+            player,
+            what,
+            count,
+        });
+    }
+
+    /// Take `take` out of a player's bag and put `give` in: all of it or
+    /// nothing. `Event::Traded` or `Event::Refused` says which.
+    pub fn trade(&mut self, tag: u32, player: u64, take: &[Thing], give: &[Thing]) {
+        self.trade_and_save(tag, player, (take, give), "", Vec::new());
+    }
+
+    /// The same, and if it's done `value` is saved as `key`. Only so does
+    /// what's kept always agree with what's in the bag, even if the server's
+    /// stopped in the midst of it.
+    pub fn trade_and_save(
+        &mut self,
+        tag: u32,
+        player: u64,
+        (take, give): (&[Thing], &[Thing]),
+        key: &str,
+        value: impl Into<Vec<u8>>,
+    ) {
+        self.wish(Wish::Trade {
+            tag,
+            player,
+            take: take.to_vec(),
+            give: give.to_vec(),
+            key: key.into(),
+            value: value.into(),
+        });
+    }
+
     pub fn save(&mut self, key: &str, value: impl Into<Vec<u8>>) {
         let (key, value) = (key.into(), value.into());
         self.wish(Wish::Save { key, value });
@@ -169,8 +219,8 @@ impl World {
         text(|out, room| game::name_of(player as i64, out, room, 0))
     }
 
-    /// How many of a part, or how much of a colour, a player has in their bag.
-    /// Needs `items`.
+    /// How many of a part, or how much of a colour, a player has in their bag,
+    /// before anything that's wished for in this call. Needs `items`.
     pub fn carries(&self, player: u64, what: &str) -> u32 {
         let (p, n) = (at(what.as_bytes()), what.len() as i64);
         game::carries(player as i64, p, n, 0).clamp(0, u32::MAX as i64) as u32

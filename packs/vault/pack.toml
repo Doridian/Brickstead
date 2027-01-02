@@ -1,0 +1,10 @@
+# A vault for everybody. Its code is in mods/vault: see docs/mods.md.
+format = 1
+title = "Vault"
+about = "/vault put red 50 puts things by, and /vault get red 50 gives them back"
+version = "1.0"
+
+[mod]
+api = 1
+server = "vault.wasm"
+rights = ["items"]

@@ -19,3 +19,10 @@ version = "1.0.0"
 dependencies = [
  "brickstead-mod",
 ]
+
+[[package]]
+name = "vault"
+version = "1.0.0"
+dependencies = [
+ "brickstead-mod",
+]

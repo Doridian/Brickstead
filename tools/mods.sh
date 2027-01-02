@@ -10,7 +10,7 @@ export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=--import-memor
   --remap-path-prefix=$here=. --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo \
   --remap-path-prefix=$(rustc --print sysroot)=rust"
 cargo build --release
-for m in king tower; do
-  cp "target/wasm32-unknown-unknown/release/$m.wasm" "../packs/$m/$m.wasm"
+for m in king tower vault; do
+  install -m 644 "target/wasm32-unknown-unknown/release/$m.wasm" "../packs/$m/$m.wasm"
 done
 ls -l ../packs/*/*.wasm

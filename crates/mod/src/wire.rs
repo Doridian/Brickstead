@@ -138,6 +138,41 @@ plain! {
     }
 }
 
+/// So much of something: of a colour, or so many of a part, as `/give` has
+/// them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thing {
+    pub what: String,
+    pub count: u32,
+}
+
+impl Thing {
+    pub fn new(what: &str, count: u32) -> Self {
+        let what = what.into();
+        Self { what, count }
+    }
+}
+
+impl Field for Vec<Thing> {
+    fn put(&self, out: &mut Vec<u8>) {
+        (self.len() as u32).put(out);
+        for t in self {
+            t.what.put(out);
+            t.count.put(out);
+        }
+    }
+    fn take(from: &mut Reader) -> Option<Self> {
+        let n = u32::take(from)?;
+        let mut all = Vec::new();
+        // (As long as there are bytes: there may be far fewer than it says.)
+        for _ in 0..n {
+            let (what, count) = (String::take(from)?, u32::take(from)?);
+            all.push(Thing { what, count });
+        }
+        Some(all)
+    }
+}
+
 /// A list of things that go by what they begin with.
 pub trait Record: Sized {
     fn put(&self, out: &mut Vec<u8>);
@@ -228,8 +263,10 @@ records! {
         /// The server stops, or the mod's taken away or changed: save what has
         /// to be kept. Nothing comes after.
         10 Stopping {}
-        /// A brick that was wished for with this `tag` couldn't be.
+        /// What was wished for with this `tag` wasn't done.
         11 Refused { tag: u32, why: String }
+        /// The `Wish::Trade` with this `tag` was done.
+        12 Traded { tag: u32 }
     }
 }
 
@@ -246,11 +283,11 @@ records! {
         /// Take the brick away that has this shape, turn and place.
         4 Take { tag: u32, block: Block }
         /// Put things in a player's bag: of a colour, or a part, as `/give`
-        /// has them. Needs `items`.
-        5 Give { player: u64, what: String, count: u32 }
-        /// Take so many of a part out of a player's bag, or as many as there
+        /// has them. If there isn't room for all, none are. Needs `items`.
+        5 Give { tag: u32, player: u64, what: String, count: u32 }
+        /// Take things out of a player's bag. If there aren't so many, none
         /// are. Needs `items`.
-        6 Collect { player: u64, what: String, count: u32 }
+        6 Collect { tag: u32, player: u64, what: String, count: u32 }
         /// Put a player there (their eyes). Needs `move`.
         7 Move { player: u64, to: [f64; 3] }
         /// A line in everybody's chat. Needs `chat`.
@@ -266,6 +303,19 @@ records! {
         /// Keep `value` with the world, in place of what `key` had. An empty
         /// one takes it away.
         12 Save { key: String, value: Vec<u8> }
+        /// Take all of `take` out of a player's bag and put all of `give` in,
+        /// or do neither. What's saved as `key` goes with it: it's only kept
+        /// if the trade's done, and the world never has one without the other.
+        /// (With no `key` nothing is.) Either `Event::Traded` or
+        /// `Event::Refused` comes of it. Needs `items`.
+        13 Trade {
+            tag: u32,
+            player: u64,
+            take: Vec<Thing>,
+            give: Vec<Thing>,
+            key: String,
+            value: Vec<u8>,
+        }
     }
 }
 
@@ -299,6 +349,14 @@ mod tests {
                 key: "a".into(),
                 value: vec![0, 255],
             },
+            Wish::Trade {
+                tag: 9,
+                player: 1,
+                take: vec![Thing::new("red", 5), Thing::new("coin", u32::MAX)],
+                give: Vec::new(),
+                key: String::new(),
+                value: vec![1],
+            },
         ]
     }
 
@@ -311,8 +369,8 @@ mod tests {
     #[test]
     fn what_is_written_is_read() {
         let bytes = written(&wishes());
-        assert_eq!(read_all::<Wish>(&bytes, 5), Ok(wishes()));
-        assert_eq!(read_all::<Wish>(&bytes, 4), Err(Wrong));
+        assert_eq!(read_all::<Wish>(&bytes, 6), Ok(wishes()));
+        assert_eq!(read_all::<Wish>(&bytes, 5), Err(Wrong));
         let said = [Event::Stopping {}, Event::Tick { now: 9 }];
         assert_eq!(read_all::<Event>(&written(&said), 9), Ok(said.to_vec()));
         let mut one = Vec::new();
