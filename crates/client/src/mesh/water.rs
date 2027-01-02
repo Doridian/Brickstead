@@ -40,8 +40,9 @@ const FALLS: i64 = 16;
 /// Lava told to run this fast (`creeping.rs` in the server) is as hot as it
 /// gets.
 const HOTTEST: f32 = 190.0;
-/// How far (units) under what it lies on a thin sheet is drawn at its edge.
-const DIVES: i64 = 4;
+/// How far (units) under what it lies on a thin sheet is drawn at its edge:
+/// less than a plate, or it would be seen under a floor of those.
+const DIVES: i64 = 3;
 /// How far up and down (units) the water meeting at a corner is looked at.
 const SLOPE_SEEN: i64 = 3 * SLOPE;
 /// In the upper bits of a top that isn't the sea's: it has a current
@@ -797,7 +798,8 @@ impl WaterFaces<'_> {
                 return Corner {
                     height: Some(beds - DIVES),
                     falls: lava || hi - lo > FALLS,
-                    lift,
+                    // (Nor is it drawn lower than that on its way up.)
+                    lift: lift.max(0.0),
                     foam,
                 };
             }

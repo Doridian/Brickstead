@@ -822,6 +822,43 @@ fn loose_lava_slopes_and_the_lands_own_lies_flat() {
     assert!(*least > 0 && most > least, "{heat:?}");
 }
 
+/// A thin sheet's edge goes down into the floor it lies on, but not out of
+/// that again at the other side, were it only a plate thick.
+#[test]
+fn a_sheets_edge_stays_inside_a_floor_of_one_plate() {
+    use brickstead_common::water::Q;
+    let reg = ShapeRegistry::builtin();
+    let mut world = World::new();
+    for (x, z) in (0..4).flat_map(|x| (0..4).map(move |z| (x, z))) {
+        place(
+            &mut world,
+            &reg,
+            "plate_2x2",
+            [40 + 20 * x, 96, 40 + 20 * z],
+            0,
+        );
+    }
+    for (x, z) in [(5, 5), (7, 7), (8, 7), (9, 10), (10, 9)] {
+        world.set_water(x, z, 100 * Q, 120 * Q, &[(100 * Q, 102 * Q, false)]);
+    }
+    let m = mesh_section(&reg, &world, SectionPos::default());
+    let sheets: Vec<&Quad> = (m.quads.iter())
+        .filter(|q| q.face() == 2 && q.size >> 27 & 1 == 1)
+        .collect();
+    assert_eq!(sheets.len(), 5);
+    for q in sheets {
+        let top = q.colour >> 16;
+        let rise = [
+            q.size & 255,
+            q.size >> 8 & 255,
+            q.size >> 16 & 15 | (top & 15) << 4,
+            top >> 4 & 255,
+        ];
+        let lowest = rise.iter().min().unwrap() + (q.pos >> 10 & 1023) - 128;
+        assert!(lowest > 96, "{lowest}");
+    }
+}
+
 /// Water falling in a full column over an edge is told apart from a pool as
 /// deep: one sees through it, however far down the land behind it is.
 #[test]
