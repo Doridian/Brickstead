@@ -173,6 +173,7 @@ tools/load.py -p 40 --how home --world DIR/seed-2
 | `USE`, `USE2` | Press the held tool's first or second button, or let it go (on a rifle, `USE` aims and `USE2` fires) |
 | `STRIKE` | Swing the sword |
 | `V=yaw;pitch` | Turn the camera (degrees) |
+| `GO=x;y;z;yaw;pitch` | Put the camera there (units and degrees) |
 | `H=key;secs` | Hold a key that long: for driving, or W A S D, Space, Ctrl and Shift on foot |
 | `F5` | Next view |
 | `D` | Debug overlay |

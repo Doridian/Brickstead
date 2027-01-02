@@ -422,6 +422,16 @@ impl App {
                     self.camera.pitch = pitch.to_radians();
                 }
             }
+            // GO=x;y;z;yaw;pitch: put the camera there, as BRICKSTEAD_CAMERA's
+            // "@" does.
+            "GO" => {
+                let n: Vec<f64> = (with.split(';')).filter_map(|v| v.parse().ok()).collect();
+                if let [x, y, z, yaw, pitch] = n[..] {
+                    self.camera.pos = DVec3::new(x, y, z);
+                    self.camera.yaw = yaw.to_radians() as f32;
+                    self.camera.pitch = pitch.to_radians() as f32;
+                }
+            }
             // SEA=herring: look at the nearest of those, or by the number after
             // it so far (units) from it, too.
             "SEA" => {
