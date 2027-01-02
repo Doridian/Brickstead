@@ -1,10 +1,14 @@
 //! A town where a lot's been built and a lot goes on, to measure what
 //! drawing it costs.
 
+use std::time::Duration;
+
 use brickstead_common::cable::CableKind;
 use brickstead_common::colour as c;
+use brickstead_common::times::Steps;
 
 use super::contraptions::{blinker, flat};
+use super::long_ticks::{run, settle_down};
 use super::showroom::{crane, vehicles, windmill};
 use super::*;
 
@@ -109,23 +113,19 @@ fn works(reg: &ShapeRegistry, at: I64Vec3) -> Lot {
     }
 }
 
-/// Not a test: writes a town to `$BRICKSTEAD_SAVES/seed-<BRICKSTEAD_SEED>`
-/// (default 2), on a floor over spawn: 144 houses with lamps on wires,
-/// blinkers, belts and gears, 108 windmills and cranes turning, and 36
-/// vehicles parked on a plaza. It won't
-/// touch a world that's already there. Prints where to put the camera.
-#[test]
-#[ignore]
-fn town_world() {
-    let root = std::path::PathBuf::from(std::env::var("BRICKSTEAD_SAVES").unwrap());
-    let seed: u64 = std::env::var("BRICKSTEAD_SEED")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(2);
-    let dir = root.join(format!("seed-{seed}"));
-    assert!(!dir.exists(), "{} is already there", dir.display());
-    let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
-    let mut server = Server::new(seed, Some(saves));
+/// Where the town's floor begins, how far it goes, and how many bricks and
+/// wires are on it.
+struct Town {
+    floor: I64Vec3,
+    span: i64,
+    bricks: usize,
+    wires: usize,
+}
+
+/// Build a town on a floor over spawn: 144 houses with lamps on wires,
+/// blinkers, belts and gears, 108 windmills and cranes to turn, and 36
+/// vehicles parked on a plaza.
+fn build(server: &mut Server) -> Town {
     let reg = ShapeRegistry::builtin();
     let spawn = server.spawn().as_i64vec3();
     let span = SIDE * PITCH + 120;
@@ -137,7 +137,7 @@ fn town_world() {
         .max()
         .unwrap();
     let floor = I64Vec3::new(x0, (ground + 300).div_euclid(4) * 4, z0);
-    flat(&mut server, floor, span);
+    flat(server, floor, span);
     let (mut bricks, mut wires) = (0, 0);
     let mut last_roof: Option<Brick> = None;
     for k in 0..SIDE * SIDE {
@@ -199,6 +199,35 @@ fn town_world() {
         }
     }
     server.set_day(0.5);
+    Town {
+        floor,
+        span,
+        bricks,
+        wires,
+    }
+}
+
+/// Not a test: writes a town to `$BRICKSTEAD_SAVES/seed-<BRICKSTEAD_SEED>`
+/// (default 2), with its windmills and cranes turning. It won't touch a world
+/// that's already there. Prints where to put the camera.
+#[test]
+#[ignore]
+fn town_world() {
+    let root = std::path::PathBuf::from(std::env::var("BRICKSTEAD_SAVES").unwrap());
+    let seed: u64 = std::env::var("BRICKSTEAD_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2);
+    let dir = root.join(format!("seed-{seed}"));
+    assert!(!dir.exists(), "{} is already there", dir.display());
+    let saves = Box::new(RegionStore::new(FsBackend::new(&dir).unwrap()));
+    let mut server = Server::new(seed, Some(saves));
+    let Town {
+        floor,
+        span,
+        bricks,
+        wires,
+    } = build(&mut server);
     for _ in 0..300 {
         server.tick();
     }
@@ -222,4 +251,40 @@ fn town_world() {
         format!("name=Town (seed {seed})\nseed={seed}\n"),
     )
     .unwrap();
+}
+
+/// What a tick takes as all that turns in a town starts to, and with 40 and
+/// 80 players in the middle of it.
+#[test]
+#[ignore = "a measurement"]
+fn what_a_town_costs() {
+    let (dir, saves) = temp_saves("town");
+    let mut server = Server::new(2, Some(saves()));
+    let town = build(&mut server);
+    for _ in 0..300 {
+        server.tick();
+    }
+    drop(server);
+    let mut server = Server::new(2, Some(saves()));
+    server.work_ahead();
+    server.times = Steps::new(true, Duration::MAX);
+    let mid = town.floor + I64Vec3::new(town.span / 2, 100, town.span / 2);
+    let mut ends = vec![join(&mut server, mid.as_dvec3())];
+    run("somebody comes to a town", &mut server, &ends, 300);
+    for n in [40, 80] {
+        while ends.len() < n {
+            let at = I64Vec3::new(ends.len() as i64 % 8, 0, ends.len() as i64 / 8);
+            ends.push(join(&mut server, (mid + at * 100).as_dvec3()));
+        }
+        settle_down(&mut server, &ends);
+        for _ in 0..300 {
+            let began = std::time::Instant::now();
+            server.tick();
+            ends.iter().for_each(|e| drop(drain(e)));
+            std::thread::sleep(Duration::from_millis(33).saturating_sub(began.elapsed()));
+        }
+        println!("{n} in a town: {}", server.times.sum_up());
+    }
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
 }

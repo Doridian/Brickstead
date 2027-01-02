@@ -39,7 +39,7 @@ use brickstead_common::lattice::{MAX_BRICK_EXTENT, SECTION_SIZE, SectionPos, Uni
 use brickstead_common::layer::{GROUND_FROM, Layer, Mask, Slab, slab as column};
 use brickstead_common::orientation::Dir;
 use brickstead_common::protocol::{
-    ClientMsg, EditOp, SectionData, ServerMsg, WaterColumn, WireBrick,
+    ClientMsg, EditOp, Moved, SectionData, ServerMsg, WaterColumn, WireBrick,
 };
 use brickstead_common::quick::{Map, Set};
 use brickstead_common::shape::ShapeRegistry;
@@ -89,7 +89,7 @@ pub enum TerrainEvent {
         Vec<crate::mesh::Turner>,
         Option<crate::hulls::Hull>,
     ),
-    /// Construct `id`'s offset and rotation (see `ServerMsg::ConstructMove`).
+    /// Construct `id`'s offset and rotation (see `protocol::Moved`).
     ConstructMove(u32, DVec3, glam::DQuat),
     /// Construct `id` set down: glide it (over [`SETTLE_GLIDE`]) to the
     /// offset and rotation where its bricks went. Its `ConstructGone`
@@ -494,10 +494,12 @@ impl Terrain {
                     self.out(TerrainEvent::Moored(id, ropes), emit);
                 }
             }
-            ServerMsg::ConstructMove { id, offset, rot } => {
-                let rot = glam::Quat::from_array(rot).normalize().as_dquat();
-                self.moved(id, offset, rot);
-                self.out(TerrainEvent::ConstructMove(id, offset, rot), emit)
+            ServerMsg::ConstructsMove(all) => {
+                for Moved { id, offset, rot } in all {
+                    let rot = glam::Quat::from_array(rot).normalize().as_dquat();
+                    self.moved(id, offset, rot);
+                    self.out(TerrainEvent::ConstructMove(id, offset, rot), emit)
+                }
             }
             ServerMsg::ConstructGone { id, landed } => {
                 self.gone(id, landed, emit);
