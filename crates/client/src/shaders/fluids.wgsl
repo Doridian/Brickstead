@@ -634,6 +634,10 @@ fn lying_still(in: VsOut) -> vec3<f32> {
 // glass: how thick it is there isn't known.
 const AQUARIUM = 140.0;
 
+// The same where it's known to be thin: a sheet that runs or falls, with the
+// land far below behind it.
+const SHEET = 24.0;
+
 // How strongly lamps glint in it.
 const LAMP_GLINT = 0.5;
 
@@ -654,6 +658,8 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     var wall = false;
     // Behind a pane of glass (`STANDS` in mesh/side.rs) it stands still.
     let stands = in.face_edges_colour.x != 2u && in.face_edges_colour.x != 3u && (in.under & 0x4000u) != 0u;
+    // (`thin` in `Quad::slope`, mesh/water.rs.)
+    let sheet = in.face_edges_colour.x == 2u && (in.under >> 16u) != 0u && (in.under & 0x1000u) != 0u;
     // How far it's falling rather than lying there, 0 to 1.
     var fall = 0.0;
     // Waves on top faces only; walls of water stay flat.
@@ -730,6 +736,11 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     // One sees the land through an aquarium, however far off it is.
     if stands {
         thick = min(thick, AQUARIUM);
+    } else if wall || sheet {
+        thick = min(thick, SHEET);
+    } else {
+        // (And the steeper it comes down, the less it's a pool.)
+        thick = min(thick, SHEET / max(fall, 1e-4));
     }
     // Where far terrain takes over, its water lies just behind this: that's
     // not a shore, but the same deep water.
