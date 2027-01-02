@@ -404,7 +404,7 @@ fn far_water(in: VsOut, footprint: f32) -> FarWater {
 
 fn far_water_colour(w: FarWater, reflected: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let sea = w.deep * (1.0 - w.fresnel) + reflected * w.fresnel + w.glint;
-    return fogged(mix(sea, vec3(0.9) * (g.sun.w + 0.3), w.foam), rel);
+    return fogged(mix(sea, 0.9 * foam_light(), w.foam), rel);
 }
 
 // Far terrain's water again, over itself, with what it reflects of the
@@ -804,7 +804,7 @@ fn water(in: VsOut, front: bool, footprint: f32) -> vec4<f32> {
     let foam = max((1.0 - smoothstep(0.0, 1.5, thick))
         * (0.35 + 0.25 * sin(0.4 * (in.rel.x + g.water.y) + 0.3 * (in.rel.z + g.water.z) + 2.0 * g.water.x)), churn);
     // (As white as what's round it: by lamps most of that is off the walls.)
-    let foam_colour = vec3(0.9) * ((g.sun.w + 0.3) * open_here + glow + BOUNCE * round_glow);
+    let foam_colour = 0.9 * (foam_light() * open_here + glow + BOUNCE * round_glow);
 
     if g.refract.x > 0.5 {
         // What's behind, bent, absorbed and filled in by the water's own

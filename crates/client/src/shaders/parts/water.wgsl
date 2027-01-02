@@ -200,5 +200,5 @@ fn swash(lit: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, side: f32, footprint: f32
     // Foam along its edge, on what faces up.
     let froth = (1.0 - smoothstep(0.0, 1.2, abs(depth - 0.5))) * m * smoothstep(0.5, 0.9, n.y)
         * smoothstep(0.4, 0.75, foam_noise(xz * 0.15 + vec2(0.0, 0.4 * g.water.x)) * 0.6 + foam_noise(xz * 0.6) * 0.4);
-    return mix(c, vec3(0.9) * (g.sun.w + 0.3), froth * 0.6);
+    return mix(c, 0.9 * foam_light(), froth * 0.6);
 }
