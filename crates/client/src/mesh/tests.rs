@@ -778,3 +778,43 @@ fn water_that_came_is_drawn_growing() {
     let first = m.quads.iter().position(|q| q.is_moves()).unwrap();
     assert!(first > 0 && !m.quads[first - 1].is_moves());
 }
+
+/// Lava that has run down a slope is one sheet, cold at its edges; the land's
+/// own has the flat tops it always does.
+#[test]
+fn loose_lava_slopes_and_the_lands_own_lies_flat() {
+    use brickstead_common::water::{Fluid, Q};
+    let reg = ShapeRegistry::builtin();
+    let pos = SectionPos(IVec3::ZERO);
+    let meshed = |natural: bool| {
+        let mut world = World::new();
+        for (x, z) in (4..12).flat_map(|x| (4..8).map(move |z| (x, z))) {
+            let top = (200 - 4 * x) * Q;
+            world.set_fluid(
+                x,
+                z,
+                0,
+                400 * Q,
+                &[(top - 3 * Q, top, natural, Fluid::Lava)],
+            );
+            if !natural {
+                let layer = ((top - 1) / (4 * Q)) as u8;
+                world.set_runs(pos, (x as usize, z as usize), vec![(layer, [20, 0])]);
+            }
+        }
+        mesh_section(&reg, &world, pos)
+    };
+    let slopes = |m: &SectionMesh| {
+        let all = m.quads.iter().filter(|q| q.face() == 2);
+        all.filter(|q| q.size >> 27 & 1 != 0).count()
+    };
+    let (loose, lands) = (meshed(false), meshed(true));
+    assert_eq!((slopes(&loose), slopes(&lands)), (8 * 4, 0));
+    // Each says how hot it is, the hotter the further from its edges.
+    let heat: Vec<u32> = (loose.quads.iter().filter(|q| q.is_moves()))
+        .map(|q| q.size & 15)
+        .collect();
+    assert_eq!(heat.len(), 8 * 4);
+    let (least, most) = (heat.iter().min().unwrap(), heat.iter().max().unwrap());
+    assert!(*least > 0 && most > least, "{heat:?}");
+}
