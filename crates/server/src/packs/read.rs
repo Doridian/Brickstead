@@ -321,8 +321,8 @@ impl Reading<'_> {
 fn code(dir: &Path, name: &str, version: &str, said: ModSaid) -> anyhow::Result<Code> {
     ensure!(said.api == 1, "its api is {}: this has 1", said.api);
     ensure!(
-        !crate::help::is_ours(name),
-        "/{name} is a command already, so a pack with a mod can't be called that"
+        !crate::help::is_taken(name),
+        "a pack with a mod can't be called {name}: that's a command, or looks like the game's"
     );
     let right = |r: &String| Right::by_name(r).ok_or_else(|| anyhow!("there's no right {r:?}"));
     let mut rights: Vec<Right> = said.rights.iter().map(right).collect::<Result<_, _>>()?;

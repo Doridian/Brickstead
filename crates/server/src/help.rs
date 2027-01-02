@@ -148,6 +148,37 @@ pub(crate) fn is_ours(name: &str) -> bool {
     ALL.iter().any(|t| t.name == name)
 }
 
+/// Whether a mod called `name` would be taken for the game, or for who runs the
+/// server, or its command for one of those people try.
+pub(crate) fn is_taken(name: &str) -> bool {
+    const NAMES: [&str; 22] = [
+        "admin",
+        "administrator",
+        "auth",
+        "brickstead",
+        "chat",
+        "commands",
+        "console",
+        "game",
+        "hub",
+        "info",
+        "login",
+        "mod",
+        "moderator",
+        "operator",
+        "owner",
+        "password",
+        "register",
+        "server",
+        "staff",
+        "system",
+        "verify",
+        "world",
+    ];
+    let tried = TRIED.iter().any(|(names, _)| names.contains(&name));
+    is_ours(name) || tried || NAMES.contains(&name)
+}
+
 /// What's said of `name` typed wrong.
 pub(crate) fn usage(name: &str) -> String {
     let how = about(name, true).unwrap_or_else(|| format!("/{name}"));

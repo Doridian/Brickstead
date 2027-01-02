@@ -363,9 +363,9 @@ fn say(it: &mut Mod, event: Event) {
     }
 }
 
-/// A line of `it`'s, which nobody can take for another's.
+/// A line of `it`'s, which nobody can take for another's or the game's.
 fn signed(it: &Mod, line: &str) -> String {
-    format!("[{}] {}", it.code.pack, one_line(line, LINE))
+    format!("[mod {}] {}", it.code.pack, one_line(line, LINE))
 }
 
 /// Whether `it` may say something that takes so much.

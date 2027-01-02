@@ -206,7 +206,7 @@ fn somebody_gets_to_be_king_of_the_hill_and_stays_it() {
     let said = lines(&b_end);
     assert!(
         said.iter()
-            .any(|l| l.starts_with("[king] King of the Hill"))
+            .any(|l| l.starts_with("[mod king] King of the Hill"))
     );
     assert!(!said.iter().any(|l| l.contains("has the hill")), "{said:?}");
     s.clients[b].pos = Some(EYE + DVec3::X * 900.0);
@@ -478,7 +478,7 @@ fn a_mod_does_only_what_it_has_the_right_to() {
     assert_eq!(it.did, did);
     assert_eq!(s.life(i).unwrap().bag.has(colour::RED), 5);
     s.clients[i].flush();
-    assert_eq!(lines(&end), ["[a] x", "[a] x"]);
+    assert_eq!(lines(&end), ["[mod a] x", "[mod a] x"]);
 }
 
 #[test]
@@ -493,10 +493,10 @@ fn a_mod_cant_flood_the_chat_or_pass_for_somebody() {
     settle(&mut s);
     ticks(&mut s, 90);
     let all = lines(&end);
-    let said: Vec<_> = all.iter().filter(|l| l.starts_with("[a] ")).collect();
+    let said: Vec<_> = all.iter().filter(|l| l.starts_with("[mod a] ")).collect();
     assert!((1..8).contains(&said.len()), "{}", said.len());
     for line in said {
-        assert!(!line.contains('\n') && line.len() <= 504, "{}", line.len());
+        assert!(!line.contains('\n') && line.len() <= 508, "{}", line.len());
     }
 }
 
@@ -673,8 +673,14 @@ fn a_pack_with_code_says_rightly_what_it_has_or_is_left_out() {
         ("king", "king.wasm", "none.wasm"),
         ("king", "king.wasm", "large.wasm"),
         ("king", "rights", "right"),
-        // Its command would hide one of the game's.
+        // Its command would hide one of the game's, or look like one.
         ("give", "api", "api"),
+        ("op", "api", "api"),
+        ("ban", "api", "api"),
+        ("server", "api", "api"),
+        ("game", "api", "api"),
+        ("admin", "api", "api"),
+        ("login", "api", "api"),
     ] {
         let packs = king_with(name, was, is);
         assert_eq!((packs.mods.len(), packs.wrong.len()), (0, 1), "{is}");

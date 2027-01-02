@@ -40,7 +40,7 @@ server = "king.wasm"
 rights = ["players", "chat"]
 ```
 
-After a change to the file the mod stops, and goes on as the new one ([when that is](packs.md#changing-one)), if you've allowed it `always`. What it kept is there for it. A pack with a mod can't be called like one of the game's commands.
+After a change to the file the mod stops, and goes on as the new one ([when that is](packs.md#changing-one)), if you've allowed it `always`. What it kept is there for it. A pack with a mod can't be called like one of the game's commands, nor `server`, `admin` or the like. What it writes in the chat begins with `[mod king]`.
 
 Another language does as well, if it makes WebAssembly: [what's in the file](#without-rust).
 
