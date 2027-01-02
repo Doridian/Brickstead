@@ -40,7 +40,7 @@ const SINK_BED: i64 = 40;
 /// How deep its pool is.
 const SINK_DEPTH: i64 = 4 * COURSE;
 /// The directions its shore is looked for in.
-const RAYS: usize = 64;
+pub(super) const RAYS: usize = 64;
 
 /// A river's course: points along its middle from the head (cut into the
 /// hillside) down, with how far along each is, half the width and how
@@ -240,7 +240,7 @@ fn lengths(pts: &[DVec2]) -> Vec<f64> {
 }
 
 /// The plate at or under `h`, no lower than the sea.
-fn plate(h: f64) -> i64 {
+pub(super) fn plate(h: f64) -> i64 {
     ((h / PLATE as f64).floor() as i64 * PLATE).max(SEA_LEVEL)
 }
 
@@ -258,7 +258,7 @@ impl Lake {
         round / 4.0 * RAYS as f64
     }
 
-    fn towards(k: usize) -> DVec2 {
+    pub(super) fn towards(k: usize) -> DVec2 {
         let round = k as f64 / RAYS as f64 * 4.0;
         let d = if round < 2.0 {
             DVec2::new(1.0 - round, 1.0 - (1.0 - round).abs())
@@ -280,24 +280,28 @@ impl Lake {
 
     /// The lake filling the hollow at `centre`, as high as its sides hold
     /// it, from `low` up to `high`.
-    fn fill(seed: u64, centre: DVec2, low: i64, high: i64) -> Self {
-        // The highest land up to each step out, each way.
+    pub(super) fn fill(seed: u64, centre: DVec2, low: i64, high: i64) -> Self {
         const OUT: usize = (LAKE_RADIUS / STUD as f64) as usize;
-        let rays: Vec<Vec<f64>> = (0..RAYS)
-            .map(|k| {
-                let d = Self::towards(k);
-                let mut most = f64::MIN;
-                (0..OUT)
-                    .map(|r| {
-                        let p = centre + d * (r as f64 * STUD as f64);
-                        most = most.max(biome::land_height(seed, p.x, p.y));
-                        most
-                    })
-                    .collect()
-            })
-            .collect();
-        let sides = rays.iter().map(|r| r[OUT - 1]).fold(f64::MAX, f64::min);
-        let level = high.min(plate(sides - PLATE as f64)).max(low);
+        // As high as the sides looked at so far hold it.
+        let mut level = high.max(low);
+        // The highest land up to each step out, each way: no further than to
+        // where it holds the lake as high as the others do. (What's past that
+        // can't matter, and this is much of what rivers take to plan.)
+        let mut rays = Vec::with_capacity(RAYS);
+        for k in 0..RAYS {
+            let d = Self::towards(k);
+            let (mut ray, mut most) = (Vec::with_capacity(OUT), f64::MIN);
+            for r in 0..OUT {
+                let p = centre + d * (r as f64 * STUD as f64);
+                most = most.max(biome::land_height(seed, p.x, p.y));
+                ray.push(most);
+                if most >= level as f64 && plate(most - PLATE as f64) >= level {
+                    break;
+                }
+            }
+            level = level.min(plate(most - PLATE as f64)).max(low);
+            rays.push(ray);
+        }
         let mut shore: Vec<f64> = rays
             .iter()
             .enumerate()

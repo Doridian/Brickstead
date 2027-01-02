@@ -102,3 +102,38 @@ fn roads_climb_gently() {
         assert!(roads > 40, "{roads} roads");
     }
 }
+
+/// What a road is given up for before its rivers are looked for would stop it
+/// with them, too.
+#[test]
+fn no_road_is_given_up_that_its_rivers_would_have_let_be() {
+    let mut given_up = [0; 2];
+    for n in 0..4000u64 {
+        let r = |k: u64, lo: i64, hi: i64| crate::noise::range(n, k, lo, hi);
+        // Land that goes up and down by as much as its own hilliness, by the sea.
+        let (hills, len) = (r(0, 1, 60), r(1, 20, 400) as usize);
+        let mut h = SEA_LEVEL + r(2, -10, 300);
+        let raw: Vec<i64> = (0..len)
+            .map(|k| {
+                h = (h + r(10 + k as u64, -hills, hills + 1)).max(SEA_LEVEL - 400);
+                h
+            })
+            .collect();
+        let own: Vec<i64> = raw.iter().map(|&h| h.max(SEA_LEVEL + COURSE)).collect();
+        let river = |k: usize| (r(1000 + k as u64, 0, 9) == 0).then_some(raw[k] + 20);
+        let rivers: Vec<Option<i64>> = (0..len).map(river).collect();
+        let in_town = |k: usize| k < 5 || k + 5 > len;
+        let built = |rivers: &[Option<i64>]| {
+            let turn = len as i64 / 2 * STEP;
+            bridges(&raw, rivers, &mut own.clone(), turn, in_town).is_some()
+        };
+        for (n, no) in given_up
+            .iter_mut()
+            .zip([sea_in_the_way(&raw, in_town), !built(&vec![None; len])])
+        {
+            *n += no as u32;
+            assert!(!no || !built(&rivers), "{raw:?}");
+        }
+    }
+    assert!(given_up.iter().all(|&n| n > 100), "{given_up:?}");
+}

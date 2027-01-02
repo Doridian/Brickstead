@@ -141,3 +141,32 @@ fn no_river_near_home() {
         }
     }
 }
+
+/// A lake's sides are looked at only as far out as matters: it's what it would
+/// be if they were looked at all the way.
+#[test]
+fn a_lake_is_what_all_the_land_round_it_makes_it() {
+    let (mut held, mut open) = (0, 0);
+    for k in 0..300 {
+        let h = hash2(3, k, 0);
+        let of = |h: u64| ((h & 0xffff_ffff) as f64 / 4294967296.0 - 0.5) * 300_000.0;
+        let centre = DVec2::new(of(h), of(h >> 32));
+        // (From well under the land there to some way over it.)
+        let land = biome::land_height(1, centre.x, centre.y);
+        let high = course::plate(land) + PLATE * ((h >> 7) as i64 % 40 - 30);
+        let low = high - 100;
+        let lake = course::Lake::fill(1, centre, low, high);
+        let out = (course::LAKE_RADIUS / STUD as f64) as usize;
+        let sides = (0..course::RAYS).map(|k| {
+            let d = course::Lake::towards(k);
+            let at = |r: usize| centre + d * (r as f64 * STUD as f64);
+            let land = (0..out).map(|r| biome::land_height(1, at(r).x, at(r).y));
+            land.fold(f64::MIN, f64::max)
+        });
+        let sides = sides.fold(f64::MAX, f64::min);
+        let level = high.min(course::plate(sides - PLATE as f64)).max(low);
+        assert_eq!(lake.level, level, "{centre}");
+        *(if level == high { &mut held } else { &mut open }) += 1;
+    }
+    assert!(held > 20 && open > 20, "{held} {open}");
+}
