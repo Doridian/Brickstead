@@ -158,6 +158,7 @@ tools/load.py -p 40 --how home --world DIR/seed-2
 |---|---|
 | `W`, `W=ms` | Wait half a second, or that many milliseconds |
 | `SHOT=name` | Take a picture now as well, `name.png` next to `BRICKSTEAD_SCREENSHOT`, and go on |
+| `SHOTS=name;8` | Pictures of 8 frames right after each other, `name-0.png` and so on |
 | `BITE` | Wait till something's on the hook |
 | `P`, `B`, `M` | Place, break, pick |
 | `MINE` | Hold the left button to mine, or let it go |
