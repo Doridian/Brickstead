@@ -222,7 +222,7 @@ fn slides_in_the_pools_run_before_one_gets_there() {
 }
 
 /// Fill the cell at `cell` (as a spring does), a tick long.
-fn pour(server: &mut Server, cell: I64Vec3) -> i64 {
+pub(super) fn pour(server: &mut Server, cell: I64Vec3) -> i64 {
     let (x, z) = (cell.x.div_euclid(10), cell.z.div_euclid(10));
     let y = cell.y.div_euclid(4) * 4;
     let full = (y * Q, (y + 4) * Q);
@@ -317,6 +317,7 @@ fn water_goes_round_a_funnel_before_it_drops() {
             let funnel = all[all.len() - 1];
             let mid = funnel.to_world(DVec3::new(FUNNEL_MID, 0.0, FUNNEL_MID));
             let turns = goes_round(&mut server, cells, mid);
+            println!("{turns:.2} round");
             assert!(turns > 1.5, "{turns:.2} times round, turned by {turn}");
             // None's out over the rim (the pipe's over that).
             let y = mid.y.round() as i64;

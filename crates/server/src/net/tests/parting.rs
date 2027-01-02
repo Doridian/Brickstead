@@ -85,7 +85,7 @@ fn whoever_is_kicked_has_a_moment_to_read_why() {
 }
 
 async fn hear_any(recv: &mut RecvStream) -> ServerMsg {
-    let body = read_frame(recv, protocol::MAX_FRAME).await.unwrap();
+    let body = read_frame(recv, ServerMsg::most).await.unwrap();
     protocol::from_wire(&body.expect("more to come")).unwrap()
 }
 

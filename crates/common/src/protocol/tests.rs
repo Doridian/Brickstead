@@ -111,10 +111,16 @@ fn frames_split_anywhere_reassemble() {
     }
     // Made one after another in the same memory they're the same.
     let (mut framer, mut out) = (Framer::default(), Vec::new());
-    msgs.iter().for_each(|m| framer.add(m, &mut out));
+    msgs.iter().for_each(|m| framer.add(m, &mut out).unwrap());
     assert_eq!(out, wire);
+    // One that wouldn't be taken is left out.
+    let long = ClientMsg::Chat("x".repeat(1 << 20));
+    assert!(framer.add(&long, &mut out).is_err());
+    framer.add(&msgs[0], &mut out).unwrap();
+    assert_eq!(out, [wire, frame(&msgs[0])].concat());
     // An absurd length is refused.
     let mut bad = u32::MAX.to_le_bytes().to_vec();
+    bad.push(0);
     assert!(take_frames::<ClientMsg>(&mut bad)[0].is_err());
 }
 

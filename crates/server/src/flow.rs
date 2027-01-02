@@ -96,6 +96,9 @@ const WITHIN: f64 = 1600.0;
 const LOOKS: u32 = 3;
 /// Most cells waiting: a breach into a huge dry space floods it bit by bit.
 const MAX_WAITING: usize = 200_000;
+/// Cells said to run in one message; the rest of a section's with the next.
+/// (All 655,360 would be 2 MB, and a message may have one.)
+const MOST_RUNS: usize = 200_000;
 
 /// In this many ticks lava moves on twice, a round in the last of them and one
 /// halfway there. Players are told of it, and it hardens, once in so many.
@@ -601,11 +604,18 @@ impl Server {
                 run.cells.work(land, c);
                 if !creeps && matches!(run.cells.held(land, c), (1.., _, Fluid::Lava)) {
                     flow.slow.push(c);
-                } else if run.step(c) {
+                    continue;
+                }
+                let moved = run.step(c);
+                if moved {
                     run.wake_round(c);
-                } else if flow.films.len() < MAX_WAITING && run.is_left(c) && flow.filmed.insert(c)
-                {
-                    flow.films.push_back((flow.tick, c));
+                }
+                if flow.films.len() < MAX_WAITING {
+                    for c in run.films(c, moved).into_iter().flatten() {
+                        if flow.filmed.insert(c) {
+                            flow.films.push_back((flow.tick, c));
+                        }
+                    }
                 }
             }
         }
@@ -660,10 +670,19 @@ impl Server {
 
     /// Send the water changed since the last time, a section at a time.
     pub(crate) fn send_water(&mut self) {
-        for (pos, cols) in std::mem::take(&mut self.flow.changed) {
+        for (pos, mut cols) in std::mem::take(&mut self.flow.changed) {
             let Some(section) = self.world.section(pos) else {
                 continue;
             };
+            let mut runs = 0;
+            let later = cols.extract_if(.., |&(x, z)| {
+                runs += section.water().runs(x, z).len();
+                runs > MOST_RUNS
+            });
+            let later: Vec<_> = later.collect();
+            if !later.is_empty() {
+                self.flow.changed.entry(pos).or_default().extend(later);
+            }
             #[cfg(test)]
             {
                 self.flow.sent += 1;
@@ -734,6 +753,22 @@ impl Running<'_> {
         for (dx, dz) in BESIDE {
             self.wake((x + dx, y, z + dz));
         }
+    }
+
+    /// What's only a film (`is_left`) for `c` having moved: itself if it
+    /// didn't, or, if it has run dry, what lies a step down beside it.
+    fn films(&mut self, c: Cell, moved: bool) -> [Option<Cell>; 4] {
+        if moved && self.held(c).0 > 0 {
+            return [None; 4];
+        }
+        let (x, y, z) = c;
+        let of = |(dx, dz)| if moved { (x + dx, y - 1, z + dz) } else { c };
+        let n = if moved { BESIDE.len() } else { 1 };
+        let mut out = [None; 4];
+        for (out, to) in out.iter_mut().zip(BESIDE.map(of)).take(n) {
+            *out = self.is_left(to).then_some(to);
+        }
+        out
     }
 
     fn held(&mut self, c: Cell) -> Held {
