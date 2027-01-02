@@ -23,6 +23,9 @@ Players and servers have to update together: this version and older ones can't p
 - **Servers with many players flying about** answer at once when somebody builds, and no longer stall for it.
 - **Light comes through gaps**: behind a slot a brick high it's no longer pitch black.
 - **Faster pictures**: a frame takes the graphics card about a sixth less time at high resolutions, and up to a third less in a town with water behind its houses and lamps on its vehicles.
+- **Servers that send far too much**, by mistake or on purpose, are left before they fill the computer's memory, and the game tells you why. Your own worlds may be as big as you like.
+- **Smoother where things come loose**: joining a town full of vehicles, or a building that falls apart beside you, no longer holds the picture up for a moment.
+- **In the browser, much noise at once** is only loud and no longer rattles, as in the downloaded game.
 - **Fixed: loose things slid off turntables**, or were flung off what one lifts or swings round. They ride along.
 - **Fixed: streams in caves seemed to run the wrong way**, that of the river over them.
 - **Fixed: joining could fail without saying why**: in the browser you might not be asked for a server's password, or not hear why you were kicked. And a server too busy to let you in says so, where it said "not connected".
