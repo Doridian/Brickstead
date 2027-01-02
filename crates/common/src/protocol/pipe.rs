@@ -6,7 +6,38 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll, Waker};
 
-use super::{ClientMsg, ServerMsg};
+use super::{ClientMsg, SectionData, ServerMsg};
+
+/// Of some messages it matters how big they are.
+pub trait Weigh {
+    /// How many bytes of land there are in it, or 0: what there can be much of
+    /// at once, and can wait.
+    fn land(&self) -> usize {
+        0
+    }
+}
+
+impl Weigh for ClientMsg {}
+
+impl Weigh for ServerMsg {
+    fn land(&self) -> usize {
+        match self {
+            ServerMsg::Section {
+                data: SectionData::Full(blob),
+                ..
+            } => blob.len(),
+            ServerMsg::Far { shown, .. } => shown.as_ref().map_or(0, Vec::len),
+            _ => 0,
+        }
+    }
+}
+
+/// What's been sent and not been taken yet.
+#[derive(Default)]
+struct Waiting {
+    messages: AtomicUsize,
+    land: AtomicUsize,
+}
 
 /// One end of a connection.
 pub struct Endpoint<Send, Recv> {
@@ -22,7 +53,7 @@ pub struct Tx<T> {
     /// (After `tx`, as it rings when it's dropped: whoever's waiting then
     /// finds that nobody's there.)
     bell: Bell,
-    waiting: Arc<AtomicUsize>,
+    waiting: Arc<Waiting>,
     /// What the other end has for as long as it's there.
     there: Weak<()>,
 }
@@ -75,13 +106,13 @@ impl Drop for Bell {
 pub struct Rx<T> {
     rx: Receiver<T>,
     sleeper: Arc<Sleeper>,
-    waiting: Arc<AtomicUsize>,
+    waiting: Arc<Waiting>,
     _here: Arc<()>,
 }
 
-fn pipe<T>() -> (Tx<T>, Rx<T>) {
+fn pipe<T: Weigh>() -> (Tx<T>, Rx<T>) {
     let (tx, rx) = channel();
-    let waiting = Arc::new(AtomicUsize::new(0));
+    let waiting = Arc::new(Waiting::default());
     let here = Arc::new(());
     let there = Arc::downgrade(&here);
     let sleeper = Arc::new(Sleeper::default());
@@ -112,7 +143,7 @@ impl<T> Clone for Tx<T> {
     }
 }
 
-impl<T> Tx<T> {
+impl<T: Weigh> Tx<T> {
     pub fn send(&self, msg: T) -> Result<(), Disconnected> {
         self.send_all([msg])
     }
@@ -120,7 +151,8 @@ impl<T> Tx<T> {
     /// Send all of `msgs`, and wake the other end once for them.
     pub fn send_all(&self, msgs: impl IntoIterator<Item = T>) -> Result<(), Disconnected> {
         for msg in msgs {
-            self.waiting.fetch_add(1, Ordering::Relaxed);
+            self.waiting.messages.fetch_add(1, Ordering::Relaxed);
+            self.waiting.land.fetch_add(msg.land(), Ordering::Relaxed);
             self.tx.send(msg).map_err(|_| Disconnected)?;
         }
         self.bell.ring();
@@ -129,7 +161,12 @@ impl<T> Tx<T> {
 
     /// How many messages haven't been taken yet.
     pub fn waiting(&self) -> usize {
-        self.waiting.load(Ordering::Relaxed)
+        self.waiting.messages.load(Ordering::Relaxed)
+    }
+
+    /// And how many bytes of land there are in those.
+    pub fn land_waiting(&self) -> usize {
+        self.waiting.land.load(Ordering::Relaxed)
     }
 
     /// Whether the other end is still there, to find out without sending
@@ -139,7 +176,7 @@ impl<T> Tx<T> {
     }
 }
 
-impl<T> Rx<T> {
+impl<T: Weigh> Rx<T> {
     /// The next message, for a task: if there's none yet it's woken when one
     /// comes, or nobody's left to send any.
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Result<T, Disconnected>> {
@@ -157,15 +194,20 @@ impl<T> Rx<T> {
     /// Wait for the next message.
     pub fn recv(&self) -> Result<T, Disconnected> {
         let msg = self.rx.recv().map_err(|_| Disconnected)?;
-        self.waiting.fetch_sub(1, Ordering::Relaxed);
+        self.took(&msg);
         Ok(msg)
+    }
+
+    fn took(&self, msg: &T) {
+        self.waiting.messages.fetch_sub(1, Ordering::Relaxed);
+        self.waiting.land.fetch_sub(msg.land(), Ordering::Relaxed);
     }
 
     /// The next message, if one is waiting.
     pub fn try_recv(&self) -> Result<Option<T>, Disconnected> {
         match self.rx.try_recv() {
             Ok(m) => {
-                self.waiting.fetch_sub(1, Ordering::Relaxed);
+                self.took(&m);
                 Ok(Some(m))
             }
             Err(TryRecvError::Empty) => Ok(None),
@@ -186,7 +228,7 @@ impl std::fmt::Display for Disconnected {
 
 impl std::error::Error for Disconnected {}
 
-impl<S, R> Endpoint<S, R> {
+impl<S: Weigh, R: Weigh> Endpoint<S, R> {
     pub fn send(&self, msg: S) -> Result<(), Disconnected> {
         self.tx.send(msg)
     }
@@ -199,6 +241,11 @@ impl<S, R> Endpoint<S, R> {
     /// How many messages sent the other end hasn't taken yet.
     pub fn unsent(&self) -> usize {
         self.tx.waiting()
+    }
+
+    /// How many bytes of land there are in those.
+    pub fn land_unsent(&self) -> usize {
+        self.tx.land_waiting()
     }
 
     /// Wait for the next message.

@@ -7,7 +7,7 @@ use brickstead_common::protocol::{self, SectionData, ServerMsg};
 use brickstead_worldgen::GEN_VERSION;
 use glam::IVec2;
 
-use crate::players::{BEHIND, Client, Sent};
+use crate::players::{Client, Sent};
 use crate::{ENCODED_PER_TICK, SECTIONS_PER_TICK, SURVEYED_AHEAD, Server};
 
 /// Whether a changed section was loaded, and its version.
@@ -15,8 +15,7 @@ pub(crate) type Which = (bool, Option<u64>);
 
 impl Server {
     pub(crate) fn stream(&mut self, i: usize) {
-        let c = &self.clients[i];
-        if c.proven.is_some() && c.end.unsent() > BEHIND {
+        if self.clients[i].has_enough_to_take() {
             return;
         }
         let mut budget = SECTIONS_PER_TICK;
@@ -28,7 +27,11 @@ impl Server {
         for col in next {
             self.is_surveyed(col);
         }
-        while budget > 0 && self.encoded < ENCODED_PER_TICK && !self.clients[i].gone {
+        while budget > 0
+            && self.encoded < ENCODED_PER_TICK
+            && !self.clients[i].gone
+            && !self.clients[i].has_enough_to_take()
+        {
             if let Some(&col) = self.clients[i].pending.last()
                 && !self.is_surveyed(col)
             {

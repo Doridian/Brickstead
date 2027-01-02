@@ -20,7 +20,6 @@ use glam::{DVec2, I64Vec3, IVec2, IVec3};
 use crate::Server;
 use crate::grid::Grid;
 use crate::ground::Given;
-use crate::players::BEHIND;
 
 pub mod cubes;
 use cubes::{BESIDE, Found, Levels, One, Task};
@@ -525,7 +524,7 @@ impl Server {
         let c = &mut self.clients[i];
         let most = if c.proven.is_some() { SENT } else { SENT_HERE };
         c.far.over = c.far.over.saturating_sub(most);
-        if c.proven.is_some() && c.end.unsent() > BEHIND {
+        if c.has_enough_to_take() {
             return;
         }
         while c.far.over < most

@@ -10,6 +10,7 @@ use brickstead_common::auth::Player;
 use brickstead_common::goals::Feat;
 use brickstead_common::lattice::{SECTION_SIZE, SectionPos};
 use brickstead_common::layer::{self, Layer, Mask, Slab};
+use brickstead_common::protocol::Weigh;
 use brickstead_common::protocol::{
     self, ClientEnd, ClientMsg, EditOp, HandLight, Holding, PlayerId, PlayerNews, PlayerState,
     Posture, ServerEnd, ServerMsg, Sighting, sighted_every,
@@ -35,6 +36,9 @@ const HEARING: Duration = Duration::from_millis(8);
 /// out of memory, and somebody might never take them.)
 pub(crate) const BEHIND: usize = 4096;
 pub(crate) const FAR_BEHIND: usize = 100_000;
+/// Nor while so many bytes of land wait to go: whatever's said after them, as
+/// what came of an edit, has to wait for them too.
+pub(crate) const LAND_WAITING: usize = 64 << 10;
 
 pub(crate) struct Client {
     pub end: ServerEnd,
@@ -101,6 +105,8 @@ pub(crate) struct Client {
     pub desk: crate::running::Desk,
     /// What's to be sent.
     pub out: Vec<ServerMsg>,
+    /// How many bytes of land there are in that.
+    pub land_out: usize,
     /// Who sends it, if they're not in this same process: then it's quick.
     pub post: Option<Post>,
 }
@@ -166,14 +172,22 @@ impl Drop for Client {
 
 impl Client {
     /// To go at the end of the tick, with all else there is by then: each
-    /// client has a thread to be woken for what comes.
+    /// client has a task to be woken for what comes.
     pub(crate) fn send(&mut self, msg: ServerMsg) {
+        self.land_out += msg.land();
         self.out.push(msg);
+    }
+
+    /// Whether there's no use in sending them more land yet.
+    pub(crate) fn has_enough_to_take(&self) -> bool {
+        let land = self.end.land_unsent() + self.land_out;
+        self.proven.is_some() && (self.end.unsent() > BEHIND || land > LAND_WAITING)
     }
 
     /// What there is to send, for the thread that does (`post.rs`); none
     /// if it's to be sent from here.
     pub(crate) fn letter(&mut self) -> Option<Letter> {
+        self.land_out = 0;
         self.post.as_ref()?;
         (!self.out.is_empty()).then(|| (self.end.sender(), std::mem::take(&mut self.out)))
     }
@@ -295,6 +309,7 @@ impl Server {
             works: Default::default(),
             desk: Default::default(),
             out: Vec::new(),
+            land_out: 0,
             post,
         });
     }

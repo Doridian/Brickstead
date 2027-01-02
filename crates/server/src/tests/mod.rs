@@ -60,6 +60,7 @@ mod saving;
 mod shots;
 mod showroom;
 mod sliding;
+mod slow;
 mod spectators;
 mod stopped;
 mod strain;

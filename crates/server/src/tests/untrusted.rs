@@ -9,7 +9,7 @@ use brickstead_common::shape::ShapeId;
 use brickstead_common::survival::health::{Harm, MOST};
 
 use super::*;
-use crate::players::{BEHIND, FAR_BEHIND};
+use crate::players::{BEHIND, FAR_BEHIND, LAND_WAITING};
 
 /// A world by `mode` with somebody in it, whom things hurt.
 fn world(mode: Mode) -> (Server, ClientEnd) {
@@ -327,6 +327,31 @@ fn whoever_falls_behind_gets_no_more_land_till_they_have_caught_up() {
     }
     assert_eq!(land(&a), waiting);
     assert_eq!(server.clients[0].pending, []);
+}
+
+/// On a slow line whatever's said after it would wait for all of it.
+#[test]
+fn land_waits_while_much_of_it_is_on_its_way() {
+    let mut server = Server::new(1, None);
+    let a = stranger(&mut server, "Slow");
+    tick(&mut server);
+    drain(&a);
+    let blob = ServerMsg::Far {
+        section: SectionPos::containing(I64Vec3::ZERO),
+        shown: Some(vec![0; LAND_WAITING + 1]),
+    };
+    server.clients[0].end.send(blob).unwrap();
+    a.send(ClientMsg::Position(server.spawn())).unwrap();
+    for _ in 0..20 {
+        tick(&mut server);
+    }
+    let land = |m: &&ServerMsg| matches!(m, ServerMsg::Column { .. });
+    assert_eq!(drain(&a).iter().filter(land).count(), 0);
+    for _ in 0..20 {
+        tick(&mut server);
+    }
+    assert!(drain(&a).iter().filter(land).count() >= columns_within(STREAM_RADIUS));
+    assert_eq!(server.clients[0].end.land_unsent(), 0);
 }
 
 /// Their own computer's memory is all it takes.

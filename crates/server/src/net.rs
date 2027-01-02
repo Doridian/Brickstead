@@ -20,6 +20,7 @@ use brickstead_common::auth::{
 use brickstead_common::protocol::{self, ClientEnd, Endpoint, Framer};
 use tokio::sync::{Semaphore, oneshot};
 use wtransport::endpoint::IncomingSession;
+use wtransport::quinn::TransportConfig;
 use wtransport::tls::Sha256Digest;
 use wtransport::{ClientConfig, Connection, Identity, RecvStream, SendStream, ServerConfig};
 
@@ -141,6 +142,11 @@ const LAST_WORDS: Duration = Duration::from_secs(10);
 /// How often it's looked whether the game's hung up.
 const LOOKS: Duration = Duration::from_millis(500);
 
+/// So many bytes at most are on their way to a player, or wait in QUIC to be:
+/// what's said next waits for them all, and on a slow line that's long. (It's
+/// also all that goes in a round trip, and plenty: 10 Mbit/s with 200 ms.)
+const ON_ITS_WAY: u64 = 256 << 10;
+
 /// Copy messages between `end` and a stream pair: what arrives on `recv`
 /// is sent into `end`, what `end` receives is written to `send`. Returns
 /// once either side is done. Messages over `max` bytes aren't taken, and
@@ -154,8 +160,8 @@ async fn pump<In, Out>(
     waiting: usize,
     traffic: Option<&Traffic>,
 ) where
-    In: bitcode::DecodeOwned + Send + 'static,
-    Out: bitcode::Encode + Send + 'static,
+    In: protocol::Weigh + bitcode::DecodeOwned + Send + 'static,
+    Out: protocol::Weigh + bitcode::Encode + Send + 'static,
 {
     let (tx, mut rx) = end.into_parts();
     let game = tx.clone();
@@ -452,10 +458,12 @@ pub struct Listener {
 
 impl Listener {
     fn config(addr: SocketAddr, identity: Identity) -> ServerConfig {
+        let mut transport = TransportConfig::default();
+        transport.keep_alive_interval(Some(Duration::from_secs(3)));
+        transport.send_window(ON_ITS_WAY);
         ServerConfig::builder()
             .with_bind_address(addr)
-            .with_identity(identity)
-            .keep_alive_interval(Some(Duration::from_secs(3)))
+            .with_custom_transport(identity, transport)
             .build()
     }
 
