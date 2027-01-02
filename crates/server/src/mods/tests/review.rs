@@ -1,6 +1,7 @@
 //! What a review of mods found could be done by a stranger's mod, or by a
 //! player who means harm, and can't.
 
+use brickstead_common::protocol::{EditOp, WireBrick};
 use brickstead_common::survival::bag::ROOM;
 
 use super::*;
@@ -419,4 +420,50 @@ fn what_a_mod_says_goes_to_the_log_with_what_else_it_writes_there() {
     }
     assert_eq!(it.logged.1, 99);
     assert!(it.logged.1 > LOGGED);
+}
+
+/// Else a mod that builds would be a mine that never runs out.
+#[test]
+fn who_takes_apart_what_a_mod_built_gets_nothing_for_it() {
+    let mut s = running(with(vec![code("a", plain("(i64.const 0)"), &ALL)]), None);
+    s.rules.mode = Mode::Survival;
+    let base = floor(&mut s);
+    let (i, _end) = comes(&mut s, EYE);
+    settle(&mut s);
+    let mut it = s.mods.all.remove(0);
+    it.bricks = 9;
+    let above = Block {
+        pos: [base.pos.x, base.pos.y + 4, base.pos.z],
+        ..block(&base)
+    };
+    it.wishes.push_back(Wish::Place {
+        tag: 1,
+        block: above,
+    });
+    s.grant(&mut it);
+    let there = Brick {
+        pos: above.pos.into(),
+        ..base
+    };
+    let brick = |s: &mut Server, b: &Brick| s.brick_there(&WireBrick::new(b)).unwrap();
+    let built = brick(&mut s, &there);
+    assert!(s.settle_up(i, &built, false));
+    assert_eq!(has(&mut s, i, "red"), 0);
+    // Nor once it's come loose, been put by and fetched, and been set down.
+    let (section, version) = s
+        .apply(EditOp::Remove(WireBrick::new(&built)), &mut Vec::new())
+        .unwrap();
+    assert!(version > 0 && s.world.section(section).is_some());
+    s.add_construct(vec![built], Vec::new(), HashMap::new(), None);
+    let stored = s.constructs[0].stored(&s.physics, &s.reg);
+    let loose = s.constructs.remove(0);
+    s.physics.remove_body(loose.body);
+    s.fetch(stored);
+    assert!(s.land(0));
+    let lies = brick(&mut s, &there);
+    s.settle_up(i, &lies, false);
+    assert_eq!(has(&mut s, i, "red"), 0);
+    // What's a player's own is theirs.
+    s.settle_up(i, &base, false);
+    assert!(has(&mut s, i, "red") > 0);
 }

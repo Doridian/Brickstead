@@ -5,6 +5,7 @@ use brickstead_common::colour;
 use brickstead_common::hub::one_line;
 use brickstead_common::lattice::{WorldBox, exists};
 use brickstead_common::protocol::{EditOp, ServerMsg, WireBrick};
+use brickstead_common::section::BrickFlags;
 use brickstead_common::survival::bag::ROOM;
 use brickstead_common::world::Brick;
 use brickstead_mod::wire::{Block, Event, Thing, Wish};
@@ -208,6 +209,7 @@ impl Server {
         let (section, from_version) = applied.ok_or(why)?;
         log::debug!("mod {} placed {brick:?}", it.code.pack);
         self.broadcast_edit(section, from_version, op, None);
+        self.reflag(brick, BrickFlags::GIVEN);
         it.did.placed += 1;
         Ok(())
     }

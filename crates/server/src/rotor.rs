@@ -348,7 +348,7 @@ impl Server {
             .map(|b| {
                 let moved = Brick {
                     orient: b.orient.then(turn),
-                    flags: Default::default(),
+                    flags: b.flags.loose(),
                     ..*b
                 };
                 let rel = turn.apply((b.pos + offset(b) - r.pivot).as_ivec3());

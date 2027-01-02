@@ -21,7 +21,7 @@ use glam::{DQuat, DVec3, I64Vec3};
 
 use crate::constructs::Construct;
 use crate::driving::MAX_VEHICLE_BRICKS;
-use crate::saving::Parked;
+use crate::saving::{Parked, taken_out};
 use crate::{Server, TICK_HZ};
 
 /// How often it's worked out (ticks), near or away: 10 s are a hundredth of
@@ -297,7 +297,7 @@ impl Server {
                 continue;
             };
             let bricks: Vec<Brick> = (s.bricks.iter())
-                .filter_map(|w| w.brick(&self.reg))
+                .filter_map(|w| taken_out(w, &self.reg))
                 .collect();
             let fills = (s.fills.iter())
                 .map(|&(p, f)| (I64Vec3::from_array(p), f))

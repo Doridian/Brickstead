@@ -147,7 +147,7 @@ impl Server {
             return;
         };
         let seat = Brick {
-            flags: BrickFlags::default(),
+            flags: seat.flags.loose(),
             ..seat
         };
 

@@ -379,7 +379,10 @@ impl Server {
     /// Whether what `b` gives wouldn't all go into client `i`'s bag.
     fn no_room_for(&self, b: &Brick, i: usize) -> bool {
         let life = (self.clients[i].player).and_then(|p| self.lives.all.get(&p));
-        let size = self.reg.get(b.kind.shape).map_or(0, bulk);
+        let size = match b.flags.contains(BrickFlags::GIVEN) {
+            true => 0,
+            false => self.reg.get(b.kind.shape).map_or(0, bulk),
+        };
         life.is_some_and(|l| l.bag.full(&self.reg).saturating_add(size) > ROOM)
     }
 

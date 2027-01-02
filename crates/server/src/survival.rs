@@ -445,7 +445,8 @@ impl Server {
         }
         // (Started on once, it's mined once.)
         work.mining.take_if(|m| m.0 == b.key());
-        let all = bag.gather(&self.reg, b.kind);
+        let given = b.flags.contains(BrickFlags::GIVEN);
+        let all = given || bag.gather(&self.reg, b.kind);
         // Whoever built it, what's put there next isn't it.
         for c in &mut self.clients {
             c.at_work.built.retain(|k| *k != b.key());

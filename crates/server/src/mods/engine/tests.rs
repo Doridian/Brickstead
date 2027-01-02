@@ -297,7 +297,9 @@ fn what_a_module_says_of_its_memory_is_checked() {
 fn modules_that_arent_mods_are_refused() {
     let wrong = |text: &str| {
         let code = wat::parse_str(text).unwrap();
-        Machine::new(&code, &["ask"], &Pool::default()).err().unwrap()
+        Machine::new(&code, &["ask"], &Pool::default())
+            .err()
+            .unwrap()
     };
     assert!(wrong("(module)").contains("import-memory"));
     assert!(wrong("(module (memory 1))").contains("import-memory"));

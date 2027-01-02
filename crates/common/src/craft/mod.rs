@@ -203,7 +203,7 @@ impl Turned {
             .map(|b| {
                 let moved = Brick {
                     orient: b.orient.then(turn),
-                    flags: Default::default(),
+                    flags: b.flags.loose(),
                     ..*b
                 };
                 Brick {

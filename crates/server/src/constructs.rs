@@ -20,7 +20,7 @@ use crate::berths;
 use crate::driving::Driving;
 use crate::physics::{BodyId, Physics, Weathered};
 use crate::rotor;
-use crate::saving::{SavedConstruct, Stored};
+use crate::saving::{SavedConstruct, Stored, put_by, taken_out};
 use crate::sections::sections_round;
 use crate::{FORGET_RADIUS, Server};
 
@@ -187,7 +187,7 @@ impl Construct {
         let (at, rot) = physics.pose(self.body);
         let it = SavedConstruct {
             id: self.id,
-            bricks: self.bricks.iter().map(WireBrick::new).collect(),
+            bricks: self.bricks.iter().map(put_by).collect(),
             centre: self.centre.to_array(),
             at: at.to_array(),
             rot: rot.to_array(),
@@ -218,7 +218,7 @@ impl Construct {
         reg: &ShapeRegistry,
         physics: &mut Physics,
     ) -> Option<Self> {
-        let bricks: Vec<Brick> = s.bricks.iter().filter_map(|w| w.brick(reg)).collect();
+        let bricks: Vec<Brick> = s.bricks.iter().filter_map(|w| taken_out(w, reg)).collect();
         if bricks.is_empty() {
             return None;
         }

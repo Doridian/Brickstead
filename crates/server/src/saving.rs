@@ -5,8 +5,10 @@ use brickstead_common::cable::{Cable, Mooring};
 use brickstead_common::lattice::SectionPos;
 use brickstead_common::protocol::{Kept, PlayerId, WireBrick};
 use brickstead_common::region::{Backend, RegionError, RegionStore};
+use brickstead_common::section::BrickFlags;
 use brickstead_common::shape::{ShapeId, ShapeRegistry};
 use brickstead_common::weather::Weather;
+use brickstead_common::world::Brick;
 use glam::I64Vec3;
 
 use crate::Server;
@@ -381,6 +383,32 @@ pub(crate) struct Parked {
     pub open: Vec<([i64; 3], f32)>,
 }
 
+/// In a construct's brick that's put by: it's of a mod's
+/// (`BrickFlags::GIVEN`). It's in its turn, of which there are only 24.
+const GIVEN: u8 = 32;
+
+/// A brick as it's put by with its construct.
+pub(crate) fn put_by(b: &Brick) -> WireBrick {
+    let mut w = WireBrick::new(b);
+    if b.flags.contains(BrickFlags::GIVEN) {
+        w.orient |= GIVEN;
+    }
+    w
+}
+
+/// One that was put by, if it's still a brick.
+pub(crate) fn taken_out(w: &WireBrick, reg: &ShapeRegistry) -> Option<Brick> {
+    let plain = WireBrick {
+        orient: w.orient & !GIVEN,
+        ..*w
+    };
+    let mut b = plain.brick(reg)?;
+    if w.orient & GIVEN != 0 {
+        b.flags = BrickFlags::GIVEN;
+    }
+    Some(b)
+}
+
 /// [`SavedConstruct`] up to 0.4.5.
 #[derive(bitcode::Encode, bitcode::Decode)]
 pub(crate) struct OldConstruct {
@@ -514,7 +542,7 @@ impl Stored {
         let mut reach = 0.0f64;
         for b in &mut it.bricks {
             let shape = reg.get(ShapeId(b.shape));
-            if let (Some(shape), Some(b)) = (shape, b.brick(reg)) {
+            if let (Some(shape), Some(b)) = (shape, taken_out(b, reg)) {
                 let bounds = shape.placed_bounds(b.orient).to_world(b.pos);
                 let mid = I64Vec3::from_array(it.centre);
                 let far = (mid - bounds.min).max(bounds.max - mid);

@@ -67,6 +67,8 @@ Questions are answered at once: which bricks are somewhere, who's here, what's i
 
 So what it asks is as things were before any of that. `carries` doesn't know of what the same call has already taken out of a bag: if somebody presses a button twice in a tick, both look paid for. **To sell or swap something use `World::trade`**, which looks as it does it: all that's to be paid is taken and all that's for it is given, or neither is. `Traded` or `Refused` says which. `give` and `collect` are also done whole or not at all, and `Refused` if not. If the mod notes what it holds for somebody, it does that with `trade_and_save`: then its note is kept only if the trade's done, and the two agree even if the server's stopped in the midst of it. One that waits for the answer before it does the next for the same player can't lose count: [`mods/vault`](../mods/vault/src/lib.rs) does all this.
 
+In survival nobody gets anything for taking apart what a mod built, as nobody paid for it. A mod that's to hand something out does it with `give`.
+
 `World::save` keeps something with the world, which is written when the world is. Shapes and colours have other numbers after a restart: save their names.
 
 ### Limits

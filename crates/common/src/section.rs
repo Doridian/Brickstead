@@ -29,11 +29,18 @@ impl BrickFlags {
     pub const NATURAL: BrickFlags = BrickFlags(1);
     /// Came to rest on something after falling, without connecting to it:
     /// debris lying on the ground, which anchors like terrain does. (It's
-    /// saved, so it stays 4; 2 is free.)
+    /// saved, so it stays 4.)
     pub const RESTING: BrickFlags = BrickFlags(4);
+    /// A mod put it there and nobody paid for it: who mines it gets nothing.
+    pub const GIVEN: BrickFlags = BrickFlags(2);
 
     pub fn contains(self, other: BrickFlags) -> bool {
         self.0 & other.0 == other.0
+    }
+
+    /// What of them stays with a brick that has come loose.
+    pub fn loose(self) -> Self {
+        Self(self.0 & Self::GIVEN.0)
     }
 
     /// Whether this brick holds up whatever connects to it.
