@@ -25,6 +25,7 @@
 //! grass gives way to rock and then snow.
 
 use super::biome::Biome;
+use super::calm::{Calm, calm, sway};
 use super::noise::{fbm2, floor, gradient2, gradient2_slope, hash2, mix, smoothstep};
 use super::{COURSE, PLATE, SEA_LEVEL, STUD};
 use brickstead_common::colour;
@@ -114,8 +115,21 @@ pub fn range(seed: u64, x: f64, z: f64) -> f64 {
     fbm2(mix(seed ^ RANGE_SALT), x, z, RANGES)
 }
 
+/// Whether there's no mountain range in the block round (x, z) (`calm.rs`).
+pub(crate) fn is_low(seed: u64, x: f64, z: f64) -> bool {
+    range(seed, x, z) + const { sway(RANGES) } < 0.08
+}
+
+/// Whether there are no cliffs in it.
+pub(crate) fn is_gentle(seed: u64, x: f64, z: f64) -> bool {
+    fbm2(mix(seed ^ CLIFF_SALT), x, z, CLIFFS) + const { sway(CLIFFS) } < 0.1
+}
+
 /// How much a mountain range lifts (x, z), at full wildness.
 pub fn mountains(seed: u64, x: f64, z: f64) -> f64 {
+    if calm(seed, x, z).is(Calm::NO_RANGE) {
+        return 0.0;
+    }
     let range = smoothstep(0.08, 0.42, range(seed, x, z));
     if range <= 0.0 {
         return 0.0;
@@ -248,6 +262,9 @@ pub fn terrace(
     wild: f64,
     land: impl Fn(f64, f64) -> f64,
 ) -> Relief {
+    if calm(seed, x, z).is(Calm::NO_CLIFFS) {
+        return Relief::plain(h);
+    }
     let country = smoothstep(0.1, 0.3, fbm2(mix(seed ^ CLIFF_SALT), x, z, CLIFFS)) * wild;
     if country <= 0.0 {
         return Relief::plain(h);
