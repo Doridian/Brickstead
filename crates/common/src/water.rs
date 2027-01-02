@@ -38,6 +38,11 @@ pub enum Fluid {
     Aether,
 }
 
+/// How far down (units) from one column to another beside it the land's own
+/// water still goes on from one to the other: it's drawn running down there, so
+/// there's no more to run out.
+pub const LEAP: i64 = 60;
+
 /// How far (units) aether rises with nothing over it before it's gone:
 /// twenty bricks.
 pub const RISE: i64 = 20 * crate::lattice::UNITS_PER_BRICK as i64;

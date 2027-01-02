@@ -60,6 +60,8 @@ cargo run --release -p brickstead-worldgen --example worldgen_stats       # bric
 tools/picture.sh sea.png 1280 720 BRICKSTEAD_SEED=55 BRICKSTEAD_DAY=0.5
 ```
 
+`tools/wet.py` takes many of places with water at once, built and the land's, and puts them together in sheets; how is at its top.
+
 `web/shot.py` does it for the browser build, in headless Chromium with software WebGPU, so it needs no GPU or display. It prints the console as well:
 
 ```sh
@@ -173,6 +175,7 @@ tools/load.py -p 40 --how home --world DIR/seed-2
 | `USE`, `USE2` | Press the held tool's first or second button, or let it go (on a rifle, `USE` aims and `USE2` fires) |
 | `STRIKE` | Swing the sword |
 | `V=yaw;pitch` | Turn the camera (degrees) |
+| `GO=x;y;z;yaw;pitch` | Put the camera there (units and degrees) |
 | `H=key;secs` | Hold a key that long: for driving, or W A S D, Space, Ctrl and Shift on foot |
 | `F5` | Next view |
 | `D` | Debug overlay |

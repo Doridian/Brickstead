@@ -24,7 +24,8 @@
 
 use super::cells::Held;
 use super::{BESIDE, Cell, Running, SPREADS};
-use brickstead_common::water::{CELL, Fluid};
+use brickstead_common::lattice::UNITS_PER_PLATE;
+use brickstead_common::water::{CELL, Fluid, LEAP};
 
 /// That speed is a stud a round (`ROUNDS`): 1200 units a second.
 pub(crate) const WHOLE: i64 = 4096;
@@ -71,6 +72,8 @@ const CLIMB: i64 = 91_000;
 const STEPS: i64 = 2;
 /// Slower than this it falls straight down, and isn't any faster for it.
 const FALLS: i64 = 100;
+/// The tallest (plates) of the land's falls that are known for one.
+const TALLEST: i64 = 256;
 /// What's as deep as this (steps) goes on by whole steps.
 const THICK: i64 = 8;
 /// As deep as this (steps) it spreads at least so much, however fast it is.
@@ -132,9 +135,34 @@ impl Running<'_> {
                 let room = self.cells.room(self.land, under, at, SLOPE);
                 room.unwrap_or(1) as i16
             },
-            sea: lands || held == 0 && full && under_lands,
+            sea: lands || held == 0 && full && under_lands || mine.1 && self.joins(c, under),
             ..it
         }
+    }
+
+    /// Whether the land's own water goes on right down there, from `c` or a little
+    /// under it: water of its own beside that, in `from`, runs down to it already,
+    /// as it's drawn, and nothing runs out. (What's dug beside it has a floor of
+    /// its own.) Further down only if that stands in its column all the way, as
+    /// in the land's falls: a lake let out at the top of a cliff has a bed.
+    fn joins(&mut self, from: Cell, c: Cell) -> bool {
+        for down in 0..TALLEST {
+            if down >= LEAP / UNITS_PER_PLATE as i64 {
+                let (held, lands, _) = self.held((from.0, c.1 - down, from.2));
+                if held == 0 || !lands {
+                    return false;
+                }
+            }
+            let c = (c.0, c.1 - down, c.2);
+            let at = self.cells.place(self.land, c);
+            if let (1.., true, Fluid::Water) = self.cells.held_at(at) {
+                return true;
+            }
+            if self.cells.blocked_at(self.land, c, at) {
+                return false;
+            }
+        }
+        false
     }
 
     /// What slows water in `c` down for a round.
