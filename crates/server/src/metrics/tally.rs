@@ -123,8 +123,9 @@ pub struct Messages {
 }
 
 impl Messages {
-    pub fn count(&self, bytes: usize) {
-        self.messages.fetch_add(1, Relaxed);
+    /// So many `messages` of `bytes` together.
+    pub fn count(&self, messages: u64, bytes: usize) {
+        self.messages.fetch_add(messages, Relaxed);
         self.bytes.fetch_add(bytes as u64, Relaxed);
     }
 }

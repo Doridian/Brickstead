@@ -13,7 +13,7 @@ use brickstead_common::goals::{GOALS, Progress};
 use brickstead_common::lattice::SectionPos;
 use brickstead_common::protocol::{
     ClientEnd, ClientMsg, Crash, Disconnected, EditOp, HandLight, Holding, Kept, PlayerState,
-    Posture, Ride, ServerMsg,
+    Posture, Ride, ServerMsg, Sighting, sighted_every,
 };
 use brickstead_common::rules::Rules;
 use brickstead_common::shape::{BrickKind, ShapeRegistry};
@@ -49,7 +49,9 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// Movement within a section is reported at most this often.
 const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 
-/// How quickly drawn players catch up with reported positions, per second.
+/// How quickly drawn players catch up with reported positions, per second:
+/// those who are near, told of every tenth of one. (Others as much slower as
+/// they're told of less often.)
 const PLAYER_EASE: f64 = 12.0;
 
 /// How high a seated driver's eye is above the seat.
@@ -469,8 +471,9 @@ impl Session {
         self.last_update = Some(now);
 
         self.tell(cam, (yaw, pitch), (holding, light, posture), now)?;
-        let ease = 1.0 - (-dt * PLAYER_EASE).exp();
         for (id, (target, shown)) in &mut self.players {
+            let pace = PLAYER_EASE / sighted_every(target.pos.distance(cam), holding) as f64;
+            let ease = 1.0 - (-dt * pace).exp();
             if !self.seats.contains_key(id) {
                 shown.0 += (target.pos - shown.0) * ease;
             }
@@ -682,15 +685,14 @@ impl Session {
                 self.bands.push(news);
             }
             ServerMsg::Line(line) => self.line = line,
-            ServerMsg::Players(list) => {
-                let old = std::mem::take(&mut self.players);
-                self.players = list
-                    .into_iter()
-                    .map(|p| {
-                        let shown = old.get(&p.id).map_or((p.pos, p.yaw, p.pitch), |&(_, s)| s);
-                        (p.id, (p, shown))
-                    })
-                    .collect();
+            ServerMsg::Players(news) => {
+                for id in news.gone {
+                    self.players.remove(&id);
+                }
+                for p in news.here.iter().map(Sighting::state) {
+                    let new = (p, (p.pos, p.yaw, p.pitch));
+                    self.players.entry(p.id).or_insert(new).0 = p;
+                }
             }
             ServerMsg::Progress(p) => self.works.hear(p),
             ServerMsg::Edits {

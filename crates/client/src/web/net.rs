@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use brickstead_common::auth::{self, CertHash, Hello, Key, Knock, ServerStatus, Verdict};
-use brickstead_common::protocol::{self, ClientEnd, ClientMsg, ServerMsg};
+use brickstead_common::protocol::{self, ClientEnd, ClientMsg, Framer, ServerMsg};
 use js_sys::{Function, Reflect, Uint8Array};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -251,17 +251,19 @@ async fn pump(
             *game.borrow_mut() = Some(tx);
             deliver();
             // Flush what the game sends until either side hangs up.
-            'run: while !*closed.borrow() {
-                loop {
+            // (All there is in one go: each write may be a packet.)
+            let (mut framer, mut frames, mut over) = (Framer::default(), Vec::new(), false);
+            while !over && !*closed.borrow() {
+                over = loop {
                     match rx.try_recv() {
-                        Ok(Some(msg)) => {
-                            if write(&protocol::frame(&msg)).is_err() {
-                                break 'run;
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(protocol::Disconnected) => break 'run,
+                        Ok(Some(msg)) => framer.add(&msg, &mut frames),
+                        Ok(None) => break false,
+                        Err(protocol::Disconnected) => break true,
                     }
+                };
+                if !frames.is_empty() {
+                    over |= write(&frames).is_err();
+                    frames.clear();
                 }
                 wt_sleep(FLUSH_MS).await;
             }

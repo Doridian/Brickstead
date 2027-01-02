@@ -348,7 +348,7 @@ fn far_players_hear_less_of_what_moves_but_learn_where_it_rests() {
                 _ => None,
             });
             let its = moves.flatten().filter(|m| m.id == id);
-            its.map(|m| m.offset).collect::<Vec<_>>()
+            its.map(|m| m.offset()).collect::<Vec<_>>()
         })
     };
     told(&ends);

@@ -665,7 +665,7 @@ fn others_see_the_gear_one_has() {
         server.tick();
     }
     let seen = drain(&b).into_iter().rev().find_map(|m| match m {
-        ServerMsg::Players(all) => all.first().map(|p| p.kit.armour),
+        ServerMsg::Players(news) => news.here.first().map(|p| p.state().kit.armour),
         _ => None,
     });
     assert_eq!(seen, Some(2));

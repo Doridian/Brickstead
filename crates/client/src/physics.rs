@@ -384,11 +384,11 @@ mod tests {
         assert_eq!(by, Some(7));
         // Moved 50 along +x: it stops the box that much later.
         t.handle(
-            ServerMsg::ConstructsMove(vec![Moved {
-                id: 7,
-                offset: DVec3::new(50.0, 0.0, 0.0),
-                rot: glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array(),
-            }]),
+            ServerMsg::ConstructsMove(vec![Moved::new(
+                7,
+                DVec3::new(50.0, 0.0, 0.0),
+                glam::DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2),
+            )]),
             &mut |_| {},
         );
         let (moved, _, by) = sweep_by(&t, body, DVec3::new(200.0, 0.0, 0.0));

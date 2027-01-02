@@ -3,8 +3,6 @@
 
 use brickstead_common::lattice::SectionPos;
 use brickstead_common::power::Part;
-use brickstead_common::protocol::ServerMsg;
-use glam::I64Vec3;
 
 use crate::Server;
 use crate::ahead::{self, Job};
@@ -81,40 +79,7 @@ impl Server {
         self.tend_beams(&changes);
         self.far
             .lamps_changed(&changes.lamps, &self.grid, self.ticks);
-        if changes.is_empty() {
-            return;
-        }
         self.signals_unsaved |= !changes.pipes.is_empty() || !changes.batteries.is_empty();
-        let arr = |v: &[I64Vec3]| v.iter().map(|p| p.to_array()).collect::<Vec<_>>();
-        let msg = ServerMsg::Lit {
-            reset: false,
-            lamps_on: arr(&changes.lamps.0),
-            lamps_off: arr(&changes.lamps.1),
-            pipes: changes
-                .pipes
-                .iter()
-                .map(|&(p, l)| (p.to_array(), l))
-                .collect(),
-            spins: changes
-                .spins
-                .iter()
-                .map(|&(p, w)| (p.to_array(), w))
-                .collect(),
-            batteries: changes
-                .batteries
-                .iter()
-                .map(|&(p, l)| (p.to_array(), l))
-                .collect(),
-            looks: changes
-                .looks
-                .iter()
-                .map(|&(p, l)| (p.to_array(), l.0))
-                .collect(),
-        };
-        for c in &mut self.clients {
-            if c.player.is_some() && !c.gone {
-                c.send(msg.clone());
-            }
-        }
+        self.tell_lit(&changes);
     }
 }

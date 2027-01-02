@@ -138,7 +138,7 @@ This makes a town to measure in, and prints where to put the camera:
 BRICKSTEAD_SAVES=DIR cargo test --release -p brickstead-server -- --ignored --nocapture town_world
 ```
 
-`tools/load.py` puts a server under load and says how long each step of its ticks takes, and how busy its threads are. Build both of what it runs first. Bots fly apart, or with `--how home` stay together and build; `--world` has them in a copy of a world such as that town:
+`tools/load.py` puts a server under load and says how long each step of its ticks takes, and how busy its threads are. With `BOTS_BYTES=1` it says what a player is sent in a second too, by kind of message. Build both of what it runs first. Bots fly apart, or with `--how home` stay together and build; `--world` has them in a copy of a world such as that town:
 
 ```sh
 cargo build --release -p brickstead-server --bins --example bots

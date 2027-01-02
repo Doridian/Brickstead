@@ -24,6 +24,27 @@ pub fn frame<M: bitcode::Encode>(msg: &M) -> Vec<u8> {
     out
 }
 
+/// Makes frames of one message after another, in the same memory: for small
+/// ones getting that anew is most of the work.
+#[derive(Default)]
+pub struct Framer(bitcode::Buffer);
+
+/// The memory for a message bigger than this (bytes) isn't kept.
+const KEPT: usize = 1 << 16;
+
+impl Framer {
+    /// Put the frame of `msg` (as [`frame`] makes it) at the end of `out`.
+    pub fn add<M: bitcode::Encode>(&mut self, msg: &M, out: &mut Vec<u8>) {
+        let body = self.0.encode(msg);
+        let len = body.len();
+        out.extend((len as u32).to_le_bytes());
+        out.extend(body);
+        if len > KEPT {
+            self.0 = Default::default();
+        }
+    }
+}
+
 /// The message at the start of `bytes`, of at most `max` bytes, and how many
 /// it takes up; none while it's still arriving.
 fn first<M: bitcode::DecodeOwned>(bytes: &[u8], max: usize) -> Option<(Result<M, String>, usize)> {
