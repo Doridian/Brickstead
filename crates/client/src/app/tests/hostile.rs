@@ -80,8 +80,6 @@ fn nothing_of_one_servers_packs_is_left_on_the_next() {
     let first = joined(&mut app, &things);
     assert_eq!(app.packs.things.len(), things.len());
     drop(first);
-    // (None came: the game was told of nothing.)
-    app.packs.files = Default::default();
     let second = joined(&mut app, &[]);
     let asked = wanted(&second);
     assert!(app.packs.things.is_empty(), "the first one's things");

@@ -4,6 +4,7 @@
 //! (`web/server.rs`). Others are joined over WebTransport (§7.2).
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use brickstead_common::auth::{CertHash, Key};
@@ -190,6 +191,9 @@ pub struct Session {
     seed: Option<u64>,
     /// Which world this is, for `/report`: its name, or the server joined.
     place: String,
+    /// The key of the server joined, which it has proved to have. None yet, or
+    /// it's no other's.
+    pub server: Arc<OnceLock<Key>>,
 }
 
 /// Where a shot went, and what it hit. (Of nobody else, it's the player's.)
@@ -317,6 +321,7 @@ impl Session {
             works: Default::default(),
             seed: None,
             place: String::new(),
+            server: Default::default(),
         }
     }
 
@@ -365,13 +370,16 @@ impl Session {
     ) -> Self {
         let known = crate::net::servers::known(url);
         let (key, cert) = (key.or(known.0), cert.or(known.1));
-        let end = crate::web::net::connect(url.to_owned(), key, cert, password);
+        let server = Arc::new(OnceLock::new());
+        let proved = server.clone();
+        let end = crate::web::net::connect(url.to_owned(), key, cert, password, proved);
         end.send(ClientMsg::Hello {
             gen_version: GEN_VERSION,
             player: Default::default(),
         })
         .expect("the pump holds the other end");
         let mut s = Self::blank(Some(end));
+        s.server = server;
         s.place = format!("the server at {url}");
         s
     }
@@ -451,6 +459,7 @@ impl Session {
         })?;
         log::info!("joined {url}");
         let mut s = Self::blank(Some(joined.end));
+        s.server = Arc::new(joined.server.into());
         s.runtime = Some((runtime, joined.task));
         if stranger {
             s.chat.push(STRANGER.into());

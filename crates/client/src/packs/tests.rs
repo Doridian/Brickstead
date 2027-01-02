@@ -92,7 +92,7 @@ fn what_isnt_what_it_says_is_neither_kept_nor_asked_for_again() {
 }
 
 #[test]
-fn files_of_worlds_left_make_room_for_new_ones() {
+fn packs_that_change_make_room_for_their_new_files() {
     let mut files = Files::default();
     for k in 0..40u8 {
         let file = vec![k; BYTES / 2];
@@ -101,8 +101,45 @@ fn files_of_worlds_left_make_room_for_new_ones() {
         for at in (0..file.len()).step_by(PIECE) {
             files.take(&piece(of, at, &file), &all);
         }
-        assert!(files.get(&of).is_some() && files.room() <= KEPT);
+        assert!(files.get(&of).is_some() && room(&files.all) <= HERE);
     }
+}
+
+/// Each server is asked for its own, whoever else sent the same before, and
+/// once: joined again, its files are still there, if that wasn't long ago.
+#[test]
+fn files_are_known_to_the_server_that_sent_them_and_no_other() {
+    let mut files = Files::default();
+    let file = vec![7; BYTES];
+    let all = with(&file);
+    let fetch = |files: &mut Files| {
+        let of = files.next(&all).unwrap();
+        for at in (0..file.len()).step_by(PIECE) {
+            files.take(&piece(of, at, &file), &all);
+        }
+        assert!(files.get(&of).is_some());
+    };
+    for server in 0..20u8 {
+        files.meet(Some([server; 32]));
+        assert!(files.get(&hash(&file)).is_none(), "asked {server} for none");
+        fetch(&mut files);
+        // (Nothing's lost by hearing who it is again.)
+        files.meet(Some([server; 32]));
+        assert!(files.get(&hash(&file)).is_some());
+        files.leave();
+        assert!(files.get(&hash(&file)).is_none());
+        let kept: usize = files.left.iter().map(|l| room(&l.1)).sum();
+        assert!(kept <= KEPT, "{kept}");
+    }
+    files.meet(Some([19; 32]));
+    assert!(files.get(&hash(&file)).is_some(), "the last one's are gone");
+    files.meet(Some([0; 32]));
+    assert!(files.get(&hash(&file)).is_none());
+    // A world of one's own isn't told of either.
+    files.meet(None);
+    fetch(&mut files);
+    files.meet(Some([1; 32]));
+    assert!(files.get(&hash(&file)).is_none());
 }
 
 #[test]

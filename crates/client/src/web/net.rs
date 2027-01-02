@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use brickstead_common::auth::{self, CertHash, Hello, Key, Knock, ServerStatus, Verdict};
 use brickstead_common::protocol::{self, ClientEnd, ClientMsg, Framer, Most, ServerMsg};
@@ -89,17 +90,19 @@ const HANDSHAKE_MS: i32 = 10_000;
 /// it fails the endpoint says why (`ServerMsg::Kicked`) and hangs up.
 ///
 /// `password` is what was typed in for it, or else it's what let us in before.
+/// The server's key goes to `proved` before anything it says.
 pub fn connect(
     url: String,
     key: Option<Key>,
     cert: Option<CertHash>,
     password: Option<String>,
+    proved: Arc<OnceLock<Key>>,
 ) -> ClientEnd {
     let (game, net) = protocol::in_process();
     let (tx, rx) = net.into_parts();
     wasm_bindgen_futures::spawn_local(async move {
         let why = tx.clone();
-        if let Err(err) = pump(&url, (key, cert), password, tx, rx).await {
+        if let Err(err) = pump(&url, (key, cert), password, (tx, rx), &proved).await {
             log::error!("connection to {url} failed: {err}");
             let _ = why.send(ServerMsg::Kicked(format!("Couldn't join: {err}")));
         }
@@ -169,8 +172,8 @@ async fn pump(
     url: &str,
     (key, cert): (Option<Key>, Option<CertHash>),
     mut password: Option<String>,
-    tx: protocol::Tx<ServerMsg>,
-    rx: protocol::Rx<ClientMsg>,
+    (tx, rx): (protocol::Tx<ServerMsg>, protocol::Rx<ClientMsg>),
+    proved: &OnceLock<Key>,
 ) -> Result<(), String> {
     let mut renewing = None;
     if online::account_due()
@@ -260,6 +263,7 @@ async fn pump(
                 Some(cert),
             );
             crate::net::servers::remember(met.with_password(password));
+            let _ = proved.set(server);
             *game.borrow_mut() = Some(tx);
             deliver();
             // Flush what the game sends until either side hangs up.

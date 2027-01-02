@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
+use brickstead_common::auth::Key;
 use brickstead_common::colour::{is_crystal, is_glass};
 use brickstead_common::pack::{BYTES, Bolt, Hash, Held, PIECE, THINGS, hash, model};
 use brickstead_common::shape::Colour;
@@ -18,8 +19,10 @@ use crate::mesh::{FreeQuad, SectionMesh};
 use crate::renderer::Renderer;
 use crate::session::Session;
 
-/// So many bytes of files are kept, for other worlds with the same packs.
+/// So many bytes of files are kept of servers that were left, and of the one
+/// that's joined: its packs may change.
 const KEPT: usize = 8 * BYTES;
+const HERE: usize = 2 * BYTES;
 /// As many of the figures' parts are kept free: for each thing its model and
 /// its bolt.
 pub const PARTS: usize = 2 * THINGS;
@@ -37,11 +40,21 @@ pub struct Piece {
 const EVERY: Duration = Duration::from_secs(1);
 const MADE: usize = 4;
 
-/// The files there are, each what its hash says, whichever server sent it;
-/// and of this server's the one that's coming, and those it sent wrong.
+/// Files, by their hashes.
+type All = HashMap<Hash, Arc<[u8]>>;
+
+/// The files there are of this server, each what its hash says, the one that's
+/// coming, and those it sent wrong. What others sent is kept apart, for when
+/// they're joined again: a server that wasn't asked for a file would know that
+/// the player has been where there's the same pack.
 #[derive(Default)]
 pub struct Files {
-    all: HashMap<Hash, Arc<[u8]>>,
+    /// Whose they are, by its key. None: a world of one's own, which has them
+    /// at hand.
+    server: Option<Key>,
+    all: All,
+    /// Who was left last comes last.
+    left: Vec<(Key, All)>,
     coming: Option<(Hash, Vec<u8>)>,
     spoilt: HashSet<Hash>,
 }
@@ -51,14 +64,30 @@ impl Files {
         self.all.get(of)
     }
 
-    /// Forget what's between us and this server.
+    /// The server's left: put its files by, as far as there's room.
     fn leave(&mut self) {
         self.coming = None;
         self.spoilt.clear();
+        let all = std::mem::take(&mut self.all);
+        if let Some(server) = self.server.take().filter(|_| !all.is_empty()) {
+            self.left.push((server, all));
+        }
+        while self.left.iter().map(|l| room(&l.1)).sum::<usize>() > KEPT {
+            self.left.remove(0);
+        }
     }
 
-    fn room(&self) -> usize {
-        self.all.values().map(|f| f.len()).sum()
+    /// It's the one with this key that's joined.
+    fn meet(&mut self, server: Option<Key>) {
+        if self.server == server {
+            return;
+        }
+        self.leave();
+        self.server = server;
+        let known = self.left.iter().position(|l| Some(l.0) == server);
+        if let Some(known) = known {
+            self.all = self.left.remove(known).1;
+        }
     }
 
     /// The next one to ask for of what `things` want, if it's time to.
@@ -99,14 +128,19 @@ impl Files {
             self.spoilt.insert(of);
             return;
         }
-        if self.room() + file.len() > KEPT {
+        if room(&self.all) + file.len() > HERE {
             let wanted: Vec<Hash> = things.iter().flat_map(|t| t.files()).collect();
             self.all.retain(|h, _| wanted.contains(h));
         }
-        if self.room() + file.len() <= KEPT {
+        if room(&self.all) + file.len() <= HERE {
             self.all.insert(of, file.into());
         }
     }
+}
+
+/// How many bytes they are.
+fn room(all: &All) -> usize {
+    all.values().map(|f| f.len()).sum()
 }
 
 /// What's drawn and heard of the packs.
@@ -139,6 +173,7 @@ impl Packs {
     /// What's new of them. Whether they're others than they were; `first` is
     /// where their meshes are among the figures' parts.
     pub fn step(&mut self, session: &mut Session, draw: Option<(&mut Renderer, usize)>) -> bool {
+        self.files.meet(session.server.get().copied());
         let waits = self.changed.is_some_and(|t| t.elapsed() < EVERY);
         let new = if waits { None } else { session.take_things() };
         let same = |new: &Vec<Held>| new.iter().eq(self.things.iter().map(|t| &**t));
