@@ -45,7 +45,7 @@ pub const FUNNEL_PIPE: i32 = 40;
 pub const BOWL: [(i32, i32); 6] = [(24, 4), (40, 8), (60, 18), (80, 34), (100, 56), (114, 76)];
 /// How high a lip stands on that rim, but where the pipe comes in over it: what
 /// comes out of a long one is fast enough to go up there.
-pub const LIP: i32 = 12;
+pub const LIP: i32 = 20;
 
 /// What piece of a slide it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
