@@ -44,6 +44,45 @@ fn who_waits_for_messages_is_woken() {
     assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(Err(Disconnected)));
 }
 
+/// However close together one's sent and the other goes to sleep.
+#[test]
+fn nobody_sleeps_through_a_message() {
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    const MANY: usize = 50_000;
+    let (client, server) = in_process();
+    let (_answers, mut rx) = client.into_parts();
+    let sender = std::thread::spawn(move || {
+        for k in 0..MANY {
+            server.send(ServerMsg::Goal(0, k as u32, false)).unwrap();
+            if k % 7 == 0 {
+                std::thread::yield_now();
+            }
+        }
+    });
+    let waker = Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut got = 0;
+    loop {
+        match rx.poll_recv(&mut cx) {
+            Poll::Ready(Ok(_)) => got += 1,
+            Poll::Ready(Err(_)) => break,
+            Poll::Pending => {
+                let since = std::time::Instant::now();
+                std::thread::park_timeout(std::time::Duration::from_secs(20));
+                assert!(since.elapsed().as_secs() < 15, "slept on after {got}");
+            }
+        }
+    }
+    sender.join().unwrap();
+    assert_eq!(got, MANY);
+}
+
 #[test]
 fn frames_split_anywhere_reassemble() {
     let msgs = vec![

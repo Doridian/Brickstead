@@ -1,7 +1,7 @@
 //! The two ends of a connection as the game sees them: messages go over
 //! channels as they are. Over the network each end is pumped to a stream.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll, Waker};
@@ -27,14 +27,40 @@ pub struct Tx<T> {
     there: Weak<()>,
 }
 
-/// Wakes the task that waits for messages, if one does ([`Rx::poll_recv`]).
-struct Bell(Arc<Mutex<Option<Waker>>>);
+/// The task that waits for messages, if one does ([`Rx::poll_recv`]).
+#[derive(Default)]
+struct Sleeper {
+    /// Whether there may be one. (Nobody waits for the lock without: a
+    /// browser's main thread mustn't.)
+    there: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl Sleeper {
+    fn waker(&self) -> MutexGuard<'_, Option<Waker>> {
+        // (There's nothing in it that could be half done.)
+        self.waker.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn sleeps(&self, waker: &Waker) {
+        *self.waker() = Some(waker.clone());
+        self.there.store(true, Ordering::Relaxed);
+        // (Either it sees what was sent, or who sent it sees that it waits.)
+        fence(Ordering::SeqCst);
+    }
+}
+
+/// Wakes them.
+struct Bell(Arc<Sleeper>);
 
 impl Bell {
     fn ring(&self) {
-        let sleeper = sleeper(&self.0).take();
-        if let Some(sleeper) = sleeper {
-            sleeper.wake();
+        fence(Ordering::SeqCst);
+        if self.0.there.load(Ordering::Relaxed) && self.0.there.swap(false, Ordering::AcqRel) {
+            let waker = self.0.waker().take();
+            if let Some(waker) = waker {
+                waker.wake();
+            }
         }
     }
 }
@@ -45,15 +71,10 @@ impl Drop for Bell {
     }
 }
 
-fn sleeper(of: &Mutex<Option<Waker>>) -> MutexGuard<'_, Option<Waker>> {
-    // (There's nothing in it that could be half done.)
-    of.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// The receiving half.
 pub struct Rx<T> {
     rx: Receiver<T>,
-    sleeper: Arc<Mutex<Option<Waker>>>,
+    sleeper: Arc<Sleeper>,
     waiting: Arc<AtomicUsize>,
     _here: Arc<()>,
 }
@@ -63,7 +84,7 @@ fn pipe<T>() -> (Tx<T>, Rx<T>) {
     let waiting = Arc::new(AtomicUsize::new(0));
     let here = Arc::new(());
     let there = Arc::downgrade(&here);
-    let sleeper = Arc::new(Mutex::new(None));
+    let sleeper = Arc::new(Sleeper::default());
     let bell = Bell(sleeper.clone());
     let rx = Rx {
         rx,
@@ -125,7 +146,7 @@ impl<T> Rx<T> {
         if let Some(msg) = self.try_recv().transpose() {
             return Poll::Ready(msg);
         }
-        *sleeper(&self.sleeper) = Some(cx.waker().clone());
+        self.sleeper.sleeps(cx.waker());
         // (One may have come just before that.)
         match self.try_recv().transpose() {
             Some(msg) => Poll::Ready(msg),
