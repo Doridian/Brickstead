@@ -256,6 +256,37 @@ impl Bot {
         end.send(ClientMsg::Edit(self.edits, op))?;
         Ok(true)
     }
+
+    /// Fly on, as the `i`th after `t` seconds, and ask for `brick` to be put
+    /// up in the air, which the server has to look into, and refuses. Whether
+    /// it did.
+    fn fly(&mut self, i: usize, t: f64, brick: Option<u16>) -> anyhow::Result<bool> {
+        let ahead = DVec3::new(self.heading.cos(), 0.0, self.heading.sin());
+        let at = self.from + ahead * SPEED * t;
+        let end = &self.joined.end;
+        end.send(ClientMsg::Position(at))?;
+        let yaw = (t + i as f64) as f32 % 6.0;
+        end.send(ClientMsg::Look { yaw, pitch: 0.0 })?;
+        let Some(shape) = brick else {
+            return Ok(false);
+        };
+        self.edits += 1;
+        let p = at.floor().as_i64vec3();
+        let stud = brickstead_common::lattice::UNITS_PER_STUD as i64;
+        let op = EditOp::Place(WireBrick {
+            shape,
+            colour: 0,
+            pos: [
+                p.x.div_euclid(stud) * stud,
+                p.y.div_euclid(4) * 4,
+                p.z.div_euclid(stud) * stud,
+            ],
+            orient: 0,
+            state: 0,
+        });
+        end.send(ClientMsg::Edit(self.edits, op))?;
+        Ok(true)
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -404,35 +435,9 @@ fn main() -> anyhow::Result<()> {
                 asked[i] = asked[i].or(built.then(Instant::now));
                 continue;
             }
-            let ahead = DVec3::new(b.heading.cos(), 0.0, b.heading.sin());
-            let at = b.from + ahead * SPEED * t;
-            b.joined.end.send(ClientMsg::Position(at))?;
-            b.joined.end.send(ClientMsg::Look {
-                yaw: (t + i as f64) as f32 % 6.0,
-                pitch: 0.0,
-            })?;
-            // Two bricks a second or so each, up in the air by them (which
-            // the server has to look into, and refuses).
-            if (beat + i as u64).is_multiple_of(5) && asked[i].is_none() {
-                b.edits += 1;
-                let p = at.floor().as_i64vec3();
-                let stud = brickstead_common::lattice::UNITS_PER_STUD as i64;
-                asked[i] = Some(Instant::now());
-                b.joined.end.send(ClientMsg::Edit(
-                    b.edits,
-                    EditOp::Place(WireBrick {
-                        shape: brick.0,
-                        colour: 0,
-                        pos: [
-                            p.x.div_euclid(stud) * stud,
-                            p.y.div_euclid(4) * 4,
-                            p.z.div_euclid(stud) * stud,
-                        ],
-                        orient: 0,
-                        state: 0,
-                    }),
-                ))?;
-            }
+            let turn = (beat + i as u64).is_multiple_of(5) && asked[i].is_none();
+            let asks = b.fly(i, t, turn.then_some(brick.0))?;
+            asked[i] = asked[i].or(asks.then(Instant::now));
         }
         beat += 1;
         std::thread::sleep(Duration::from_millis(100));
