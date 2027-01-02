@@ -11,6 +11,8 @@ use crate::ui::who::Row;
 /// Longest name shown. (They're other people's, and the server's word for
 /// it.)
 const NAME_MAX: usize = 48;
+/// Most answers kept till they're shown.
+const DONE: usize = 64;
 
 #[derive(Default)]
 pub struct Desk {
@@ -49,7 +51,12 @@ impl Desk {
                 }
                 self.people = Some(people);
             }
-            ServerMsg::Done(line) => self.done.push(line),
+            // (Nobody's looking: the first say what went wrong.)
+            ServerMsg::Done(_) if self.done.len() >= DONE => {}
+            ServerMsg::Done(mut line) => {
+                line.truncate(line.floor_char_boundary(super::room::LINE));
+                self.done.push(line);
+            }
             ServerMsg::Here { you, all } => self.here = (you, all),
             other => return Some(other),
         }

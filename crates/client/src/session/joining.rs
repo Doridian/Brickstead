@@ -51,6 +51,9 @@ fn joining_a_saved_world() {
         }
         let loaded = loaded.unwrap() - start - SETTLE;
         println!("{}: loaded after {loaded:.2?}", world.name);
+        for t in s.totals() {
+            println!("  {}: {} of {}", t.what, t.is, t.most);
+        }
         println!("  {events} events, {constructs} meshes of constructs");
         for (what, mut all) in [("till then", before), ("10 s after", after)] {
             all.sort();
