@@ -10,38 +10,77 @@ struct Quad {
 
 @group(1) @binding(0) var<storage, read> quads: array<Quad>;
 
-struct VsOut {
+// What goes from a face's corners to its pixels: no more than it has to, as
+// GPUs that draw in tiles write it all to memory for every corner. What's the
+// same for a whole draw the pixels look up by its number (`whole`).
+struct Sent {
     @builtin(position) clip: vec4<f32>,
     @location(0) rel: vec3<f32>,
-    // Position within the quad, in units.
     @location(1) local: vec2<f32>,
     @location(2) @interpolate(flat) size: vec2<f32>,
-    @location(3) @interpolate(flat) face_edges_colour: vec3<u32>,
-    @location(4) @interpolate(flat) normal: vec3<f32>,
+    // Face (3 bits), edges (4), and the colour from bit 16.
+    @location(3) @interpolate(flat) face_edges_colour: u32,
+    @location(4) @interpolate(flat) under: u32,
+    @location(5) waters: vec4<f32>,
+    @location(6) at: vec3<f32>,
+    @location(7) @interpolate(flat) draw: u32,
+};
+
+// And all that's known of a pixel's face.
+struct VsOut {
+    clip: vec4<f32>,
+    rel: vec3<f32>,
+    // Position within the quad, in units.
+    local: vec2<f32>,
+    size: vec2<f32>,
+    face_edges_colour: vec3<u32>,
+    normal: vec3<f32>,
     // For a brick's own bottom face: bit 0, then where the stud grid starts
     // (offset from the brick's corner along u and v, 4 bits each), then
     // how deep its hollow is (units, 7 bits). On others of rock that was lava
-    // just now, when that was: from bit 3 (`still_hot`). For water's top, whether it's a
-    // river's or the like, with a current: bit 16.
-    @location(5) @interpolate(flat) under: u32,
+    // just now, when that was: from bit 3 (`still_hot`). For water's top,
+    // whether it's a river's or the like, with a current: bit 16.
+    under: u32,
     // The quad's u and v axes, as drawn.
-    @location(7) @interpolate(flat) tu: vec3<f32>,
-    @location(8) @interpolate(flat) tv: vec3<f32>,
-    @location(6) @interpolate(flat) scale: f32,
-    @location(9) @interpolate(flat) side: f32,
-    @location(10) @interpolate(flat) origin: vec4<f32>,
+    tu: vec3<f32>,
+    tv: vec3<f32>,
+    scale: f32,
+    side: f32,
+    origin: vec4<f32>,
     // Water's top: x: how much of the swell it has here (0 to 1). y: how
     // big the wind's waves are on it: all of them on the open sea, little
     // on ponds, lakes and rivers and by the shore. zw: how it slopes where
     // it's running down (d height / dx and dz).
     // Far terrain's faces: x: how much lamps light them (0 to 1).
-    @location(11) waters: vec4<f32>,
+    waters: vec4<f32>,
     // Where in the section, for its finish. Water has none: x is whether it
     // falls here, y how far waves raise its top, z how much it foams as it
     // comes.
-    @location(13) at: vec3<f32>,
-    @location(12) @interpolate(flat) part: vec2<u32>,
+    at: vec3<f32>,
+    part: vec2<u32>,
 };
+
+fn whole(sent: Sent) -> VsOut {
+    let d = offsets[sent.draw];
+    let face = sent.face_edges_colour & 7u;
+    var out: VsOut;
+    out.clip = sent.clip;
+    out.rel = sent.rel;
+    out.local = sent.local;
+    out.size = sent.size;
+    out.face_edges_colour = vec3(face, (sent.face_edges_colour >> 3u) & 15u, sent.face_edges_colour >> 16u);
+    out.normal = rotate(d.rot, face_normal(face));
+    out.under = sent.under;
+    out.tu = rotate(d.rot, AXES[(face / 2u + 1u) % 3u]);
+    out.tv = rotate(d.rot, AXES[(face / 2u + 2u) % 3u]);
+    out.scale = d.origin.w;
+    out.side = blend_side(d);
+    out.origin = origin_of(d);
+    out.waters = sent.waters;
+    out.at = sent.at;
+    out.part = part_of(d);
+    return out;
+}
 
 // How big the wind's waves are on small waters, of the open sea's.
 const SMALL_WATER = 0.3;
@@ -91,12 +130,12 @@ fn slanted(tops: vec2<f32>, wide: f32, c: vec2<f32>, up: bool) -> vec4<f32> {
 
 // (Four vertices a face, see `Corners` in renderer/meshes.rs.)
 @vertex
-fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> VsOut {
+fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32) -> Sent {
     let q = quads[vi / 4u];
     let face = (q.size >> 20u) & 7u;
     if face == MOVES {
         // (All its corners in one place, out of sight.)
-        var none: VsOut;
+        var none: Sent;
         none.clip = vec4(0.0, 0.0, -1.0, 1.0);
         return none;
     }
@@ -258,17 +297,14 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         calm = wavy;
     }
 
-    var out: VsOut;
+    var out: Sent;
     out.clip = lod_depth(g.view_proj * vec4(rel, 1.0), blend_side(d));
     out.rel = rel;
     out.local = local;
     out.size = size;
-    out.face_edges_colour = vec3(face, select((q.size >> 23u) & 15u, 0u, slants), q.colour & 0xffffu);
-    out.normal = rotate(d.rot, face_normal(face));
+    out.face_edges_colour = face | (select((q.size >> 23u) & 15u, 0u, slants) << 3u) | (q.colour << 16u);
     out.under = (q.colour >> 16u) | (flows << 16u);
-    out.tu = rotate(d.rot, u);
-    out.tv = rotate(d.rot, v);
-    out.scale = d.origin.w;
+    out.draw = section;
     out.at = p + u * local.x + v * local.y;
     if runs {
         // (Water has no finish; this is whether it falls here, or lava has its
@@ -279,9 +315,6 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) section: u32
         // (How far the sea's waves raise it.)
         out.at = vec3(0.0, swell_rise, 0.0);
     }
-    out.side = blend_side(d);
-    out.origin = origin_of(d);
-    out.part = part_of(d);
     out.waters = vec4(swell, calm, slope);
     if d.origin.w > 1.0 && !fluid && kind != ICE_COLOUR {
         // (`Glow::shine` in lod/glow.rs.)
@@ -574,7 +607,8 @@ fn colour(in: VsOut) -> vec3<f32> {
 }
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     let c = colour(in);
     if nothing || blended_out(in.side, in.rel, in.clip.xy) {
         discard;
@@ -585,31 +619,36 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 // What there's none of to leave out (`Drawn::whole`): without `discard`
 // the GPU knows early what's hidden, and doesn't shade it.
 @fragment
-fn fs_whole(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_whole(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     return vec4(colour(in), shaded);
 }
 
 // Placement preview: brightened and translucent.
 @fragment
-fn fs_ghost(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_ghost(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     return vec4(mix(colour(in), vec3(1.0), 0.25), 0.55);
 }
 
 // A plan's: more of its own colour, as only its outside is drawn.
 @fragment
-fn fs_plan(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_plan(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     return vec4(mix(colour(in), vec3(1.0), 0.08), 0.72);
 }
 
 // Glass: lit and faintly tinted, mostly see-through. Ice less so.
 @fragment
-fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_glass(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     return glass_face(in, true);
 }
 
 // That behind other glass.
 @fragment
-fn fs_glass_behind(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_glass_behind(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     return glass_face(in, false);
 }
 
@@ -652,7 +691,8 @@ fn glass_face(in: VsOut, nearest: bool) -> vec4<f32> {
 
 // Crystal, drawn by itself: over the scene, which it shows bent.
 @fragment
-fn fs_crystal(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_crystal(sent: Sent) -> @location(0) vec4<f32> {
+    let in = whole(sent);
     let aa = max(fwidth(in.local.x), fwidth(in.local.y));
     let footprint = max(length(fwidth(in.rel.xz)), 1e-3);
     let base = colours[in.face_edges_colour.z];

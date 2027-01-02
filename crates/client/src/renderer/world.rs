@@ -322,10 +322,11 @@ impl Renderer {
     /// The lights in people's hands and on vehicles this frame, and what's new
     /// of what they see.
     pub fn set_hand_lights(&mut self, (lights, maps): sight::Drawn) {
-        self.world.hand_lights = lights;
         for (place, map) in &maps {
-            self.shared.set_sight(&self.queue, *place, map);
+            let beam = lights[*place].is_some_and(|(l, _)| l.beam());
+            (self.shared).set_sight(&self.queue, *place, &sight::gaps(map, beam));
         }
+        self.world.hand_lights = lights;
     }
 
     /// Whose feet push plants aside this frame, and how hard (0 to 1). Those

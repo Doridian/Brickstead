@@ -79,6 +79,10 @@ impl Renderer {
         if water || glass {
             self.targets.copy_depth(&mut frame.encoder);
         }
+        // (Full passes cost weak machines much, even those that draw nothing.)
+        if !self.targets.dry.draws(water) {
+            return;
+        }
         if water {
             // For the water to bend and tint.
             self.targets.copy_scene(&mut frame.encoder);

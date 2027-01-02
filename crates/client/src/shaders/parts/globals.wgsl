@@ -205,6 +205,16 @@ fn view_depth(z: f32) -> f32 {
     return 1.0 / max(z, 1e-7);
 }
 
+// The way from the eye through `uv` of the picture (0 to 1, down), as long as
+// gets one a unit deep into the view: what's there is that times its
+// `view_depth`. (The eye is where camera-relative places start, so that's all
+// there is to `inv_view_proj`, but for a product less.)
+fn ray_through(uv: vec2<f32>) -> vec3<f32> {
+    return g.inv_view_proj[0].xyz * (uv.x * 2.0 - 1.0)
+        + g.inv_view_proj[1].xyz * (1.0 - uv.y * 2.0)
+        + g.inv_view_proj[3].xyz;
+}
+
 // The placement preview's outline: green where the piece fits, red where
 // it doesn't.
 fn outline_colour() -> vec3<f32> {

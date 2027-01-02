@@ -6,7 +6,7 @@
 // and how many columns it has along x and z. After those of the most
 // there may be, the columns: from which plate it's dry, and up to which times
 // 4096.
-const HULLS_AT = SIGHTS_AT + 12 * 1024;
+const HULLS_AT = SIGHTS_AT + 12 * 65 * 65;
 const HULLS = 8;
 
 // Whether `rel` is in the dry of a boat. (0.01 ms of the water's 0.34, with a
