@@ -87,9 +87,22 @@ impl<T> Pile<T> {
 }
 
 impl Session {
+    /// Whether the server is this game's own, open to others or not: nobody's
+    /// kept out of what they built themselves, however much it is.
+    fn runs_here(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.server_thread.is_some() {
+            return true;
+        }
+        self.is_own
+    }
+
     /// Whether there's more of something than a server may have us keep, with
     /// `msg`: what.
     pub(super) fn too_much(&mut self, msg: &ServerMsg) -> Option<&'static str> {
+        if self.runs_here() {
+            return None;
+        }
         let beyond = self.terrain.as_ref().and_then(|t| t.beyond(msg));
         if beyond.is_some() {
             return beyond;
@@ -103,7 +116,7 @@ impl Session {
 
     /// The same of all there is, if it's time to look again.
     pub(super) fn grown_too_much(&mut self) -> Option<&'static str> {
-        if self.counted.is_some_and(|t| t.elapsed() < COUNTS) {
+        if self.runs_here() || self.counted.is_some_and(|t| t.elapsed() < COUNTS) {
             return None;
         }
         self.beyond_total()
@@ -139,6 +152,31 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ones_own_world_may_be_as_big_as_it_likes() {
+        let news = ServerMsg::Chat("Hello".into());
+        let mut s = Session::blank(None);
+        for id in 0..=PLAYERS as u32 {
+            let state = brickstead_common::protocol::PlayerState {
+                id,
+                pos: glam::DVec3::ZERO,
+                yaw: 0.0,
+                pitch: 0.0,
+                seated: false,
+                holding: Default::default(),
+                light: Default::default(),
+                posture: Default::default(),
+                kit: Default::default(),
+            };
+            s.players.insert(id, (state, (state.pos, 0.0, 0.0)));
+        }
+        s.uncounted = COUNTED;
+        assert_eq!(s.too_much(&news), Some("players"));
+        s.is_own = true;
+        s.uncounted = COUNTED;
+        assert_eq!((s.too_much(&news), s.grown_too_much()), (None, None));
+    }
 
     #[test]
     fn what_nobody_takes_has_an_end_in_bytes() {

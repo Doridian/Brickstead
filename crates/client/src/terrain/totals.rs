@@ -63,12 +63,13 @@ impl Terrain {
         let edits = self.pending_edits.values().map(Vec::len).sum();
         let (afar, packed) = self.builds.size();
         let all = [
-            // 239
-            ("constructs", self.constructs.len(), 10_000),
+            // 239. (Everybody's told of all in the world, and debris stays
+            // unless a server says otherwise: an old one may have thousands.)
+            ("constructs", self.constructs.len(), 20_000),
             // 2,000, or a plan of 20,000
             ("loose bricks", loose(|c| c.bricks), 1_000_000),
             // 271
-            ("sections of constructs", loose(|c| c.sections), 20_000),
+            ("sections of constructs", loose(|c| c.sections), 40_000),
             // 423
             ("loose cables", loose(|c| c.cables.len()), 50_000),
             // 10
