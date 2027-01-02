@@ -1077,6 +1077,28 @@ fn walking_lands_steps_up_ledges_and_stops_at_walls() {
 
 /// The sea wets what its waves reach as they stand, and carries it.
 #[test]
+fn the_eye_is_never_right_at_the_waters_surface() {
+    use crate::water::{clear_of_surface, under};
+
+    let mut t = Terrain::new(1);
+    t.world.flood(WorldBox {
+        min: I64Vec3::new(0, 100, 0),
+        max: I64Vec3::new(80, 140, 80),
+    });
+    let at = |y: f64| DVec3::new(40.0, y, 40.0);
+    for k in -30..30 {
+        let y = 140.0 + k as f64 * 0.1;
+        let eye = clear_of_surface(&t, at(y));
+        assert!((eye.y - 140.0).abs() > 0.8, "{y} {eye}");
+        assert!((eye.y - y).abs() <= 0.91, "{y} {eye}");
+        // The same side as it was, and it's told so.
+        assert_eq!(eye.y < 140.0, y < 140.0, "{y} {eye}");
+        assert_eq!(under(&t, eye).is_some(), y < 140.0, "{y}");
+    }
+    assert_eq!(clear_of_surface(&t, at(120.0)), at(120.0));
+}
+
+#[test]
 fn the_sea_is_as_high_as_its_waves() {
     use brickstead_worldgen::SEA_LEVEL;
     use brickstead_worldgen::swell::{Sea, strength};

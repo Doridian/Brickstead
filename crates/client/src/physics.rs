@@ -86,6 +86,11 @@ const IN_HOLD: f64 = 20.0;
 /// The fluid `b` is in, if it is in one: in the sea, as high as its waves
 /// stand there now.
 pub fn fluid(terrain: &Terrain, b: Aabb) -> Option<Fluid> {
+    fluid_in(terrain, b).map(|(f, _)| f)
+}
+
+/// The same, and how high (y) the highest of it goes.
+pub fn fluid_in(terrain: &Terrain, b: Aabb) -> Option<(Fluid, f64)> {
     let mid = (b.min + b.max) / 2.0;
     if terrain.in_hold.is_some_and(|p| p.distance(mid) < IN_HOLD) {
         return None;
@@ -101,15 +106,16 @@ pub fn fluid(terrain: &Terrain, b: Aabb) -> Option<Fluid> {
         min: (b.min - DVec3::Y * most).floor().as_i64vec3(),
         max: (b.max + DVec3::Y * most).ceil().as_i64vec3(),
     };
-    let mut found = None;
+    let mut found: Option<(Fluid, f64)> = None;
     terrain.fluid_boxes(region, |w, f| {
         let mut top = w.max.y as f64;
         if f == Fluid::Water && w.max.y == SEA_LEVEL {
             top += rise;
         }
         let over = |a: usize| b.min[a] < w.max[a] as f64 && b.max[a] > w.min[a] as f64;
-        if over(0) && over(2) && b.min.y < top && b.max.y > w.min.y as f64 {
-            found = Some(f);
+        let here = over(0) && over(2) && b.min.y < top && b.max.y > w.min.y as f64;
+        if here && found.is_none_or(|(_, was)| was < top) {
+            found = Some((f, top));
         }
     });
     found
