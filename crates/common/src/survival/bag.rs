@@ -268,14 +268,16 @@ impl Bag {
         all.fold(0, u32::saturating_add)
     }
 
-    /// Take out `n` of `c`, which there is.
-    fn take(&mut self, c: Colour, n: u32) {
-        let left = self.has(c).saturating_sub(n);
+    /// Take out `n` of `c`, or all there is. How much that was.
+    pub fn take(&mut self, c: Colour, n: u32) -> u32 {
+        let has = self.has(c);
+        let left = has.saturating_sub(n);
         if left == 0 {
             self.stuff.remove(&c.0);
         } else {
             self.stuff.insert(c.0, left);
         }
+        has - left
     }
 
     /// Take out `n` of what's as good as `c`, that itself first.
@@ -346,7 +348,9 @@ impl Bag {
             && parts.iter().all(|&(p, n)| self.count(p) >= n);
         if enough {
             stuff.iter().for_each(|&(c, n)| self.take_like(c, n));
-            parts.iter().for_each(|&(p, n)| self.take_part(p, n));
+            for &(p, n) in parts {
+                self.take_part(p, n);
+            }
         }
         enough
     }
@@ -398,14 +402,18 @@ impl Bag {
         self.parts.get(kept_as(name)).copied().unwrap_or(0)
     }
 
-    /// Take out `n` of a part, which there are.
-    fn take_part(&mut self, name: &str, n: u32) {
-        if let Some(left) = self.parts.get_mut(name) {
-            *left = left.saturating_sub(n);
-            if *left == 0 {
-                self.parts.remove(name);
-            }
+    /// Take out `n` of a part, or all there are. How many that was.
+    pub fn take_part(&mut self, name: &str, n: u32) -> u32 {
+        let name = kept_as(name);
+        let Some(left) = self.parts.get_mut(name) else {
+            return 0;
+        };
+        let taken = n.min(*left);
+        *left -= taken;
+        if *left == 0 {
+            self.parts.remove(name);
         }
+        taken
     }
 
     /// Take one such part out, if there is one.

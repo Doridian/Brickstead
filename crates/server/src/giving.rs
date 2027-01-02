@@ -31,17 +31,24 @@ impl Server {
         if !self.survives(to) {
             return "they aren't playing survival, and have no bag".into();
         }
-        let mut got = Bag::default();
-        if let Some(c) = colour::by_name(&what) {
-            got.stuff.insert(c.0, n);
-        } else if self.reg.by_name(&what).is_some() {
-            got.parts.insert(what.clone(), n);
-        } else {
+        let Some(mut got) = self.as_bag(&what, n) else {
             return format!("there's no {what}: name a colour or a part");
-        }
+        };
         self.put_in_bag(to, &mut got);
         let name = &self.clients[to].name;
         log::info!("{} gave {name} {n} {what}", by.name());
         format!("gave {name} {n} {what}")
+    }
+
+    /// `n` of what's called `what` in commands, a colour or a part.
+    pub(crate) fn as_bag(&self, what: &str, n: u32) -> Option<Bag> {
+        let mut got = Bag::default();
+        if let Some(c) = colour::by_name(what) {
+            got.stuff.insert(c.0, n);
+        } else {
+            self.reg.by_name(what)?;
+            got.parts.insert(what.into(), n);
+        }
+        Some(got)
     }
 }
