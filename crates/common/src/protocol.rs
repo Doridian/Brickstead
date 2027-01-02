@@ -166,16 +166,6 @@ pub struct PlayerState {
     pub kit: Kit,
 }
 
-/// Where construct `id` is: a point `p` of it as spawned is now at
-/// `centre + offset + rot * (p - centre)`.
-#[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
-pub struct Moved {
-    pub id: u32,
-    pub offset: DVec3,
-    /// Quaternion, x y z w.
-    pub rot: [f32; 4],
-}
-
 /// A disturbance: the surface of cell (x, z) raised by `dh` units (in
 /// 64ths), as the server sends it.
 #[derive(Clone, Copy, Debug, PartialEq, bitcode::Encode, bitcode::Decode)]
