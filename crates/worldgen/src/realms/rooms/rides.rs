@@ -487,11 +487,19 @@ pub(in crate::realms) fn course(wg: &WorldGen, origin: I64Vec3, p: I64Vec3) -> V
     let Some(ride) = ride_at(wg, origin).filter(|r| r.springs(wg).any(|s| s.0 == p)) else {
         return Vec::new();
     };
-    // (Its corner too: a piece is its section's that that's in.)
-    let of = |(slide, p): &(Slide, Piece)| {
-        let at = slide.way(slide.long()).at.round().as_ivec3();
-        let end = origin_of(wg, p) + p.2.apply(at).as_i64vec3();
-        [p.0.as_dvec3(), end.as_dvec3()]
+    // (One in each section it reaches into: a funnel lies across borders.)
+    let of = |(_, p): &(Slide, Piece)| {
+        let (lo, hi) = over(wg, p);
+        let corners = [lo, (hi.0 - 1, lo.1), (lo.0, hi.1 - 1), (hi.0 - 1, hi.1 - 1)];
+        let mut all: Vec<DVec3> = Vec::new();
+        for (x, z) in corners {
+            let at = I64Vec3::new(x * STUD, p.0.y, z * STUD);
+            let pos = SectionPos::containing(at);
+            if (all.iter()).all(|q| SectionPos::containing(q.as_i64vec3()) != pos) {
+                all.push(at.as_dvec3());
+            }
+        }
+        all
     };
     ride.pieces().flat_map(of).collect()
 }

@@ -58,6 +58,19 @@ fn pieces(server: &Server, top: DVec3) -> Vec<Placed> {
         matches!(last, Slide::Chute | Slide::Funnel),
         "all of it's loaded"
     );
+    // (What isn't is as a wall to water: it would fill up what's before it.)
+    for p in &all {
+        let shape = server.reg.get(p.brick.kind.shape).expect("its shape");
+        let b = shape.placed_bounds(p.brick.orient).to_world(p.brick.pos);
+        for (x, z) in [
+            (b.min.x, b.max.z - 1),
+            (b.max.x - 1, b.min.z),
+            (b.max.x - 1, b.max.z - 1),
+        ] {
+            let pos = SectionPos::containing(I64Vec3::new(x, b.min.y, z));
+            assert!(server.loaded.contains(&pos), "{:?} in {pos:?}", p.slide);
+        }
+    }
     all
 }
 
@@ -159,9 +172,9 @@ struct Fared {
     all: Vec<Placed>,
 }
 
-/// Have the slide at `top` run for `ticks`.
-fn fares(seed: u64, top: DVec3, ticks: usize) -> Fared {
-    const LOOKS: usize = 50;
+/// Have the slide at `top` run for `ticks`, if it has all of `only` in its way.
+fn fares(seed: u64, top: DVec3, ticks: usize, only: &str) -> Option<Fared> {
+    const LOOKS: usize = 20;
     let mut server = Server::new(seed, None);
     let a = join(&mut server, top - DVec3::Y * 200.0);
     // (All of it's loaded by itself: one section in so many ticks.)
@@ -177,7 +190,10 @@ fn fares(seed: u64, top: DVec3, ticks: usize) -> Fared {
         Slide::SwayRight => ">".to_owned(),
         s => format!("{s:?}")[..1].to_owned(),
     };
-    let way = all.iter().map(of).collect();
+    let way: String = all.iter().map(of).collect();
+    if !only.chars().all(|c| way.contains(c)) {
+        return None;
+    }
     let (mut mean, mut most, mut at) = (0.0, 0.0, Vec::new());
     for t in 1..=ticks {
         server.tick();
@@ -192,17 +208,19 @@ fn fares(seed: u64, top: DVec3, ticks: usize) -> Fared {
         }
     }
     at.sort_by(|a, b| b.1.total_cmp(&a.1));
-    Fared {
+    Some(Fared {
         dry: dry(&server, &all),
         way,
         mean,
         most,
         at,
         all,
-    }
+    })
 }
 
-/// Every slide of `SEEDS` seeds' pools, each in `BLOCKS` × `BLOCKS` blocks.
+/// Every slide of `SEEDS` seeds' pools, each in `BLOCKS` × `BLOCKS` blocks, for
+/// `TICKS`. With `ONLY=F` only those with a funnel: what goes round in one may
+/// slop over after a thousand ticks.
 #[test]
 #[ignore = "takes minutes"]
 fn leaks_of_many_slides() {
@@ -212,6 +230,7 @@ fn leaks_of_many_slides() {
             .and_then(|v| v.parse().ok())
             .unwrap_or(d)
     };
+    let only = std::env::var("ONLY").unwrap_or_default();
     let (from, seeds) = (env("FROM", 192071750), env("SEEDS", 2));
     let jobs: Vec<(u64, DVec3)> = (from..from + seeds)
         .flat_map(|s| {
@@ -228,7 +247,9 @@ fn leaks_of_many_slides() {
             let Some((seed, top)) = jobs.lock().unwrap().pop() else {
                 break;
             };
-            let f = fares(seed, top, 1500);
+            let Some(f) = fares(seed, top, env("TICKS", 1500) as usize, &only) else {
+                continue;
+            };
             let show = |(p, h): &(DVec3, f64)| {
                 let far = |s: &Placed| {
                     let own = s.to_own(*p);
@@ -283,9 +304,9 @@ fn water_stays_in_the_slides_of_the_pools() {
     assert!(some.len() >= 3, "{}", some.len());
     std::thread::scope(|s| {
         let all: Vec<_> = (some.iter().take(4))
-            .map(|&t| s.spawn(move || fares(seed, t, 700)))
+            .map(|&t| s.spawn(move || fares(seed, t, 700, "")))
             .collect();
-        for f in all.into_iter().map(|j| j.join().unwrap()) {
+        for f in all.into_iter().filter_map(|j| j.join().unwrap()) {
             println!("{}", f.way);
             assert!(f.dry.is_empty(), "{}: dry in {:?}", f.way, f.dry);
             assert!(
