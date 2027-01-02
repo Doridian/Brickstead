@@ -1383,3 +1383,31 @@ fn whats_in_a_section_that_just_came_is_lit() {
     t.meshed.insert(pos);
     assert_eq!(sky(&t), None);
 }
+
+/// An eye in the water of a hall without windows has no daylight about it, by
+/// the wall either, with the open sky right behind that. Without a roof it has.
+#[test]
+fn its_dark_in_a_pool_under_a_roof_up_to_the_wall() {
+    use brickstead_common::colour::{DARK_GREY, WHITE};
+    for roof in [true, false] {
+        let mut t = Terrain::new(1);
+        let (wide, high) = (12, 10);
+        for x in -1..=wide {
+            for z in -1..=wide {
+                let wall = x < 0 || z < 0 || x == wide || z == wide;
+                for y in 0..=high {
+                    if (wall || y == 0 || y == high) && (roof || y < high) {
+                        let at = I64Vec3::new(20 * x, 4000 + 12 * y, 20 * z);
+                        t.put("brick_2x2", if wall { DARK_GREY } else { WHITE }, at);
+                    }
+                }
+            }
+        }
+        for at in [[120.0, 120.0], [20.0, 120.0], [230.0, 230.0]] {
+            let eye = DVec3::new(at[0], 4040.0, at[1]);
+            t.meshed.insert(SectionPos::containing(eye.as_i64vec3()));
+            let open = crate::lit_air::LitAir::new(&t).open(eye, true);
+            assert_eq!(open < 0.5, roof, "at {eye}: {open}");
+        }
+    }
+}
