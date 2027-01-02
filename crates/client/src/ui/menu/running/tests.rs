@@ -334,7 +334,7 @@ fn these_screens_go_on_windows_and_phones_of_any_size() {
                 let all = [&full, &banned].map(|p| Listed::Player(p.clone()));
                 answer(&mut m, all.to_vec(), 500);
             }
-            for r in m.draw(Vec2::new(w, h), true) {
+            for r in m.draw(Vec2::new(w, h), true).under {
                 let [x, y, rw, rh] = r.rect;
                 let on = x >= 0.0 && y >= 0.0 && x + rw <= w + 0.5 && y + rh <= h + 0.5;
                 assert!(on, "{sheet:?} at {w}x{h}: {:?}", r.rect);

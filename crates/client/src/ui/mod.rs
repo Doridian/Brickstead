@@ -123,13 +123,28 @@ pub fn text_width(text: &str, px: f32) -> f32 {
     text.chars().count() as f32 * CELL.x * px
 }
 
-/// The pipeline and instance buffer drawing the rectangles.
-pub struct UiPass {
-    pipeline: wgpu::RenderPipeline,
+/// Which rectangles: those under a menu's bricks, or those over them.
+#[derive(Clone, Copy, Debug)]
+pub enum Layer {
+    Under,
+    Over,
+}
+
+/// Rectangles, and the instance buffer they're in.
+#[derive(Default)]
+struct Rects {
     buffer: Option<wgpu::Buffer>,
     /// Rectangles the buffer holds room for.
     cap: usize,
     rects: Vec<UiRect>,
+    /// What's in the buffer, and for how big a screen.
+    sent: (Vec<UiRect>, Vec2),
+}
+
+/// The pipeline drawing the rectangles.
+pub struct UiPass {
+    pipeline: wgpu::RenderPipeline,
+    layers: [Rects; 2],
 }
 
 impl UiPass {
@@ -174,58 +189,62 @@ impl UiPass {
         });
         Self {
             pipeline,
-            buffer: None,
-            cap: 0,
-            rects: Vec::new(),
+            layers: Default::default(),
         }
     }
 
     /// The rectangles to draw from now on, in pixels.
-    pub fn set(&mut self, rects: &[UiRect]) {
-        self.rects.clear();
-        self.rects.extend_from_slice(rects);
+    pub fn set(&mut self, rects: &[UiRect], layer: Layer) {
+        let to = &mut self.layers[layer as usize].rects;
+        to.clear();
+        to.extend_from_slice(rects);
     }
 
     /// Draw the rectangles over `view`, `screen` pixels in size.
     pub fn draw(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         screen: Vec2,
+        layer: Layer,
     ) {
-        if self.rects.is_empty() {
+        let layer = &mut self.layers[layer as usize];
+        if layer.rects.is_empty() {
             return;
         }
-        // To clip space, y up.
-        let clip: Vec<UiRect> = self
-            .rects
-            .iter()
-            .map(|r| {
-                let [x, y, w, h] = r.rect;
-                UiRect {
-                    rect: [
-                        x / screen.x * 2.0 - 1.0,
-                        1.0 - y / screen.y * 2.0,
-                        w / screen.x * 2.0,
-                        -h / screen.y * 2.0,
-                    ],
-                    colour: r.colour,
-                }
-            })
-            .collect();
-        if self.buffer.is_none() || self.cap < clip.len() {
-            self.cap = clip.len().next_power_of_two().max(256);
-            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+        if layer.buffer.is_none() || layer.cap < layer.rects.len() {
+            layer.cap = layer.rects.len().next_power_of_two().max(256);
+            layer.sent = Default::default();
+            layer.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ui rects"),
-                size: (self.cap * std::mem::size_of::<UiRect>()) as u64,
+                size: (layer.cap * std::mem::size_of::<UiRect>()) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
         }
-        let buffer = self.buffer.as_ref().expect("just made");
-        queue.write_buffer(buffer, 0, bytemuck::cast_slice(&clip));
+        let buffer = layer.buffer.as_ref().expect("just made");
+        // (A menu's mostly as it was the frame before.)
+        if layer.sent.1 != screen || layer.sent.0 != layer.rects {
+            // To clip space, y up.
+            let clip: Vec<UiRect> = (layer.rects.iter())
+                .map(|r| {
+                    let [x, y, w, h] = r.rect;
+                    UiRect {
+                        rect: [
+                            x / screen.x * 2.0 - 1.0,
+                            1.0 - y / screen.y * 2.0,
+                            w / screen.x * 2.0,
+                            -h / screen.y * 2.0,
+                        ],
+                        colour: r.colour,
+                    }
+                })
+                .collect();
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&clip));
+            layer.sent.0.clone_from(&layer.rects);
+            layer.sent.1 = screen;
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ui"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -244,6 +263,6 @@ impl UiPass {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, buffer.slice(..));
-        pass.draw(0..6, 0..clip.len() as u32);
+        pass.draw(0..6, 0..layer.rects.len() as u32);
     }
 }

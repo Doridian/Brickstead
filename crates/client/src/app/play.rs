@@ -31,7 +31,9 @@ pub(super) const BACKDROP_TURN: f64 = 0.02;
 impl App {
     /// Do what the menu asks. Returns true to quit.
     pub(super) fn menu_action(&mut self, action: Action) -> bool {
-        self.tick();
+        if self.menu.heard.is_none() {
+            self.tick();
+        }
         self.stop_rejoining(&action);
         match action {
             Action::Play(world) => {

@@ -4,14 +4,13 @@ use brickstead_common::auth;
 use brickstead_common::rules::Mode;
 use glam::Vec2;
 
-mod keys;
 mod report;
 mod running;
 mod widgets;
 
 pub(super) use running::LEAST_ROWS;
 
-use super::running::ways_in;
+use super::bricks::Standing;
 use super::servers::Row;
 use super::{Button, Hit, Menu, ROWS, SERVER_ROWS, Screen};
 use crate::input::bindings::Act;
@@ -20,7 +19,6 @@ use crate::net::profile;
 use crate::ui::brick::{self, Brick};
 use crate::ui::edit::{self, Edit, Laid};
 use crate::ui::inventory::Rect;
-use crate::ui::options::Item;
 use crate::ui::{self, UiRect};
 use crate::worlds;
 
@@ -35,13 +33,6 @@ const NARROWEST: f32 = 34.0;
 const VERSION: &str = concat!("Brickstead ", env!("CARGO_PKG_VERSION"));
 
 const HEADING: [f32; 3] = [1.0, 0.95, 0.75];
-/// The game's name, letter by letter.
-const NAME: [[f32; 3]; 4] = [
-    [0.85, 0.2, 0.16],
-    [0.97, 0.78, 0.2],
-    [0.2, 0.45, 0.8],
-    [0.25, 0.65, 0.33],
-];
 /// The plate a screen's on.
 const PLATE: [f32; 3] = [0.1, 0.12, 0.17];
 /// A row that's picked, and one the mouse is on.
@@ -98,6 +89,15 @@ const CHECKMARK: [&str; 7] = [
     ".......", "......#", ".....##", "#...##.", "##.##..", ".###...", "..#....",
 ];
 const CHECKED: [f32; 3] = [0.35, 0.85, 1.0];
+
+/// What there is to see of a menu: flat rectangles, bricks over those, and
+/// flat ones over the bricks.
+#[derive(Default)]
+pub struct Drawn {
+    pub under: Vec<UiRect>,
+    pub bricks: Vec<Standing>,
+    pub over: Vec<UiRect>,
+}
 
 /// A screen being laid out, from the top down.
 pub(super) struct Page {
@@ -236,17 +236,12 @@ impl Page {
     }
 
     pub(super) fn title(&mut self, text: &str, scale: f32) {
-        self.lettered(text, scale, &[HEADING]);
-    }
-
-    /// The same, its letters in `colours` by turns.
-    fn lettered(&mut self, text: &str, scale: f32, colours: &[[f32; 3]]) {
         let px = self.px * scale;
         let left = ((self.size.x - ui::text_width(text, px)) / 2.0).floor();
         let at = Vec2::new(left, self.y.floor());
         match scale > 1.0 {
-            true => brick::lettering(&mut self.out, at, text, px, colours),
-            false => self.centred(text, scale, colours[0]),
+            true => brick::lettering(&mut self.out, at, text, px, &[HEADING]),
+            false => self.centred(text, scale, HEADING),
         }
         self.y += self.line * scale + self.line;
     }
@@ -422,44 +417,42 @@ impl Page {
         }
         self.y += self.row_h + self.gap * 2.0;
     }
-
-    /// Setting `k`, called `label` and at `value`: its row is its own
-    /// slider, filled as far `along` as it's set.
-    fn setting(&mut self, k: usize, label: &str, value: &str, along: Option<f32>, picked: bool) {
-        let (rect, px) = (self.next_row(), self.px);
-        let fill = if picked || self.is_over(rect) {
-            [0.16, 0.19, 0.3]
-        } else {
-            [0.05, 0.06, 0.1]
-        };
-        self.fill(rect, fill, 0.85);
-        if let Some(along) = along {
-            let far = Rect {
-                min: rect.min,
-                size: Vec2::new(self.width * along, self.row_h),
-            };
-            brick::side(&mut self.out, far, px, PICKED, 1.0);
-        }
-        let at = rect.min + Vec2::new(px * 5.0, (self.row_h - self.line) / 2.0);
-        self.text(at, label, [1.0; 3]);
-        let w = ui::text_width(value, px);
-        let at = Vec2::new(self.left + self.width - w - px * 5.0, at.y);
-        self.text(at, value, HEADING);
-        self.hits.push((rect, Hit::Setting(k)));
-        self.y += self.row_h + px;
-    }
 }
 
 impl Menu {
-    /// Lay the screen out for a window `size` pixels big: its rectangles,
-    /// with what can be clicked remembered.
-    pub fn draw(&mut self, size: Vec2, in_game: bool) -> Vec<UiRect> {
-        let mut out = self.fit(size, in_game);
-        // The version, in a corner of them all.
-        let px = (size.min_element() / 360.0).round().clamp(1.0, 4.0);
-        let at = Vec2::new(4.0, 0.0) * px + Vec2::Y * (size.y - (ui::CELL.y + 3.0) * px);
-        ui::text(&mut out, at.floor(), VERSION, px, [0.8, 0.83, 0.9]);
-        out
+    /// Lay the screen out for a window `size` pixels big, with what can be
+    /// clicked remembered.
+    pub fn draw(&mut self, size: Vec2, in_game: bool) -> Drawn {
+        self.slant = Default::default();
+        let mut drawn = Drawn::default();
+        let veil = |a| {
+            let rect = [0.0, 0.0, size.x, size.y];
+            let colour = [0.002, 0.0025, 0.005, a];
+            UiRect { rect, colour }
+        };
+        // The version, in a corner of all but the booklet, which is as big as
+        // the window.
+        let version = |out: &mut Vec<UiRect>| {
+            let px = (size.min_element() / 360.0).round().clamp(1.0, 4.0);
+            let at = Vec2::new(4.0, 0.0) * px + Vec2::Y * (size.y - (ui::CELL.y + 3.0) * px);
+            ui::text(out, at.floor(), VERSION, px, [0.8, 0.83, 0.9]);
+        };
+        if self.stack().is_some() {
+            self.laid.clear();
+            drawn.under.push(veil(if in_game { 0.5 } else { 0.0 }));
+            version(&mut drawn.under);
+            drawn.bricks = self.draw_stack(size, &mut drawn.under);
+        } else if let Some(p) = self.draw_booklet(size) {
+            self.laid.clear();
+            self.hits = p.hits;
+            drawn.under.push(veil(if in_game { 0.5 } else { 0.1 }));
+            drawn.under.extend(p.out);
+            (drawn.over, drawn.bricks) = (p.over, p.stands);
+        } else {
+            drawn.under = self.fit(size, in_game);
+            version(&mut drawn.under);
+        }
+        drawn
     }
 
     fn fit(&mut self, size: Vec2, in_game: bool) -> Vec<UiRect> {
@@ -507,12 +500,13 @@ impl Menu {
         page.fill(veil, [0.02, 0.03, 0.06], if in_game { 0.5 } else { 0.1 });
         let from = page.out.len();
         match &screen {
-            Screen::Main => self.main_page(&mut page),
-            Screen::Pause => self.pause_page(&mut page),
-            Screen::Settings(_) => self.settings_page(&mut page, "Settings"),
-            Screen::Graphics(_) => self.settings_page(&mut page, "Graphics"),
             Screen::Report { text, shot, .. } => self.report_page(&mut page, text, *shot),
-            Screen::Keys(_) => self.keys_page(&mut page),
+            // (Those have no page: `Menu::draw` sees to them.)
+            Screen::Main
+            | Screen::Pause
+            | Screen::Settings(_)
+            | Screen::Graphics(_)
+            | Screen::Keys(_) => {}
             Screen::Worlds => self.worlds_page(&mut page),
             Screen::Servers { public } => self.servers_page(&mut page, *public),
             Screen::SignIn => self.sign_in_page(&mut page),
@@ -548,9 +542,7 @@ impl Menu {
             }
         }
         let bottom = page.bottom();
-        if screen != Screen::Main {
-            page.plate(from);
-        }
+        page.plate(from);
         self.hits = page.hits;
         let field = self.focus();
         if let Some((_, laid)) = page.laid.iter().find(|l| l.0 == field) {
@@ -561,7 +553,7 @@ impl Menu {
     }
 
     /// What button `b` says, as things are.
-    fn label(&self, b: Button) -> String {
+    pub(super) fn label(&self, b: Button) -> String {
         match (b, self.hdr, self.lan.as_ref().and_then(|o| o.port)) {
             (Button::Hdr, Some(set), _) => set.into(),
             (Button::Fullscreen, ..) if self.touch && self.options.fullscreen => {
@@ -590,100 +582,6 @@ impl Menu {
             },
             _ => b.label().into(),
         }
-    }
-
-    fn main_page(&self, page: &mut Page) {
-        // As big as fits, with room for its rim.
-        let name = brickstead_common::GAME_NAME;
-        let most = (page.size.x - 4.0 * page.px) / ui::text_width(name, page.px);
-        page.lettered(name, most.floor().clamp(2.0, 4.0), &NAME);
-        let mut buttons = vec![
-            (Button::Singleplayer, true),
-            (Button::Multiplayer, true),
-            (Button::Settings, true),
-        ];
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.newer.is_some() {
-            buttons.insert(0, (Button::Update, true));
-        }
-        if cfg!(not(target_arch = "wasm32")) {
-            buttons.push((Button::Quit, true));
-        } else if crate::RELEASE.is_some() && !self.touch {
-            buttons.push((Button::Download, true));
-        }
-        page.column(self, &buttons);
-    }
-
-    fn pause_page(&self, page: &mut Page) {
-        page.title("Paused", 2.0);
-        let mut buttons = vec![
-            (Button::Resume, true),
-            (Button::Plans, true),
-            (Button::Settings, true),
-            (Button::Report, true),
-            (Button::MainMenu, true),
-        ];
-        if self.lan.is_some() {
-            buttons.insert(1, (Button::Share, true));
-        }
-        if cfg!(not(target_arch = "wasm32")) {
-            buttons.push((Button::Quit, true));
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.newer.is_some() {
-            buttons.insert(1, (Button::Update, true));
-        }
-        if self.fill.is_some() {
-            buttons.insert(1, (Button::Fullscreen, true));
-        }
-        // (Side by side over the settings.)
-        let at = buttons.iter().position(|b| b.0 == Button::Settings);
-        let rest = buttons.split_off(at.unwrap_or(buttons.len()));
-        page.column(self, &buttons);
-        let running = ways_in(&self.running);
-        if !running.is_empty() {
-            page.row(self, &running);
-        }
-        page.column(self, &rest);
-        // (With another key for it there's nothing to look out for.)
-        let control = self.options.keys.name(Act::Sprint) == "Control";
-        if control && self.fill == Some(true) && !self.options.fullscreen && !self.touch {
-            page.y += page.gap;
-            let forward = self.options.keys.name(Act::Forward);
-            let why =
-                format!("In fullscreen, Control {forward} sprints and doesn't close the tab.");
-            page.centred(&why, 1.0, [0.8, 0.85, 0.9]);
-            page.y += page.line;
-        }
-    }
-
-    fn settings_page(&self, page: &mut Page, title: &str) {
-        page.start(0.06);
-        page.title(title, 2.0);
-        for (k, &item) in self.items().iter().enumerate() {
-            let (value, along) = (self.options.shown(item), self.options.along(item));
-            let label = match item {
-                Item::Fullscreen if !self.touch => {
-                    format!(
-                        "{} ({})",
-                        item.label(),
-                        self.options.keys.name(Act::Fullscreen)
-                    )
-                }
-                _ => item.label().into(),
-            };
-            page.setting(k, &label, &value, along, self.field == k);
-        }
-        page.y += page.gap;
-        let mut buttons = vec![(Button::Back, true), (Button::Defaults, true)];
-        match self.screen {
-            Some(Screen::Settings(_)) => {
-                page.row(self, &[(Button::Graphics, true), (Button::Keys, true)]);
-            }
-            _ if self.hdr.is_some() => buttons.push((Button::Hdr, true)),
-            _ => {}
-        }
-        page.row(self, &buttons);
     }
 
     fn worlds_page(&mut self, page: &mut Page) {
@@ -846,7 +744,7 @@ impl Menu {
 
 /// `text` in lines of at most `width` characters, broken between words,
 /// and within those longer than a line.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut last = 0;
     for word in text.split_whitespace() {

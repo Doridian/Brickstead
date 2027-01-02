@@ -149,6 +149,7 @@ impl App {
             InMenu::Nothing => {}
             InMenu::Down => {
                 self.wheel = 0.0;
+                self.menu.begin_swipe();
                 self.point(at);
                 if self.plans.shelf.is_open() {
                     if self.plans.shelf.on_picture() {
@@ -161,7 +162,9 @@ impl App {
             InMenu::Drag(by) => {
                 self.point(at);
                 if self.menu.is_open() {
-                    self.wheel += by.y / ROW_DRAG;
+                    // (A booklet's pages turn sideways, too.)
+                    let across = if self.menu.is_booklet() { by.x } else { 0.0 };
+                    self.wheel += (by.y + across) / ROW_DRAG;
                     let rows = self.wheel.trunc();
                     self.wheel -= rows;
                     if rows != 0.0 && !self.menu.is_sliding() {

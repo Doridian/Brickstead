@@ -17,7 +17,7 @@ use super::Renderer;
 use super::device::{self, Gpu};
 use super::progress::Progress;
 use crate::clouds;
-use crate::ui::{self, UiPass, UiRect};
+use crate::ui::{self, Layer, UiPass, UiRect};
 
 /// All that was made, which wants only the surface to be a renderer.
 pub(super) type Built = Box<dyn FnOnce(wgpu::Surface<'static>) -> Renderer + Send>;
@@ -187,8 +187,9 @@ impl Screen {
         });
         let screen = Vec2::new(size.width as f32, size.height as f32);
         let mut encoder = device.create_command_encoder(&Default::default());
-        self.ui.set(&picture(screen, share));
-        self.ui.draw(device, queue, &mut encoder, &view, screen);
+        self.ui.set(&picture(screen, share), Layer::Under);
+        let gpu = (device, queue);
+        self.ui.draw(gpu, &mut encoder, &view, screen, Layer::Under);
         queue.submit([encoder.finish()]);
         queue.present(frame);
         true

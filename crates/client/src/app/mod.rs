@@ -113,6 +113,8 @@ struct App {
     fullscreen_set: Option<bool>,
     /// The library, and what's being set down, marked and built of it.
     plans: library::Plans,
+    /// Frames of menus and the like there have been.
+    drawn_ui: u32,
     clipboard: crate::ui::clipboard::Clipboard,
     mods: crate::ui::edit::Mods,
     survive: survive::Survive,

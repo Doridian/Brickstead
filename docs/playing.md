@@ -238,7 +238,9 @@ A report has your words, a screenshot (which you can leave out in the dialog), t
 
 ## Settings
 
-If the game is slow, start with the Graphics page. Resolution does the most; menus stay sharp whatever it is.
+Settings are a booklet with three chapters: Game, Graphics and Keys. Turn its pages with the arrows at the foot, the wheel, or Page Up and Page Down, or go to a chapter by its tab. The arrow keys go from one setting to the next and change it; Escape puts the booklet away. In the main menu and the pause menu, the arrow keys go from brick to brick and Enter presses the one that's out.
+
+If the game is slow, start with the Graphics chapter. Resolution does the most; menus stay sharp whatever it is.
 
 **Brightness** makes the world brighter or darker, what's dark most of all: for a phone in the sun, or a dark room. The menus stay as they are.
 

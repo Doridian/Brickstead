@@ -2,16 +2,18 @@ use super::servers::Row;
 use super::*;
 use brickstead_common::hub::{Account, User};
 
-/// Click the button called `label`.
+/// Click the button called `label`, if need be after leafing on to it.
 fn click_on(m: &mut Menu, label: &str) -> Option<Action> {
-    m.draw(Vec2::new(1280.0, 800.0), false);
-    let (rect, _) = *m
-        .hits
-        .iter()
-        .find(|(_, h)| matches!(h, Hit::Button(b) if b.label() == label))
-        .unwrap_or_else(|| panic!("no {label} button"));
-    m.cursor = Some(rect.centre());
-    m.click()
+    for _ in 0..8 {
+        m.draw(Vec2::new(1280.0, 800.0), false);
+        let is_it = |h: &Hit| matches!(h, Hit::Button(b) if b.label() == label);
+        if let Some((rect, _)) = m.hits.iter().find(|(_, h)| is_it(h)) {
+            m.cursor = Some(m.slant.seen(rect.centre()));
+            return m.click();
+        }
+        m.key(&Key::Named(NamedKey::PageDown), None);
+    }
+    panic!("no {label} button");
 }
 
 #[test]
@@ -27,11 +29,15 @@ fn menus_go_where_their_buttons_say() {
     assert_eq!(click_on(&mut m, "Graphics"), None);
     assert_eq!(click_on(&mut m, "HDR"), Some(Action::Hdr));
     assert!(hdr(&m));
+    m.field = 0;
     m.key(&Key::Named(NamedKey::Enter), None);
     assert_eq!(m.options.graphics, crate::graphics::Graphics::LIGHT);
     assert_eq!(click_on(&mut m, "Defaults"), None);
     assert_eq!(m.options, Options::default());
+    // Back shuts the booklet, whatever chapter it's at.
     assert_eq!(click_on(&mut m, "Back"), None);
+    assert_eq!(m.screen(), Some(&Screen::Main));
+    assert_eq!(click_on(&mut m, "Settings"), None);
     m.draw(size, false);
     // A slider goes with the mouse while it's held.
     let (r, _) = *m.hits.iter().find(|(_, h)| *h == Hit::Setting(0)).unwrap();
@@ -236,7 +242,7 @@ fn menus_go_on_a_phone_held_either_way() {
             m.touch = true;
             m.fill = Some(true);
             m.show(screen.clone());
-            for r in m.draw(size, false) {
+            for r in m.draw(size, false).under {
                 let [x, y, w, h] = r.rect;
                 assert!(
                     x >= 0.0 && y >= 0.0 && x + w <= size.x && y + h <= size.y,
@@ -290,7 +296,7 @@ fn an_official_server_has_a_checkmark() {
             listed: None,
         }];
         assert_eq!(m.rows[0].about().contains("official"), official);
-        m.draw(size, false).len()
+        m.draw(size, false).under.len()
     };
     assert!(marks(true) > marks(false));
 }

@@ -116,10 +116,8 @@ pub fn index(c: char) -> u8 {
 pub fn lit(c: char, x: usize, y: usize) -> bool {
     x < 5
         && y < 8
-        && GLYPHS[index(c) as usize]
-            .split('|')
-            .nth(y)
-            .is_some_and(|row| row.as_bytes()[x] == b'#')
+        // (Each row has a bar after it.)
+        && GLYPHS[index(c) as usize].as_bytes()[y * 6 + x] == b'#'
 }
 
 /// Every glyph as two words: rows 0-3 then rows 4-7, five bits a row,

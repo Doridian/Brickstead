@@ -165,7 +165,7 @@ mod tests {
         assert_eq!(typed(&m).chars().count(), MOST);
         const { assert!(4 * MOST + 1500 < brickstead_common::hub::REPORT_TEXT) };
         for size in [Vec2::new(1280.0, 720.0), Vec2::new(390.0, 844.0)] {
-            for r in m.draw(size, true) {
+            for r in m.draw(size, true).under {
                 let [x, y, w, h] = r.rect;
                 let on = x >= 0.0 && y >= 0.0 && x + w <= size.x && y + h <= size.y;
                 assert!(on, "{size}: {:?}", r.rect);

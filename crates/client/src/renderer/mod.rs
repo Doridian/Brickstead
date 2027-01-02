@@ -26,6 +26,7 @@ mod scene;
 mod see_through;
 mod shadow;
 mod shared;
+mod standing;
 mod targets;
 #[cfg(test)]
 mod tests;
@@ -52,6 +53,7 @@ use crate::camera::Camera;
 use crate::eyes::Eyes;
 use crate::graphics::Graphics;
 use crate::post::{Post, SCENE};
+use crate::ui::Layer;
 use device::present_mode;
 use frame::Frame;
 pub use lens::Lens;
@@ -93,6 +95,7 @@ pub struct Renderer {
 
     world: world::World,
     plans: plans::Plans,
+    standing: standing::Standing,
     sea: Sea,
     hud: hud::Hud,
     weather: Option<crate::weather::View>,
@@ -300,6 +303,7 @@ impl Renderer {
                     ..Default::default()
                 },
                 plans: Default::default(),
+                standing: Default::default(),
                 sea: Default::default(),
                 eye: Eye {
                     eyes: Eyes::default(),
@@ -620,9 +624,10 @@ impl Renderer {
             .tone(&self.queue, &mut f.encoder, saving, looks, times);
         self.draw_overlay(f);
         let size = self.size();
-        self.ui
-            .draw(&self.device, &self.queue, &mut f.encoder, shown, size);
+        let gpu = (&self.device, &self.queue);
+        self.ui.draw(gpu, &mut f.encoder, shown, size, Layer::Under);
         self.draw_hud_bricks(f, &drawn);
+        self.ui.draw(gpu, &mut f.encoder, shown, size, Layer::Over);
         if let Some(window) = &window {
             self.post.present(&mut f.encoder, &window.texture);
         }

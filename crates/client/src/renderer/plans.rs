@@ -116,7 +116,7 @@ impl Plans {
 }
 
 impl Renderer {
-    fn shape(&self, model: &Model) -> Shape {
+    pub(super) fn shape(&self, model: &Model) -> Shape {
         let parts = model.parts.iter();
         Shape {
             parts: parts.map(|(at, m)| (*at, self.meshes.take(m))).collect(),

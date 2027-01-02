@@ -147,6 +147,7 @@ impl App {
             backdrop_since: Instant::now(),
             fullscreen_set: None,
             plans: Default::default(),
+            drawn_ui: 0,
             clipboard: Default::default(),
             mods: Default::default(),
             survive: Default::default(),

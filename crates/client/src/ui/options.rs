@@ -73,7 +73,7 @@ const GOALS: [&str; 3] = ["off", "told", "next in view"];
 const FPS: [u16; 7] = [30, 60, 90, 120, 144, 240, 0];
 
 /// One of the settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Volume,
     Weather,
@@ -334,6 +334,49 @@ impl Options {
         }
     }
 
+    /// All it can be, if that's few enough to pick from side by side.
+    pub fn choices(item: Item) -> Option<Vec<String>> {
+        let words = |all: &[&str]| Some(all.iter().map(|s| s.to_string()).collect());
+        match item {
+            Item::Preset => words(&Graphics::PRESETS.map(|p| p.0)),
+            Item::Goals => words(&GOALS),
+            Item::Clouds => words(&CLOUDS),
+            Item::Shadows => words(&SHADOWS),
+            Item::Lines | Item::Fps => {
+                let none = if item == Item::Fps { "none" } else { "full" };
+                let word = |&n: &u16| if n == 0 { none.into() } else { n.to_string() };
+                Some(item.list()?.iter().map(word).collect())
+            }
+            _ if Self::default().switch(item).is_some() => words(&["off", "on"]),
+            _ => None,
+        }
+    }
+
+    /// Which of `choices` it is, if any.
+    pub fn chosen(mut self, item: Item) -> Option<usize> {
+        if item == Item::Preset {
+            return self.graphics.preset();
+        }
+        if let Some(on) = self.switch(item) {
+            return Some(*on as usize);
+        }
+        let n = Self::choices(item)?.len();
+        Some((self.along(item)? * (n - 1) as f32).round() as usize)
+    }
+
+    /// Have it be the `k`th of `choices`.
+    pub fn choose(&mut self, item: Item, k: usize) {
+        if item == Item::Preset {
+            if let Some(p) = Graphics::PRESETS.get(k) {
+                self.graphics = p.1;
+            }
+        } else if let Some(on) = self.switch(item) {
+            *on = k > 0;
+        } else if let Some(n) = Self::choices(item).map(|c| c.len()) {
+            self.slide(item, k as f32 / (n - 1) as f32);
+        }
+    }
+
     /// A step up or down; a switch goes over.
     pub fn step(&mut self, item: Item, up: bool) {
         if item == Item::Preset {
@@ -388,6 +431,22 @@ mod tests {
         let mut o = Options::default();
         o.slide(Item::Fps, 0.0);
         assert_eq!((o.fps, o.shown(Item::Fps).as_str()), (30, "30"));
+    }
+
+    #[test]
+    fn what_is_chosen_is_what_it_says() {
+        for &item in ITEMS.iter().chain(ALL_GRAPHICS) {
+            let Some(all) = Options::choices(item) else {
+                assert!(Options::default().along(item).is_some(), "{item:?} slides");
+                continue;
+            };
+            let mut o = Options::default();
+            for (k, word) in all.iter().enumerate() {
+                o.choose(item, k);
+                assert_eq!(o.chosen(item), Some(k), "{item:?}");
+                assert!(o.shown(item).starts_with(word), "{item:?}: {word}");
+            }
+        }
     }
 
     #[test]

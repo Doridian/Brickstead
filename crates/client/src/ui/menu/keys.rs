@@ -28,8 +28,6 @@ pub(super) struct Asking {
     pub(super) is_lost: bool,
     /// The last key pressed is none of ours.
     pub(super) unknown: bool,
-    /// The list has to be moved to show the one picked.
-    pub(super) reveal: bool,
 }
 
 /// The `k`th action listed.
@@ -52,7 +50,6 @@ impl Menu {
         self.field = k;
         self.asking = Asking {
             of: Some(k),
-            reveal: true,
             ..Default::default()
         };
     }
@@ -200,7 +197,7 @@ impl Menu {
             Key::Named(NamedKey::Enter) => self.ask_key(self.field),
             _ => return false,
         }
-        self.asking.reveal = true;
+        self.leaf.reveal = true;
         true
     }
 

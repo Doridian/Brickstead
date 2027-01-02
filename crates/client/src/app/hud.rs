@@ -10,9 +10,11 @@ use super::App;
 use super::book::Icons;
 use crate::input::bindings::Act;
 use crate::mesh::mesh_section;
+use crate::sound::Sound;
 use crate::ui::bar::Bar;
 use crate::ui::book;
 use crate::ui::inventory::{Carried, Target};
+use crate::ui::menu::Heard;
 
 /// One brick of `shape` in `colour`, meshed on its own for the hotbar, with
 /// the middle and size of its bounds in the mesh's frame.
@@ -88,16 +90,35 @@ impl App {
         // Each frame says all of it anew: what's kept from the last may have
         // been drawn over since.
         r.set_ui(&[]);
+        r.set_ui_over(&[]);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.menu.lan = self.session.lan();
+        }
+        // (So that pausing has them at once. Mostly there's nothing new.)
+        if self.drawn_ui.is_multiple_of(64) {
+            r.make_standing(self.menu.builds(r.size()));
+        }
+        self.drawn_ui = self.drawn_ui.wrapping_add(1);
+        match self.menu.heard.take() {
+            Some(Heard::Brick) => {
+                self.audio.play(Sound::Place { size: 1.0 }, 0.7);
+            }
+            Some(Heard::Click) => self.audio.play(Sound::Tick, 1.0),
+            None => {}
+        }
+        if !self.menu.is_open() {
+            r.set_standing(Vec::new());
+        }
         if self.menu.is_open() {
             self.menu.hdr = r.hdr().map(crate::post::label);
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.menu.lan = self.session.lan();
-            }
             self.menu.touch = self.touch.on;
             self.menu.update();
             let in_game = self.session.is_playing() && self.session.seed().is_some();
-            r.set_ui(&self.menu.draw(r.size(), in_game));
+            let drawn = self.menu.draw(r.size(), in_game);
+            r.set_ui(&drawn.under);
+            r.set_ui_over(&drawn.over);
+            r.set_standing(drawn.bricks);
             r.set_overlay_shown(false);
             return;
         }

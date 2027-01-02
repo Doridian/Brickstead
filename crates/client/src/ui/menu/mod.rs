@@ -3,7 +3,8 @@
 //! join (§7.7), our name and account, and the pause menu over a game. The
 //! mouse points and clicks, the keyboard types into fields (Tab moves
 //! between them, Enter does the main thing, Escape goes back). How they
-//! look is in `draw.rs`.
+//! look is in `draw.rs`, but for the main and the pause menu, which are stacks
+//! of bricks (`stack.rs`), and the settings, a booklet (`manual`).
 
 use brickstead_common::auth::{self, CertHash, Key as ServerKey};
 use brickstead_common::rules::Mode;
@@ -11,12 +12,15 @@ use brickstead_common::seed;
 use glam::Vec2;
 use winit::keyboard::{Key, KeyCode, NamedKey};
 
+pub mod bricks;
 mod draw;
 mod keys;
+mod manual;
 pub mod open;
 mod report;
 pub mod running;
 mod servers;
+mod stack;
 
 use crate::net::online::{self, Online, SignIn};
 use crate::net::profile;
@@ -157,6 +161,8 @@ enum Hit {
     Row(usize),
     /// A setting, by where it is in `Menu::items`.
     Setting(usize),
+    /// One of the things a setting can be.
+    Choice(usize, usize),
     /// An action with a key, by where it is in the list of them.
     Key(usize),
     Field(usize),
@@ -199,6 +205,8 @@ enum Button {
     /// The key picked back to what it was at first.
     Reset,
     Defaults,
+    /// A page of the booklet on, or back.
+    Turn(bool),
     /// To the screen for opening this world, and what's on it.
     Share,
     OpenLan,
@@ -253,6 +261,8 @@ impl Button {
             Button::AddKey => "Add key",
             Button::Reset => "Reset",
             Button::Defaults => "Defaults",
+            Button::Turn(true) => ">",
+            Button::Turn(false) => "<",
             // (`Menu::label` says if it is.)
             Button::Share => "Open to others",
             Button::OpenLan => "Open to LAN",
@@ -338,8 +348,24 @@ pub struct Menu {
     opened: bool,
     /// What the screens for running a game go by.
     pub running: Running,
-    /// What can be clicked, as last laid out.
+    /// What can be clicked, as last laid out, and how that leans.
     hits: Vec<(Rect, Hit)>,
+    slant: stack::Slant,
+    /// What's picked of a stack, and where the booklet's open.
+    pick: stack::Picked,
+    /// Whether the window's higher than it's wide, as last seen.
+    tall: bool,
+    leaf: manual::Leaf,
+    /// What's to be heard of the last thing pressed.
+    pub heard: Option<Heard>,
+}
+
+/// What something pressed sounds like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// A brick of a stack.
+    Brick,
+    Click,
 }
 
 impl Default for Menu {
@@ -377,6 +403,11 @@ impl Menu {
             opened: false,
             running: Running::default(),
             hits: Vec::new(),
+            slant: Default::default(),
+            pick: Default::default(),
+            tall: false,
+            leaf: Default::default(),
+            heard: None,
         }
     }
 
@@ -410,7 +441,10 @@ impl Menu {
         self.edit = Edit::all();
         self.laid.clear();
         self.asking = Default::default();
+        self.leaf = Default::default();
+        self.hits.clear();
         self.screen = Some(screen);
+        self.forget_pick();
     }
 
     pub fn close(&mut self) {
@@ -538,6 +572,9 @@ impl Menu {
 
     /// The mouse wheel turned by `lines` (up positive).
     pub fn scroll(&mut self, lines: f32) {
+        if self.is_booklet() {
+            return self.wheel_pages(lines);
+        }
         if lines > 0.0 {
             self.scroll = self.scroll.saturating_sub(lines.ceil() as usize);
         } else if lines < 0.0 {
@@ -553,11 +590,16 @@ impl Menu {
         }
     }
 
+    /// What's at `at` in the window.
+    fn under(&self, at: Vec2) -> Option<Hit> {
+        let at = self.slant.upright(at);
+        self.hits.iter().find(|(r, _)| r.contains(at)).map(|h| h.1)
+    }
+
     /// Whether the mouse is on a slider, which goes by where it's pressed.
     pub fn on_slider(&self) -> bool {
-        let on = |c| self.hits.iter().find(|(r, _)| r.contains(c));
-        match self.cursor.and_then(on) {
-            Some((_, Hit::Setting(k))) => self.options.along(self.items()[*k]).is_some(),
+        match self.cursor.and_then(|c| self.under(c)) {
+            Some(Hit::Setting(k)) => self.options.along(self.items()[k]).is_some(),
             _ => false,
         }
     }
@@ -636,9 +678,14 @@ impl Menu {
     /// A left click where the mouse is.
     pub fn click(&mut self) -> Option<Action> {
         let c = self.cursor?;
-        let hit = self.hits.iter().find(|(r, _)| r.contains(c)).map(|h| h.1);
+        let hit = self.under(c);
         let asked = self.stop_asking();
-        match hit? {
+        let hit = hit?;
+        // (A field's typed into, which makes no sound.)
+        if !matches!(hit, Hit::Field(_)) {
+            self.heard = Some(Heard::Click);
+        }
+        match hit {
             Hit::Key(k) => {
                 if asked != Some(k) {
                     self.ask_key(k);
@@ -683,6 +730,13 @@ impl Menu {
                 }
                 None
             }
+            Hit::Choice(k, n) => {
+                self.field = k;
+                let item = *self.items().get(k)?;
+                self.options.choose(item, n);
+                self.options.save();
+                None
+            }
             Hit::Button(b) => self.press(b),
         }
     }
@@ -716,6 +770,10 @@ impl Menu {
 
     fn press(&mut self, b: Button) -> Option<Action> {
         let screen = self.screen.clone()?;
+        self.heard = Some(match self.stack() {
+            Some(_) => Heard::Brick,
+            None => Heard::Click,
+        });
         match b {
             Button::Singleplayer => self.show(Screen::Worlds),
             Button::Multiplayer | Button::Mine => self.show(Screen::Servers { public: false }),
@@ -799,11 +857,9 @@ impl Menu {
             Button::Fullscreen => {
                 self.options.fullscreen = !self.options.fullscreen;
             }
-            Button::Settings => self.show(Screen::Settings(Box::new(screen))),
-            Button::Graphics => self.show(Screen::Graphics(Box::new(screen))),
-            Button::Keys => {
-                self.show(Screen::Keys(Box::new(screen)));
-                self.scroll = 0;
+            Button::Settings | Button::Graphics | Button::Keys => self.open_chapter(b, screen),
+            Button::Turn(on) => {
+                self.turn_page(on);
             }
             Button::AddKey => self.ask_more(self.field),
             Button::Reset => self.reset_key(),
@@ -1055,15 +1111,9 @@ impl Menu {
                     Screen::SignIn => Button::OpenPage,
                     Screen::Delete { .. } => Button::Delete,
                     Screen::Worlds => Button::Play,
-                    Screen::Settings(_) | Screen::Graphics(_) => {
-                        let item = self.items()[self.field];
-                        self.options.step(item, true);
-                        self.options.save();
-                        return None;
-                    }
-                    Screen::Pause => Button::Resume,
+                    Screen::Settings(_) | Screen::Graphics(_) => return self.step_picked(true),
+                    Screen::Main | Screen::Pause => self.stack_enter()?,
                     Screen::Report { .. } => Button::Send,
-                    Screen::Main => Button::Singleplayer,
                     Screen::Rejoin(_) | Screen::Keys(_) | Screen::Running(_) => return None,
                 };
                 return self.press(main);
@@ -1074,19 +1124,9 @@ impl Menu {
                 | NamedKey::ArrowLeft
                 | NamedKey::ArrowRight
                 | NamedKey::Tab),
-            ) if matches!(self.screen, Some(Screen::Settings(_) | Screen::Graphics(_))) => {
-                let n = self.items().len();
-                match k {
-                    NamedKey::ArrowUp => self.field = (self.field + n - 1) % n,
-                    NamedKey::ArrowDown | NamedKey::Tab => self.field = (self.field + 1) % n,
-                    _ => {
-                        let up = *k == NamedKey::ArrowRight;
-                        let item = self.items()[self.field];
-                        self.options.step(item, up);
-                        self.options.save();
-                    }
-                }
-                return None;
+            ) if self.stack().is_some() || self.is_booklet() => return self.go(*k),
+            Key::Named(k @ (NamedKey::PageUp | NamedKey::PageDown)) if self.is_booklet() => {
+                self.turn_page(*k == NamedKey::PageDown);
             }
             Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)
                 if matches!(self.screen, Some(Screen::Worlds | Screen::Servers { .. })) =>
@@ -1120,6 +1160,27 @@ impl Menu {
                     self.scroll = next + 1 - shown;
                 }
                 return None;
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// The arrow keys and Tab, on a stack or in the booklet.
+    fn go(&mut self, key: NamedKey) -> Option<Action> {
+        let way = match key {
+            NamedKey::ArrowUp => (0, -1),
+            NamedKey::ArrowLeft => (-1, 0),
+            NamedKey::ArrowRight => (1, 0),
+            NamedKey::Tab if self.shift => (0, -1),
+            _ => (0, 1),
+        };
+        match way {
+            _ if self.stack().is_some() => self.stack_step(way),
+            (0, by) => self.step_on(by),
+            // (Left and right do nothing to a key.)
+            (by, _) if !matches!(self.screen, Some(Screen::Keys(_))) => {
+                return self.step_picked(by > 0);
             }
             _ => {}
         }

@@ -13,6 +13,7 @@ use super::meshes::{GpuSection, draw_whole};
 use super::shared::Place;
 use crate::camera::Camera;
 use crate::mesh::SectionMesh;
+use crate::ui::Layer;
 
 /// Name tags drawn at once (the nearest), and debug overlay lines.
 const LABELS: usize = 8;
@@ -142,7 +143,12 @@ impl Renderer {
 
     /// Flat rectangles to draw over the frame (a menu), in pixels.
     pub fn set_ui(&mut self, rects: &[crate::ui::UiRect]) {
-        self.ui.set(rects);
+        self.ui.set(rects, Layer::Under);
+    }
+
+    /// The same over the bricks of a menu.
+    pub fn set_ui_over(&mut self, rects: &[crate::ui::UiRect]) {
+        self.ui.set(rects, Layer::Over);
     }
 
     /// Bricks to show in a menu, like the hotbar's; placed by
@@ -234,7 +240,10 @@ impl Renderer {
             .zip(&self.hud.icon_places)
             .filter_map(|(icon, _)| Some(&icon.as_ref()?.0));
         let pictures = self.plans.shown(0.0).map(|(_, g)| g);
-        hotbar.chain(icons).chain(pictures).collect()
+        let standing = self.standing.shown(0.0).map(|(_, g)| g);
+        (hotbar.chain(icons).chain(pictures))
+            .chain(standing)
+            .collect()
     }
 
     /// The overlay's and hotbar's globals, from the scene's: a camera in screen pixels
@@ -288,7 +297,8 @@ impl Renderer {
                 let origin = centre - rot * (*mid * scale);
                 Place::new(origin, scale, rot)
             })
-            .chain(self.plans.shown(h).map(|(place, _)| place));
+            .chain(self.plans.shown(h).map(|(place, _)| place))
+            .chain(self.standing.shown(h).map(|(place, _)| place));
         let Some(hud) = self.hud.shown else {
             return (globals, icons.collect());
         };
