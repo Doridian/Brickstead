@@ -33,6 +33,7 @@ use brickstead_common::shape::{
 use brickstead_common::world::World;
 
 mod key;
+mod reach;
 pub mod rock;
 mod side;
 mod turning;

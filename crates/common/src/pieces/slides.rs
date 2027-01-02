@@ -123,16 +123,17 @@ fn in_wall(slide: Slide, p: DVec3) -> bool {
     let off = p - slide.way(s).at;
     let (flat, up) = (off.x.hypot(off.z), off.y);
     let r = flat.hypot(up);
-    // (A stud's corner may be nearer than its middle: what's beside it mustn't
+    // (Right at its bore there'd be room for a stud of water as far out as its
+    // outside. A stud's corner may be nearer than its middle: what's beside it mustn't
     // come through the wall. Nor may water, which goes from stud to stud, so
     // where that stands it's a stud thick in a bend; and a slope goes down
     // more than a plate a stud.)
     let (bore, mid) = (BORE, MID as f64);
     let thick = match slide {
         Slide::Left | Slide::Right if up < 0.0 => bore - 0.4..bore + 9.7,
-        Slide::Left | Slide::Right => bore - 0.4..mid + 2.2,
-        Slide::Slope => bore + 0.1..mid + 6.0,
-        _ => bore + 0.1..mid + 2.2,
+        Slide::Left | Slide::Right => bore - 1.0..mid + 2.2,
+        Slide::Slope => bore - 0.4..mid + 6.0,
+        _ => bore - 0.4..mid + 2.2,
     };
     thick.contains(&r)
 }
