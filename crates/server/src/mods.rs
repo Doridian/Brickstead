@@ -370,6 +370,13 @@ impl Mods {
         self.all.iter().any(runs)
     }
 
+    /// What the mod of `pack` keeps.
+    #[cfg(test)]
+    pub fn kept_by(&self, pack: &str) -> &BTreeMap<String, Vec<u8>> {
+        let it = self.all.iter().find(|m| m.code.pack == pack);
+        &it.expect("such a mod").kept.all
+    }
+
     /// Tell mods of what `player` did, once it's their turn.
     fn hear(&mut self, player: Option<PlayerId>, event: Event) {
         if let Some(player) = player.filter(|_| self.any() && self.heard.len() < WAITING) {

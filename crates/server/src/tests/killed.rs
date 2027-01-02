@@ -1,8 +1,8 @@
 //! A server killed at any moment, and started again: a process of its own,
 //! as nothing else stops as suddenly. Players there build, take down, topple
 //! and set down pieces of a colour the land hasn't got, die and pick up what
-//! they dropped, so there's always as much of it: any that's missing was
-//! lost, and any more is there twice.
+//! they dropped, and have a mod keep some of it, so there's always as much of
+//! it: any that's missing was lost, and any more is there twice.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -15,6 +15,7 @@ use brickstead_common::survival::material;
 
 use super::*;
 use crate::behind::Behind;
+use crate::packs::Packs;
 
 const PLAYERS: i64 = 4;
 /// How much of it each has at first.
@@ -45,8 +46,13 @@ fn id(k: i64) -> PlayerId {
     [k as u8 + 1; 16]
 }
 
+/// The mod that keeps things for players (mods/vault).
+const VAULT: &str = "vault";
+
 fn open(dir: &Path) -> Server {
-    Server::new(1, Some(Box::new(Behind::open(dir).unwrap())))
+    let packs = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
+    let saves = Box::new(Behind::open(dir).unwrap());
+    Server::with_packs(1, Some(saves), Packs::read(packs))
 }
 
 /// A floor up in the air, and players with something to build with.
@@ -57,6 +63,7 @@ fn begin(dir: &Path) {
         breaking: false,
         ..Rules::new(Mode::Survival)
     });
+    server.tell_mods("a test", &["allow", VAULT]);
     for (x, z) in (-8..8).flat_map(|x| (-8..8).map(move |z| (x * 80, z * 80))) {
         let at = I64Vec3::new(x, FLOOR, z);
         let white = brickstead_common::colour::WHITE;
@@ -103,8 +110,17 @@ fn bricks_about(server: &mut Server) -> Vec<Brick> {
     out
 }
 
-/// How much of it there is: in bags, in the world, and loose.
-fn all_there_is(server: &mut Server) -> [u32; 3] {
+/// How much the mod says it holds.
+fn kept(server: &Server) -> u32 {
+    let ours = brickstead_common::colour::get(OURS).unwrap().name;
+    let all = server.mods.kept_by(VAULT).values();
+    let all = all.flat_map(|v| std::str::from_utf8(v).unwrap().lines());
+    all.filter_map(|l| l.strip_prefix(ours)?.trim().parse::<u32>().ok())
+        .sum()
+}
+
+/// How much of it there is: in bags, in the world, loose, and with the mod.
+fn all_there_is(server: &mut Server) -> [u32; 4] {
     server.fetch_all();
     let lives = &server.lives;
     let bags = (lives.all.values().map(|l| &l.bag)).chain(lives.dropped_bags());
@@ -115,7 +131,12 @@ fn all_there_is(server: &mut Server) -> [u32; 3] {
             .sum()
     };
     let mut loose = server.constructs.iter().flat_map(|c| &c.bricks);
-    [carried, of(&mut standing.iter()), of(&mut loose)]
+    [
+        carried,
+        of(&mut standing.iter()),
+        of(&mut loose),
+        kept(server),
+    ]
 }
 
 /// What players do in a tick.
@@ -127,7 +148,7 @@ fn do_something(server: &mut Server, ends: &[ClientEnd], rng: &mut u64) {
     let k = below(PLAYERS as u64) as usize;
     let end = &ends[k];
     let seq = server.ticks as u32;
-    match below(60) {
+    match below(70) {
         0..45 => {
             // On the floor, or on something there already.
             let all = bricks_about(server);
@@ -156,6 +177,12 @@ fn do_something(server: &mut Server, ends: &[ClientEnd], rng: &mut u64) {
                 let id = server.constructs[below(n) as usize].id;
                 end.send(ClientMsg::Settle { id }).unwrap();
             }
+        }
+        60.. => {
+            let ours = brickstead_common::colour::get(OURS).unwrap().name;
+            let way = ["put", "get"][below(2) as usize];
+            let words = format!("{way} {ours} {}", 1 + below(90));
+            server.command_mod(k, VAULT, words);
         }
         _ => {
             server.hurt(k, Harm::Fall, 40);
@@ -217,7 +244,7 @@ fn a_server_killed_at_any_moment_loses_nothing_and_has_nothing_twice() {
     begin(&dir);
     let times: u64 = std::env::var("KILLS").map_or(4, |n| n.parse().unwrap());
     let all = PLAYERS as u32 * EACH;
-    let mut most = [0; 3];
+    let mut most = [0; 4];
     let mut last = 0;
     for k in 0..times {
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -256,8 +283,11 @@ fn a_server_killed_at_any_moment_loses_nothing_and_has_nothing_twice() {
             assert!(!f.starts_with("unreadable"), "{f}");
         }
     }
-    println!("at most {most:?} carried, standing and loose");
-    assert!(most[1] > 0 && most[2] > 0, "nothing went on there");
+    println!("at most {most:?} carried, standing, loose and with the mod");
+    assert!(
+        most[1] > 0 && most[2] > 0 && most[3] > 0,
+        "nothing went on there"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
