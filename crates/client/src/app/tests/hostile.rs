@@ -297,26 +297,22 @@ fn a_construct_as_long_as_any_plan_comes_to_be_shown() {
     }
 }
 
-/// Each has a generator, and threads of its own.
+/// Each world has a generator, and threads of its own.
 #[test]
-#[ignore = "counts the process's threads, so it's to be run alone"]
 fn a_server_that_welcomes_over_and_over_gets_one_world() {
     let mut app = app();
     let server = joined(&mut app);
-    let before = threads();
-    for _ in 0..300 {
-        server.send(welcome()).unwrap();
-    }
-    for _ in 0..50 {
-        app.hear_server();
-    }
-    let now = threads();
-    assert!(now <= 2 * before + 8, "{now} threads, of {before}");
-}
-
-/// How many threads the process has.
-fn threads() -> usize {
-    std::fs::read_dir("/proc/self/task").unwrap().count()
+    let again = ServerMsg::Welcome {
+        seed: 2,
+        gen_version: brickstead_worldgen::GEN_VERSION,
+        spawn: SPAWN,
+        yaw: None,
+        kept: None,
+        day: 0.5,
+    };
+    server.send(again).unwrap();
+    app.hear_server();
+    assert_eq!(app.session.terrain().unwrap().seed(), 1);
 }
 
 /// What's said too fast to be heard is heard in the next frames, all of it and

@@ -605,6 +605,10 @@ impl Session {
         };
         let said = msg.room();
         match msg {
+            // (Said once, to the hello. Each world has threads of its own.)
+            ServerMsg::Welcome { .. } if self.terrain.is_some() => {
+                log::error!("the server welcomed us again");
+            }
             ServerMsg::Welcome {
                 seed,
                 gen_version,
