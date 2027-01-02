@@ -277,7 +277,8 @@ impl Kind for Species {
             },
             Self::RustHound | Self::Cinder | Self::Wrecker | Self::Witch => &FOE,
             Self::Bramble | Self::Scarecrow | Self::Snowman | Self::Colossus => &FOE,
-            Self::Grin | Self::Wireman | Self::Papercut | Self::BathDuck => &FOE,
+            Self::Grin | Self::Wireman | Self::Papercut => &FOE,
+            Self::BathDuck | Self::Snatchbox => &FOE,
             Self::Butterfly => &Ways {
                 mind: Mind::Butterfly,
                 lots: 2,

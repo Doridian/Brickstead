@@ -26,6 +26,9 @@ use crate::{Server, TICK_HZ};
 const A_SECOND: f32 = 40.0;
 const AT_ONCE: f32 = 60.0;
 const A_BLOW: usize = 14;
+/// What a snatchbox takes of what one has most of: one part in so many, no
+/// more than so much (20 2 × 4 bricks), and nothing if that's not worth it.
+const SNATCHES: (u32, u32, u32) = (10, 480, 24);
 /// How far (units) from players' eyes a foe's thrown things are told of.
 const IN_SIGHT: f64 = 5000.0;
 /// And of their blows, which are smaller.
@@ -63,6 +66,7 @@ fn loot(species: Species, variant: u8) -> Loot {
         Species::Wireman => of(&[(COPPER, 64), (GOLD, 24)], &[("gold_bar", 1)], 20),
         Species::Papercut => of(&[(WALLPAPER, 24), (CREAM, 8)], &[("coin", 1)], 0),
         Species::BathDuck => of(&[(YELLOW, 48), (ORANGE, 12)], &[("coin", 3)], 0),
+        Species::Snatchbox => of(&[(TAN, 24), (CREAM, 8)], &[("coin", 1)], 0),
         Species::Colossus => of(
             &[(ROCK, 200), (METAL, 80), (GOLD, 24)],
             &[("gold_bar", 2), ("coin", 6)],
@@ -158,7 +162,9 @@ impl Server {
                     species,
                     variant,
                     grade,
-                } => self.beaten(client, (species, variant, grade)),
+                    took,
+                } => self.beaten(client, (species, variant, grade), took),
+                Deed::Snatches { client, by } => self.snatched(client, by),
             }
         }
         let mut gave = Vec::new();
@@ -226,13 +232,46 @@ impl Server {
         Some(Given::new(at, gone.iter().filter_map(middle)))
     }
 
+    /// Foe `by` has its hands in client `client`'s bag.
+    fn snatched(&mut self, client: u32, by: u16) {
+        let now = self.fauna_now();
+        let (part, most, least) = SNATCHES;
+        let i = self.clients.iter().position(|c| c.id == client);
+        let i = i.filter(|&i| self.survives(i));
+        let taken = i.and_then(|i| {
+            let bag = &mut self.life(i)?.bag;
+            let (&colour, n) = bag.stuff.iter_mut().max_by_key(|s| *s.1)?;
+            let take = (*n / part).min(most);
+            (take >= least).then(|| *n -= take)?;
+            Some((i, colour, take))
+        });
+        if let Some((i, colour, n)) = taken {
+            self.lives.unsaved = true;
+            self.clients[i].at_work.bag_unsent = true;
+            let what = COLOURS[colour as usize].name;
+            let said = format!("a snatchbox makes off with {n} {what} of yours: after it!");
+            self.clients[i].send(ServerMsg::Chat(said));
+        }
+        let what = taken.map(|(_, colour, n)| (colour, n));
+        self.fauna.has_snatched(by, what, now);
+    }
+
     /// Client `client` has beaten one of that kind, variant and grade.
-    fn beaten(&mut self, client: u32, (species, variant, grade): (Species, u8, u8)) {
+    /// It had `took` of somebody's on it.
+    fn beaten(
+        &mut self,
+        client: u32,
+        (species, variant, grade): (Species, u8, u8),
+        took: Option<(u16, u32)>,
+    ) {
         let Some(i) = self.clients.iter().position(|c| c.id == client) else {
             return;
         };
         let chance = (mix(self.seed ^ self.ticks ^ (client as u64) << 40) % 100) as u32;
         let mut got = leavings(species, variant, grade, chance);
+        if let Some((colour, n)) = took {
+            *got.stuff.entry(colour).or_default() += n;
+        }
         let mut said: Vec<String> = (got.stuff.iter())
             .map(|(&c, n)| format!("{n} {}", COLOURS[c as usize].name))
             .collect();

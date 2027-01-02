@@ -721,6 +721,7 @@ fn how(harm: Harm) -> &'static str {
         Harm::Foe(Species::Colossus) => "A hill got up and stepped on you",
         Harm::Foe(Species::Grin) => "It was smiling at you",
         Harm::Foe(Species::Wireman) => "It heard you",
+        Harm::Foe(Species::Snatchbox) => "You were packed up",
         Harm::Foe(Species::BathDuck) => "You shared a bath with a duck",
         Harm::Foe(Species::Papercut) => "You died of a paper cut",
         Harm::Foe(_) => "Something got you",

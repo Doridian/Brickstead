@@ -411,6 +411,8 @@ impl Fauna {
             RustHound => (vec![variant; two(rng, 3, 4)], 0),
             Cinder => (vec![variant; two(rng, 1, 3)], 0),
             Wrecker | Witch | Colossus | Wireman | Papercut | BathDuck => (vec![variant], 0),
+            // (It hasn't got anything yet.)
+            Snatchbox => (vec![0], 0),
             Grin => (vec![variant; two(rng, 2, 3)], 0),
             Bramble | Snowman => (vec![variant; two(rng, 2, 3)], 0),
             Scarecrow => (vec![variant; two(rng, 1, 3)], 0),

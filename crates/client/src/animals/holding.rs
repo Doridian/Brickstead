@@ -551,6 +551,7 @@ impl Beast<'_> {
                     }
                 }
             }
+            _ if species == Species::Snatchbox => return self.boxed(),
             // Unfolded, both arms up; down with one; and folding up again.
             Act::Warn if species == Species::Papercut => Held {
                 head: 0.05 * a.slow(0.09),
@@ -586,6 +587,47 @@ impl Beast<'_> {
                 ..stand
             },
             _ => return None,
+        })
+    }
+
+    /// How a snatchbox is: shut, its legs in; its lid rattling; wide open;
+    /// or panting, with what it's got sticking out of it.
+    fn boxed(&self) -> Option<Held> {
+        let Self { a, stand, .. } = *self;
+        let ajar = 0.75 * f64::from(a.info.variant);
+        let stand = Held {
+            open: ajar + 0.12 * a.stride * a.slow(0.16).abs(),
+            turn: 0.0,
+            ..stand
+        };
+        Some(match a.act {
+            Act::Curl => Held {
+                hips: 0.0,
+                open: ajar,
+                ..stand
+            },
+            Act::Warn => Held {
+                hips: 0.55,
+                pitch: 0.12,
+                open: ajar.max(0.3) + 0.28 * a.slow(0.12),
+                ..stand
+            },
+            Act::Strike => Held {
+                pitch: -0.45,
+                open: 2.0,
+                ..stand
+            },
+            Act::Huddle => Held {
+                hips: 0.35,
+                open: ajar.max(0.3) + 0.25 * a.slow(0.45),
+                ..stand
+            },
+            Act::Flinch | Act::Crumble => return None,
+            Act::Stalk => Held {
+                hips: 0.85,
+                ..stand
+            },
+            _ => stand,
         })
     }
 

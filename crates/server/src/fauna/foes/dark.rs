@@ -301,6 +301,7 @@ impl Fauna {
             match kind {
                 Kind::Lobby => return Some((Species::Papercut, 0)),
                 Kind::Hotel => return Some((Species::Papercut, 1)),
+                Kind::Stores => return Some((Species::Snatchbox, 0)),
                 Kind::Pools if deep => return Some((Species::BathDuck, 0)),
                 _ => {}
             }

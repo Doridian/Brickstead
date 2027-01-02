@@ -2,7 +2,8 @@
 //! wreckers in hell, witches over the sky islands; and where the rules have
 //! it harder further out (docs/progression.md §1), brambles, scarecrows,
 //! snowmen and colossi on the land; and in the backrooms grins and wiremen,
-//! who keep to the dark, and papercuts and bath ducks, who don't.
+//! who keep to the dark, and papercuts, bath ducks and snatchboxes, who
+//! don't.
 //!
 //! They're animals as far as getting about, being told of and being gone
 //! when nobody's there go; what's theirs is a [`Fight`]: how much they can
@@ -15,7 +16,7 @@
 //!
 //! A group shares what it sees and whom it's after (`plan_foes`); each then
 //! goes about it its own way (`ways.rs`, `land.rs`, `dark.rs`, `paper.rs`,
-//! `bath.rs`).
+//! `bath.rs`, `thief.rs`).
 //! When and where they come is in `coming.rs`, and for the backrooms in
 //! `dark.rs`.
 //!
@@ -41,6 +42,7 @@ mod land;
 mod paper;
 #[cfg(test)]
 mod tests;
+mod thief;
 mod ways;
 
 pub(super) use bath::{DEEP, DIVES};
@@ -137,6 +139,11 @@ pub fn nature(species: Species) -> Nature {
             flinches: false,
             ..it
         },
+        Species::Snatchbox => Nature {
+            health: 7,
+            sees: 1100.0,
+            ..it
+        },
         Species::BathDuck => Nature {
             health: 14,
             sees: 1200.0,
@@ -176,6 +183,8 @@ enum Blow {
     Stomp,
     /// Up from under somebody, in a few steps.
     Dive(bath::Dive),
+    /// At somebody's bag.
+    Snatch,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -211,6 +220,9 @@ pub struct Fight {
     going: DVec3,
     /// When it last had somebody to go for (a tick).
     last: u64,
+    /// What it's taken off somebody (a colour, and how much), and when.
+    took: Option<(u16, u32)>,
+    since: u64,
 }
 
 impl Fight {
@@ -230,6 +242,8 @@ impl Fight {
             futile: 0,
             going: DVec3::ZERO,
             last: 0,
+            took: None,
+            since: 0,
         }
     }
 
@@ -307,6 +321,13 @@ pub enum Deed {
         species: Species,
         variant: u8,
         grade: u8,
+        /// What it had taken off somebody.
+        took: Option<(u16, u32)>,
+    },
+    /// Foe `by` takes something out of client `client`'s bag.
+    Snatches {
+        client: u32,
+        by: u16,
     },
 }
 
@@ -470,6 +491,7 @@ impl Fauna {
         f.health = f.health.saturating_sub(f.takes(a.species, halves, now));
         if f.health == 0 {
             (f.strike, f.gone) = (None, Some(now.tick + CRUMBLES));
+            let took = f.took.take();
             halt(a);
             act(a, Act::Crumble, now, 2 * CRUMBLES);
             self.foes.deeds.push(Deed::Beaten {
@@ -477,6 +499,7 @@ impl Fauna {
                 species: a.species,
                 variant: a.variant,
                 grade: a.grade(),
+                took,
             });
             // (And then it's quiet for a while.)
             let quiet = now.tick + self.rng.secs(45.0, 90.0);
@@ -635,6 +658,16 @@ impl Fauna {
             self.stands_still(i, now);
             return;
         }
+        if a.species == Species::Snatchbox {
+            if self.makes_off(i, now) {
+                return;
+            }
+            if g.after.is_none() && self.looked_at(&self.animals[i]) {
+                self.only_a_carton(i, now);
+                return;
+            }
+        }
+        let a = &self.animals[i];
         if a.species == Species::BathDuck && self.is_stranded(i, now) {
             return;
         }
@@ -668,6 +701,7 @@ impl Fauna {
             Species::Wireman => self.wireman(i, g, &w, now),
             Species::Papercut => self.papercut(i, g, &w, now),
             Species::BathDuck => self.bath_duck(i, g, &w, now),
+            Species::Snatchbox => self.snatchbox(i, g, &w, now),
             _ => self.witch(i, g, &w, now),
         }
     }
@@ -677,7 +711,7 @@ impl Fauna {
         let a = &mut self.animals[i];
         face(a, at);
         let what = match blow {
-            Blow::Leap | Blow::Bite | Blow::Roll { .. } | Blow::Rake => Act::Warn,
+            Blow::Leap | Blow::Bite | Blow::Roll { .. } | Blow::Rake | Blow::Snatch => Act::Warn,
             Blow::Throw(_) => Act::Cast,
             Blow::Smash { .. } | Blow::Stomp => Act::Smash,
             Blow::Dive(_) => Act::Dabble,
@@ -799,6 +833,7 @@ impl Fauna {
             }
             Blow::Stomp => self.stomps(i, now),
             Blow::Dive(at) => self.dives(i, s, at, now),
+            Blow::Snatch => self.snatches(i, now),
         }
     }
 

@@ -237,6 +237,94 @@ fn bath_ducks_come_in_deep_pools_lit_or_not() {
     assert!(came > 0);
 }
 
+/// Somebody who looks away from a snatchbox 400 units off.
+fn with_a_snatchbox() -> (Fighting, u16) {
+    let mut s = Fighting::new(plain(), DVec3::ZERO);
+    s.yaw = 0.0;
+    let g = s.put(Species::Snatchbox, DVec3::new(0.0, 0.0, 400.0));
+    (s, g)
+}
+
+fn snatched(s: &Fighting) -> Option<u64> {
+    let is = |d: &&(u64, Deed)| matches!(d.1, Deed::Snatches { .. });
+    s.deeds.iter().find(is).map(|d| d.0)
+}
+
+#[test]
+fn a_snatchbox_that_is_looked_at_is_only_a_carton() {
+    let (mut s, g) = with_a_snatchbox();
+    s.yaw = std::f64::consts::PI;
+    s.run(20);
+    let a = s.first(g).unwrap();
+    assert!(a.act == Act::Curl && a.at.z > 380.0, "{:?} {}", a.act, a.at);
+    assert!(snatched(&s).is_none());
+}
+
+#[test]
+fn a_snatchbox_rattles_before_it_snatches_and_hurts_nobody() {
+    let (mut s, g) = with_a_snatchbox();
+    let mut rattled = None;
+    for _ in 0..12 * TICK_HZ {
+        s.step();
+        if s.first(g).unwrap().act == Act::Warn {
+            rattled = rattled.or(Some(s.now.tick));
+        }
+    }
+    assert!(snatched(&s).unwrap() >= rattled.unwrap() + 24);
+    assert!(s.hurt().is_empty());
+}
+
+/// It makes off with what it's got, and can be caught up with: who runs is
+/// faster than it is, and it stops for breath.
+#[test]
+fn who_runs_after_a_snatchbox_has_it_all_back() {
+    for runs in [true, false] {
+        let (mut s, g) = with_a_snatchbox();
+        s.run(8);
+        let id = s.first(g).unwrap().id;
+        let now = s.now;
+        s.f.has_snatched(id, Some((3, 200)), now);
+        assert_eq!(s.first(g).unwrap().variant, 1);
+        let mut struck = 0;
+        for _ in 0..40 * TICK_HZ {
+            let at = s.f.animals.iter().find(|a| a.id == id).map(|a| a.at);
+            if let Some(at) = at.filter(|_| runs) {
+                let d = (at - s.feet).with_y(0.0);
+                s.feet += d.normalize_or_zero() * (224.0 / TICK_HZ as f64).min(d.length());
+                s.yaw = way::towards(d);
+                if d.length() < 90.0 && s.now.tick > struck + 15 {
+                    struck = s.now.tick;
+                    let now = s.now;
+                    s.f.strike_foe(1, id, 3, 110.0, now);
+                }
+            }
+            s.step();
+        }
+        let back = s.deeds.iter().find_map(|(_, d)| match d {
+            Deed::Beaten { took, .. } => Some(*took),
+            _ => None,
+        });
+        assert_eq!(back, runs.then_some(Some((3, 200))));
+    }
+}
+
+#[test]
+fn a_snatchbox_with_nothing_to_take_leaves_one_be() {
+    let (mut s, g) = with_a_snatchbox();
+    for _ in 0..15 * TICK_HZ {
+        s.step();
+        if snatched(&s) == Some(s.now.tick) {
+            let (id, now) = (s.first(g).unwrap().id, s.now);
+            s.f.has_snatched(id, None, now);
+        }
+    }
+    let all = s
+        .deeds
+        .iter()
+        .filter(|d| matches!(d.1, Deed::Snatches { .. }));
+    assert_eq!(all.count(), 1);
+}
+
 /// Of those who come, only some do where it's lit, and not at once.
 #[test]
 fn where_it_is_lit_only_those_come_who_do_not_mind_lamps() {
@@ -333,8 +421,12 @@ fn whom_one_meets_in_the_rooms() {
         }
         let mut lost = BTreeMap::<&str, f64>::new();
         for (_, d) in &s.deeds {
-            if let Deed::Hurt { by, halves, .. } = d {
-                *lost.entry(by.called(0, false)).or_default() += *halves as f64 / 2.0;
+            match d {
+                Deed::Hurt { by, halves, .. } => {
+                    *lost.entry(by.called(0, false)).or_default() += *halves as f64 / 2.0;
+                }
+                Deed::Snatches { .. } => *lost.entry("(snatched at)").or_default() += 1.0,
+                _ => {}
             }
         }
         (told, lost)
@@ -376,6 +468,7 @@ fn what_those_of_the_rooms_cost() {
         (Some(Species::Wireman), Kind::Lobby),
         (Some(Species::Papercut), Kind::Lobby),
         (Some(Species::BathDuck), Kind::Pools),
+        (Some(Species::Snatchbox), Kind::Stores),
     ] {
         let f = floor_of(kind, 0);
         let p = DVec3::new(905.0, f.floor as f64, 905.0);

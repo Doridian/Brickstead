@@ -272,11 +272,49 @@ fn whoever_beats_one_gets_something_for_it() {
         species,
         variant: 0,
         grade: 0,
+        took: None,
     };
     server.fauna.foes.deeds.push(deed);
     server.see_to_foes();
     let bag = &server.life(0).unwrap().bag;
     assert!(bag.has(METAL) > 0 && bag.holds("gold_bar"));
+}
+
+/// A tenth of what there's most of, if that's worth it.
+#[test]
+fn what_a_snatchbox_took_is_back_once_its_beaten() {
+    let mut server = Server::new(1, None);
+    server.set_rules(rules(Crashes::Nothing));
+    let brick = tower_brick(&mut server, 0);
+    let a = join(&mut server, brick.position().as_dvec3() + DVec3::Y * 90.0);
+    settle_in(&mut server, &a);
+    let client = server.clients[0].id;
+    let bag = |s: &mut Server, n: u32| {
+        let bag = &mut s.life(0).unwrap().bag;
+        bag.stuff.clear();
+        bag.stuff.extend([(METAL.0, n), (colour::ROCK.0, n / 2)]);
+    };
+    let deed = Deed::Snatches { client, by: 7 };
+    bag(&mut server, 100);
+    server.fauna.foes.deeds.push(deed);
+    server.see_to_foes();
+    assert_eq!(server.life(0).unwrap().bag.has(METAL), 100);
+    bag(&mut server, 2000);
+    let deed = Deed::Snatches { client, by: 7 };
+    server.fauna.foes.deeds.push(deed);
+    server.see_to_foes();
+    assert_eq!(server.life(0).unwrap().bag.has(METAL), 1800);
+    let deed = Deed::Beaten {
+        client,
+        species: Species::Snatchbox,
+        variant: 1,
+        grade: 0,
+        took: Some((METAL.0, 200)),
+    };
+    server.fauna.foes.deeds.push(deed);
+    server.see_to_foes();
+    // (A goal reached may give some as well.)
+    assert!(server.life(0).unwrap().bag.has(METAL) >= 2000);
 }
 
 /// In a creative world there's nothing they'd do.

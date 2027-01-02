@@ -135,6 +135,7 @@ Animals never mean harm; foes do, and there are some only where `hostiles` is on
 | Wireman | The same, by itself | 10 | Can't see. Goes for whoever it hears: 3 hearts | Arms up for 0.9 s | Much copper, gold, a gold bar, sometimes a heartstone |
 | Papercut | The papered rooms and the hotel, lit or dark, by itself | 5 | Comes edge on, slower than one walks, and never stops; cuts: 1½ hearts | A thin upright line, and a rustle; then it unfolds for 0.9 s | Wallpaper, a coin |
 | Bath duck | The pools' deep water, lit or dark, by itself | 7 | Turns its face to you and drifts nearer; dives for whoever's in the water, or at its edge, and comes up under them: 2 hearts | Tips over for 0.8 s, then only its eyes show; bubbles for 1.1 s where it comes up | Yellow and orange bricks, 3 coins |
+| Snatchbox | The stores, lit or dark, by itself | 3½ | Hurts nobody. Comes nearer while nobody looks, takes a tenth of what you have most of (480 at most) and makes off with it | A carton with eyes in its handles; its lid rattles for 0.8 s | What it took, cardboard, a coin |
 | Colossus: mossy, of sandstone, frozen | The land from danger 4, one at a time, rare | 24 | Throws boulders from afar (2½ hearts), stamps near by (3 hearts to all within 1.9 m who are on the ground) | A hill that walks. Boulder up for 1.5 s, foot up for 1.5 s: walk away, or be in the air as it comes down | Much rock, metal and gold, 2 gold bars, coins, a heartstone |
 
 **Grades.** With `danger` on every kind comes stronger, too, the more so the more dangerous it is there:
@@ -165,10 +166,11 @@ That's how many come to one player in ten minutes in one place, on average of si
 - A grin stops where a flashlight's beam meets it, and is slower near a torch. While it's looked at it only creeps.
 - A wireman hears somebody who runs 15 m off, who walks less far, who crouches less still, and who stands still not at all.
 
-Some there don't mind lamps, each in its own kind of storey. They're rare: whoever's there meets one every two to four minutes, and not in the first 35 seconds, three at once at most; those who've had nobody to go for in a minute are gone once nobody sees them.
+Some there don't mind lamps, each in its own kind of storey. They're rare: whoever's there meets one every two to ten minutes, and not in the first 35 seconds, three at once at most; those who've had nobody to go for in a minute are gone once nobody sees them.
 
 - A papercut gets those who stand about: whoever walks on is rid of it. Edge on a blow does half to it, unfolded (as it cuts, and for 1.3 s after) double. It keeps 2.6 m from a fire, a torch in hand too. Ten minutes of standing still in each of six lit places in papered rooms cost 830 hearts, of hitting back none (`whom_one_meets_in_the_rooms`, in `server/src/fauna/foes/tests/rooms.rs`).
 - A bath duck gets nobody who keeps 0.4 m from deep water. Who swims on from the bubbles gets away, and after its leap it's dizzy for 2.7 s. In less than 0.2 m of water it only lies there: let its pool out, or fill it in.
+- A snatchbox that's looked at is only a carton, unless it's within 0.9 m. With what it's got it runs slower than you do, and stops for breath every few seconds: beat it and you have it all back. Forty seconds later, and out of sight, it's gone for good, and what it took with it; so it is if the server stops. It takes no parts or tools, and nothing from who has less than 240 of everything.
 
 **For all of them:**
 

@@ -201,6 +201,13 @@ const fn foe(species: Species) -> Kind {
             body: body(16.0, 11.0, 11.0, 14.0, 14.0, 24.0),
             ..FOE
         },
+        // (Full, there's something of somebody's in it.)
+        Species::Snatchbox => Kind {
+            variants: &["snatchbox", "full snatchbox"],
+            traits: traits(32.0, 15.0, 45.0, 180.0, (13, 40, 0), 0.0),
+            body: body(14.0, 13.5, 13.5, 15.5, 15.5, 8.5),
+            ..FOE
+        },
         // (Only ever in the water.)
         Species::BathDuck => Kind {
             variants: &["bath duck"],
@@ -434,7 +441,7 @@ const fn kind(species: Species) -> Kind {
             foe(species)
         }
         Species::Grin | Species::Wireman => foe(species),
-        Species::Papercut | Species::BathDuck => foe(species),
+        Species::Papercut | Species::BathDuck | Species::Snatchbox => foe(species),
         Species::Unicorn | Species::Fairy | Species::Moth => skyborn(species),
     }
 }

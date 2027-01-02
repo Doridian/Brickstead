@@ -23,6 +23,7 @@ mod papercut;
 mod roamers;
 mod skyborn;
 mod small;
+mod snatchbox;
 
 /// Which part it is, for how it moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,6 +387,7 @@ pub fn shape(species: Species, look: u8, lit: bool) -> Shape {
         Species::Wireman => lurkers::wireman(),
         Species::Papercut => papercut::papercut(look),
         Species::BathDuck => bath_duck::bath_duck(),
+        Species::Snatchbox => snatchbox::snatchbox(look),
         Species::Unicorn => skyborn::unicorn(look, lit),
         Species::Fairy => skyborn::fairy(look, lit),
         Species::Moth => skyborn::moth(look, lit),

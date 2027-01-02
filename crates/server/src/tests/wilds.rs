@@ -130,6 +130,7 @@ fn beating_a_strong_one_is_a_goal_and_a_plain_one_is_not() {
             species,
             variant: 0,
             grade,
+            took: None,
         };
         server.fauna.foes.deeds.push(deed);
         server.see_to_foes();

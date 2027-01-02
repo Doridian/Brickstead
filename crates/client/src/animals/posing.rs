@@ -286,6 +286,8 @@ impl Animal {
                 let cut = if right { 1.5 } else { 0.3 };
                 x(-cut * h.open.min(0.0)) * z(side * up)
             }
+            // The halves of its lid.
+            _ if self.info.species == Species::Snatchbox => z(-side * h.open),
             // They hang, reach for one, and come down from over its head.
             _ if self.info.species == Species::Wireman => {
                 let sway = 0.06 * (t * 1.7 + side).sin();

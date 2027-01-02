@@ -234,7 +234,8 @@ impl Kind for Species {
                 ..BEAST
             },
             Self::Bramble | Self::Scarecrow | Self::Snowman | Self::Colossus => roamer(self),
-            Self::Grin | Self::Wireman | Self::Papercut | Self::BathDuck => roamer(self),
+            Self::Grin | Self::Wireman | Self::Papercut => roamer(self),
+            Self::BathDuck | Self::Snatchbox => roamer(self),
             Self::Unicorn | Self::Fairy | Self::Moth => skyborn(self),
             Self::Hive | Self::Butterfly => BEAST,
         }
@@ -270,6 +271,14 @@ fn roamer(species: Species) -> Ways {
             (Act::Warn, Sound::Creak),
             (Act::Strike, Sound::Throw),
             (Act::Crumble, Sound::Break { size: 0.6 }),
+        ],
+        // (Cardboard; and what one had, rattling about in it.)
+        Species::Snatchbox => &[
+            (Act::Warn, Sound::Scrape),
+            (Act::Strike, Sound::Catch),
+            (Act::Flee, Sound::Place { size: 0.3 }),
+            (Act::Flinch, Sound::Pat),
+            (Act::Crumble, Sound::Break { size: 0.5 }),
         ],
         // (Rubber, and water.)
         Species::BathDuck => &[
@@ -316,6 +325,7 @@ fn roamer(species: Species) -> Ways {
             Species::Wireman => Some((7.0, Sound::Creak)),
             Species::Papercut => Some((5.0, Sound::Rustle)),
             Species::BathDuck => Some((9.0, Sound::Swim)),
+            Species::Snatchbox => Some((8.0, Sound::Scrape)),
             _ => None,
         },
         ..BEAST
