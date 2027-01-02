@@ -21,13 +21,14 @@ const REACH: i64 = 80;
 pub type Changed = Map<SectionPos, BTreeSet<(usize, usize)>>;
 
 /// How high the water at `at` stands, or the next under it: no higher nor lower
-/// than is looked.
+/// than is looked. (A film lifts nothing, and one that comes and goes would keep
+/// what lies in it awake.)
 pub fn water_at(world: &World, at: DVec3) -> Option<i64> {
     let p = at.floor().as_i64vec3();
     let (x, z) = (p.x.div_euclid(10), p.z.div_euclid(10));
     let spans = world.fluid_spans(x, z, (p.y - REACH) * Q, (p.y + REACH) * Q);
     (spans.iter().rev())
-        .find(|s| s.0 <= p.y * Q && !s.3.rises())
+        .find(|s| s.0 <= p.y * Q && s.1 - s.0 >= STIRS * Q && !s.3.rises())
         .map(|s| s.1.div_euclid(Q))
 }
 

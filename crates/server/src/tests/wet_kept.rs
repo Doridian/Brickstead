@@ -5,6 +5,7 @@ use super::wet::{Site, heap_of, held_in};
 use super::*;
 use brickstead_common::colour as c;
 use brickstead_common::orientation::Orientation;
+use brickstead_common::water::Q;
 
 /// A tight box with any heap of bricks in it and a lot of water over that,
 /// about to fall. Its corners, a good bit further out.
@@ -212,5 +213,38 @@ fn falling_water_goes_on_whichever_side_it_loads_from() {
         let same = ends.iter().all(|&n| n == ends[0]);
         assert!(same && ends[0] <= begun, "{seed}: {begun} became {ends:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// A film that comes and goes lets what lies in it sleep.
+#[test]
+fn what_sleeps_isnt_woken_by_a_film() {
+    let mut server = Server::new(1, None);
+    let at = I64Vec3::new(0, 4000, 0);
+    let _a = join(&mut server, at.as_dvec3() + DVec3::new(0.0, 100.0, 200.0));
+    let mut site = Site::new(&mut server, at);
+    site.fill(c::DARK_GREY, ([0, -1, 0], [8, 1, 8]));
+    let id = Orientation::IDENTITY;
+    let on = site.world([2, 1, 2]);
+    let raft = piece(&server.reg, "brick_4x4", c::RED, id, on);
+    let k = server.lift_out(vec![raft], None);
+    let body = server.constructs[k].body;
+    for _ in 0..TICK_HZ * 15 {
+        server.tick();
+    }
+    assert!(server.constructs[k].asleep);
+    let column = ([server.physics.pose(body).0]).map(|p| p.floor().as_i64vec3())[0];
+    let (x, z) = (column.x.div_euclid(10), column.z.div_euclid(10));
+    for t in 0..60 {
+        let film = [(at.y * Q, at.y * Q + 8, false)];
+        let wet = if t % 2 == 0 { &film[..] } else { &[] };
+        server.world.set_water(x, z, at.y * Q, (at.y + 4) * Q, wet);
+        let pos = SectionPos::containing(I64Vec3::new(column.x, at.y, column.z));
+        let side = brickstead_common::water::COLS as i64;
+        let own = (x.rem_euclid(side) as usize, z.rem_euclid(side) as usize);
+        let mut changed = crate::lifted::Changed::default();
+        changed.entry(pos).or_default().insert(own);
+        server.lift_sleepers(&changed);
+        assert!(server.physics.asleep(body), "{t}");
     }
 }
