@@ -410,6 +410,13 @@ fn whom_one_meets_in_the_rooms() {
                 }
             }
             s.step();
+            // (There's always something in their bag.)
+            let (now, last) = (s.now, s.deeds.last());
+            if let Some(&(t, Deed::Snatches { by, .. })) = last
+                && t == now.tick
+            {
+                s.f.has_snatched(by, Some((1, 200)), now);
+            }
             for a in s.f.animals.iter().filter(|a| a.fight.is_some()) {
                 if !met.contains(&a.id) {
                     met.push(a.id);
@@ -425,7 +432,7 @@ fn whom_one_meets_in_the_rooms() {
                 Deed::Hurt { by, halves, .. } => {
                     *lost.entry(by.called(0, false)).or_default() += *halves as f64 / 2.0;
                 }
-                Deed::Snatches { .. } => *lost.entry("(snatched at)").or_default() += 1.0,
+                Deed::Snatches { .. } => *lost.entry("(thefts)").or_default() += 1.0,
                 _ => {}
             }
         }
