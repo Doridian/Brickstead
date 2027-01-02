@@ -90,7 +90,8 @@ const MOST: usize = 512;
 /// Of those, how many are kept for sections players may build on.
 pub const KEPT_FOR_WHOLE: usize = 128;
 
-/// Jobs waiting: those someone's waiting for, then the rest.
+/// Jobs waiting: those someone's waiting for (columns to stream, and what
+/// edits wait for), then the rest.
 #[derive(Default)]
 struct Queue {
     urgent: VecDeque<Job>,
@@ -211,6 +212,25 @@ impl Ahead {
             }
             wake.notify_one();
         }
+    }
+
+    /// Have all of section `pos` made before anything else, even if there's no
+    /// room: an edit waits for it. (Where many fly about there are hundreds to
+    /// make, and the latest asked for come first: it would be made when it's
+    /// too late.)
+    pub fn ask_first(&mut self, pos: SectionPos) {
+        let job = Job::Whole(pos);
+        let (queue, wake) = &*self.queue;
+        let mut queue = queue.lock().expect("not poisoned");
+        if !self.asked.insert(job) {
+            // (Or it's being made already, or comes first as it is.)
+            let Some(at) = queue.rest.iter().position(|j| *j == job) else {
+                return;
+            };
+            queue.rest.remove(at);
+        }
+        queue.urgent.push_back(job);
+        wake.notify_one();
     }
 
     /// Whether there's room for a bit more of the animals' map. (Only a
@@ -340,5 +360,44 @@ impl Drop for Ahead {
             queue.stopped = true;
         }
         wake.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::IVec3;
+
+    use super::*;
+
+    /// With more to make than there's room for, what an edit waits for comes
+    /// first all the same, and once.
+    #[test]
+    fn what_an_edit_waits_for_is_made_before_all_else() {
+        // (Nobody takes anything up but the test.)
+        let (queue, (_finished, done)) = (Shared::default(), channel());
+        let mut ahead = Ahead {
+            queue: queue.clone(),
+            done,
+            asked: HashSet::new(),
+        };
+        let at = |x: i32| SectionPos(IVec3::new(x, 0, 0));
+        for x in 0..2 * MOST as i32 {
+            ahead.ask(Job::Whole(at(x)));
+        }
+        assert_eq!(ahead.room(), 0);
+        // One long asked for, and one there was no room for.
+        let wanted = [at(0), at(2 * MOST as i32 - 1)];
+        for pos in wanted.iter().chain(&wanted) {
+            ahead.ask_first(*pos);
+        }
+        let mut made: Vec<Job> = Vec::new();
+        while made.len() < MOST + 1 {
+            made.push(next_job(&queue).expect("it isn't over").0);
+        }
+        assert_eq!(made[..2], wanted.map(Job::Whole));
+        let all: HashSet<&Job> = made.iter().collect();
+        assert_eq!(all.len(), made.len());
+        let queue = queue.0.lock().unwrap();
+        assert!(queue.rest.is_empty() && queue.urgent.is_empty());
     }
 }
