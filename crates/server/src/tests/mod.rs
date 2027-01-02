@@ -211,7 +211,7 @@ fn assert_follow_on(msgs: &[ServerMsg]) {
     }
 }
 
-fn temp_saves(name: &str) -> (std::path::PathBuf, impl Fn() -> Box<dyn Saves>) {
+pub(crate) fn temp_saves(name: &str) -> (std::path::PathBuf, impl Fn() -> Box<dyn Saves>) {
     // (Tests run side by side, and two may ask for one name.)
     static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
