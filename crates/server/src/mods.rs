@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use brickstead_common::auth;
-use brickstead_common::pack::{Hash, hash};
+use brickstead_common::pack::{Hash, hash, is_name};
 use brickstead_common::protocol::{PlayerId, ServerMsg};
 use brickstead_common::world::Brick;
 use brickstead_mod::wire::{Block, Event, Wish};
@@ -127,6 +127,12 @@ const KEPT_MAGIC: &[u8] = b"SBK1";
 
 fn kept_file(pack: &str) -> String {
     format!("mod.{pack}.bin")
+}
+
+/// Whether `name` is a file in which something of mods is kept.
+pub(crate) fn is_file(name: &str) -> bool {
+    let pack = name.strip_prefix("mod.").and_then(|n| n.strip_suffix(".bin"));
+    name == ALLOWED_FILE || pack.is_some_and(is_name)
 }
 
 enum Is {
