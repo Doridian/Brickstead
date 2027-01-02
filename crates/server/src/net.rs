@@ -8,6 +8,7 @@
 //! pair until either side hangs up.
 
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use anyhow::{Context, bail};
 use brickstead_common::auth::{
     self, Accept, CertHash, Hello, Key, Knock, Player, Proof, ServerStatus, Verdict,
 };
-use brickstead_common::protocol::{self, ClientEnd, Endpoint};
+use brickstead_common::protocol::{self, ClientEnd, Endpoint, Framer};
 use tokio::sync::{Semaphore, oneshot};
 use wtransport::endpoint::IncomingSession;
 use wtransport::tls::Sha256Digest;
@@ -127,10 +128,10 @@ const TOO_MANY: &str = "too many wrong passwords: try again in a few minutes";
 const MAX_FROM_PLAYER: usize = 1 << 16;
 /// Most messages of a player's that wait to be heard.
 const MOST_WAITING: usize = 2000;
-/// Messages handed to the network that aren't sent yet: the rest stay where
-/// they can be counted (`Tx::waiting`).
-const ON_THE_WAY: usize = 64;
-/// Whoever hasn't taken a message after so long never will. (Tests can't
+/// Messages are written together till they come to so many bytes: the rest
+/// stay where they can be counted (`Tx::waiting`).
+const AT_ONCE: usize = 1 << 15;
+/// Whoever hasn't taken what was written after so long never will. (Tests can't
 /// wait that long.)
 const TAKES: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
 /// How long what was said before hanging up has to get there, all of it, and
@@ -156,21 +157,7 @@ async fn pump<In, Out>(
     In: bitcode::DecodeOwned + Send + 'static,
     Out: bitcode::Encode + Send + 'static,
 {
-    let (tx, rx) = end.into_parts();
-    // The endpoint's receiver blocks, so a plain thread forwards it to the
-    // async writer. (Not Tokio's blocking pool: a runtime waits for those
-    // on shutdown, and this one only ends when the game side hangs up.)
-    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Out>(ON_THE_WAY);
-    std::thread::Builder::new()
-        .name("net-forward".into())
-        .spawn(move || {
-            while let Ok(msg) = rx.recv() {
-                if out_tx.blocking_send(msg).is_err() {
-                    return;
-                }
-            }
-        })
-        .expect("failed to spawn forwarding thread");
+    let (tx, mut rx) = end.into_parts();
     let game = tx.clone();
     let hung_up = async move {
         while game.is_heard() {
@@ -179,12 +166,23 @@ async fn pump<In, Out>(
         tokio::time::sleep(LAST_WORDS).await;
     };
     let writer = async move {
-        while let Some(msg) = out_rx.recv().await {
-            let frame = protocol::frame(&msg);
-            match tokio::time::timeout(TAKES, send.write_all(&frame)).await {
+        let (mut framer, mut frames) = (Framer::default(), Vec::new());
+        while let Ok(msg) = poll_fn(|cx| rx.poll_recv(cx)).await {
+            // What else there is goes with it: each write is a packet or more,
+            // and wakes what sends them.
+            let (mut next, mut count) = (Some(msg), 0);
+            while let Some(msg) = next {
+                framer.add(&msg, &mut frames);
+                count += 1;
+                next = match frames.len() < AT_ONCE {
+                    true => rx.try_recv().ok().flatten(),
+                    false => None,
+                };
+            }
+            match tokio::time::timeout(TAKES, send.write_all(&frames)).await {
                 Ok(Ok(())) => {
                     if let Some(t) = traffic {
-                        t.sent.count(frame.len());
+                        t.sent.count(count, frames.len());
                     }
                 }
                 // The other end's hung up, but what it said last may be here
@@ -192,6 +190,8 @@ async fn pump<In, Out>(
                 Ok(Err(_)) => return tokio::time::sleep(LAST_WORDS).await,
                 Err(_) => return,
             }
+            frames.clear();
+            frames.shrink_to(AT_ONCE);
         }
         let _ = send.finish().await;
     };
@@ -204,7 +204,7 @@ async fn pump<In, Out>(
                 Ok(Some(body)) => match protocol::from_wire(&body) {
                     Ok(msg) => {
                         if let Some(t) = traffic {
-                            t.received.count(4 + body.len());
+                            t.received.count(1, 4 + body.len());
                         }
                         msg
                     }

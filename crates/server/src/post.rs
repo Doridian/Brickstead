@@ -1,4 +1,4 @@
-//! Sending what a tick has to say to players elsewhere. Each has a thread of
+//! Sending what a tick has to say to players elsewhere. Each has a task of
 //! their own that's woken for what comes (`net.rs`), and waking 40 of them
 //! took 2 to 3 ms of every tick on a busy machine: it's left to one more
 //! thread, woken once.
@@ -21,13 +21,9 @@ impl Post {
         let (post, letters) = channel::<Vec<Letter>>();
         threads::spawn("post".into(), move || {
             for (to, msgs) in letters.into_iter().flatten() {
-                for msg in condensed(msgs) {
-                    // (That somebody's gone, the tick notices when it
-                    // listens to them.)
-                    if to.send(msg).is_err() {
-                        break;
-                    }
-                }
+                // (That somebody's gone, the tick notices when it listens to
+                // them.)
+                let _ = to.send_all(condensed(msgs));
             }
         });
         Self(post)

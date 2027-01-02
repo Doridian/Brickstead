@@ -3,7 +3,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::task::{Context, Poll, Waker};
 
 use super::{ClientMsg, ServerMsg};
 
@@ -18,14 +19,41 @@ pub struct Endpoint<Send, Recv> {
 /// can be waited for.
 pub struct Tx<T> {
     tx: Sender<T>,
+    /// (After `tx`, as it rings when it's dropped: whoever's waiting then
+    /// finds that nobody's there.)
+    bell: Bell,
     waiting: Arc<AtomicUsize>,
     /// What the other end has for as long as it's there.
     there: Weak<()>,
 }
 
+/// Wakes the task that waits for messages, if one does ([`Rx::poll_recv`]).
+struct Bell(Arc<Mutex<Option<Waker>>>);
+
+impl Bell {
+    fn ring(&self) {
+        let sleeper = sleeper(&self.0).take();
+        if let Some(sleeper) = sleeper {
+            sleeper.wake();
+        }
+    }
+}
+
+impl Drop for Bell {
+    fn drop(&mut self) {
+        self.ring();
+    }
+}
+
+fn sleeper(of: &Mutex<Option<Waker>>) -> MutexGuard<'_, Option<Waker>> {
+    // (There's nothing in it that could be half done.)
+    of.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The receiving half.
 pub struct Rx<T> {
     rx: Receiver<T>,
+    sleeper: Arc<Mutex<Option<Waker>>>,
     waiting: Arc<AtomicUsize>,
     _here: Arc<()>,
 }
@@ -35,18 +63,28 @@ fn pipe<T>() -> (Tx<T>, Rx<T>) {
     let waiting = Arc::new(AtomicUsize::new(0));
     let here = Arc::new(());
     let there = Arc::downgrade(&here);
+    let sleeper = Arc::new(Mutex::new(None));
+    let bell = Bell(sleeper.clone());
     let rx = Rx {
         rx,
+        sleeper,
         waiting: waiting.clone(),
         _here: here,
     };
-    (Tx { tx, waiting, there }, rx)
+    let tx = Tx {
+        tx,
+        bell,
+        waiting,
+        there,
+    };
+    (tx, rx)
 }
 
 impl<T> Clone for Tx<T> {
     fn clone(&self) -> Self {
         Self {
             tx: self.tx.clone(),
+            bell: Bell(self.bell.0.clone()),
             waiting: self.waiting.clone(),
             there: self.there.clone(),
         }
@@ -55,8 +93,17 @@ impl<T> Clone for Tx<T> {
 
 impl<T> Tx<T> {
     pub fn send(&self, msg: T) -> Result<(), Disconnected> {
-        self.waiting.fetch_add(1, Ordering::Relaxed);
-        self.tx.send(msg).map_err(|_| Disconnected)
+        self.send_all([msg])
+    }
+
+    /// Send all of `msgs`, and wake the other end once for them.
+    pub fn send_all(&self, msgs: impl IntoIterator<Item = T>) -> Result<(), Disconnected> {
+        for msg in msgs {
+            self.waiting.fetch_add(1, Ordering::Relaxed);
+            self.tx.send(msg).map_err(|_| Disconnected)?;
+        }
+        self.bell.ring();
+        Ok(())
     }
 
     /// How many messages haven't been taken yet.
@@ -72,6 +119,20 @@ impl<T> Tx<T> {
 }
 
 impl<T> Rx<T> {
+    /// The next message, for a task: if there's none yet it's woken when one
+    /// comes, or nobody's left to send any.
+    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Result<T, Disconnected>> {
+        if let Some(msg) = self.try_recv().transpose() {
+            return Poll::Ready(msg);
+        }
+        *sleeper(&self.sleeper) = Some(cx.waker().clone());
+        // (One may have come just before that.)
+        match self.try_recv().transpose() {
+            Some(msg) => Poll::Ready(msg),
+            None => Poll::Pending,
+        }
+    }
+
     /// Wait for the next message.
     pub fn recv(&self) -> Result<T, Disconnected> {
         let msg = self.rx.recv().map_err(|_| Disconnected)?;
