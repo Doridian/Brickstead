@@ -61,6 +61,9 @@ pub(crate) struct Client {
     pub posture: Posture,
     /// The others as they were last told of them, by id.
     pub players: Vec<Sighting>,
+    /// The column round which they've been told what's lit (`lit.rs`); none:
+    /// of all there is.
+    pub lit_round: Option<IVec2>,
     /// Column the client is in, once it has said where it is.
     pub centre: Option<IVec2>,
     /// The section it's in.
@@ -273,6 +276,7 @@ impl Server {
             light: HandLight::None,
             posture: Posture::default(),
             players: Vec::new(),
+            lit_round: None,
             centre: None,
             at: None,
             round: None,
@@ -641,6 +645,7 @@ impl Server {
                 .collect(),
         };
         self.clients[i].send(lit);
+        self.clients[i].lit_round = None;
         self.clients[i].send(self.beams.all());
         self.clients[i].send(self.breakers.all());
         for c in &self.constructs {

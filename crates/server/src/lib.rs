@@ -45,6 +45,7 @@ pub mod http;
 pub mod lan;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod listing;
+mod lit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod metrics;
 #[cfg(not(target_arch = "wasm32"))]
@@ -170,6 +171,8 @@ pub struct Server {
     saves: Option<Box<dyn Saves>>,
     clients: Vec<Client>,
     shots: shots::Shots,
+    /// Lights that changed far from somebody.
+    untold: lit::Untold,
     /// Column bounds cache, (lo, hi) in sections.
     columns: Many<Slab, (i32, i32)>,
     /// Which sections of the deep have something to show, cached.
@@ -335,6 +338,7 @@ impl Server {
             modified: Set::default(),
             unsaved: Set::default(),
             blobs: Map::default(),
+            untold: Default::default(),
             encoded: 0,
             ticks,
             times: brickstead_common::times::Steps::new(

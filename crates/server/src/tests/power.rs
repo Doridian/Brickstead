@@ -73,6 +73,63 @@ fn switches_light_pipes_and_it_lasts() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// What goes on and off is told to those near it, and to who's far off how it
+/// is by then when they come there: whatever changed meanwhile, or is gone.
+#[test]
+fn who_comes_back_sees_the_lights_as_they_are_by_then() {
+    use brickstead_common::colour as c;
+    let mut server = Server::new(1, None);
+    let home = DVec3::new(0.0, 3000.0, -300.0);
+    let (a, b) = (join(&mut server, home), join(&mut server, home));
+    put(&mut server, "plate_4x4", c::COPPER, [0, 0, 0]);
+    put(&mut server, "battery_1x1", c::BLACK, [0, 4, 0]);
+    let switch = put(&mut server, "switch_off", c::RED, [20, 4, 0]);
+    let pipe = put(&mut server, "pipe_1x4", c::WHITE, [30, 4, 0]);
+    let (mut lamps, mut pipes) = (HashSet::new(), HashSet::new());
+    let mut seen = |server: &mut Server, ticks: usize| {
+        for _ in 0..ticks {
+            server.tick();
+        }
+        let msgs = drain(&b);
+        lit(&msgs, &mut lamps, &mut pipes);
+        // (Those near it have it each time.)
+        let told = |m: &&ServerMsg| {
+            matches!(m, ServerMsg::Lit { pipes, .. }
+                if pipes.iter().any(|p| p.0 == pipe.pos.to_array()))
+        };
+        let times = msgs.iter().filter(told).count();
+        (times, pipes.contains(&pipe.pos.to_array()))
+    };
+    seen(&mut server, 10);
+    let mut switch = switch;
+    let mut flip = |server: &mut Server| {
+        a.send(ClientMsg::Toggle(WireBrick::new(&switch))).unwrap();
+        switch = brickstead_common::power::flipped(&server.reg, &switch).unwrap();
+    };
+    flip(&mut server);
+    assert_eq!(seen(&mut server, 10), (1, true));
+    let go = |to: DVec3| b.send(ClientMsg::Position(to)).unwrap();
+    let away = home + DVec3::X * 20_000.0;
+    go(away);
+    seen(&mut server, 10);
+    for _ in 0..3 {
+        flip(&mut server);
+        assert_eq!(seen(&mut server, 10), (0, true), "nothing of it there");
+    }
+    go(home);
+    assert_eq!(seen(&mut server, 10), (1, false), "off by now");
+    // And so if it's been taken away.
+    flip(&mut server);
+    assert_eq!(seen(&mut server, 10), (1, true));
+    go(away);
+    seen(&mut server, 10);
+    a.send(ClientMsg::Edit(1, EditOp::Remove(WireBrick::new(&pipe))))
+        .unwrap();
+    assert_eq!(seen(&mut server, 10), (0, true));
+    go(home);
+    assert_eq!(seen(&mut server, 10), (1, false));
+}
+
 /// Dev aid: builds a small logic demo near spawn into a save, for
 /// screenshots: `BRICKSTEAD_DEMO=dir cargo test -p brickstead-server
 /// logic_demo -- --ignored`, then run the client with
