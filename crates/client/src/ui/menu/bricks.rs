@@ -42,8 +42,8 @@ pub enum What {
         /// would be before that one's words as it slides out.
         top: bool,
     },
-    /// Letters of bricks, in turns of colour, or all in one.
-    Letters(&'static str, Option<Colour>),
+    /// Letters of bricks, in turns of colour.
+    Letters(&'static str),
     /// The plate a stack so many studs long is on, and how far it goes on
     /// at its ends.
     Ground(i32, i32),
@@ -186,7 +186,7 @@ impl What {
                 model.parts.push((half, raised(words, *ink, at)));
                 model
             }
-            What::Letters(words, colour) => letters(words, *colour).model(),
+            What::Letters(words) => letters(words).model(),
             What::Ground(studs, out) => ground(*studs, *out).model(),
             What::Picture(of, set) => pictures::build(*of, *set).model(),
         }
@@ -235,10 +235,10 @@ pub fn letters_size(words: &str) -> Vec2 {
 }
 
 /// A brick for each pixel, or a longer one for some side by side.
-fn letters(words: &str, colour: Option<Colour>) -> Build {
+fn letters(words: &str) -> Build {
     let mut b = Build::default();
     for (k, c) in words.chars().enumerate() {
-        let colour = colour.unwrap_or(NAME[k % NAME.len()]);
+        let colour = NAME[k % NAME.len()];
         // (None that are built go below the line.)
         for row in 0..7 {
             let mut x = 0;

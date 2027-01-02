@@ -11,6 +11,7 @@ mod widgets;
 pub(super) use running::LEAST_ROWS;
 
 use super::bricks::Standing;
+use super::running::ways_in;
 use super::servers::Row;
 use super::{Button, Hit, Menu, ROWS, SERVER_ROWS, Screen};
 use crate::input::bindings::Act;
@@ -441,7 +442,7 @@ impl Menu {
             self.laid.clear();
             drawn.under.push(veil(if in_game { 0.5 } else { 0.0 }));
             version(&mut drawn.under);
-            drawn.bricks = self.draw_stack(size, &mut drawn.under);
+            drawn.bricks = self.draw_stack(size);
         } else if let Some(p) = self.draw_booklet(size) {
             self.laid.clear();
             self.hits = p.hits;
@@ -500,13 +501,10 @@ impl Menu {
         page.fill(veil, [0.02, 0.03, 0.06], if in_game { 0.5 } else { 0.1 });
         let from = page.out.len();
         match &screen {
+            Screen::Pause => self.pause_page(&mut page),
             Screen::Report { text, shot, .. } => self.report_page(&mut page, text, *shot),
             // (Those have no page: `Menu::draw` sees to them.)
-            Screen::Main
-            | Screen::Pause
-            | Screen::Settings(_)
-            | Screen::Graphics(_)
-            | Screen::Keys(_) => {}
+            Screen::Main | Screen::Settings(_) | Screen::Graphics(_) | Screen::Keys(_) => {}
             Screen::Worlds => self.worlds_page(&mut page),
             Screen::Servers { public } => self.servers_page(&mut page, *public),
             Screen::SignIn => self.sign_in_page(&mut page),
@@ -581,6 +579,49 @@ impl Menu {
                 _ => b.label().into(),
             },
             _ => b.label().into(),
+        }
+    }
+
+    fn pause_page(&self, page: &mut Page) {
+        page.title("Paused", 2.0);
+        let mut buttons = vec![
+            (Button::Resume, true),
+            (Button::Plans, true),
+            (Button::Settings, true),
+            (Button::Report, true),
+            (Button::MainMenu, true),
+        ];
+        if self.lan.is_some() {
+            buttons.insert(1, (Button::Share, true));
+        }
+        if cfg!(not(target_arch = "wasm32")) {
+            buttons.push((Button::Quit, true));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.newer.is_some() {
+            buttons.insert(1, (Button::Update, true));
+        }
+        if self.fill.is_some() {
+            buttons.insert(1, (Button::Fullscreen, true));
+        }
+        // (Side by side over the settings.)
+        let at = buttons.iter().position(|b| b.0 == Button::Settings);
+        let rest = buttons.split_off(at.unwrap_or(buttons.len()));
+        page.column(self, &buttons);
+        let running = ways_in(&self.running);
+        if !running.is_empty() {
+            page.row(self, &running);
+        }
+        page.column(self, &rest);
+        // (With another key for it there's nothing to look out for.)
+        let control = self.options.keys.name(Act::Sprint) == "Control";
+        if control && self.fill == Some(true) && !self.options.fullscreen && !self.touch {
+            page.y += page.gap;
+            let forward = self.options.keys.name(Act::Forward);
+            let why =
+                format!("In fullscreen, Control {forward} sprints and doesn't close the tab.");
+            page.centred(&why, 1.0, [0.8, 0.85, 0.9]);
+            page.y += page.line;
         }
     }
 

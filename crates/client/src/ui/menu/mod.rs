@@ -3,8 +3,8 @@
 //! join (§7.7), our name and account, and the pause menu over a game. The
 //! mouse points and clicks, the keyboard types into fields (Tab moves
 //! between them, Enter does the main thing, Escape goes back). How they
-//! look is in `draw.rs`, but for the main and the pause menu, which are stacks
-//! of bricks (`stack.rs`), and the settings, a booklet (`manual`).
+//! look is in `draw.rs`, but for the main menu, which is a stack of bricks
+//! (`stack.rs`), and the settings, a booklet (`manual`).
 
 use brickstead_common::auth::{self, CertHash, Key as ServerKey};
 use brickstead_common::rules::Mode;
@@ -351,7 +351,7 @@ pub struct Menu {
     /// What can be clicked, as last laid out, and how that leans.
     hits: Vec<(Rect, Hit)>,
     slant: stack::Slant,
-    /// What's picked of a stack, and where the booklet's open.
+    /// What's picked of the stack, and where the booklet's open.
     pick: stack::Picked,
     /// Whether the window's higher than it's wide, as last seen.
     tall: bool,
@@ -363,7 +363,7 @@ pub struct Menu {
 /// What something pressed sounds like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Heard {
-    /// A brick of a stack.
+    /// A brick of the stack.
     Brick,
     Click,
 }
@@ -1112,7 +1112,8 @@ impl Menu {
                     Screen::Delete { .. } => Button::Delete,
                     Screen::Worlds => Button::Play,
                     Screen::Settings(_) | Screen::Graphics(_) => return self.step_picked(true),
-                    Screen::Main | Screen::Pause => self.stack_enter()?,
+                    Screen::Main => self.stack_enter()?,
+                    Screen::Pause => Button::Resume,
                     Screen::Report { .. } => Button::Send,
                     Screen::Rejoin(_) | Screen::Keys(_) | Screen::Running(_) => return None,
                 };
@@ -1166,7 +1167,7 @@ impl Menu {
         None
     }
 
-    /// The arrow keys and Tab, on a stack or in the booklet.
+    /// The arrow keys and Tab, on the stack or in the booklet.
     fn go(&mut self, key: NamedKey) -> Option<Action> {
         let way = match key {
             NamedKey::ArrowUp => (0, -1),
@@ -1176,7 +1177,7 @@ impl Menu {
             _ => (0, 1),
         };
         match way {
-            _ if self.stack().is_some() => self.stack_step(way),
+            _ if self.stack().is_some() => self.stack_step(way.1),
             (0, by) => self.step_on(by),
             // (Left and right do nothing to a key.)
             (by, _) if !matches!(self.screen, Some(Screen::Keys(_))) => {
